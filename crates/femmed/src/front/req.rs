@@ -75,6 +75,7 @@ pub(crate) fn mutates(req: &Req) -> bool {
             | Req::PrAutoFix { on: None }
             | Req::TaskOutput { .. }
             | Req::Conversations { .. }
+            | Req::PiConversations { .. }
     )
 }
 
@@ -160,7 +161,8 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
             Ok((output, truncated)) => Ok(Resp::TaskOutput { output, truncated }),
             Err(e) => Err(wire(e)),
         },
-        Req::Conversations { limit } => conversations(d, limit).await,
+        Req::Conversations { limit } => conversations(d, limit, false).await,
+        Req::PiConversations { limit } => conversations(d, limit, true).await,
         Req::Background { sid, tool_use_id } => {
             done(d.background(sid, tool_use_id.as_deref()).await)
         }
@@ -442,8 +444,8 @@ async fn create(
     let resume = resume
         .map(|r| r.trim().to_owned())
         .filter(|r| !r.is_empty());
-    if resume.is_some() && (agent != Agent::Claude || mode != Mode::Headless) {
-        let why = "only a headless Claude session resumes a conversation";
+    if resume.is_some() && (!matches!(agent, Agent::Claude | Agent::Pi) || mode != Mode::Headless) {
+        let why = "only a headless Claude or pi session resumes a conversation";
         return Err(err(ErrCode::Bad, why));
     }
     if fork && resume.is_none() {
@@ -517,10 +519,11 @@ async fn create(
     Ok(Resp::Session(info.sid))
 }
 
-/// `Conversations`: Claude Code's own conversations on this machine that no open session holds
-/// (a chat that has one is in the list of sessions already). A closed chat's conversation goes
-/// by the name that chat had: a headless chat's transcript holds no title, FEMME named it.
-async fn conversations(d: &Daemon, limit: u16) -> Result<Resp, WireErr> {
+/// `Conversations` (`pi`: `PiConversations`): Claude Code's own conversations on this machine
+/// (or pi's sessions) that no open session holds (a chat that has one is in the list of sessions
+/// already). A closed chat's conversation goes by the name that chat had: a headless chat's
+/// transcript holds no title, FEMME named it.
+async fn conversations(d: &Daemon, limit: u16, pi: bool) -> Result<Resp, WireErr> {
     let limit = usize::from(limit).clamp(1, CONVERSATIONS_MAX);
     let store = d.store.clone();
     let home = d.cfg.home.clone();
@@ -528,7 +531,12 @@ async fn conversations(d: &Daemon, limit: u16) -> Result<Resp, WireErr> {
         let rows = store.read(|c| sessions::list_sessions(c, true))?;
         let of = |s: &femme_proto::state::Session| s.agent_sid.clone();
         let held = rows.iter().filter(|s| s.closed.is_none()).filter_map(of);
-        let mut out = crate::headless::convs::list(&home, &held.collect(), limit);
+        let held = held.collect();
+        let mut out = if pi {
+            crate::headless::pi_convs::list(&home, &held, limit)
+        } else {
+            crate::headless::convs::list(&home, &held, limit)
+        };
         for c in &mut out {
             let named = rows
                 .iter()
@@ -543,7 +551,11 @@ async fn conversations(d: &Daemon, limit: u16) -> Result<Resp, WireErr> {
     })
     .await
     .map_err(|e| err(ErrCode::Internal, e.to_string()))?
-    .map(Resp::Conversations)
+    .map(if pi {
+        Resp::PiConversations
+    } else {
+        Resp::Conversations
+    })
     .map_err(|e: femme_store::Error| wire(core_err(e)))
 }
 

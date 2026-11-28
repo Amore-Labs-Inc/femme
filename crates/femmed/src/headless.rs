@@ -53,6 +53,7 @@ use crate::takeover::{Act, Ev, Phase, Takeover};
 pub(crate) mod backfill;
 pub(crate) mod btw;
 pub(crate) mod convs;
+pub(crate) mod pi_convs;
 pub(crate) mod fork;
 pub(crate) mod title;
 pub(crate) mod upgrade;
@@ -355,7 +356,11 @@ pub(crate) async fn start(
     // a resumed conversation: what it holds, before the stream adds to it. A fork's own file
     // comes with its first turn: until then what it holds is what the original does.
     if let Some(uuid) = parent.as_ref().or(s.agent_sid.as_ref()) {
-        backfill::run(d, s.id, uuid, None, None).await;
+        if s.agent == Agent::Pi {
+            pi_convs::backfill(d, s.id, uuid);
+        } else {
+            backfill::run(d, s.id, uuid, None, None).await;
+        }
     }
     if parent.is_some() {
         // the original's title, read with its history, is not the copy's

@@ -652,7 +652,9 @@ impl Daemon {
         };
         // A copy leaves the original alone, open elsewhere or not (`/btw` copies a live one too).
         if let Some(uuid) = req.resume.as_deref().filter(|_| headless && fork.is_none()) {
-            if headless::backfill::held(&self.cfg.home, uuid) {
+            if req.agent == Agent::Pi {
+                self.pi_resumable(uuid)?;
+            } else if headless::backfill::held(&self.cfg.home, uuid) {
                 let why = "that conversation is open in another Claude: exit it there first";
                 return Err(CoreError::Conflict(why.into()));
             }
@@ -677,9 +679,18 @@ impl Daemon {
             .as_deref()
             .filter(|_| headless && !req.fork && model.is_none())
         {
-            let (m, e) = headless::backfill::last_run(&self.cfg.home, uuid);
-            model = m.or_else(|| Some("claude-opus-5-5".to_owned()));
-            effort = e;
+            if req.agent == Agent::Pi {
+                model = headless::pi_convs::last_model(&self.cfg.home, uuid);
+            } else {
+                let (m, e) = headless::backfill::last_run(&self.cfg.home, uuid);
+                model = m.or_else(|| Some("claude-opus-5-5".to_owned()));
+                effort = e;
+            }
+        }
+        // a pi session names itself by its first message: the chat that resumes it goes by that
+        let mut label = label;
+        if let (Agent::Pi, None, Some(uuid)) = (req.agent, &label, req.resume.as_deref()) {
+            label = headless::pi_convs::about(&self.cfg.home, uuid).map(|(_, title)| title);
         }
         let (session, pane) = self.write(|tx, now| {
             let s = tx.insert_session(&Session {
@@ -747,6 +758,24 @@ impl Daemon {
                 Err(not_started(e))
             }
         }
+    }
+
+    /// Whether pi session `id` can be resumed: its file is there and no open chat holds it (two
+    /// pi processes on one session file would write over each other).
+    fn pi_resumable(&self, id: &str) -> Result<(), CoreError> {
+        if headless::pi_convs::find(&self.cfg.home, id).is_none() {
+            let why = "no such pi session: nothing to resume";
+            return Err(CoreError::Bad(why.into()));
+        }
+        let open = self
+            .store
+            .read(|c| sessions::list_sessions(c, false))
+            .map_err(core_err)?;
+        if open.iter().any(|s| s.agent_sid.as_deref() == Some(id)) {
+            let why = "that conversation is open in another chat: close it there first";
+            return Err(CoreError::Conflict(why.into()));
+        }
+        Ok(())
     }
 
     /// What a fork of conversation `parent` starts as: an id of its own, the label that says
