@@ -334,6 +334,13 @@ pub enum Req {
     Conversations {
         limit: u16,
     },
+    /// The same for pi's own sessions (`~/.pi/agent/sessions/*/<time>_<id>.jsonl`): what the
+    /// deepseek and inkling chats ran on, listed as `Conversation` (`uuid` is pi's session id).
+    /// Answered with `Resp::PiConversations`; a headless `Agent::Pi` `SessionCreate.resume` goes
+    /// on with one.
+    PiConversations {
+        limit: u16,
+    },
 }
 
 /// Where a phone's pushes are delivered.
@@ -394,7 +401,8 @@ pub struct Pr {
     pub merging: bool,
 }
 
-/// One conversation of Claude Code's own, as `Resp::Conversations` lists it.
+/// One conversation of Claude Code's own (or of pi's), as `Resp::Conversations` (or
+/// `Resp::PiConversations`) lists it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conversation {
     /// The uuid of `~/.claude/projects/*/<uuid>.jsonl`: what `SessionCreate.resume` takes.
@@ -489,6 +497,8 @@ pub enum Resp {
     },
     /// The answer to `Conversations`.
     Conversations(Vec<Conversation>),
+    /// The answer to `PiConversations`.
+    PiConversations(Vec<Conversation>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
