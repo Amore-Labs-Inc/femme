@@ -67,7 +67,9 @@ Keep it current: when your module's public API changes, edit your section in the
   transcript shows the history; a refusal goes to the status line like any failed start. The same
   list holds pi's sessions, the deepseek and inkling chats (`Req::PiConversations { limit: 30 }`,
   asked at once), merged by age and marked `pi` after theirs (`2 h · pi · ~/femme`); picking one
-  starts a headless pi chat with `resume: <session id>`, on the model it last ran on, never a copy.
+  starts a headless pi chat with `resume: <session id>`, on the model it last ran on, never a copy: the
+  transcript shows the branch the session was left on (`~/.pi/agent/sessions/*/<time>_<id>.jsonl`), the chat
+  goes by the session's name or first message, and a session another chat holds is refused (`Conflict`).
   An older daemon that knows no pi request still lists its Claude conversations. `looking…`,
   `no past chats here` and a failed request (both refused) show as rows. The last row,
   `project…`, opens the projects picker. A model's chat starts headless in the home directory and is shown; one
