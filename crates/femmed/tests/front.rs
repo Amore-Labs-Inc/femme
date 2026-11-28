@@ -2812,3 +2812,101 @@ async fn conversations_lists_what_claude_code_ran_until_a_session_holds_it() {
         .collect();
     assert_eq!(rows, [("u-7", "Renamed in FEMME")]);
 }
+
+/// `PiConversations` lists pi's sessions (the deepseek and inkling chats) like `Conversations`
+/// does Claude's, and a headless pi chat resumes one: its history is the chat's transcript, the
+/// chat goes by the session's first message, and the session is not listed while the chat holds
+/// it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pi_conversations_resume_into_a_chat_that_shows_the_history() {
+    let rig = rig().await;
+    let dev = rig.enroll("laptop");
+    let mut c = rig.desktop(&dev, Cursors::default()).await;
+    let home = rig.home().display().to_string();
+    let dir = rig.home().join(".pi/agent/sessions/--w--");
+    std::fs::create_dir_all(&dir).unwrap();
+    let id = "01a20e3a-d3ab-7310-a0b7-7688727031e9";
+    let lines = [
+        serde_json::json!({"type": "session", "version": 3, "id": id, "cwd": home}),
+        serde_json::json!({"type": "model_change", "id": "m1", "parentId": null,
+            "provider": "opengateway", "modelId": "deepseek/v4"}),
+        serde_json::json!({"type": "message", "id": "u1", "parentId": "m1", "message": {
+            "role": "user", "timestamp": 1_795_535_082_644_i64,
+            "content": [{"type": "text", "text": "name the colors"}]}}),
+        serde_json::json!({"type": "message", "id": "a1", "parentId": "u1", "message": {
+            "role": "assistant", "timestamp": 1_795_535_083_000_i64,
+            "content": [{"type": "text", "text": "Red, green, blue."}]}}),
+    ];
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(
+        dir.join(format!("2026-11-24T15-44-26-027Z_{id}.jsonl")),
+        text,
+    )
+    .unwrap();
+    let list = || Req::PiConversations { limit: 10 };
+
+    let Ok(Resp::PiConversations(got)) = c.call(list()).await else {
+        panic!("no list")
+    };
+    let rows: Vec<_> = got
+        .iter()
+        .map(|c| (c.uuid.as_str(), c.cwd.as_str(), c.title.as_str(), c.open))
+        .collect();
+    assert_eq!(rows, [(id, home.as_str(), "name the colors", false)]);
+    // Claude's list is not pi's
+    assert_eq!(
+        c.call(Req::Conversations { limit: 10 }).await,
+        Ok(Resp::Conversations(Vec::new()))
+    );
+    let create = |resume: &str| Req::SessionCreate {
+        cwd: home.clone(),
+        agent: Agent::Pi,
+        mode: Mode::Headless,
+        label: None,
+        name: None,
+        prompt: None,
+        model: None,
+        resume: Some(resume.into()),
+        fork: false,
+    };
+    // a session that is not there
+    assert_eq!(c.call(create("nope")).await.unwrap_err().code, ErrCode::Bad);
+    let Ok(Resp::Session(sid)) = c.call(create(id)).await else {
+        panic!("no session")
+    };
+    // its history is the transcript
+    let Ok(Resp::Page { items, .. }) = c
+        .call(Req::TranscriptPage {
+            sid,
+            before_seq: 0,
+            limit: 50,
+        })
+        .await
+    else {
+        panic!("no transcript")
+    };
+    let said: Vec<_> = items.iter().map(|i| (i.kind, i.item_id.as_str())).collect();
+    assert!(said.contains(&(ItemKind::UserMessage, "pu1")), "{said:?}");
+    assert!(
+        said.contains(&(ItemKind::AssistantMessage, "pa1:0")),
+        "{said:?}"
+    );
+    // while the chat holds it: not listed, and not taken twice
+    assert_eq!(c.call(list()).await, Ok(Resp::PiConversations(Vec::new())));
+    assert_eq!(
+        c.call(create(id)).await.unwrap_err().code,
+        ErrCode::Conflict
+    );
+    // closed, it is there again, under the name the chat had
+    let label = Some("Colors".to_owned());
+    assert_eq!(c.call(Req::SessionLabel { sid, label }).await, Ok(Resp::Ok));
+    assert_eq!(c.call(Req::SessionClose { sid }).await, Ok(Resp::Ok));
+    let Ok(Resp::PiConversations(again)) = c.call(list()).await else {
+        panic!("no list")
+    };
+    let rows: Vec<_> = again
+        .iter()
+        .map(|c| (c.uuid.as_str(), c.title.as_str()))
+        .collect();
+    assert_eq!(rows, [(id, "Colors")]);
+}

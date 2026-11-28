@@ -47,6 +47,20 @@ pub fn holder_bin() -> PathBuf {
 /// a TUI that reports through the hooks. The prompts it understands are listed in the script.
 const FAKE_CLAUDE: &str = include_str!("../../../femme-agents/fixtures/claude/fake-claude.py");
 
+/// A `pi` that speaks the little of its RPC mode a resumed chat needs: it answers `get_state`
+/// with the session it was started on (`--session-id`), and nothing else.
+pub const FAKE_PI: &str = r#"#!/usr/bin/python3 -I
+import json, sys
+args = sys.argv[1:]
+sid = args[args.index("--session-id") + 1] if "--session-id" in args else "new-session"
+for line in sys.stdin:
+    cmd = json.loads(line)
+    if cmd.get("type") == "get_state":
+        data = {"sessionId": sid, "model": {"provider": "opengateway", "id": "deepseek/v4"}}
+        print(json.dumps({"id": cmd["id"], "type": "response", "command": "get_state",
+                          "success": True, "data": data}), flush=True)
+"#;
+
 /// A `gh` that clones by `git init` and lists the PR in `<box>/pr-url`, when there is one.
 pub const FAKE_GH: &str = r#"#!/bin/bash
 case "$1 $2" in
@@ -70,7 +84,11 @@ impl Box_ {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&bin).unwrap();
         let script = FAKE_CLAUDE.replace("__FEMMED__", env!("CARGO_BIN_EXE_femmed"));
-        for (name, body) in [("claude", script.as_str()), ("gh", FAKE_GH)] {
+        for (name, body) in [
+            ("claude", script.as_str()),
+            ("gh", FAKE_GH),
+            ("pi", FAKE_PI),
+        ] {
             std::fs::write(bin.join(name), body).unwrap();
             std::fs::set_permissions(
                 bin.join(name),
