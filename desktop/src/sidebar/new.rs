@@ -1,10 +1,10 @@
 //! The title bar's `+`: the one place a chat starts. Its menu asks for the model (`claude`,
 //! `deepseek`, `inkling 2 mini (uncensored)`), then, for claude and deepseek while `femmed local`
 //! is connected, the box: `femme` or `this laptop`. Inkling is served on the laptop only, so it goes
-//! there without asking and is dimmed while that daemon is down. `existing claude code…` asks the
-//! box the same way, then lists that machine's Claude Code conversations no FEMME chat holds (the
-//! ones run in a plain terminal): picking one opens it as a chat, as a copy while a terminal still
-//! has it open. The last row, `project…`, opens the projects picker as the `+` did before.
+//! there without asking and is dimmed while that daemon is down. `past chats…` asks the box the
+//! same way, then lists that machine's Claude Code conversations and pi sessions (deepseek, inkling)
+//! no FEMME chat holds: picking one opens it as a chat, a Claude one as a copy while a terminal
+//! still has it open. The last row, `project…`, opens the projects picker as the `+` did before.
 //!
 //! While it is open Up/Down move the highlight, Enter picks and Esc closes, wherever the keyboard is
 //! (the femme menu's way: the focus never moves, so the composer keeps its caret); a press outside
@@ -33,7 +33,8 @@ pub(super) enum Pick {
     Claude,
     Deepseek,
     Inkling,
-    /// Not a model: a Claude Code conversation already on that box, picked from a list.
+    /// Not a model: a past chat on that box (a Claude Code conversation or a pi session), picked
+    /// from a list.
     Existing,
 }
 
@@ -45,7 +46,7 @@ impl Pick {
             Pick::Claude => "claude",
             Pick::Deepseek => "deepseek",
             Pick::Inkling => "inkling 2 mini (uncensored)",
-            Pick::Existing => "existing claude code…",
+            Pick::Existing => "past chats…",
         }
     }
 
@@ -69,19 +70,55 @@ impl Pick {
     }
 }
 
-/// The chat that takes conversation `c` over: Claude, headless, in its folder, going on from it;
-/// a copy (`fork`) while a terminal has it open, so the two never write one transcript.
-fn resume(c: &Conversation) -> Req {
+/// A past chat of the list: a Claude Code conversation, or a pi session (`pi`: a deepseek or
+/// inkling chat).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Past {
+    conv: Conversation,
+    pi: bool,
+}
+
+/// The chat that takes past chat `p` over: headless, in its folder, going on from it on its own
+/// agent (pi keeps the model the session last ran on). A Claude one is a copy (`fork`) while a
+/// terminal has it open, so the two never write one transcript; a pi one is never open.
+fn resume(p: &Past) -> Req {
+    let c = &p.conv;
     Req::SessionCreate {
         cwd: c.cwd.clone(),
-        agent: Agent::Claude,
+        agent: if p.pi { Agent::Pi } else { Agent::Claude },
         mode: Mode::Headless,
         label: None,
         name: None,
         prompt: None,
         model: None,
         resume: Some(c.uuid.clone()),
-        fork: c.open,
+        fork: !p.pi && c.open,
+    }
+}
+
+/// The list from the two answers, Claude's and pi's, newest first: what either gave, so an older
+/// daemon that knows no pi request still lists its Claude conversations; the failure only when
+/// both failed (Claude's reason, the one an older daemon gives for the older request too).
+fn merge(
+    claude: Result<Vec<Conversation>, String>,
+    pi: Result<Vec<Conversation>, String>,
+) -> Convs {
+    let tag = |v: Vec<Conversation>, pi: bool| v.into_iter().map(move |conv| Past { conv, pi });
+    let mut v: Vec<Past> = match (claude, pi) {
+        (Err(e), Err(_)) => return Convs::Failed(e),
+        (c, p) => tag(c.unwrap_or_default(), false)
+            .chain(tag(p.unwrap_or_default(), true))
+            .collect(),
+    };
+    v.sort_by_key(|p| std::cmp::Reverse(p.conv.modified));
+    Convs::Got(v)
+}
+
+/// What a list request's answer holds, or why it holds none.
+fn convs_of(answer: Result<Resp, String>) -> Result<Vec<Conversation>, String> {
+    match answer? {
+        Resp::Conversations(v) | Resp::PiConversations(v) => Ok(v),
+        other => Err(format!("unexpected answer {other:?}")),
     }
 }
 
@@ -125,7 +162,8 @@ fn short_dir(dir: &str) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Convs {
     Looking,
-    Got(Vec<Conversation>),
+    /// Newest first ([`merge`]).
+    Got(Vec<Past>),
     Failed(String),
 }
 
@@ -138,7 +176,7 @@ struct ConvRow {
     pick: bool,
 }
 
-/// The rows of the list step for `convs`, newest first, ages counted from `now`.
+/// The rows of the list step for `convs`, in its order (newest first), ages counted from `now`.
 fn conv_rows(convs: &Convs, now: i64) -> Vec<ConvRow> {
     let say = |t: &str| {
         vec![ConvRow {
@@ -150,17 +188,20 @@ fn conv_rows(convs: &Convs, now: i64) -> Vec<ConvRow> {
     match convs {
         Convs::Looking => say("looking…"),
         Convs::Failed(e) => say(e),
-        Convs::Got(v) if v.is_empty() => say("no claude code chats here"),
-        Convs::Got(v) => sorted(v)
-            .into_iter()
-            .map(|c| {
-                // The folder last: a long one is cut, never the age or the terminal note.
-                let open = if c.open {
+        Convs::Got(v) if v.is_empty() => say("no past chats here"),
+        Convs::Got(v) => v
+            .iter()
+            .map(|p| {
+                let c = &p.conv;
+                // The folder last: a long one is cut, never the age or the notes.
+                let note = if p.pi {
+                    " · pi"
+                } else if c.open {
                     " · in a terminal · opens a copy"
                 } else {
                     ""
                 };
-                let meta = format!("{}{open} · {}", age(c.modified, now), short_dir(&c.cwd));
+                let meta = format!("{}{note} · {}", age(c.modified, now), short_dir(&c.cwd));
                 ConvRow {
                     title: if c.title.trim().is_empty() {
                         "untitled".to_owned()
@@ -173,13 +214,6 @@ fn conv_rows(convs: &Convs, now: i64) -> Vec<ConvRow> {
             })
             .collect(),
     }
-}
-
-/// The conversations of the list in the order its rows show them.
-fn sorted(v: &[Conversation]) -> Vec<&Conversation> {
-    let mut v: Vec<&Conversation> = v.iter().collect();
-    v.sort_by_key(|c| std::cmp::Reverse(c.modified));
-    v
 }
 
 /// Which question the menu asks.
@@ -198,7 +232,7 @@ pub(super) enum Act {
     Ask(Pick),
     /// Start the chat on that box.
     Start(Pick, BoxId),
-    /// List that box's Claude Code conversations.
+    /// List that box's past chats.
     List(BoxId),
     /// The projects picker.
     Project,
@@ -330,25 +364,26 @@ impl Sidebar {
         }
     }
 
-    /// Asks box `on` for its conversations; the answer fills the list step if it is still open.
+    /// Asks box `on` for its Claude conversations and pi sessions, both at once; the answers fill
+    /// the list step if it is still open.
     fn list_convs(&mut self, on: BoxId, cx: &mut Context<Self>) {
         let Some(net) = self.net.clone() else { return };
-        let sent = net.update(cx, |n, cx| {
-            n.try_run_on(on, Req::Conversations { limit: 30 }, cx)
+        let (claude, pi) = net.update(cx, |n, cx| {
+            (
+                n.try_run_on(on, Req::Conversations { limit: 30 }, cx),
+                n.try_run_on(on, Req::PiConversations { limit: 30 }, cx),
+            )
         });
         cx.spawn(async move |this, cx| {
-            let answer = sent.await;
+            let claude = convs_of(claude.await);
+            let pi = convs_of(pi.await);
             this.update(cx, |this, cx| {
                 // ponytail: an answer from a list closed and opened again on the same box while
                 // it was out fills the new one; it is the same box's list, so harmless.
                 let Some(m) = this.new_menu.as_mut().filter(|m| m.step == Step::List(on)) else {
                     return;
                 };
-                m.convs = match answer {
-                    Ok(Resp::Conversations(v)) => Convs::Got(v),
-                    Ok(other) => Convs::Failed(format!("unexpected answer {other:?}")),
-                    Err(e) => Convs::Failed(e),
-                };
+                m.convs = merge(claude, pi);
                 m.lit = None;
                 cx.notify();
             })
@@ -364,7 +399,7 @@ impl Sidebar {
         };
         if let Step::List(on) = step {
             let req = self.new_menu.as_ref().and_then(|m| match &m.convs {
-                Convs::Got(v) => sorted(v).get(ix).map(|c| resume(c)),
+                Convs::Got(v) => v.get(ix).map(resume),
                 _ => None,
             });
             if let Some(req) = req {
@@ -586,7 +621,7 @@ mod tests {
                     Start(Pick::Inkling, Local),
                     Some("needs this laptop")
                 ),
-                ("existing claude code…", List(Remote), None),
+                ("past chats…", List(Remote), None),
                 ("project…", Project, None),
             ]
         );
@@ -596,7 +631,7 @@ mod tests {
                 ("claude", Ask(Pick::Claude), None),
                 ("deepseek", Ask(Pick::Deepseek), None),
                 (inkling, Start(Pick::Inkling, Local), None),
-                ("existing claude code…", Ask(Pick::Existing), None),
+                ("past chats…", Ask(Pick::Existing), None),
                 ("project…", Project, None),
             ]
         );
@@ -655,11 +690,11 @@ mod tests {
     }
 
     #[test]
-    fn existing_claude_code_asks_the_box_like_claude_then_lists_it() {
+    fn past_chats_asks_the_box_like_claude_then_lists_it() {
         use Act::*;
         use BoxId::*;
         let row = |remote, local| say(Step::Model, remote, local)[3];
-        let name = "existing claude code…";
+        let name = "past chats…";
         assert_eq!(row(true, true), (name, Ask(Pick::Existing), None));
         assert_eq!(row(true, false), (name, List(Remote), None));
         assert_eq!(row(false, true), (name, List(Local), None));
@@ -703,7 +738,8 @@ mod tests {
             ),
             conv("c", "/root/x", "Tidy", now - 2 * 60 * MIN, false),
         ];
-        let rows = conv_rows(&Convs::Got(v.clone()), now);
+        let got = merge(Ok(v), Ok(Vec::new()));
+        let rows = conv_rows(&got, now);
         let said: Vec<(&str, &str, bool)> = rows
             .iter()
             .map(|r| (r.title.as_str(), r.meta.as_str(), r.pick))
@@ -721,8 +757,7 @@ mod tests {
             ]
         );
         // Row order and the conversation a pick takes agree.
-        let order: Vec<&str> = sorted(&v).iter().map(|c| c.uuid.as_str()).collect();
-        assert_eq!(order, ["b", "c", "a"]);
+        assert_eq!(uuids(&got), ["b", "c", "a"]);
         let note = |c: &Convs| {
             let r = conv_rows(c, now);
             assert_eq!(r.len(), 1);
@@ -730,7 +765,7 @@ mod tests {
             r[0].title.clone()
         };
         assert_eq!(note(&Convs::Looking), "looking…");
-        assert_eq!(note(&Convs::Got(Vec::new())), "no claude code chats here");
+        assert_eq!(note(&Convs::Got(Vec::new())), "no past chats here");
         assert_eq!(
             note(&Convs::Failed("unknown request".into())),
             "unknown request"
@@ -743,9 +778,83 @@ mod tests {
         assert_eq!(next_lit(None, true, &on), None);
     }
 
+    /// The uuids of a got list, in row order.
+    fn uuids(c: &Convs) -> Vec<String> {
+        match c {
+            Convs::Got(v) => v.iter().map(|p| p.conv.uuid.clone()).collect(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn claude_and_pi_chats_list_together_newest_first_and_pi_says_so() {
+        let now = 1_000 * 24 * 60 * MIN;
+        let claude = vec![
+            conv("c1", "/home/cem/femme", "Fix", now - 3 * MIN, false),
+            conv("c2", "/srv/app", "Old", now - 3 * 24 * 60 * MIN, true),
+        ];
+        let pi = vec![
+            conv("p1", "/home/cem", "Ask deepseek", now - MIN, false),
+            conv("p2", "/tmp", "Inkling talk", now - 2 * 60 * MIN, false),
+        ];
+        let got = merge(Ok(claude.clone()), Ok(pi.clone()));
+        assert_eq!(uuids(&got), ["p1", "c1", "p2", "c2"]);
+        let metas: Vec<String> = conv_rows(&got, now).into_iter().map(|r| r.meta).collect();
+        assert_eq!(
+            metas,
+            [
+                "1 m · pi · ~",
+                "3 m · ~/femme",
+                "2 h · pi · /tmp",
+                "3 d · in a terminal · opens a copy · /srv/app",
+            ]
+        );
+        // An older daemon knows no pi request: its Claude conversations still list.
+        let old = merge(Ok(claude), Err("unknown request".into()));
+        assert_eq!(uuids(&old), ["c1", "c2"]);
+        // The Claude request failed but pi answered: pi's sessions list.
+        let pi_only = merge(Err("no claude here".into()), Ok(pi));
+        assert_eq!(uuids(&pi_only), ["p1", "p2"]);
+        // Both failed: the failure row, with Claude's reason.
+        assert_eq!(
+            merge(Err("a".into()), Err("b".into())),
+            Convs::Failed("a".into())
+        );
+        assert_eq!(
+            convs_of(Ok(Resp::PiConversations(Vec::new()))),
+            Ok(Vec::new())
+        );
+        assert!(convs_of(Err("x".into())).is_err());
+    }
+
+    #[test]
+    fn a_picked_pi_chat_goes_on_headless_on_pi_never_as_a_copy() {
+        let p = Past {
+            conv: conv("s1", "/home/cem/x", "t", 0, true),
+            pi: true,
+        };
+        assert_eq!(
+            resume(&p),
+            Req::SessionCreate {
+                cwd: "/home/cem/x".into(),
+                agent: Agent::Pi,
+                mode: Mode::Headless,
+                label: None,
+                name: None,
+                prompt: None,
+                model: None,
+                resume: Some("s1".into()),
+                fork: false,
+            }
+        );
+    }
+
     #[test]
     fn a_picked_conversation_goes_on_in_its_folder_as_a_copy_only_while_open() {
-        let of = |c: &Conversation| match resume(c) {
+        let of = |c: &Conversation| match resume(&Past {
+            conv: c.clone(),
+            pi: false,
+        }) {
             Req::SessionCreate {
                 cwd,
                 agent,
