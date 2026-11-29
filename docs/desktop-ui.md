@@ -65,12 +65,16 @@ Keep it current: when your module's public API changes, edit your section in the
   for the turn to end (ACP has no steering), and a question it asks in text is answered by the
   next message. `femmed` resumes one by its ACP session id (`SessionCreate.resume`, headless). `past chats…`
   asks the box the same way, then lists that machine's Claude Code conversations no FEMME chat
-  holds (`Req::Conversations { limit: 30 }`: the ones run in a plain terminal, and those of closed
-  chats), newest first: title (`untitled` without one), then age (`3 m`, `2 h`, `4 d`),
+  holds (`Req::Conversations { limit: 200 }`: the ones run in a plain terminal, and those of closed
+  chats), grouped by project, projects and the chats within them newest first, a heading per
+  project. The project is the known project folder in the chat's path (a shared folder such as
+  `Documents/Web_Apps` or home names none), else a known project named in its title, else `other`;
+  typing filters the list to chats whose project or title contains the text (Backspace edits it). A
+  chat row shows its title (`untitled` without one), then age (`3 m`, `2 h`, `4 d`),
   `in a terminal · opens a copy` while a Claude process still has it open, and folder (`~` for home). Picking one
   starts a headless Claude chat in its folder with `resume: <uuid>` (and `fork` when open), whose
   transcript shows the history; a refusal goes to the status line like any failed start. The same
-  list holds pi's sessions, the deepseek and inkling chats (`Req::PiConversations { limit: 30 }`,
+  list holds pi's sessions, the deepseek and inkling chats (`Req::PiConversations { limit: 200 }`,
   asked at once), merged by age and marked `pi` after theirs (`2 h · pi · ~/femme`); picking one
   starts a headless pi chat with `resume: <session id>`, on the model it last ran on, never a copy: the
   transcript shows the branch the session was left on (`~/.pi/agent/sessions/*/<time>_<id>.jsonl`), the chat

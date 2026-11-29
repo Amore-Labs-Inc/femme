@@ -168,6 +168,90 @@ fn short_dir(dir: &str) -> String {
     }
 }
 
+/// Project folders seen by name, lowercased segment -> the project's name in the list. A chat
+/// opened inside one groups under it; one opened in a shared folder is grouped by its title.
+const KNOWN_PROJECTS: &[(&str, &str)] = &[
+    ("femme", "femme"),
+    ("femme-work", "femme"),
+    ("femme-updates", "femme"),
+    ("exposure", "exposure"),
+    ("exposure-anket", "exposure"),
+    ("anket", "exposure"),
+    ("academy", "winter academy"),
+    ("academy-adhoc", "winter academy"),
+    ("platform", "platform"),
+    ("havers", "platform"),
+    ("genus", "genus"),
+    ("instinct", "instinct"),
+    ("imecebot", "instinct"),
+    ("ps2-rea", "ps2 rea"),
+    ("rea", "ps2 rea"),
+    ("fastlm", "fastlm"),
+    ("aws", "aws"),
+    ("tinkertech", "tinkertech"),
+];
+
+/// Folders that name no project on their own: a chat opened in one is grouped by its title.
+const SHARED: &[&str] = &[
+    "home", "darkwarro", "documents", "web_apps", "web-apps", "twitter", "desktop", "repos", "repo",
+    "projects", "src", "var", "opt", "users", "root", "claude", ".claude",
+];
+
+/// A cwd segment, lowercased, with a version/hex suffix cut (`exposure.5b13…`, `ps2-rea-2`).
+fn segment(seg: &str) -> String {
+    let s = seg.to_lowercase();
+    let s = s.split('.').next().unwrap_or("");
+    s.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-').to_string()
+}
+
+/// The project a past chat belongs to: a known project folder in its path, else the deepest real
+/// folder, else a known project named in its title, else `other`.
+fn project_of(cwd: &str, title: &str) -> String {
+    if cwd.starts_with("/tmp") {
+        return "scratch".to_owned();
+    }
+    let mut segs: Vec<String> = cwd.split('/').filter(|s| !s.is_empty()).map(segment).collect();
+    // The folder right under `home`/`Users` is the user's own name: it names no project.
+    if segs.len() > 1 && matches!(segs[0].as_str(), "home" | "users") {
+        segs.remove(1);
+    }
+    for s in segs.iter().rev() {
+        if let Some((_, name)) = KNOWN_PROJECTS.iter().find(|(k, _)| k == s) {
+            return (*name).to_owned();
+        }
+    }
+    if let Some(s) = segs.iter().rev().find(|s| !SHARED.contains(&s.as_str())) {
+        return s.clone();
+    }
+    project_in_title(title).unwrap_or_else(|| "other".to_owned())
+}
+
+/// A known project named (as a whole word) in `title`, the longest such name winning.
+fn project_in_title(title: &str) -> Option<String> {
+    let t = title.to_lowercase();
+    KNOWN_PROJECTS
+        .iter()
+        .filter(|(k, _)| t.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == *k))
+        .max_by_key(|(k, _)| k.len())
+        .map(|(_, name)| (*name).to_owned())
+}
+
+/// The one character a keystroke types, or `None` for a named key (`down`, `enter`, `escape`) or an
+/// app chord (ctrl/alt/cmd). Shift and layout are already in it.
+fn typed_char(ks: &gpui::Keystroke) -> Option<char> {
+    let m = ks.modifiers;
+    if m.control || m.alt || m.platform {
+        return None;
+    }
+    if ks.key == "space" {
+        return Some(' ');
+    }
+    let text = ks.key_char.as_deref().unwrap_or(&ks.key);
+    let mut it = text.chars();
+    let c = it.next()?;
+    it.next().is_none().then_some(c)
+}
+
 /// What the list step has: the request is out, the answer, or why there is none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Convs {
@@ -177,52 +261,98 @@ pub(super) enum Convs {
     Failed(String),
 }
 
-/// A row of the list step: the title, the dimmer line under it, and whether it can be picked (a
-/// conversation) or only says something (`looking…`, empty, the error).
+/// A row of the list step: a project heading, a chat (its title and the dimmer line under it), or a
+/// note that only says something (`looking…`, no match, the error).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ConvRow {
     title: String,
     meta: String,
+    /// A chat that can be picked; false for a heading or a note.
     pick: bool,
+    /// The chat's place in [`Convs::Got`], for picking it; `None` for a heading or a note.
+    conv: Option<usize>,
+    /// A project heading, drawn apart from its chats.
+    header: bool,
 }
 
-/// The rows of the list step for `convs`, in its order (newest first), ages counted from `now`.
-fn conv_rows(convs: &Convs, now: i64) -> Vec<ConvRow> {
-    let say = |t: &str| {
+/// The rows of the list step: the chats grouped by project, projects and the chats within them
+/// newest first, a heading per project. Only chats whose project or title contains `query`
+/// (case-insensitive) are kept; an empty `query` keeps all. Ages are counted from `now`.
+fn conv_rows(convs: &Convs, now: i64, query: &str) -> Vec<ConvRow> {
+    let say = |t: String| {
         vec![ConvRow {
-            title: t.to_owned(),
+            title: t,
             meta: String::new(),
             pick: false,
+            conv: None,
+            header: false,
         }]
     };
     match convs {
-        Convs::Looking => say("looking…"),
-        Convs::Failed(e) => say(e),
-        Convs::Got(v) if v.is_empty() => say("no past chats here"),
-        Convs::Got(v) => v
-            .iter()
-            .map(|p| {
-                let c = &p.conv;
-                // The folder last: a long one is cut, never the age or the notes.
-                let note = if p.pi {
-                    " · pi"
-                } else if c.open {
-                    " · in a terminal · opens a copy"
-                } else {
-                    ""
-                };
-                let meta = format!("{}{note} · {}", age(c.modified, now), short_dir(&c.cwd));
-                ConvRow {
-                    title: if c.title.trim().is_empty() {
-                        "untitled".to_owned()
-                    } else {
-                        c.title.clone()
-                    },
-                    meta,
-                    pick: true,
+        Convs::Looking => say("looking…".to_owned()),
+        Convs::Failed(e) => say(e.clone()),
+        Convs::Got(v) if v.is_empty() => say("no past chats here".to_owned()),
+        Convs::Got(v) => {
+            let q = query.trim().to_lowercase();
+            // `v` is newest first, so a project enters the list on its newest chat and keeps that
+            // order; its chats are pushed in the same order, newest first.
+            let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+            for (ix, p) in v.iter().enumerate() {
+                let proj = project_of(&p.conv.cwd, &p.conv.title);
+                if !q.is_empty()
+                    && !proj.to_lowercase().contains(&q)
+                    && !p.conv.title.to_lowercase().contains(&q)
+                {
+                    continue;
                 }
-            })
-            .collect(),
+                match groups.iter().position(|(g, _)| *g == proj) {
+                    Some(at) => groups[at].1.push(ix),
+                    None => groups.push((proj, vec![ix])),
+                }
+            }
+            if groups.is_empty() {
+                return say(if q.is_empty() {
+                    "no past chats here".to_owned()
+                } else {
+                    format!("no chats match “{query}”")
+                });
+            }
+            let mut rows = Vec::new();
+            for (proj, xs) in groups {
+                rows.push(ConvRow {
+                    title: proj,
+                    meta: xs.len().to_string(),
+                    pick: false,
+                    conv: None,
+                    header: true,
+                });
+                for ix in xs {
+                    let p = &v[ix];
+                    let c = &p.conv;
+                    // The folder last: a long one is cut, never the age or the notes.
+                    let note = if p.pi {
+                        " · pi"
+                    } else if c.open {
+                        " · in a terminal · opens a copy"
+                    } else {
+                        ""
+                    };
+                    let meta = format!("{}{note} · {}", age(c.modified, now), short_dir(&c.cwd));
+                    rows.push(ConvRow {
+                        title: if c.title.trim().is_empty() {
+                            "untitled".to_owned()
+                        } else {
+                            c.title.clone()
+                        },
+                        meta,
+                        pick: true,
+                        conv: Some(ix),
+                        header: false,
+                    });
+                }
+            }
+            rows
+        }
     }
 }
 
@@ -328,6 +458,8 @@ pub(super) struct NewMenu {
     window: gpui::AnyWindowHandle,
     /// The list step's conversations.
     convs: Convs,
+    /// The list step's search: keeps only chats whose project or title contains it.
+    query: String,
     /// The list step's scroller, so the arrows keep the lit row in view.
     scroll: ScrollHandle,
 }
@@ -341,6 +473,7 @@ impl Sidebar {
             lit: None,
             window: window.window_handle(),
             convs: Convs::Looking,
+            query: String::new(),
             scroll: ScrollHandle::new(),
         });
         cx.notify();
@@ -365,7 +498,10 @@ impl Sidebar {
             return Vec::new();
         };
         match m.step {
-            Step::List(_) => conv_rows(&m.convs, 0).iter().map(|r| r.pick).collect(),
+            Step::List(_) => conv_rows(&m.convs, 0, &m.query)
+                .iter()
+                .map(|r| r.pick)
+                .collect(),
             step => self
                 .new_entries(step)
                 .iter()
@@ -380,8 +516,10 @@ impl Sidebar {
         let Some(net) = self.net.clone() else { return };
         let (claude, pi) = net.update(cx, |n, cx| {
             (
-                n.try_run_on(on, Req::Conversations { limit: 30 }, cx),
-                n.try_run_on(on, Req::PiConversations { limit: 30 }, cx),
+                // The daemon's cap: enough past chats that searching by project finds the old ones
+                // too (it sends CONVERSATIONS_MAX, 200, at most).
+                n.try_run_on(on, Req::Conversations { limit: 200 }, cx),
+                n.try_run_on(on, Req::PiConversations { limit: 200 }, cx),
             )
         });
         cx.spawn(async move |this, cx| {
@@ -408,9 +546,12 @@ impl Sidebar {
             return;
         };
         if let Step::List(on) = step {
-            let req = self.new_menu.as_ref().and_then(|m| match &m.convs {
-                Convs::Got(v) => v.get(ix).map(resume),
-                _ => None,
+            let req = self.new_menu.as_ref().and_then(|m| {
+                let at = conv_rows(&m.convs, 0, &m.query).get(ix).and_then(|r| r.conv)?;
+                match &m.convs {
+                    Convs::Got(v) => v.get(at).map(resume),
+                    _ => None,
+                }
             });
             if let Some(req) = req {
                 self.close_new(cx);
@@ -445,6 +586,7 @@ impl Sidebar {
                     m.step = Step::List(on);
                     m.lit = None;
                     m.convs = Convs::Looking;
+                    m.query.clear();
                 }
                 self.list_convs(on, cx);
                 cx.notify();
@@ -460,10 +602,42 @@ impl Sidebar {
     /// Esc closes. Anything else goes where it was going.
     pub(super) fn new_key(&mut self, ev: &KeystrokeEvent, window: &Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
-        let Some((lit, at)) = self.new_menu.as_ref().map(|m| (m.lit, m.window)) else {
+        let Some((lit, at, list)) = self
+            .new_menu
+            .as_ref()
+            .map(|m| (m.lit, m.window, matches!(m.step, Step::List(_))))
+        else {
             return;
         };
-        if at != window.window_handle() || k.modifiers.modified() {
+        if at != window.window_handle() {
+            return;
+        }
+        // In the past-chats list, typing filters by project or title and Backspace edits it. Those
+        // keys would otherwise fall through to the composer behind the menu.
+        if list {
+            if k.key == "backspace" {
+                if let Some(m) = self.new_menu.as_mut() {
+                    if m.query.pop().is_some() {
+                        m.lit = None;
+                    }
+                }
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+            if let Some(c) = typed_char(k) {
+                if let Some(m) = self.new_menu.as_mut() {
+                    if m.query.chars().count() < 40 {
+                        m.query.push(c);
+                        m.lit = None;
+                    }
+                }
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+        }
+        if k.modifiers.modified() {
             return;
         }
         match k.key.as_str() {
@@ -519,14 +693,31 @@ impl Sidebar {
         let m = self.new_menu.as_ref()?;
         let (body, width) = match m.step {
             Step::List(_) => {
-                let rows = conv_rows(&m.convs, now_ms())
+                let rows = conv_rows(&m.convs, now_ms(), &m.query)
                     .into_iter()
                     .enumerate()
                     .map(|(ix, r)| {
+                        if r.header {
+                            // A project heading: not a row, not pickable.
+                            return div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .pt(px(10.))
+                                .pb(px(2.))
+                                .child(div().text_size(px(13.)).text_color(accent()).child(r.title))
+                                .child(meta(r.meta))
+                                .into_any_element();
+                        }
                         let row = self.new_row(ix, !r.pick, m.lit == Some(ix), cx);
                         if !r.pick {
-                            // A note (`looking…`, the error): wraps rather than cut a reason off.
-                            return row.h_auto().min_h(px(28.)).py(px(4.)).child(r.title);
+                            // A note (`looking…`, no match, the error): wraps rather than cut off.
+                            return row
+                                .h_auto()
+                                .min_h(px(28.))
+                                .py(px(4.))
+                                .child(r.title)
+                                .into_any_element();
                         }
                         row.h(px(44.))
                             .flex_col()
@@ -543,8 +734,22 @@ impl Sidebar {
                                     .child(r.title),
                             )
                             .child(meta(r.meta).w_full().line_height(px(16.)))
-                    });
-                // ponytail: the daemon sends at most 30; no search or paging over more.
+                            .into_any_element()
+                    })
+                    .collect::<Vec<AnyElement>>();
+                // The filter line stays put above the scroller, so the scroller's children are
+                // exactly the rows and `scroll_to_item`'s index still means a row.
+                let search = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .py(px(4.))
+                    .child(meta("⌕"))
+                    .child(meta(if m.query.is_empty() {
+                        "type to filter by project or title".to_owned()
+                    } else {
+                        m.query.clone()
+                    }));
                 let list = div()
                     .id("sb-new-list")
                     .flex()
@@ -553,9 +758,17 @@ impl Sidebar {
                     .max_h(px(360.))
                     .overflow_y_scroll()
                     .track_scroll(&m.scroll)
-                    .children(rows)
-                    .into_any_element();
-                (vec![list], px(440.))
+                    .children(rows);
+                (
+                    vec![div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(search)
+                        .child(list)
+                        .into_any_element()],
+                    px(440.),
+                )
             }
             step => {
                 let rows = self
@@ -747,7 +960,7 @@ mod tests {
     const MIN: i64 = 60_000;
 
     #[test]
-    fn the_list_says_each_conversation_newest_first_and_its_states() {
+    fn the_list_groups_chats_by_project_newest_first_with_a_heading_each() {
         let now = 1_000 * 24 * 60 * MIN;
         let v = vec![
             conv("a", "/srv/app", "", now - 4 * 24 * 60 * MIN, false),
@@ -761,29 +974,45 @@ mod tests {
             conv("c", "/root/x", "Tidy", now - 2 * 60 * MIN, false),
         ];
         let got = merge(Ok(v), Ok(Vec::new()));
-        let rows = conv_rows(&got, now);
-        let said: Vec<(&str, &str, bool)> = rows
+        // Newest first within the list, projects by their newest chat.
+        assert_eq!(uuids(&got), ["b", "c", "a"]);
+        let rows = conv_rows(&got, now, "");
+        let heads: Vec<(&str, &str)> = rows
             .iter()
-            .map(|r| (r.title.as_str(), r.meta.as_str(), r.pick))
+            .filter(|r| r.header)
+            .map(|r| (r.title.as_str(), r.meta.as_str()))
+            .collect();
+        assert_eq!(heads, [("femme", "1"), ("x", "1"), ("app", "1")]);
+        let chats: Vec<(&str, &str)> = rows
+            .iter()
+            .filter(|r| r.pick)
+            .map(|r| (r.title.as_str(), r.meta.as_str()))
             .collect();
         assert_eq!(
-            said,
+            chats,
             [
                 (
                     "Fix the login bug",
-                    "3 m · in a terminal · opens a copy · ~/femme",
-                    true
+                    "3 m · in a terminal · opens a copy · ~/femme"
                 ),
-                ("Tidy", "2 h · ~/x", true),
-                ("untitled", "4 d · /srv/app", true),
+                ("Tidy", "2 h · ~/x"),
+                ("untitled", "4 d · /srv/app"),
             ]
         );
-        // Row order and the conversation a pick takes agree.
-        assert_eq!(uuids(&got), ["b", "c", "a"]);
+        // Each pickable row carries the chat it opens (an index into the newest-first list).
+        let picked: Vec<&str> = rows
+            .iter()
+            .filter_map(|r| r.conv)
+            .map(|i| match &got {
+                Convs::Got(v) => v[i].conv.uuid.as_str(),
+                _ => "",
+            })
+            .collect();
+        assert_eq!(picked, ["b", "c", "a"]);
         let note = |c: &Convs| {
-            let r = conv_rows(c, now);
+            let r = conv_rows(c, now, "");
             assert_eq!(r.len(), 1);
-            assert!(!r[0].pick);
+            assert!(!r[0].pick && !r[0].header);
             r[0].title.clone()
         };
         assert_eq!(note(&Convs::Looking), "looking…");
@@ -793,11 +1022,95 @@ mod tests {
             "unknown request"
         );
         // The arrows have nothing to light while it only says something.
-        let on: Vec<bool> = conv_rows(&Convs::Looking, now)
+        let on: Vec<bool> = conv_rows(&Convs::Looking, now, "")
             .iter()
             .map(|r| r.pick)
             .collect();
         assert_eq!(next_lit(None, true, &on), None);
+    }
+
+    #[test]
+    fn a_chat_opens_under_its_project_even_from_a_shared_folder() {
+        assert_eq!(project_of("/home/cem/femme", ""), "femme");
+        assert_eq!(project_of("/home/cem/femme-work/FEMME-1", ""), "femme");
+        assert_eq!(
+            project_of("/home/cem/Documents/Web_Apps/Exposure.5b13", ""),
+            "exposure"
+        );
+        assert_eq!(
+            project_of("/home/cem/Documents/Web_Apps/exposure-anket", ""),
+            "exposure"
+        );
+        assert_eq!(
+            project_of("/home/cem/Documents/Academy-adhoc", ""),
+            "winter academy"
+        );
+        assert_eq!(
+            project_of("/home/cem/Documents/Twitter/PS2-REA-3", ""),
+            "ps2 rea"
+        );
+        // A shared folder (Documents, Web_Apps, the home dir) names nothing: the title does.
+        assert_eq!(
+            project_of("/home/cem/Documents/Web_Apps", "deploy exposure"),
+            "exposure"
+        );
+        assert_eq!(
+            project_of("/home/cem/Documents/Web_Apps", "fix the login bug"),
+            "other"
+        );
+        assert_eq!(project_of("/tmp/probe-x", ""), "scratch");
+        assert_eq!(project_of("", "femme fable cap"), "femme");
+    }
+
+    #[test]
+    fn a_project_keeps_its_chats_newest_first_and_counts_them() {
+        let now = MIN * 10_000;
+        let v = vec![
+            conv("1", "/home/cem/femme", "older", now - 5 * MIN, false),
+            conv("2", "/home/cem/femme", "newer", now - MIN, false),
+            conv("3", "/home/cem/exposure", "exp", now - 2 * MIN, false),
+        ];
+        let got = merge(Ok(v), Ok(Vec::new()));
+        let rows = conv_rows(&got, now, "");
+        let heads: Vec<(String, String)> = rows
+            .iter()
+            .filter(|r| r.header)
+            .map(|r| (r.title.clone(), r.meta.clone()))
+            .collect();
+        assert_eq!(
+            heads,
+            [("femme".into(), "2".into()), ("exposure".into(), "1".into())]
+        );
+        let titles: Vec<&str> = rows.iter().filter(|r| r.pick).map(|r| r.title.as_str()).collect();
+        assert_eq!(titles, ["newer", "older", "exp"]);
+    }
+
+    #[test]
+    fn typing_keeps_only_chats_whose_project_or_title_matches() {
+        let now = MIN * 10_000;
+        let v = vec![
+            conv("1", "/home/cem/femme", "Fix login", now - MIN, false),
+            conv("2", "/home/cem/Exposure", "deploy", now - 2 * MIN, false),
+            conv("3", "/home/cem/other", "femme related bug", now - 3 * MIN, false),
+        ];
+        let got = merge(Ok(v), Ok(Vec::new()));
+        let heads = |q: &str| -> Vec<String> {
+            conv_rows(&got, now, q)
+                .iter()
+                .filter(|r| r.header)
+                .map(|r| r.title.clone())
+                .collect()
+        };
+        // "femme" matches the femme project and a title under "other".
+        assert_eq!(heads("femme"), ["femme", "other"]);
+        // Case-insensitive, and a title-only match keeps that chat under its own project.
+        assert_eq!(heads("DEPLOY"), ["exposure"]);
+        assert_eq!(heads(""), ["femme", "exposure", "other"]);
+        // Nothing matches: a single note, not a heading.
+        let none = conv_rows(&got, now, "zzz");
+        assert_eq!(none.len(), 1);
+        assert!(!none[0].pick && !none[0].header);
+        assert!(none[0].title.contains("no chats match"));
     }
 
     /// The uuids of a got list, in row order.
@@ -821,7 +1134,11 @@ mod tests {
         ];
         let got = merge(Ok(claude.clone()), Ok(pi.clone()));
         assert_eq!(uuids(&got), ["p1", "c1", "p2", "c2"]);
-        let metas: Vec<String> = conv_rows(&got, now).into_iter().map(|r| r.meta).collect();
+        let metas: Vec<String> = conv_rows(&got, now, "")
+            .into_iter()
+            .filter(|r| r.pick)
+            .map(|r| r.meta)
+            .collect();
         assert_eq!(
             metas,
             [
