@@ -1,0 +1,6 @@
+{"jsonrpc":"2.0","id":"f1","method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"femme","version":"1"}}}
+{"jsonrpc":"2.0","id":"f2","method":"session/new","params":{"cwd":"/work/repo","mcpServers":[]}}
+{"jsonrpc":"2.0","id":"f3","method":"session/set_model","params":{"sessionId":"20f5defe-8d9c-471f-bb16-083464e513f6","modelId":"gemini-3.8-flash-low"}}
+{"jsonrpc":"2.0","id":"f4","method":"session/set_model","params":{"sessionId":"20f5defe-8d9c-471f-bb16-083464e513f6","modelId":"gemini-3.8-flash-medium"}}
+{"jsonrpc":"2.0","id":"f5","method":"session/prompt","params":{"sessionId":"20f5defe-8d9c-471f-bb16-083464e513f6","prompt":[{"type":"text","text":"Reply with the single word ok."}]}}
+{"jsonrpc":"2.0","id":"f5:turn:Reply with the single word ok.","method":"_femme/mark"}

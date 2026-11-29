@@ -1,0 +1,38 @@
+{
+ "argv": [
+  "agy",
+  "acp",
+  "--dangerously-skip-permissions"
+ ],
+ "launch": {
+  "cwd": "/work/repo",
+  "model": "gemini-3.8-flash-low",
+  "resume": null
+ },
+ "exit": 0,
+ "calls": [
+  {
+   "at": 0,
+   "call": "on_start"
+  },
+  {
+   "at": 3,
+   "call": "set_model",
+   "model": "gemini-3.8-flash-medium"
+  },
+  {
+   "at": 5,
+   "call": "prompt",
+   "text": "Reply with the single word ok.",
+   "how": "Queue"
+  }
+ ],
+ "stdin_at": [
+  0,
+  0,
+  2,
+  3,
+  5,
+  5
+ ]
+}

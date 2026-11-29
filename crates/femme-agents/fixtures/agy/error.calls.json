@@ -1,0 +1,32 @@
+{
+ "argv": [
+  "agy",
+  "acp",
+  "--dangerously-skip-permissions"
+ ],
+ "launch": {
+  "cwd": "/work/repo",
+  "model": "gemini-3.8-flash-low",
+  "resume": "00000000-1111-4222-8333-444444444444"
+ },
+ "exit": 0,
+ "calls": [
+  {
+   "at": 0,
+   "call": "on_start"
+  },
+  {
+   "at": 9,
+   "call": "set_model",
+   "model": "no-such-model"
+  }
+ ],
+ "stdin_at": [
+  0,
+  0,
+  2,
+  3,
+  4,
+  9
+ ]
+}

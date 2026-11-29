@@ -1,0 +1,41 @@
+{
+ "argv": [
+  "agy",
+  "acp",
+  "--dangerously-skip-permissions"
+ ],
+ "launch": {
+  "cwd": "/work/repo",
+  "model": "gemini-3.8-flash-low",
+  "resume": null
+ },
+ "exit": 0,
+ "calls": [
+  {
+   "at": 0,
+   "call": "on_start"
+  },
+  {
+   "at": 0,
+   "call": "prompt",
+   "text": "Run the shell command `sleep 30` and then reply with the single word done.",
+   "how": "Queue"
+  },
+  {
+   "at": 11,
+   "call": "prompt",
+   "text": "Reply with the single word ok.",
+   "how": "InterruptThenSend"
+  }
+ ],
+ "stdin_at": [
+  0,
+  0,
+  2,
+  3,
+  3,
+  11,
+  13,
+  13
+ ]
+}

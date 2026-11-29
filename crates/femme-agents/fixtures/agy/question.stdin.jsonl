@@ -1,0 +1,7 @@
+{"jsonrpc":"2.0","id":"f1","method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"femme","version":"1"}}}
+{"jsonrpc":"2.0","id":"f2","method":"session/new","params":{"cwd":"/work/repo","mcpServers":[]}}
+{"jsonrpc":"2.0","id":"f3","method":"session/set_model","params":{"sessionId":"50d3b51f-2ace-421e-9f76-ef599d0fa044","modelId":"gemini-3.8-flash-low"}}
+{"jsonrpc":"2.0","id":"f4","method":"session/prompt","params":{"sessionId":"50d3b51f-2ace-421e-9f76-ef599d0fa044","prompt":[{"type":"text","text":"Use your tool for asking the user a question to ask me whether I prefer red or blue (options Red and Blue), then reply with my choice as one word."}]}}
+{"jsonrpc":"2.0","id":"f4:turn:Use your tool for asking the user a question to ask me whether I prefer red or blue (options Red and Blue), then reply with my choice as one word.","method":"_femme/mark"}
+{"jsonrpc":"2.0","id":"f5","method":"session/prompt","params":{"sessionId":"50d3b51f-2ace-421e-9f76-ef599d0fa044","prompt":[{"type":"text","text":"Blue"}]}}
+{"jsonrpc":"2.0","id":"f5:turn:Blue","method":"_femme/mark"}

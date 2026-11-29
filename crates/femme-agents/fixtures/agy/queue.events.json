@@ -1,0 +1,161 @@
+[
+  {
+    "Started": {
+      "agent_sid": "a30784a5-5e33-4ec2-9b4c-41b49c304f59",
+      "model": "gemini-4-hydrogen-high"
+    }
+  },
+  {
+    "PermissionMode": "default"
+  },
+  {
+    "ModelChanged": "gemini-3.8-flash-low"
+  },
+  "TurnStarted",
+  {
+    "Status": "Working"
+  },
+  {
+    "ItemCompleted": {
+      "id": "o3585",
+      "kind": "UserMessage",
+      "status": "Completed",
+      "body": {
+        "text": "Reply with the single word one."
+      }
+    }
+  },
+  {
+    "Commands": [
+      "goal",
+      "compact",
+      "schedule",
+      "browser",
+      "plan",
+      "learn"
+    ]
+  },
+  {
+    "Commands": [
+      "goal",
+      "compact",
+      "schedule",
+      "browser",
+      "plan",
+      "learn"
+    ]
+  },
+  {
+    "Context": {
+      "used": 0,
+      "window": 1048576
+    }
+  },
+  {
+    "ItemStarted": {
+      "id": "o6796",
+      "kind": "AssistantMessage",
+      "preview": ""
+    }
+  },
+  {
+    "ItemDelta": {
+      "id": "o6796",
+      "text": "one"
+    }
+  },
+  {
+    "Context": {
+      "used": 9326,
+      "window": 1048576
+    }
+  },
+  {
+    "ItemCompleted": {
+      "id": "o6796",
+      "kind": "AssistantMessage",
+      "status": "Completed",
+      "body": {
+        "text": "one"
+      }
+    }
+  },
+  {
+    "TurnEnded": {
+      "stop": "EndTurn",
+      "usage": {
+        "input": 9325,
+        "output": 1,
+        "cache_read": 0,
+        "cache_write": 0
+      },
+      "duration_ms": null
+    }
+  },
+  {
+    "Status": "Idle"
+  },
+  "TurnStarted",
+  {
+    "Status": "Working"
+  },
+  {
+    "ItemCompleted": {
+      "id": "o7354",
+      "kind": "UserMessage",
+      "status": "Completed",
+      "body": {
+        "text": "Reply with the single word two."
+      }
+    }
+  },
+  {
+    "ItemStarted": {
+      "id": "o7485",
+      "kind": "AssistantMessage",
+      "preview": ""
+    }
+  },
+  {
+    "ItemDelta": {
+      "id": "o7485",
+      "text": "two"
+    }
+  },
+  {
+    "Context": {
+      "used": 9395,
+      "window": 1048576
+    }
+  },
+  {
+    "ItemCompleted": {
+      "id": "o7485",
+      "kind": "AssistantMessage",
+      "status": "Completed",
+      "body": {
+        "text": "two"
+      }
+    }
+  },
+  {
+    "TurnEnded": {
+      "stop": "EndTurn",
+      "usage": {
+        "input": 2112,
+        "output": 1,
+        "cache_read": 7282,
+        "cache_write": 0
+      },
+      "duration_ms": null
+    }
+  },
+  {
+    "Status": "Idle"
+  },
+  {
+    "Exited": {
+      "code": 0
+    }
+  }
+]

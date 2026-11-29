@@ -1,0 +1,6 @@
+{"jsonrpc":"2.0","id":"f1","method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"femme","version":"1"}}}
+{"jsonrpc":"2.0","id":"f2","method":"session/resume","params":{"cwd":"/work/repo","mcpServers":[],"sessionId":"00000000-1111-4222-8333-444444444444"}}
+{"jsonrpc":"2.0","id":"f3","method":"session/load","params":{"cwd":"/work/repo","mcpServers":[],"sessionId":"00000000-1111-4222-8333-444444444444"}}
+{"jsonrpc":"2.0","id":"f4","method":"session/new","params":{"cwd":"/work/repo","mcpServers":[]}}
+{"jsonrpc":"2.0","id":"f5","method":"session/set_model","params":{"sessionId":"83082e08-1335-430b-a414-39597d3d4e58","modelId":"gemini-3.8-flash-low"}}
+{"jsonrpc":"2.0","id":"f6","method":"session/set_model","params":{"sessionId":"83082e08-1335-430b-a414-39597d3d4e58","modelId":"no-such-model"}}

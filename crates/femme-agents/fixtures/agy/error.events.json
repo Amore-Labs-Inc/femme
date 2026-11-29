@@ -1,0 +1,65 @@
+[
+  {
+    "ItemCompleted": {
+      "id": "o1218",
+      "kind": "Event",
+      "status": "Completed",
+      "body": {
+        "text": "agy could not resume session 00000000-1111-4222-8333-444444444444: Session not found: 00000000-1111-4222-8333-444444444444. Started a new session."
+      }
+    }
+  },
+  {
+    "Started": {
+      "agent_sid": "83082e08-1335-430b-a414-39597d3d4e58",
+      "model": "gemini-4-hydrogen-high"
+    }
+  },
+  {
+    "PermissionMode": "default"
+  },
+  {
+    "ModelChanged": "gemini-3.8-flash-low"
+  },
+  {
+    "Commands": [
+      "goal",
+      "compact",
+      "schedule",
+      "browser",
+      "plan",
+      "learn"
+    ]
+  },
+  {
+    "Commands": [
+      "goal",
+      "compact",
+      "schedule",
+      "browser",
+      "plan",
+      "learn"
+    ]
+  },
+  {
+    "Context": {
+      "used": 0,
+      "window": 1048576
+    }
+  },
+  {
+    "ItemCompleted": {
+      "id": "o6760",
+      "kind": "Event",
+      "status": "Completed",
+      "body": {
+        "text": "agy did not switch to no-such-model: Unknown model ID: no-such-model"
+      }
+    }
+  },
+  {
+    "Exited": {
+      "code": 0
+    }
+  }
+]

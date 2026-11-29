@@ -1,0 +1,187 @@
+[
+  {
+    "Started": {
+      "agent_sid": "e7a672db-3ce8-4582-ba11-9476b051028f",
+      "model": "gemini-4-hydrogen-high"
+    }
+  },
+  {
+    "PermissionMode": "default"
+  },
+  {
+    "ModelChanged": "gemini-3.8-flash-low"
+  },
+  "TurnStarted",
+  {
+    "Status": "Working"
+  },
+  {
+    "ItemCompleted": {
+      "id": "o3585",
+      "kind": "UserMessage",
+      "status": "Completed",
+      "body": {
+        "text": "Run the shell command `sleep 30` and then reply with the single word done."
+      }
+    }
+  },
+  {
+    "Commands": [
+      "goal",
+      "compact",
+      "schedule",
+      "browser",
+      "plan",
+      "learn"
+    ]
+  },
+  {
+    "Commands": [
+      "goal",
+      "compact",
+      "schedule",
+      "browser",
+      "plan",
+      "learn"
+    ]
+  },
+  {
+    "Context": {
+      "used": 0,
+      "window": 1048576
+    }
+  },
+  {
+    "Context": {
+      "used": 9376,
+      "window": 1048576
+    }
+  },
+  {
+    "ItemStarted": {
+      "id": "call_12301195286914834431",
+      "kind": "ToolCall",
+      "preview": "sleep 30"
+    }
+  },
+  {
+    "ItemUpdated": {
+      "id": "call_12301195286914834431",
+      "body": {
+        "call_id": "call_12301195286914834431",
+        "input": {
+          "CommandLine": "sleep 30",
+          "WaitMsBeforeAsync": 10000,
+          "toolSummary": "Sleep command execution"
+        },
+        "name": "run_command"
+      }
+    }
+  },
+  {
+    "ItemCompleted": {
+      "id": "call_12301195286914834431",
+      "kind": "ToolCall",
+      "status": "Failed",
+      "body": {
+        "call_id": "call_12301195286914834431",
+        "input": {
+          "CommandLine": "sleep 30",
+          "WaitMsBeforeAsync": 10000,
+          "toolSummary": "Sleep command execution"
+        },
+        "name": "run_command"
+      }
+    }
+  },
+  {
+    "ItemCompleted": {
+      "id": "call_12301195286914834431:result",
+      "kind": "ToolResult",
+      "status": "Failed",
+      "body": {
+        "call_id": "call_12301195286914834431",
+        "is_error": true,
+        "output": ""
+      }
+    }
+  },
+  {
+    "TurnEnded": {
+      "stop": "Interrupted",
+      "usage": {
+        "input": 9337,
+        "output": 39,
+        "cache_read": 0,
+        "cache_write": 0
+      },
+      "duration_ms": null
+    }
+  },
+  {
+    "Status": "Idle"
+  },
+  "TurnStarted",
+  {
+    "Status": "Working"
+  },
+  {
+    "ItemCompleted": {
+      "id": "o8243",
+      "kind": "UserMessage",
+      "status": "Completed",
+      "body": {
+        "text": "Reply with the single word ok."
+      }
+    }
+  },
+  {
+    "ItemStarted": {
+      "id": "o8373",
+      "kind": "AssistantMessage",
+      "preview": ""
+    }
+  },
+  {
+    "ItemDelta": {
+      "id": "o8373",
+      "text": "ok"
+    }
+  },
+  {
+    "Context": {
+      "used": 9461,
+      "window": 1048576
+    }
+  },
+  {
+    "ItemCompleted": {
+      "id": "o8373",
+      "kind": "AssistantMessage",
+      "status": "Completed",
+      "body": {
+        "text": "ok"
+      }
+    }
+  },
+  {
+    "TurnEnded": {
+      "stop": "EndTurn",
+      "usage": {
+        "input": 2171,
+        "output": 1,
+        "cache_read": 7289,
+        "cache_write": 0
+      },
+      "duration_ms": null
+    }
+  },
+  {
+    "Status": "Idle"
+  },
+  {
+    "Exited": {
+      "code": 0
+    }
+  }
+]

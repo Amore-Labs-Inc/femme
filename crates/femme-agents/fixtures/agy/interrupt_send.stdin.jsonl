@@ -1,0 +1,8 @@
+{"jsonrpc":"2.0","id":"f1","method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"femme","version":"1"}}}
+{"jsonrpc":"2.0","id":"f2","method":"session/new","params":{"cwd":"/work/repo","mcpServers":[]}}
+{"jsonrpc":"2.0","id":"f3","method":"session/set_model","params":{"sessionId":"e7a672db-3ce8-4582-ba11-9476b051028f","modelId":"gemini-3.8-flash-low"}}
+{"jsonrpc":"2.0","id":"f4","method":"session/prompt","params":{"sessionId":"e7a672db-3ce8-4582-ba11-9476b051028f","prompt":[{"type":"text","text":"Run the shell command `sleep 30` and then reply with the single word done."}]}}
+{"jsonrpc":"2.0","id":"f4:turn:Run the shell command `sleep 30` and then reply with the single word done.","method":"_femme/mark"}
+{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"e7a672db-3ce8-4582-ba11-9476b051028f"}}
+{"jsonrpc":"2.0","id":"f5","method":"session/prompt","params":{"sessionId":"e7a672db-3ce8-4582-ba11-9476b051028f","prompt":[{"type":"text","text":"Reply with the single word ok."}]}}
+{"jsonrpc":"2.0","id":"f5:turn:Reply with the single word ok.","method":"_femme/mark"}

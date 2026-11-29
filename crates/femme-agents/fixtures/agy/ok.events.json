@@ -1,0 +1,103 @@
+[
+  {
+    "Started": {
+      "agent_sid": "ab47125f-c6ba-4b14-adb4-01a796396ce4",
+      "model": "gemini-4-hydrogen-high"
+    }
+  },
+  {
+    "PermissionMode": "default"
+  },
+  {
+    "ModelChanged": "gemini-3.8-flash-low"
+  },
+  "TurnStarted",
+  {
+    "Status": "Working"
+  },
+  {
+    "ItemCompleted": {
+      "id": "o3585",
+      "kind": "UserMessage",
+      "status": "Completed",
+      "body": {
+        "text": "Reply with the single word ok."
+      }
+    }
+  },
+  {
+    "Commands": [
+      "goal",
+      "compact",
+      "schedule",
+      "browser",
+      "plan",
+      "learn"
+    ]
+  },
+  {
+    "Commands": [
+      "goal",
+      "compact",
+      "schedule",
+      "browser",
+      "plan",
+      "learn"
+    ]
+  },
+  {
+    "Context": {
+      "used": 0,
+      "window": 1048576
+    }
+  },
+  {
+    "ItemStarted": {
+      "id": "o6795",
+      "kind": "AssistantMessage",
+      "preview": ""
+    }
+  },
+  {
+    "ItemDelta": {
+      "id": "o6795",
+      "text": "ok"
+    }
+  },
+  {
+    "Context": {
+      "used": 9318,
+      "window": 1048576
+    }
+  },
+  {
+    "ItemCompleted": {
+      "id": "o6795",
+      "kind": "AssistantMessage",
+      "status": "Completed",
+      "body": {
+        "text": "ok"
+      }
+    }
+  },
+  {
+    "TurnEnded": {
+      "stop": "EndTurn",
+      "usage": {
+        "input": 9317,
+        "output": 1,
+        "cache_read": 0,
+        "cache_write": 0
+      },
+      "duration_ms": null
+    }
+  },
+  {
+    "Status": "Idle"
+  },
+  {
+    "Exited": {
+      "code": 0
+    }
+  }
+]
