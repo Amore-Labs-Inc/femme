@@ -47,6 +47,11 @@ pub fn holder_bin() -> PathBuf {
 /// a TUI that reports through the hooks. The prompts it understands are listed in the script.
 const FAKE_CLAUDE: &str = include_str!("../../../femme-agents/fixtures/claude/fake-claude.py");
 
+/// An `agy` that speaks the ACP server (`agy acp`) a headless Antigravity chat needs: it echoes
+/// prompts, and a few words make it run a tool, wait to be cancelled, ask a question, and so on
+/// (the list is in the script's header).
+pub const FAKE_AGY: &str = include_str!("../../../femme-agents/fixtures/agy/fake-agy.py");
+
 /// A `pi` that speaks the little of its RPC mode a resumed chat needs: it answers `get_state`
 /// with the session it was started on (`--session-id`), and nothing else.
 pub const FAKE_PI: &str = r#"#!/usr/bin/python3 -I
@@ -88,6 +93,7 @@ impl Box_ {
             ("claude", script.as_str()),
             ("gh", FAKE_GH),
             ("pi", FAKE_PI),
+            ("agy", FAKE_AGY),
         ] {
             std::fs::write(bin.join(name), body).unwrap();
             std::fs::set_permissions(

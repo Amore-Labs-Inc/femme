@@ -2910,3 +2910,177 @@ async fn pi_conversations_resume_into_a_chat_that_shows_the_history() {
         .collect();
     assert_eq!(rows, [(id, "Colors")]);
 }
+
+/// A headless Antigravity chat runs `agy acp` (the fake one): a prompt is echoed into the
+/// transcript, a cancel ends a running turn, and a conversation resumes by its session id, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_antigravity_chat_talks_acp_stops_a_turn_and_resumes_a_conversation() {
+    let rig = rig().await;
+    let dev = rig.enroll("laptop");
+    let mut c = rig.desktop(&dev, Cursors::default()).await;
+    let home = rig.home().display().to_string();
+    let create = |resume: Option<&str>| Req::SessionCreate {
+        cwd: home.clone(),
+        agent: Agent::Antigravity,
+        mode: Mode::Headless,
+        label: None,
+        name: None,
+        prompt: None,
+        model: None,
+        resume: resume.map(str::to_owned),
+        fork: false,
+    };
+    let Ok(Resp::Session(sid)) = c.call(create(None)).await else {
+        panic!("no session")
+    };
+    let status = |sid| {
+        let s = rig.d.store.read(|c| sessions::get_session(c, sid));
+        s.unwrap().map(|s| s.status)
+    };
+    let idle = |what: &'static str| async move {
+        within(what, async {
+            loop {
+                if status(sid) == Some(SessionStatus::Idle) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+    };
+    idle("agy to start").await;
+    let row = rig.d.store.read(|c| sessions::get_session(c, sid)).unwrap();
+    let conversation = row.unwrap().agent_sid.expect("agy's session id");
+    assert_eq!(conversation.len(), 36, "{conversation}");
+
+    let say = |text: &str| Req::Prompt {
+        sid,
+        text: text.into(),
+        attachments: vec![],
+        how: PromptHow::Queue,
+    };
+    async fn said(c: &mut Desktop, sid: Sid) -> Vec<(ItemKind, String)> {
+        let page = Req::TranscriptPage {
+            sid,
+            before_seq: 0,
+            limit: 50,
+        };
+        let Ok(Resp::Page { items, .. }) = c.call(page).await else {
+            panic!("no transcript")
+        };
+        items
+            .into_iter()
+            .map(|i| (i.kind, i.body.unwrap_or_default()))
+            .collect()
+    }
+    assert_eq!(c.call(say("hello")).await, Ok(Resp::Ok));
+    within("the echo", async {
+        loop {
+            let items = said(&mut c, sid).await;
+            let has = |kind, text: &str| items.iter().any(|(k, b)| *k == kind && b.contains(text));
+            if has(ItemKind::UserMessage, "hello") && has(ItemKind::AssistantMessage, "echo: hello")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    idle("the turn to end").await;
+
+    // a turn that waits for a cancel
+    assert_eq!(c.call(say("slow")).await, Ok(Resp::Ok));
+    within("the slow turn to run", async {
+        while status(sid) != Some(SessionStatus::Working) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert_eq!(c.call(Req::Interrupt { sid }).await, Ok(Resp::Ok));
+    idle("the cancel to end the turn").await;
+
+    // a conversation of agy's goes on in a chat of its own, once
+    let known = "11111111-2222-4333-8444-555555555555";
+    let Ok(Resp::Session(again)) = c.call(create(Some(known))).await else {
+        panic!("no resumed session")
+    };
+    let held = rig
+        .d
+        .store
+        .read(|c| sessions::get_session(c, again))
+        .unwrap();
+    assert_eq!(held.unwrap().agent_sid.as_deref(), Some(known));
+    assert_eq!(
+        c.call(create(Some(known))).await.unwrap_err().code,
+        ErrCode::Conflict
+    );
+    // not for a terminal chat
+    let tui = Req::SessionCreate {
+        cwd: home.clone(),
+        agent: Agent::Antigravity,
+        mode: Mode::Tui,
+        label: None,
+        name: None,
+        prompt: None,
+        model: None,
+        resume: Some(known.into()),
+        fork: false,
+    };
+    assert_eq!(c.call(tui).await.unwrap_err().code, ErrCode::Bad);
+}
+
+/// The real `agy` (the one on the developer's PATH, signed in as they are) through the daemon: one
+/// tiny prompt on the cheapest model. It costs a model call, so it only runs on request:
+/// `cargo test -p femmed --test front real_agy -- --ignored`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "calls the real Antigravity CLI"]
+async fn real_agy_answers_a_prompt_through_the_daemon() {
+    let real = std::env::var("HOME").expect("HOME");
+    let tools = format!("{real}/.local/bin:/usr/bin:/bin");
+    let rig = Rig::with_config(false, Waits::default(), |cfg| {
+        cfg.home = PathBuf::from(&real);
+        cfg.tool_path = Some(tools);
+    })
+    .await;
+    let dev = rig.enroll("laptop");
+    let mut c = rig.desktop(&dev, Cursors::default()).await;
+    let create = Req::SessionCreate {
+        cwd: rig.home().display().to_string(),
+        agent: Agent::Antigravity,
+        mode: Mode::Headless,
+        label: None,
+        name: None,
+        prompt: Some("Reply with the single word ok.".into()),
+        model: Some("gemini-3.8-flash-low".into()),
+        resume: None,
+        fork: false,
+    };
+    let Ok(Resp::Session(sid)) = c.call(create).await else {
+        panic!("no session")
+    };
+    within("the real agy to answer", async {
+        loop {
+            let page = Req::TranscriptPage {
+                sid,
+                before_seq: 0,
+                limit: 50,
+            };
+            let Ok(Resp::Page { items, .. }) = c.call(page).await else {
+                panic!("no transcript")
+            };
+            let said = items.iter().any(|i| {
+                i.kind == ItemKind::AssistantMessage
+                    && i.body
+                        .as_deref()
+                        .is_some_and(|b| b.to_lowercase().contains("ok"))
+            });
+            let s = rig.d.store.read(|c| sessions::get_session(c, sid)).unwrap();
+            if said && s.is_some_and(|s| s.status == SessionStatus::Idle) {
+                println!("{items:#?}");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await;
+}
