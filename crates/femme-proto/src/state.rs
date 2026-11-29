@@ -12,6 +12,8 @@ pub enum Agent {
     Claude,
     Codex,
     Pi,
+    /// Google's Antigravity CLI (`agy`), driven over its Agent Client Protocol server (`agy acp`).
+    Antigravity,
 }
 
 /// How the agent runs: headless (stream-json pipes, structured transcript) or in a PTY (its own TUI).

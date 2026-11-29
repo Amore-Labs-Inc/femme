@@ -24,6 +24,7 @@ text_enum!(agent_str, agent_parse, AGENTS, Agent {
     Agent::Claude => "claude",
     Agent::Codex => "codex",
     Agent::Pi => "pi",
+    Agent::Antigravity => "antigravity",
 });
 
 text_enum!(mode_str, mode_parse, MODES, Mode {
