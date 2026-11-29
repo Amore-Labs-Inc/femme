@@ -1,7 +1,7 @@
 # femme-agents: protocol notes (prototype P3)
 
 What the installed CLIs really do, verified 2026-11-02 against `claude` 2.1.302, `codex` 0.163.0
-and `pi` 1.3.0 (this VPS). Fixtures live in `fixtures/<agent>/`: `<case>.jsonl` is the agent's raw
+and `pi` 1.3.0 (this VPS), and 2026-11-29 against `agy` 1.5.20 (Antigravity). Fixtures live in `fixtures/<agent>/`: `<case>.jsonl` is the agent's raw
 stdout, `<case>.stdin.jsonl` what the capture script sent, `<case>.events.json` the golden
 `AgentEvent` list (reviewed by eye). Capture scripts are in `scripts/`; re-run them when the CLI
 version is bumped and diff the fixtures.
@@ -379,6 +379,115 @@ pi's `docs/rpc-extension-ui.md`.
 - Tool calls of an aborted/errored assistant message never run: `ItemCompleted(ToolCall, Failed)`.
 - Pi's own `turn_*`, `agent_end`, `queue_update`, `tool_execution_update` (no streamed tool output)
   produce no events.
+
+
+## Antigravity
+
+`agy acp --dangerously-skip-permissions` (agy 1.5.20; the brief said 1.5.17, agy updated itself
+on this box before the probes), driver `src/agy.rs`, fixtures `fixtures/agy/`
+(`scripts/capture-agy.py`), fake for daemon tests `fixtures/agy/fake-agy.py` (exercised by
+`tests/fake_agy.rs`). The box is logged in with a real account, so the captures run a real model
+(`gemini-3.8-flash-low`, tiny prompts): 25 model turns in all, 17 of them in the fixtures' first
+capture and probes, 8 in the recapture after the set_model race below. agy's own logs
+(`~/.gemini/antigravity-cli/log/acp-server-*.log`) say what it did with each request.
+
+### Wire shapes (all in fixtures)
+- ACP: newline-delimited JSON-RPC 2.0 with `"jsonrpc":"2.0"`. `initialize {protocolVersion:1}` ->
+  `agentCapabilities {loadSession, promptCapabilities {image, embeddedContext},
+  sessionCapabilities {resume, close, load, list, additionalDirectories}}`, `agentInfo.version`.
+  agy accepts `initialize` and `session/new` written together (the driver pipelines them).
+- `session/new {cwd, mcpServers:[]}` -> `sessionId` (UUIDv4), `models {availableModels,
+  currentModelId}` (always `gemini-4-hydrogen-high` on this account), `modes` (`default`,
+  `accept-edits`, `plan`), `configOptions` (model family, `thought_level`, mode). Then
+  `available_commands_update` (twice; includes the user's own skills, scrubbed from the fixtures)
+  and `usage_update {used, size:1048576}`.
+- `session/prompt {sessionId, prompt:[{type:text,text}]}`: no turn-start notification, no echo of
+  the prompt. Updates: `session_info_update {title}` (first prompt), `agent_thought_chunk`,
+  `agent_message_chunk` (no message ids), `tool_call {toolCallId, name, args, rawInput, status,
+  kind, title, locations?}` then `tool_call_update` (`pending` -> `in_progress` -> `completed` |
+  `failed`, `rawOutput`, `content` blocks: `content` text or `diff {path, newText}` for edits),
+  `usage_update` after each model call. The response is `{stopReason, usage {inputTokens
+  (uncached), outputTokens (thoughts included), cachedReadTokens, cachedWriteTokens,
+  thoughtTokens, totalTokens}}`.
+- Tool names seen: `run_command {CommandLine, WaitMsBeforeAsync, toolSummary}` (output: "Created
+  At ... Command exited with code 0.\n\nCommand output:\nhi\r\n"), `read_file {Path}`,
+  `write_file {Content, Overwrite, Path}`, `ask_question {questions:[{question, options,
+  is_multi_select}]}`.
+- Unknown methods: error -32601 `Method not found: <m>`, with the request's id echoed byte for byte
+  (unicode and quotes included). That is the turn marker (below).
+- Errors: unknown model -32602 `Unknown model ID: x`; `session/resume` of an unknown id -32603
+  `Failed to read session <id>; retry, or load it with session/load`; `session/load` of one -32002
+  `Session not found: <id>`; a prompt for an unknown session -32602.
+
+### Concurrency: a prompt behind set_model ran first
+agy serves requests on separate goroutines. In the first capture the driver wrote
+`session/set_model` and the held prompt together; agy's log:
+```
+08:20:27.814296 222 server.go:230] ACP Request received: session/prompt
+08:20:27.814291 221 server.go:230] ACP Request received: session/set_model
+08:20:27.814420 222 server.go:1901] Sending user message to conversation f5901203-...
+08:20:27.814862 221 config_options.go:51] Switching model in session f5901203-... to: Gemini 3.8 Flash (Low)
+```
+The first turn may have run on the default model. The driver now holds prompts while a
+`set_model`/`set_mode` is unanswered; the five affected cases were captured again.
+
+### The turn marker
+agy says nothing when a turn starts and never echoes the prompt, and after a daemon restart the
+spool is all a driver has (stdin is not in it). So right after each `session/prompt` the driver
+sends `{"id":"<prompt id>:turn:<text>","method":"_femme/mark"}`. agy answers -32601 at once (in
+every capture before the model's first word), which puts the turn start and the prompt text into
+stdout: the answer opens the turn and becomes the `UserMessage` echo the daemon pairs with its
+saved row (`femmed/src/sent.rs`). A replay meets the same line. A cost: the prompt text is in the
+spool twice (prompt request on stdin, marker answer on stdout).
+
+### cancel, queue, steer
+- `session/cancel {sessionId}` (notification): the running `run_command` goes `failed` with empty
+  output and the prompt answers `stopReason:"cancelled"`. Fixture `interrupt_send` (the held
+  prompt runs next).
+- No mid-turn input in ACP: `Queue` is held by the driver (`queue`: two turns), `Steer` while busy
+  is `Unsupported`.
+
+### ask_question (questions)
+agy's `ask_question` does not ask the client: the tool call stays `pending`, agy prints the
+question and options as agent text ("\nDo you prefer red or blue?\n- [1] (Recommended) Red\n-
+[2] Blue\n") and ends the turn `end_turn`. The next prompt is the answer: agy then moves the call to
+`in_progress` and `completed` inside that turn and goes on (`question`: the answer "Blue" was
+understood). The driver maps the call to `QuestionAsked` (status stays `Blocked` after the turn)
+and `answer()` sends the option label as a prompt. Probed in a second process too: a
+`session/resume` then the bare prompt "Blue" was answered "Blue".
+
+### Permissions
+Without `--dangerously-skip-permissions`, `run_command` asks `session/request_permission
+{toolCall, options:[{optionId:"allow",kind:"allow_once"},{optionId:"deny",kind:"reject_once"}]}`
+(agy's request ids are strings "1", "2", ... per process), answered `{outcome:{outcome:"selected",
+optionId}}`; `read_file` did not ask. With the flag nothing asks (all fixtures). The driver keeps
+the flag (FEMME's chats run without permission prompts) and still maps a request to a question
+(`<toolCallId>:perm`), answered `cancelled` on interrupt as ACP asks.
+
+### Sessions, resume, load
+- agy does not keep a session's model: `session/resume` and `session/load` both report
+  `currentModelId: gemini-4-hydrogen-high` for a session that ran on flash. The driver sends
+  `set_model` after every session response when the launch names a model.
+- `session/resume` replays nothing (probed: a resumed session knew the earlier turn). The driver
+  uses it, so a relaunch never shows the history twice. On error it tries `session/load`, which
+  replays the history before its response: `user_message_chunk`, `tool_call` with its final
+  status and output (no updates), `agent_message_chunk`, no thoughts; then `usage_update` and
+  `session_info_update`. Those become items with offset ids (synthetic test). When load fails
+  too, an `Event` and `session/new`.
+- Takeover: `agy --conversation <id>` (TUI).
+
+### Mapping decisions
+- Ids: tool calls `toolCallId` (`<id>:result`); text/thinking `o<offset of the first chunk>`
+  (consecutive chunks of one kind are one item, a tool call or a kind change closes it); the echo
+  `o<offset of the marker answer>`; questions the `ask_question` call id (`#<n>` when several),
+  permissions `<toolCallId>:perm`; plans `o<offset>`; notes `o<offset>`.
+- A replay that starts at an open question meets the end of a turn it never saw begin: a
+  `stopReason` response with no turn open closes the text and tools it left, as its end would.
+- `usage_update` -> `Context`; `available_commands_update` -> `Commands`; `current_mode_update`
+  and the session's mode -> `PermissionMode`; `session_info_update` and `config_option_update` ->
+  nothing. `duration_ms` is `None` (agy does not say).
+- Not exercised against the real agy: `plan` updates, `max_tokens`/`refusal` stop reasons, a
+  failing model call (the fake's `fail` prompt makes it a JSON-RPC error, a guess), images.
 
 
 ## Hooks (PTY mode)
