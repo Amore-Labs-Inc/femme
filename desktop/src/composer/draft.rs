@@ -182,6 +182,7 @@ impl Target {
             Target::Shell => "this is a shell: type in the terminal",
             Target::Agent(Agent::Codex) => "message codex",
             Target::Agent(Agent::Pi) => "message pi",
+            Target::Agent(Agent::Antigravity) => "message antigravity",
             Target::Agent(_) => "message claude",
         }
     }

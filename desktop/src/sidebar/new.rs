@@ -33,19 +33,28 @@ pub(super) enum Pick {
     Claude,
     Deepseek,
     Inkling,
+    /// Google's Antigravity CLI (`agy`), driven over ACP: a headless chat on its default model.
+    Antigravity,
     /// Not a model: a past chat on that box (a Claude Code conversation or a pi session), picked
     /// from a list.
     Existing,
 }
 
 impl Pick {
-    const ALL: [Pick; 4] = [Pick::Claude, Pick::Deepseek, Pick::Inkling, Pick::Existing];
+    const ALL: [Pick; 5] = [
+        Pick::Claude,
+        Pick::Deepseek,
+        Pick::Inkling,
+        Pick::Antigravity,
+        Pick::Existing,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             Pick::Claude => "claude",
             Pick::Deepseek => "deepseek",
             Pick::Inkling => "inkling 2 mini (uncensored)",
+            Pick::Antigravity => "antigravity",
             Pick::Existing => "past chats…",
         }
     }
@@ -57,6 +66,7 @@ impl Pick {
             Pick::Claude => Some(session::new_claude("")),
             Pick::Deepseek => Some(session::new_deepseek("")),
             Pick::Inkling => Some(session::new_inkling("")),
+            Pick::Antigravity => Some(session::new_antigravity("")),
             Pick::Existing => None,
         }
     }
@@ -621,6 +631,7 @@ mod tests {
                     Start(Pick::Inkling, Local),
                     Some("needs this laptop")
                 ),
+                ("antigravity", Start(Pick::Antigravity, Remote), None),
                 ("past chats…", List(Remote), None),
                 ("project…", Project, None),
             ]
@@ -631,6 +642,7 @@ mod tests {
                 ("claude", Ask(Pick::Claude), None),
                 ("deepseek", Ask(Pick::Deepseek), None),
                 (inkling, Start(Pick::Inkling, Local), None),
+                ("antigravity", Ask(Pick::Antigravity), None),
                 ("past chats…", Ask(Pick::Existing), None),
                 ("project…", Project, None),
             ]
@@ -675,6 +687,16 @@ mod tests {
             of(Pick::Claude),
             (Agent::Claude, session::CLAUDE_MODEL.into(), String::new())
         );
+        // its own default model: the daemon asks agy which one that is
+        assert_eq!(
+            match Pick::Antigravity.req().unwrap() {
+                Req::SessionCreate {
+                    agent, model, mode, ..
+                } => (agent, model, mode),
+                other => panic!("{other:?}"),
+            },
+            (Agent::Antigravity, None, Mode::Headless)
+        );
         assert_eq!(
             of(Pick::Deepseek),
             (Agent::Pi, session::DEEPSEEK_MODEL.into(), String::new())
@@ -693,7 +715,7 @@ mod tests {
     fn past_chats_asks_the_box_like_claude_then_lists_it() {
         use Act::*;
         use BoxId::*;
-        let row = |remote, local| say(Step::Model, remote, local)[3];
+        let row = |remote, local| say(Step::Model, remote, local)[4];
         let name = "past chats…";
         assert_eq!(row(true, true), (name, Ask(Pick::Existing), None));
         assert_eq!(row(true, false), (name, List(Remote), None));

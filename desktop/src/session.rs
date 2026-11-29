@@ -34,12 +34,13 @@ pub enum Choice {
     CreateClaude,
 }
 
-/// Claude, then Codex, then Pi; a shell is not an agent.
+/// Claude, then Codex, then Pi, then Antigravity; a shell is not an agent.
 fn rank(agent: Agent) -> Option<u8> {
     match agent {
         Agent::Claude => Some(0),
         Agent::Codex => Some(1),
         Agent::Pi => Some(2),
+        Agent::Antigravity => Some(3),
         Agent::Shell => None,
     }
 }
@@ -101,6 +102,12 @@ pub(crate) const INKLING_MODEL: &str = "inkling/inkling-2-mini-sq-10";
 /// [`INKLING_MODEL`].
 pub(crate) fn new_inkling(cwd: &str) -> Req {
     create_in(cwd, Agent::Pi, Mode::Headless, Some(INKLING_MODEL))
+}
+
+/// The `+` menu's antigravity chat: a headless `agy` session in `cwd` (empty: the daemon's home)
+/// on the model it starts with.
+pub(crate) fn new_antigravity(cwd: &str) -> Req {
+    create_in(cwd, Agent::Antigravity, Mode::Headless, None)
 }
 
 /// The session row menu's `fork`: a new headless Claude chat in `cwd` that starts as a copy of the
