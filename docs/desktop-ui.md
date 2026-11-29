@@ -55,10 +55,15 @@ Keep it current: when your module's public API changes, edit your section in the
   API's name and a label already set win; a chat with no title yet shows its folder. `ctrl-shift-b` and a thin edge
   handle collapse/expand it. The title bar's `+` is the one place a chat starts
   (`sidebar/new.rs`): a menu under it asks the model (`claude`, `deepseek`, `inkling 2 mini
-  (uncensored)`), then, for claude and deepseek while `femmed local` is connected, the box (`femme`
+  (uncensored)`, `antigravity`), then, for claude, deepseek and antigravity while `femmed local` is connected, the box (`femme`
   or `this laptop`); without the local daemon they start on femme at once. Inkling is served on the
   laptop only (pi's `inkling` provider, a local llama.cpp server): it starts there without asking,
-  and is dimmed with `needs this laptop` while the local daemon is down. `past chats…`
+  and is dimmed with `needs this laptop` while the local daemon is down. `antigravity`
+  starts a headless chat on Google's Antigravity CLI (`agy acp --dangerously-skip-permissions`, the
+  Agent Client Protocol over stdio; `crates/femme-agents/src/agy.rs`) on the model agy starts with:
+  like a Claude chat it never stops to ask for a permission, a message sent while it works waits
+  for the turn to end (ACP has no steering), and a question it asks in text is answered by the
+  next message. `femmed` resumes one by its ACP session id (`SessionCreate.resume`, headless). `past chats…`
   asks the box the same way, then lists that machine's Claude Code conversations no FEMME chat
   holds (`Req::Conversations { limit: 30 }`: the ones run in a plain terminal, and those of closed
   chats), newest first: title (`untitled` without one), then age (`3 m`, `2 h`, `4 d`),
