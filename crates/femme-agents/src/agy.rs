@@ -1,0 +1,964 @@
+//! Antigravity driver: `agy acp`, Google's Antigravity CLI as an Agent Client Protocol server on
+//! stdio (newline-delimited JSON-RPC 2.0, <https://agentclientprotocol.com>). Verified against
+//! agy 1.5.20; findings in the "Antigravity" section of `NOTES.md`, fixtures in `fixtures/agy/`
+//! (captured by `scripts/capture-agy.py`), a fake for daemon tests in `fixtures/agy/fake-agy.py`.
+//!
+//! # Process and session
+//!
+//! [`AgyDriver`] spawns `agy acp --dangerously-skip-permissions`: agy runs every tool without
+//! asking, as FEMME's Claude chats do, so a turn never hangs on a permission prompt nobody sees.
+//! [`Driver::on_start`] writes `initialize` and, without waiting for its answer, `session/new`
+//! (or `session/resume` with [`Launch::resume`], the ACP `sessionId`). The session response makes
+//! the driver ready: [`AgentEvent::Started`] with the session id and agy's `currentModelId`, then
+//! `session/set_model` when the launch names a model (agy does not keep a session's model: a
+//! resumed session is back on the default), and once agy has answered that, the first held
+//! prompt. agy serves requests concurrently (its log showed a prompt written right behind a
+//! `set_model` start before the switch), so a prompt never goes out while a `session/set_model`
+//! or `session/set_mode` is unanswered: it is held until the answer. `session/resume` replays
+//! nothing, so the daemon's transcript never gets the history twice. When agy cannot resume the
+//! session ("Failed to read session ...") the driver tries `session/load`, whose history arrives
+//! as `session/update` notifications before its response (mapped like live ones, ids from their
+//! offsets), and when that fails too it says so in an `Event` and starts a new session.
+//!
+//! # Turns
+//!
+//! One `session/prompt` request is one FEMME turn; its response ends it (`stopReason`
+//! `end_turn` -> `EndTurn`, `max_tokens`/`max_turn_requests` -> `MaxTokens`, `cancelled` ->
+//! `Interrupted`, anything else -> `Other`; a JSON-RPC error -> `Error(message)`; `usage` ->
+//! [`Usage`], `inputTokens` being the uncached part). agy says nothing when a turn starts and
+//! does not echo the prompt, so right after every `session/prompt` the driver sends a **marker**:
+//! a request for a method agy does not have, `_femme/mark`, whose id is
+//! `<prompt request id>:turn:<prompt text>`. agy answers it at once with error -32601 and the same
+//! id, which puts the turn's start and the prompt's text into the spool: the marker's answer opens
+//! the turn (`TurnStarted`, `Status(Working)`) and becomes the prompt's `UserMessage` echo. A
+//! replay after a daemon restart reads the same lines and gets the same turn back. Content that
+//! comes before the marker's answer opens the turn itself; the echo follows with the marker.
+//!
+//! # Items
+//!
+//! | ACP | item |
+//! |---|---|
+//! | marker answer (above) | `UserMessage` `o<offset>` |
+//! | `user_message_chunk` (history of `session/load`) | `UserMessage` `o<offset of its first chunk>` |
+//! | `agent_message_chunk`, `agent_thought_chunk` | `AssistantMessage`, `Thinking` `o<offset of the first chunk>`: consecutive chunks of one kind are one item |
+//! | `tool_call`, `tool_call_update` | `ToolCall` with agy's `toolCallId` (`name`, `rawInput`); at `completed`/`failed` also `ToolResult` `<toolCallId>:result` |
+//! | `tool_call` named `ask_question` | `QuestionAsked` per question, id = `toolCallId` (`<toolCallId>#<n>` when it asks several) |
+//! | `session/request_permission` (agent request) | `QuestionAsked`, id `<toolCallId>:perm` |
+//! | `plan` | `Plan` `o<offset of the turn's first plan>`, updated in place |
+//! | `usage_update` | [`AgentEvent::Context`] (`used`, window `size`) |
+//! | `available_commands_update` | [`AgentEvent::Commands`] |
+//! | `current_mode_update` | [`AgentEvent::PermissionMode`] |
+//! | failed requests, resume fallbacks | `Event` `o<offset>` |
+//!
+//! No events: `session_info_update` (a title), `config_option_update` (the model family and
+//! thinking level after a `set_model`: [`AgentEvent::ModelChanged`] comes from the answer to
+//! `session/set_model`). Unknown updates become [`AgentEvent::Raw`]. Other agent requests (`fs/*`,
+//! `terminal/*`: the driver advertises neither) are refused with -32601, also when replayed.
+//!
+//! # Prompts
+//!
+//! ACP runs one prompt at a time and has no mid-turn input. While a turn runs (or a prompt is
+//! written and not answered, or the session is not ready), `Queue` is held here and sent when the
+//! turn ends, one turn per prompt; `InterruptThenSend` is held in front and the turn cancelled;
+//! `Steer` is [`Error::Unsupported`] (idle, it is a plain prompt; before the session is ready it
+//! is held). [`Driver::interrupt`] is the `session/cancel` notification (agy fails the running
+//! tool and answers the prompt with `cancelled`); open permission requests are answered
+//! `cancelled` first, as ACP asks. Held prompts are kept by an interrupt.
+//!
+//! # Questions
+//!
+//! agy's `ask_question` tool does not ask the client anything: agy prints the question as
+//! assistant text and ends the turn with the tool call left `pending`, and the user's next prompt
+//! is the answer. So each question becomes a [`AgentEvent::QuestionAsked`] (the status goes
+//! `Blocked`, also after the turn ends), and [`Driver::answer`] sends the answer as a prompt: the
+//! option's label (`Options`: the labels joined with ", "; `Text`: the text; several questions in
+//! one call: one `question: answer` line each, sent once all are answered). `Cancel` sends
+//! nothing. A plain prompt sent while questions are open answers them: they complete `Answered`
+//! with its text. Permission requests (only without `--dangerously-skip-permissions`) take the
+//! option by index or label, `Cancel` is the `cancelled` outcome. `QuestionResolved` for an answer
+//! comes with the next line, as in Pi; a question nobody answered (the turn was interrupted, agy
+//! exited) completes `Failed` with a reason.
+//!
+//! # Daemon restart (re-attach)
+//!
+//! [`Driver::attach`] takes the committed offset, the session id, the model and the answers
+//! given, and the spool is replayed. The driver's request ids are `f<n>` for the first process and
+//! `f<epoch>-<n>` after a re-attach ([`Attach::epoch`]); responses to requests of an earlier
+//! incarnation are ignored, except the two kinds a replay needs: a marker answer (it opens the
+//! turn, whatever its epoch) and the answer to the prompt of the open turn (it ends it). A
+//! re-attached driver without a session id takes it from a replayed session response. Answers in
+//! [`Attach::answers`] keep a replayed question from being asked again.
+
+use std::collections::{BTreeMap, VecDeque};
+
+use femme_proto::rpc::{Answer, PromptHow};
+use femme_proto::state::{Agent, ItemKind, ItemStatus, Question, Usage};
+use serde_json::{json, Value};
+
+mod questions;
+mod updates;
+mod wire;
+
+use self::wire::{
+    done, note, perm_reply, split_marker, stop_reason, str_of, text_body, unanswered, usage,
+};
+use crate::common::{self, Offsets};
+use crate::items::{self, body};
+use crate::{
+    AgentEvent, AgentStatus, Attach, Driver, DropReason, Error, HeldPrompt, Launch, Out, Spawn,
+    StopReason,
+};
+
+/// Program looked up on PATH.
+pub const PROGRAM: &str = "agy";
+
+/// The method of the turn marker (see the module docs): agy has no such method and answers -32601.
+pub const MARK: &str = "_femme/mark";
+
+/// How many finished prompt ids the driver remembers, so a marker answer that comes after its
+/// prompt's answer does not open a turn.
+const DONE_KEPT: usize = 16;
+
+/// Driver for `agy acp` (see the module docs).
+#[derive(Debug, Default)]
+pub struct AgyDriver {
+    off: Offsets,
+    next_line: u64,
+    status: AgentStatus,
+    launch: Launch,
+    sid: Option<String>,
+    model: Option<String>,
+    /// A model to set once the session is ready (the launch's, or a `set_model` made before).
+    want_model: Option<String>,
+    version: Option<String>,
+    /// The session response arrived: prompts can go out.
+    ready: bool,
+    /// `attach` ran on this instance.
+    attached: bool,
+    /// The process exited: every call that would write is refused.
+    exited: bool,
+    epoch: u32,
+    next_req: u64,
+    /// Our requests whose response is due, by id.
+    pending: BTreeMap<String, Req>,
+    /// Prompt ids whose response arrived, newest last.
+    done: VecDeque<String>,
+    /// `session/load` is answering: its updates are history.
+    loading: bool,
+    turn: Option<Turn>,
+    queue: VecDeque<HeldPrompt>,
+    /// The text item being streamed.
+    text: Option<Text>,
+    tools: BTreeMap<String, Tool>,
+    /// The turn's plan item: id and text.
+    plan: Option<(String, String)>,
+    /// Open questions by request id.
+    questions: BTreeMap<String, Ask>,
+    /// Events to put in front of the next line's (answers and cancels need a line to report on).
+    later: Vec<AgentEvent>,
+    /// Every answer given (or handed over by `attach`) with the offset of its question's line.
+    // ponytail: kept for the life of the driver, a few bytes per question.
+    given: BTreeMap<String, (u64, Answer)>,
+}
+
+/// A request we sent.
+#[derive(Debug, Clone)]
+enum Req {
+    Init,
+    Session(SessionHow),
+    Prompt(HeldPrompt),
+    Model(String),
+    Mode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionHow {
+    New,
+    Resume,
+    Load,
+}
+
+/// The running turn.
+#[derive(Debug, Clone)]
+struct Turn {
+    /// Id of the `session/prompt` request it answers.
+    pid: String,
+    /// The marker's answer has been seen (the echo is out).
+    echoed: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Text {
+    id: String,
+    kind: ItemKind,
+    text: String,
+}
+
+#[derive(Debug, Clone)]
+struct Tool {
+    name: String,
+    input: Value,
+    done: bool,
+}
+
+/// An open question.
+#[derive(Debug, Clone)]
+struct Ask {
+    q: Question,
+    /// Offset of the line that asked it.
+    offset: u64,
+    kind: AskKind,
+}
+
+#[derive(Debug, Clone)]
+enum AskKind {
+    /// A question of the `ask_question` call `call`; `answer` once given (`None` inside = cancel).
+    Tool {
+        call: String,
+        answer: Option<Option<String>>,
+    },
+    /// A `session/request_permission`: its JSON-RPC id and the option ids, in order.
+    Perm { rpc_id: Value, ids: Vec<String> },
+}
+
+impl AgyDriver {
+    /// A driver for one `agy acp` process (fresh, or re-attached after a daemon restart).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn busy(&self) -> bool {
+        self.turn.is_some() || self.pending.values().any(|r| matches!(r, Req::Prompt(_)))
+    }
+
+    /// A `session/set_model` or `session/set_mode` is unanswered. agy serves requests
+    /// concurrently, so a prompt written behind one can start before the switch: it waits.
+    fn switching(&self) -> bool {
+        self.pending
+            .values()
+            .any(|r| matches!(r, Req::Model(_) | Req::Mode))
+    }
+
+    /// Write a request with the next id (`f<n>`, `f<epoch>-<n>` after a re-attach).
+    fn send(&mut self, out: &mut Out, method: &str, params: Value, req: Req) -> String {
+        self.next_req += 1;
+        let id = match self.epoch {
+            0 => format!("f{}", self.next_req),
+            e => format!("f{e}-{}", self.next_req),
+        };
+        out.line(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        self.pending.insert(id.clone(), req);
+        id
+    }
+
+    fn sid_or_empty(&self) -> String {
+        self.sid.clone().unwrap_or_default()
+    }
+
+    fn send_session(&mut self, how: SessionHow, out: &mut Out) {
+        let mut p = json!({"cwd": self.launch.cwd, "mcpServers": []});
+        let method = match how {
+            SessionHow::New => "session/new",
+            SessionHow::Resume => "session/resume",
+            SessionHow::Load => "session/load",
+        };
+        if how != SessionHow::New {
+            p["sessionId"] = json!(self.sid_or_empty());
+        }
+        self.loading = how == SessionHow::Load;
+        self.send(out, method, p, Req::Session(how));
+    }
+
+    fn send_model(&mut self, model: &str, out: &mut Out) {
+        let p = json!({"sessionId": self.sid_or_empty(), "modelId": model});
+        self.send(out, "session/set_model", p, Req::Model(model.to_owned()));
+    }
+
+    fn send_prompt(&mut self, h: HeldPrompt, out: &mut Out) {
+        let p =
+            json!({"sessionId": self.sid_or_empty(), "prompt": [{"type": "text", "text": h.text}]});
+        let text = h.text.clone();
+        let pid = self.send(out, "session/prompt", p, Req::Prompt(h));
+        out.line(&json!({"jsonrpc": "2.0", "id": format!("{pid}:turn:{text}"), "method": MARK}));
+    }
+
+    /// Cancel the running turn: open permission requests are answered `cancelled` first.
+    fn send_cancel(&mut self, out: &mut Out) {
+        let perms: Vec<String> = self
+            .questions
+            .iter()
+            .filter(|(_, a)| matches!(a.kind, AskKind::Perm { .. }))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in perms {
+            if let Some(a) = self.questions.remove(&id) {
+                if let AskKind::Perm { rpc_id, .. } = &a.kind {
+                    out.line(&perm_reply(rpc_id, json!({"outcome": "cancelled"})));
+                }
+                self.off.item_close(&id);
+                self.later.push(unanswered(&a.q, "interrupted"));
+                self.later
+                    .push(AgentEvent::QuestionResolved { request_id: id });
+            }
+        }
+        out.line(&json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.sid_or_empty()}}));
+    }
+
+    /// Send the next held prompt once agy is idle.
+    fn flush(&mut self, out: &mut Out) {
+        if self.ready && !self.exited && !self.busy() && !self.switching() {
+            if let Some(h) = self.queue.pop_front() {
+                self.send_prompt(h, out);
+            }
+        }
+    }
+
+    fn update_status(&mut self, ev: &mut Vec<AgentEvent>) {
+        let new = if !self.questions.is_empty() {
+            AgentStatus::Blocked
+        } else if self.turn.is_some() {
+            AgentStatus::Working
+        } else {
+            AgentStatus::Idle
+        };
+        common::set_status(&mut self.status, new, ev);
+    }
+
+    // -- turns ----------------------------------------------------------------------------------
+
+    fn begin_turn(&mut self, offset: u64, pid: &str, ev: &mut Vec<AgentEvent>) {
+        if self.turn.is_some() || self.done.iter().any(|d| d == pid) {
+            return;
+        }
+        self.turn = Some(Turn {
+            pid: pid.to_owned(),
+            echoed: false,
+        });
+        self.off.turn_begin(offset);
+        ev.push(AgentEvent::TurnStarted);
+        self.update_status(ev);
+    }
+
+    /// Content arrived: it belongs to the prompt written last, whose turn opens here if its marker
+    /// has not been answered yet.
+    fn content(&mut self, offset: u64, ev: &mut Vec<AgentEvent>) {
+        if self.turn.is_some() || self.loading {
+            return;
+        }
+        let pid = self
+            .pending
+            .iter()
+            .find(|(_, r)| matches!(r, Req::Prompt(_)))
+            .map(|(id, _)| id.clone());
+        if let Some(pid) = pid {
+            self.begin_turn(offset, &pid, ev);
+        }
+    }
+
+    /// The marker of the prompt `pid` was answered: its turn opens (unless content opened it) and
+    /// the prompt's echo goes out.
+    fn on_marker(&mut self, offset: u64, pid: &str, text: &str, ev: &mut Vec<AgentEvent>) {
+        if self.done.iter().any(|d| d == pid) {
+            return;
+        }
+        match &self.turn {
+            Some(t) if t.pid != pid || t.echoed => return,
+            _ => {}
+        }
+        // a prompt is the answer to every question agy left open
+        let open: Vec<String> = self
+            .questions
+            .iter()
+            .filter(|(_, a)| matches!(a.kind, AskKind::Tool { .. }))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in open {
+            if let Some(a) = self.questions.remove(&id) {
+                self.off.item_close(&id);
+                let ans = Answer::Text(text.to_owned());
+                self.given.insert(id.clone(), (a.offset, ans.clone()));
+                let item = items::QuestionItem {
+                    q: a.q,
+                    answered: Some(ans),
+                    reason: None,
+                };
+                ev.push(done(
+                    &id,
+                    ItemKind::Question,
+                    ItemStatus::Answered,
+                    body(&item),
+                ));
+                ev.push(AgentEvent::QuestionResolved { request_id: id });
+            }
+        }
+        self.begin_turn(offset, pid, ev);
+        self.echo(offset, text, ev);
+        self.update_status(ev);
+    }
+
+    /// The `UserMessage` echo of the open turn's prompt, once.
+    fn echo(&mut self, offset: u64, text: &str, ev: &mut Vec<AgentEvent>) {
+        match self.turn.as_mut() {
+            Some(t) if !t.echoed => t.echoed = true,
+            _ => return,
+        }
+        self.close_text(ev);
+        ev.push(done(
+            &format!("o{offset}"),
+            ItemKind::UserMessage,
+            ItemStatus::Completed,
+            body(&items::UserMessage {
+                text: text.to_owned(),
+            }),
+        ));
+    }
+
+    /// The answer to the prompt `pid` (ours or an earlier incarnation's).
+    fn on_prompt_done(
+        &mut self,
+        offset: u64,
+        pid: &str,
+        v: &Value,
+        ev: &mut Vec<AgentEvent>,
+        out: &mut Out,
+    ) {
+        let held = match self.pending.remove(pid) {
+            Some(Req::Prompt(h)) => Some(h),
+            _ => None,
+        };
+        let err = v.get("error").map(|e| match str_of(e, "message") {
+            "" => e.to_string(),
+            m => m.to_owned(),
+        });
+        let open = self.turn.as_ref().is_some_and(|t| t.pid == pid);
+        match (open, err, held) {
+            (false, Some(e), held) => {
+                // refused before it started: no turn to end
+                ev.push(note(offset, format!("agy did not take the prompt: {e}")));
+                if let Some(h) = held {
+                    ev.push(AgentEvent::PromptDropped {
+                        text: h.text,
+                        how: h.how,
+                        reason: DropReason::Refused(e),
+                        id: h.id,
+                    });
+                }
+            }
+            (false, None, None) => {}
+            (open, err, held) => {
+                if !open {
+                    // it ran without a line on the way (no marker answer, no content)
+                    self.begin_turn(offset, pid, ev);
+                    if let Some(h) = &held {
+                        self.echo(offset, &h.text, ev);
+                    }
+                }
+                let stop = match err {
+                    Some(e) => StopReason::Error(e),
+                    None => stop_reason(str_of(&v["result"], "stopReason")),
+                };
+                self.end_turn(stop, usage(&v["result"]["usage"]), ev);
+            }
+        }
+        self.done.push_back(pid.to_owned());
+        while self.done.len() > DONE_KEPT {
+            self.done.pop_front();
+        }
+        self.flush(out);
+    }
+
+    fn end_turn(&mut self, stop: StopReason, usage: Option<Usage>, ev: &mut Vec<AgentEvent>) {
+        self.close_turn_items(ev);
+        if self.turn.take().is_some() {
+            ev.push(AgentEvent::TurnEnded {
+                stop,
+                usage,
+                duration_ms: None,
+            });
+            self.off.turn_end();
+        }
+        self.update_status(ev);
+    }
+
+    /// What a turn leaves open when it ends: text and plan complete, tool calls still running
+    /// fail, permission requests die (`ask_question` questions outlive the turn).
+    fn close_turn_items(&mut self, ev: &mut Vec<AgentEvent>) {
+        self.close_text(ev);
+        self.close_plan(ItemStatus::Completed, ev);
+        let calls: Vec<String> = self
+            .tools
+            .iter()
+            .filter(|(_, t)| !t.done)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in calls {
+            self.fail_tool(&id, ev);
+        }
+        // permission requests die with the turn; ask_question questions outlive it
+        let perms: Vec<String> = self
+            .questions
+            .iter()
+            .filter(|(_, a)| matches!(a.kind, AskKind::Perm { .. }))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in perms {
+            self.drop_question(&id, "the turn ended", ev);
+        }
+        self.tools.clear();
+    }
+
+    // -- responses ------------------------------------------------------------------------------
+
+    fn on_response(&mut self, offset: u64, v: &Value, ev: &mut Vec<AgentEvent>, out: &mut Out) {
+        let id = match &v["id"] {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        if let Some((pid, text)) = split_marker(&id) {
+            return self.on_marker(offset, pid, text, ev);
+        }
+        if self.turn.as_ref().is_some_and(|t| t.pid == id)
+            || matches!(self.pending.get(&id), Some(Req::Prompt(_)))
+        {
+            return self.on_prompt_done(offset, &id, v, ev, out);
+        }
+        let err = v.get("error").map(|e| str_of(e, "message").to_owned());
+        match self.pending.remove(&id) {
+            Some(Req::Init) => match err {
+                Some(e) => ev.push(note(offset, format!("agy initialize failed: {e}"))),
+                None => {
+                    let ver = str_of(&v["result"]["agentInfo"], "version");
+                    if !ver.is_empty() {
+                        self.version = Some(ver.to_owned());
+                    }
+                }
+            },
+            Some(Req::Session(how)) => self.on_session(offset, how, v, err, ev, out),
+            Some(Req::Model(m)) => {
+                match err {
+                    Some(e) => ev.push(note(offset, format!("agy did not switch to {m}: {e}"))),
+                    None => {
+                        self.model = Some(m.clone());
+                        ev.push(AgentEvent::ModelChanged(m));
+                    }
+                }
+                self.flush(out);
+            }
+            Some(Req::Mode) => {
+                if let Some(e) = err {
+                    ev.push(note(offset, format!("agy did not change mode: {e}")));
+                }
+                self.flush(out);
+            }
+            Some(Req::Prompt(_)) => {} // handled above
+            None => {
+                if self.attached && !self.ready && v["result"]["sessionId"].is_string() {
+                    // a session response of an earlier incarnation, for a driver that does not
+                    // know the session yet (the daemon died in the handshake)
+                    self.on_session(offset, SessionHow::New, v, None, ev, out);
+                } else if self.turn.is_none() && v["result"]["stopReason"].is_string() {
+                    // the end of a turn whose start the replay did not read (it began at a
+                    // question asked in it): close what the turn left, as its end would have
+                    self.close_turn_items(ev);
+                }
+            }
+        }
+    }
+
+    fn on_session(
+        &mut self,
+        offset: u64,
+        how: SessionHow,
+        v: &Value,
+        err: Option<String>,
+        ev: &mut Vec<AgentEvent>,
+        out: &mut Out,
+    ) {
+        self.loading = false;
+        if let Some(e) = err {
+            match how {
+                SessionHow::Resume => self.send_session(SessionHow::Load, out),
+                SessionHow::Load => {
+                    ev.push(note(
+                        offset,
+                        format!(
+                            "agy could not resume session {}: {e}. Started a new session.",
+                            self.sid_or_empty()
+                        ),
+                    ));
+                    self.sid = None;
+                    self.send_session(SessionHow::New, out);
+                }
+                SessionHow::New => {
+                    ev.push(note(offset, format!("agy could not start a session: {e}")));
+                }
+            }
+            return;
+        }
+        let r = &v["result"];
+        let sid = match str_of(r, "sessionId") {
+            "" => self.sid_or_empty(),
+            s => s.to_owned(),
+        };
+        if sid.is_empty() {
+            return ev.push(AgentEvent::Raw(v.clone()));
+        }
+        let current = match str_of(&r["models"], "currentModelId") {
+            "" => None,
+            m => Some(m.to_owned()),
+        };
+        self.close_text(ev); // the end of a loaded history
+        self.sid = Some(sid.clone());
+        self.model.clone_from(&current);
+        self.ready = true;
+        self.off.item_close(HANDSHAKE);
+        ev.push(AgentEvent::Started {
+            agent_sid: sid,
+            model: current.clone(),
+        });
+        let mode = str_of(&r["modes"], "currentModeId");
+        if !mode.is_empty() {
+            ev.push(AgentEvent::PermissionMode(mode.to_owned()));
+        }
+        if let Some(m) = self
+            .want_model
+            .take()
+            .filter(|m| Some(m) != current.as_ref())
+        {
+            self.send_model(&m, out);
+        }
+        self.flush(out);
+    }
+
+    // -- session updates ------------------------------------------------------------------------
+
+    // -- questions ------------------------------------------------------------------------------
+
+    /// One parsed stdout line.
+    fn line(&mut self, offset: u64, line: &[u8], ev: &mut Vec<AgentEvent>, out: &mut Out) {
+        let v = match common::parse(line) {
+            Some(v) if v.is_object() => v,
+            Some(v) => {
+                ev.push(AgentEvent::Raw(v));
+                return;
+            }
+            None if line.iter().all(u8::is_ascii_whitespace) => return,
+            None => {
+                ev.push(common::raw_text(line));
+                return;
+            }
+        };
+        let method = str_of(&v, "method");
+        let has_id = v.get("id").is_some_and(|i| !i.is_null());
+        match (method, has_id) {
+            ("", true) => self.on_response(offset, &v, ev, out),
+            ("session/update", false) => self.on_update(offset, &v, ev),
+            ("session/request_permission", true) => self.on_permission(offset, &v, ev),
+            (m, true) => {
+                // an agent request we do not serve: refuse it, or agy waits forever
+                out.line(&json!({"jsonrpc": "2.0", "id": v["id"], "error": {"code": -32601, "message": format!("FEMME does not serve {m}")}}));
+                ev.push(AgentEvent::Raw(v));
+            }
+            _ => ev.push(AgentEvent::Raw(v)),
+        }
+    }
+}
+
+/// The holder-of-the-handshake key in [`Offsets`]: the replay has to start before the session
+/// response until it has been seen.
+const HANDSHAKE: &str = "\u{0}handshake";
+
+impl Driver for AgyDriver {
+    fn agent(&self) -> Agent {
+        Agent::Antigravity
+    }
+
+    /// `agy acp --dangerously-skip-permissions`; the model goes through `session/set_model`.
+    fn spawn(&self, l: &Launch) -> Spawn {
+        Spawn {
+            cmd: vec![
+                PROGRAM.to_owned(),
+                "acp".to_owned(),
+                "--dangerously-skip-permissions".to_owned(),
+            ],
+            env: l.extra_env.clone(),
+            cwd: l.cwd.clone(),
+        }
+    }
+
+    /// `agy [--conversation <id>] [--model <m>]`: the same conversation in agy's TUI. agy has no
+    /// hooks.
+    fn tui(&self, l: &Launch) -> Option<Spawn> {
+        let mut cmd = vec![PROGRAM.to_owned()];
+        if let Some(r) = l.resume.as_deref().filter(|r| !r.is_empty()) {
+            cmd.extend(["--conversation".to_owned(), r.to_owned()]);
+        }
+        if let Some(m) = l.model.as_deref().filter(|m| !m.is_empty()) {
+            cmd.extend(["--model".to_owned(), m.to_owned()]);
+        }
+        Some(Spawn {
+            cmd,
+            env: l.extra_env.clone(),
+            cwd: l.cwd.clone(),
+        })
+    }
+
+    fn on_start(&mut self, l: &Launch, out: &mut Out) {
+        self.launch = l.clone();
+        self.want_model = l.model.clone().filter(|m| !m.is_empty());
+        self.sid = l.resume.clone().filter(|r| !r.is_empty());
+        self.off.item_open(HANDSHAKE, self.next_line);
+        self.send(
+            out,
+            "initialize",
+            json!({
+                "protocolVersion": 1,
+                "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
+                "clientInfo": {"name": "femme", "version": "1"},
+            }),
+            Req::Init,
+        );
+        let how = if self.sid.is_some() {
+            SessionHow::Resume
+        } else {
+            SessionHow::New
+        };
+        self.send_session(how, out);
+    }
+
+    fn attach(&mut self, l: &Launch, a: &Attach, _out: &mut Out) {
+        self.launch = l.clone();
+        self.attached = true;
+        self.epoch = a.epoch.max(1);
+        self.off.start_at(a.resume_offset);
+        self.next_line = a.resume_offset;
+        self.sid.clone_from(&a.agent_sid);
+        self.model.clone_from(&a.model);
+        self.ready = a.agent_sid.is_some();
+        if !self.ready {
+            self.off.item_open(HANDSHAKE, a.resume_offset);
+            self.want_model = l.model.clone().filter(|m| !m.is_empty());
+        }
+        self.given = a
+            .answers
+            .iter()
+            .map(|(id, ans)| (id.clone(), (a.resume_offset, ans.clone())))
+            .collect();
+    }
+
+    fn on_line(&mut self, offset: u64, line: &[u8], out: &mut Out) -> Vec<AgentEvent> {
+        self.off.seen(offset, line);
+        self.next_line = offset.saturating_add(line.len() as u64).saturating_add(1);
+        let mut ev = std::mem::take(&mut self.later);
+        self.line(offset, line, &mut ev, out);
+        // answers and cancels reported in front of this line may have changed the status
+        self.update_status(&mut ev);
+        ev
+    }
+
+    fn prompt(&mut self, text: &str, how: PromptHow, out: &mut Out) -> Result<(), Error> {
+        if self.exited {
+            return Err(Error::State("agy has exited"));
+        }
+        let h = common::held(text, how);
+        if !self.ready || (!self.busy() && self.switching()) {
+            common::hold(&mut self.queue, h);
+            return Ok(());
+        }
+        if !self.busy() {
+            self.send_prompt(h, out);
+            return Ok(());
+        }
+        match how {
+            PromptHow::Steer => return Err(Error::Unsupported("steering a running agy turn")),
+            PromptHow::Queue => common::hold(&mut self.queue, h),
+            PromptHow::InterruptThenSend => {
+                common::hold(&mut self.queue, h);
+                self.send_cancel(out);
+            }
+        }
+        Ok(())
+    }
+
+    /// `session/cancel` (open permission requests answered `cancelled` first). Idle: `Ok`, nothing
+    /// written. Held prompts stay.
+    fn interrupt(&mut self, out: &mut Out) -> Result<(), Error> {
+        if self.exited {
+            return Err(Error::State("agy has exited"));
+        }
+        if self.ready && self.busy() {
+            self.send_cancel(out);
+        }
+        Ok(())
+    }
+
+    /// `ask_question`: the answer goes out as a prompt (see the module docs). A permission
+    /// request: an option by index (`Option`, one-element `Options`) or label (`Text`); `Cancel`
+    /// is the `cancelled` outcome.
+    fn answer(&mut self, request_id: &str, answer: &Answer, out: &mut Out) -> Result<(), Error> {
+        self.answer_question(request_id, answer, out)
+    }
+
+    /// `session/set_model {modelId}` with one of agy's model ids (`agy models`:
+    /// `gemini-3.8-flash-low`, ...); confirmed by [`AgentEvent::ModelChanged`]. Before the session
+    /// is ready it is sent once it is.
+    fn set_model(&mut self, model: &str, out: &mut Out) -> Result<(), Error> {
+        if self.exited {
+            return Err(Error::State("agy has exited"));
+        }
+        let model = model.trim();
+        if model.is_empty() {
+            return Err(Error::Bad("empty model id".into()));
+        }
+        if self.ready {
+            self.send_model(model, out);
+        } else {
+            self.want_model = Some(model.to_owned());
+        }
+        Ok(())
+    }
+
+    /// `session/set_mode`: agy's modes are `default`, `accept-edits` and `plan`; confirmed by
+    /// [`AgentEvent::PermissionMode`].
+    fn set_permission_mode(&mut self, mode: &str, out: &mut Out) -> Result<(), Error> {
+        if self.exited {
+            return Err(Error::State("agy has exited"));
+        }
+        if !self.ready {
+            return Err(Error::State("the agy session has not started"));
+        }
+        let p = json!({"sessionId": self.sid_or_empty(), "modeId": mode});
+        self.send(out, "session/set_mode", p, Req::Mode);
+        Ok(())
+    }
+
+    fn resume_offset(&self) -> u64 {
+        self.off.resume()
+    }
+
+    fn held_prompts(&self) -> Vec<HeldPrompt> {
+        self.queue.iter().cloned().collect()
+    }
+
+    fn pending_answers(&self) -> Vec<(String, Answer)> {
+        let floor = self.off.resume();
+        self.given
+            .iter()
+            .filter(|(_, (at, _))| *at >= floor)
+            .map(|(id, (_, a))| (id.clone(), a.clone()))
+            .collect()
+    }
+
+    fn agent_session_id(&self) -> Option<&str> {
+        self.sid.as_deref().filter(|_| self.ready)
+    }
+
+    fn status(&self) -> AgentStatus {
+        self.status
+    }
+
+    fn version(&self) -> Option<&str> {
+        self.version.as_deref()
+    }
+
+    fn on_exit(&mut self, code: Option<i32>) -> Vec<AgentEvent> {
+        let mut ev = std::mem::take(&mut self.later);
+        self.exited = true;
+        let ids: Vec<String> = self.questions.keys().cloned().collect();
+        for id in ids {
+            self.drop_question(&id, "agy exited", &mut ev);
+        }
+        if let Some(t) = self.text.take() {
+            self.off.item_close(&t.id);
+            ev.push(done(
+                &t.id,
+                t.kind,
+                ItemStatus::Failed,
+                text_body(t.kind, t.text),
+            ));
+        }
+        self.close_plan(ItemStatus::Failed, &mut ev);
+        let calls: Vec<String> = self
+            .tools
+            .iter()
+            .filter(|(_, t)| !t.done)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in calls {
+            self.fail_tool(&id, &mut ev);
+        }
+        let open = self.turn.take().map(|t| t.pid);
+        if open.is_some() {
+            ev.push(AgentEvent::TurnEnded {
+                stop: StopReason::Interrupted,
+                usage: None,
+                duration_ms: None,
+            });
+            self.off.turn_end();
+        }
+        self.tools.clear();
+        self.update_status(&mut ev);
+        let exited = |h: HeldPrompt| AgentEvent::PromptDropped {
+            text: h.text,
+            how: h.how,
+            reason: DropReason::Exited,
+            id: h.id,
+        };
+        // written and never begun (the open turn's prompt was read: it is not dropped)
+        for (id, r) in std::mem::take(&mut self.pending) {
+            if let Req::Prompt(h) = r {
+                if open.as_deref() != Some(id.as_str()) {
+                    ev.push(exited(h));
+                }
+            }
+        }
+        for (i, h) in std::mem::take(&mut self.queue).into_iter().enumerate() {
+            let text = format!("Not sent, agy exited: {}", h.text);
+            ev.push(exited(h));
+            ev.push(done(
+                &format!("o{}:unsent{i}", self.next_line),
+                ItemKind::Event,
+                ItemStatus::Completed,
+                body(&items::Event {
+                    text,
+                    ..Default::default()
+                }),
+            ));
+        }
+        ev.push(AgentEvent::Exited { code });
+        ev
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Request ids: `f<n>` for a fresh process, `f<epoch>-<n>` after a re-attach.
+    #[test]
+    fn request_ids_carry_the_epoch() {
+        let mut d = AgyDriver::new();
+        let mut out = Out::default();
+        d.on_start(&Launch::default(), &mut out);
+        let ids: Vec<Value> = out
+            .lines()
+            .iter()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap()["id"].clone())
+            .collect();
+        assert_eq!(ids, [json!("f1"), json!("f2")]);
+        let mut d = AgyDriver::new();
+        let mut out = Out::default();
+        d.attach(
+            &Launch::default(),
+            &Attach {
+                agent_sid: Some("s".into()),
+                epoch: 3,
+                ..Attach::default()
+            },
+            &mut out,
+        );
+        assert!(out.stdin.is_empty());
+        d.set_model("m", &mut out).unwrap();
+        assert!(out.lines()[0].contains("\"f3-1\""));
+    }
+}
