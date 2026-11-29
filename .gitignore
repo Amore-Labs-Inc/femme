@@ -7,3 +7,15 @@
 /.claude/settings.local.json
 ONBOARDING.md
 desktop/target-femmed/
+
+# topic index: chats, the generated mapping, overrides and the model venv are private and
+# live in the state dir (~/.local/state/femme); never commit them, even if a copy lands here
+tools/topic-index/.venv/
+tools/topic-index/reports/
+tools/topic-index/topic-overrides.json
+tools/topic-index/topic-headers.json
+topic-overrides.json
+chats-by-topic.json
+chats-by-topic.md
+__pycache__/
+*.pyc
