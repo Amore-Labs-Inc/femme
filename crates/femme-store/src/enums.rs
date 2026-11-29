@@ -142,7 +142,7 @@ mod tests {
     fn variant_counts_match_the_proto() {
         // A new proto variant breaks the exhaustive `match` above at compile time; these counts
         // additionally catch a table that lists a variant twice or forgets one the match covers.
-        assert_eq!(AGENTS.len(), 4);
+        assert_eq!(AGENTS.len(), 5);
         assert_eq!(MODES.len(), 2);
         assert_eq!(SESSION_STATUSES.len(), 9);
         assert_eq!(ATTENTIONS.len(), 3);
