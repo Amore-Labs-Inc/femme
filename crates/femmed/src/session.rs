@@ -149,6 +149,8 @@ impl Sessions {
                     .collect(),
             ),
             Agent::Pi => ("pi".into(), vec!["-e".into(), file("pi.ts")]),
+            // a terminal session: the plain TUI, with no hooks to report through
+            Agent::Antigravity => ("agy".into(), vec![]),
         };
         let prog = find_on_path(&prog, path)
             .ok_or_else(|| CoreError::Internal(format!("{prog}: not found on PATH")))?;
@@ -215,7 +217,7 @@ impl Sessions {
         let file = match agent {
             Agent::Claude => "claude.json",
             Agent::Pi => "pi.ts",
-            Agent::Shell | Agent::Codex => return None,
+            Agent::Shell | Agent::Codex | Agent::Antigravity => return None,
         };
         Some(self.hooks_dir.join(file).to_string_lossy().into_owned())
     }
@@ -317,6 +319,7 @@ pub(crate) fn agent_label(agent: Agent) -> &'static str {
         Agent::Claude => "Claude",
         Agent::Codex => "Codex",
         Agent::Pi => "pi",
+        Agent::Antigravity => "Antigravity",
     }
 }
 
@@ -654,6 +657,9 @@ impl Daemon {
         if let Some(uuid) = req.resume.as_deref().filter(|_| headless && fork.is_none()) {
             if req.agent == Agent::Pi {
                 self.pi_resumable(uuid)?;
+            } else if req.agent == Agent::Antigravity {
+                // agy keeps its conversations in its own store: the driver loads it, or fails
+                self.not_open_in_a_chat(uuid)?;
             } else if headless::backfill::held(&self.cfg.home, uuid) {
                 let why = "that conversation is open in another Claude: exit it there first";
                 return Err(CoreError::Conflict(why.into()));
@@ -767,6 +773,11 @@ impl Daemon {
             let why = "no such pi session: nothing to resume";
             return Err(CoreError::Bad(why.into()));
         }
+        self.not_open_in_a_chat(id)
+    }
+
+    /// `Conflict` while an open chat holds the agent's conversation `id`.
+    fn not_open_in_a_chat(&self, id: &str) -> Result<(), CoreError> {
         let open = self
             .store
             .read(|c| sessions::list_sessions(c, false))

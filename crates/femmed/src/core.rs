@@ -234,13 +234,14 @@ pub fn agent_status(status: SessionStatus, attention: Attention) -> &'static str
     }
 }
 
-/// `claude`, `codex`, `pi`; `None` for a shell (the board listed those with `agent: null`).
+/// `claude`, `codex`, `pi`, `antigravity`; `None` for a shell (the board listed those with `agent: null`).
 pub fn agent_name(agent: Agent) -> Option<&'static str> {
     match agent {
         Agent::Shell => None,
         Agent::Claude => Some("claude"),
         Agent::Codex => Some("codex"),
         Agent::Pi => Some("pi"),
+        Agent::Antigravity => Some("antigravity"),
     }
 }
 
@@ -251,6 +252,7 @@ pub fn parse_agent(s: &str) -> Option<Agent> {
         "claude" => Some(Agent::Claude),
         "codex" => Some(Agent::Codex),
         "pi" => Some(Agent::Pi),
+        "antigravity" => Some(Agent::Antigravity),
         _ => None,
     }
 }
