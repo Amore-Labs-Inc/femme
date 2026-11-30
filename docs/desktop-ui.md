@@ -114,6 +114,13 @@ Keep it current: when your module's public API changes, edit your section in the
   A `PushNotification` call (Claude's push to your phone, which femmed sends through ntfy, see
   [notifications.md](notifications.md)) is one line, `🔔 push · <message>`, with
   `sent to your phone` or `not sent: <reason>`.
+- **Side questions (`/btw`)**: the `?` button under the board's in the right strip opens a card;
+  picking `/btw` in the `/` menu, or Enter on `/btw` alone, opens the same card. It lists the
+  session's earlier questions and answers (the `btw-<id>` and `btw-<id>-a` items, newest first; a
+  question whose fork still runs reads `asking…`) and asks a new one from its own input: Enter
+  sends `Req::Prompt{text: "/btw <question>", how: Queue}`, which the daemon answers beside the
+  running turn (it never reaches the agent, so no `how` applies and the composer's "queued" notice
+  excludes it). Esc, the button, or a click outside closes it.
 - **Chat ↔ terminal**: the desktop has no button or shortcut for handing a Claude chat to its own TUI
   (it had `open in terminal` and mod+shift+t; both are gone). The daemon still answers
   `Req::Takeover { sid, to }`.

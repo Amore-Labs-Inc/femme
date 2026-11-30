@@ -114,6 +114,14 @@ pub fn complete(name: &str) -> String {
     format!("/{name} ")
 }
 
+/// Whether a `/` command runs at once, mid-turn, instead of waiting for the turn to end: `/btw`
+/// forks the conversation beside it and never reaches the agent, so no `how` applies to it.
+pub fn runs_now(text: &str) -> bool {
+    text.trim_start()
+        .strip_prefix("/btw")
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+}
+
 /// How a send reaches a session that is `working`, as the terminal's keys do: Enter joins the
 /// running turn at its next tool boundary (`Steer`), ctrl-Enter (`secondary`) stops the turn and
 /// sends now (`InterruptThenSend`), and a `/command` waits for the turn to end (`Queue`), since the
@@ -146,6 +154,15 @@ mod tests {
         assert_eq!(how_for(true, true, "/compact"), Queue);
         assert_eq!(how_for(false, false, "hi"), Queue);
         assert_eq!(how_for(false, true, "hi"), Queue);
+    }
+
+    #[test]
+    fn btw_runs_at_once_other_commands_do_not() {
+        assert!(runs_now("/btw what is 2+2"));
+        assert!(runs_now("  /btw  "));
+        assert!(!runs_now("/btwx hi"));
+        assert!(!runs_now("/compact"));
+        assert!(!runs_now("tell me /btw"));
     }
 
     #[test]

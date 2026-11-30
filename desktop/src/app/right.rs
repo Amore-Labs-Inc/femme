@@ -177,6 +177,7 @@ impl FemmeApp {
             }))
             .children(Tab::ALL.map(|tab| self.strip_icon(tab, cx)))
             .child(self.board_button(cx))
+            .child(self.btw.clone())
     }
 
     /// The right-hand panel, floating over the centre's right edge so that opening it never

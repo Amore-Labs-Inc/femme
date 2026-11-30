@@ -60,6 +60,7 @@ use crate::theme::{ink, muted, neon, surface, BODY_SIZE, FONT_PIXEL, FONT_UI, GU
 use crate::transcript::{select, Transcript};
 use crate::ui::{self, ruled, DotGrid};
 
+pub(crate) mod btw;
 mod right;
 
 use right::CLOSE_AFTER;
@@ -338,6 +339,8 @@ pub struct FemmeApp {
     prs: Entity<PrsOverlay>,
     /// The add project palette (the sidebar's `+`).
     picker: Entity<Picker>,
+    /// The btw button and its card, under the board's button in the right strip.
+    btw: Entity<btw::Btw>,
     /// The drawing board: a layer over the whole window, empty while it is closed.
     board: Entity<Board>,
     /// A picture opened over the whole window (a click on a transcript thumbnail).
@@ -385,6 +388,8 @@ impl FemmeApp {
         let accounts = cx.new(|cx| AccountsOverlay::new(net.clone(), cx));
         let prs = cx.new(|cx| PrsOverlay::new(net.clone(), cx));
         let picker = cx.new(|cx| Picker::new(net.clone(), cx));
+        let btw = cx.new(|cx| btw::Btw::new(net.clone(), transcript.clone(), cx));
+        composer.update(cx, |c, cx| c.set_btw(btw.clone(), cx));
         let board = cx.new(Board::new);
         let lightbox = crate::lightbox::Lightbox::install(cx);
         // Synthetic terminals exist for the benchmark only; the app itself has no mock.
@@ -483,6 +488,7 @@ impl FemmeApp {
             accounts,
             prs,
             picker,
+            btw,
             board,
             lightbox,
             panes,

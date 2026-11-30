@@ -353,9 +353,15 @@ impl Transcript {
         self.refresh(cx);
     }
 
+    /// The session's `/btw` side questions and their answers, oldest first: the question as it was
+    /// asked (without the `/btw`), and `None` for one whose fork is still running. The daemon writes
+    /// both into the transcript (`btw-<id>` and `btw-<id>-a`), so this reads what it already has.
+    pub fn btws(&self) -> Vec<(String, Option<String>)> {
+        super::items::btws(&self.items)
+    }
+
     /// Back from a subagent to the main thread; false when that is what was showing.
-    pub fn back(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.view.is_none() {
+    pub fn back(&mut self, cx: &mut Context<Self>) -> bool {        if self.view.is_none() {
             return false;
         }
         self.set_view(None, cx);

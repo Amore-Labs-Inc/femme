@@ -86,6 +86,8 @@ pub struct Composer {
     previews: Previews,
     /// The right-click menu of the chips, and the preview its `open` keeps on screen.
     ctx: Entity<crate::ui::ctx::Menu>,
+    /// The btw card of the right strip: picking `/btw`, or Enter on it alone, opens it.
+    btw: Option<Entity<crate::app::btw::Btw>>,
     /// The daemon's slash commands (`Req::Commands`), names without the `/`; empty until it answers.
     commands: Vec<String>,
     /// When `Req::Commands` was last sent on this connection (`None`: not yet).
@@ -215,6 +217,7 @@ impl Composer {
             level_up: xp::LevelUp::default(),
             previews: Rc::default(),
             ctx: cx.new(crate::ui::ctx::Menu::new),
+            btw: None,
             commands: Vec::new(),
             asked: None,
             link_up: false,
@@ -491,6 +494,10 @@ impl Composer {
                 shift: false,
             } => {
                 let text = input.read(cx).value().to_string();
+                // `/btw` alone asks nothing: it opens the card, which has its own input.
+                if text.trim() == "/btw" && self.open_btw(window, cx) {
+                    return;
+                }
                 let how = slash::how_for(self.working(cx), *secondary, &text);
                 self.send(how, window, cx);
             }
@@ -515,6 +522,30 @@ impl Composer {
             }
             _ => {}
         }
+    }
+
+    /// Gives the composer the btw card the shell mounts (in the right strip): `/btw` opens it.
+    pub(crate) fn set_btw(&mut self, btw: Entity<crate::app::btw::Btw>, _: &mut Context<Self>) {
+        self.btw = Some(btw);
+    }
+
+    /// Opens the btw card instead of sending: the input is cleared (a `/bt` being typed is not a
+    /// question) and the card takes the keyboard. False when the shell mounted no card.
+    fn open_btw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(btw) = self.btw.clone() else {
+            return false;
+        };
+        if let Some(input) = &self.input {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        self.input_empty = true;
+        self.menu_off = true;
+        if let Some(sid) = self.session {
+            self.keep(sid, "");
+        }
+        btw.update(cx, |btw, cx| btw.open(window, cx));
+        cx.notify();
+        true
     }
 
     /// `Req::Commands` for the `/` menu, once per connection; when the list came back empty or
@@ -560,6 +591,10 @@ impl Composer {
 
     /// Puts the picked command into the input, with a space for its arguments.
     fn complete(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // `/btw` takes its question in the card, not in the composer.
+        if name == "btw" && self.open_btw(window, cx) {
+            return;
+        }
         let Some(input) = self.input.clone() else {
             return;
         };
@@ -822,10 +857,14 @@ impl Composer {
             }
         }
         // A `/` command (the model's switch aside, which the daemon does at once) waits for the
-        // running turn to end: say so, or it looks as if nothing happened.
+        // running turn to end: say so, or it looks as if nothing happened. `/btw` runs at once too:
+        // the daemon forks the conversation beside the turn instead of handing it to the agent.
         let t = text.trim_start();
-        let waits =
-            result.is_ok() && t.starts_with('/') && !t.starts_with("/model ") && self.working(cx);
+        let waits = result.is_ok()
+            && t.starts_with('/')
+            && !t.starts_with("/model ")
+            && !slash::runs_now(t)
+            && self.working(cx);
         let Some(draft) = self.drafts.get_mut(sid) else {
             return;
         };

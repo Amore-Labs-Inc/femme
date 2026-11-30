@@ -428,6 +428,34 @@ impl Items {
     }
 }
 
+/// The `/btw` side questions among `items` and their answers, oldest first: the question as asked
+/// (without the `/btw`), and `None` while its fork still runs. The daemon writes both into the
+/// transcript (`btw-<id>` and `btw-<id>-a`), so this only reads.
+pub fn btws(items: &Items) -> Vec<(String, Option<String>)> {
+    let mut rows: Vec<(String, String, Option<String>)> = Vec::new();
+    for e in items.iter() {
+        let id = e.item.item_id.as_str();
+        let Some(rest) = id.strip_prefix("btw-") else {
+            continue;
+        };
+        let text = items.shown(e).text.trim().to_owned();
+        if let Some(base) = rest.strip_suffix("-a") {
+            let base = format!("btw-{base}");
+            if let Some(row) = rows.iter_mut().find(|r| r.0 == base) {
+                row.2 = Some(text);
+            }
+            continue;
+        }
+        let q = text
+            .strip_prefix("/btw")
+            .map(str::trim)
+            .unwrap_or(&text)
+            .to_owned();
+        rows.push((id.to_owned(), q, None));
+    }
+    rows.into_iter().map(|(_, q, a)| (q, a)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -785,5 +813,27 @@ mod tests {
             panic!("not parsed")
         };
         assert_eq!(c.hint(), "ls");
+    }
+
+    #[test]
+    fn btw_pairs_keep_order_ask_before_answer() {
+        let mut items = Items::new(Some(SID));
+        let q = done(1, 1, "btw-01", "/btw what is 2+2");
+        let a = done(2, 1, "btw-01-a", "4");
+        let q2 = done(3, 1, "btw-02", "/btw and 3+3");
+        let other = done(4, 1, "msg-1", "/btw not a side question");
+        items.apply_rows(&[
+            Row::Item(q),
+            Row::Item(a),
+            Row::Item(q2),
+            Row::Item(other),
+        ]);
+        assert_eq!(
+            btws(&items),
+            vec![
+                ("what is 2+2".to_string(), Some("4".to_string())),
+                ("and 3+3".to_string(), None),
+            ]
+        );
     }
 }
