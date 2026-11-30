@@ -31,7 +31,11 @@
 //!   2.1.323). A bare allow would return the session to the mode it had just before `plan`,
 //!   which after Shift+Tab from bypass is `acceptEdits`. Any other `can_use_tool` (the session is
 //!   not in bypass) is a `Question` item `<tool_use_id>:ask` (Allow / Deny): the driver never
-//!   answers on its own.
+//!   answers on its own — except that, in `bypassPermissions`, a subagent's ordinary tool ask (the
+//!   CLI does not carry the parent's bypass down to it) is answered allow here, as the user's
+//!   Allow would, so the subagent inherits the bypass instead of hanging unanswered;
+//!   `AskUserQuestion` and `ExitPlanMode` still wait for the user. Other agents (agy, pi, codex)
+//!   are unaffected and keep asking.
 //! * An MCP server's `elicitation` (form or URL mode) is a `Question` item `<request_id>:elicit`
 //!   (Accept / Decline, no free text; Accept sends the form with only its schema's defaults). It
 //!   has no tool call: the CLI's echo of our answer ends it `Answered`. A URL one the server
@@ -1741,9 +1745,27 @@ impl ClaudeDriver {
         }
     }
 
-    fn can_use_tool(&mut self, offset: u64, rid: &str, req: &Value, ev: &mut Vec<AgentEvent>) {
+    fn can_use_tool(
+        &mut self,
+        offset: u64,
+        rid: &str,
+        req: &Value,
+        out: &mut Out,
+        ev: &mut Vec<AgentEvent>,
+    ) {
         self.activity(offset, ev);
         let tool = req["tool_name"].as_str().unwrap_or("");
+        // A Claude session in bypass lets its subagents through too: the CLI does not carry the
+        // parent's bypass down, so a subagent's ordinary tool still arrives here as a can_use_tool.
+        // Answer it allow, exactly as a user's Allow would, instead of opening a Question nobody
+        // sees. Real questions still wait for the user: AskUserQuestion and ExitPlanMode are never
+        // answered by the driver.
+        if self.permission.as_deref() == Some("bypassPermissions") && tool != ASK && tool != PLAN {
+            let body = json!({"behavior":"allow","updatedInput": req["input"].clone()});
+            out.line(&json!({"type":"control_response","response":{
+                "subtype":"success","request_id":rid,"response":body}}));
+            return;
+        }
         let tid = req["tool_use_id"].as_str().unwrap_or(rid).to_owned();
         let title = req["title"]
             .as_str()
@@ -2305,6 +2327,7 @@ impl Driver for ClaudeDriver {
                     offset,
                     v["request_id"].as_str().unwrap_or(""),
                     &v["request"],
+                    out,
                     &mut ev,
                 ),
                 Some("elicitation") => self.elicitation(
@@ -4612,6 +4635,27 @@ mod tests {
             answered(&out),
             json!({"behavior":"allow","updatedInput":{"command":"ls /"}})
         );
+    }
+
+    /// In bypass, a subagent's ordinary tool ask (the CLI does not carry the parent's bypass down)
+    /// is answered allow here, exactly as a user's Allow would — while a plan approval still waits
+    /// for the user, since the driver never answers a plan on its own.
+    #[test]
+    fn a_bypassed_session_answers_a_subagents_tool_allow_but_still_asks_a_plan() {
+        let (mut d, mut out, mut at) = sent_prompt();
+        d.permission = Some("bypassPermissions".into());
+        let ask = permission_request("rs", "ts", "Bash", json!({"command":"ls /"}));
+        let ev = feed(&mut d, &mut at, &mut out, ask);
+        assert!(questions(&ev).is_empty(), "answered, not asked: {ev:?}");
+        assert_eq!(
+            answered(&out),
+            json!({"behavior":"allow","updatedInput":{"command":"ls /"}})
+        );
+        out.stdin.clear();
+        let ask = permission_request("rp", "tp", PLAN, plan_input());
+        let ev = feed(&mut d, &mut at, &mut out, ask);
+        assert_eq!(questions(&ev).len(), 1, "{ev:?}");
+        assert!(out.stdin.is_empty(), "a plan is not answered by the driver");
     }
 
     /// The daemon restarts between the answer and the CLI's echo of it: the persisted option index
