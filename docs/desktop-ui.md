@@ -122,7 +122,9 @@ Keep it current: when your module's public API changes, edit your section in the
   steering ignore them and asks a new one from its own input: Enter
   sends `Req::Prompt{text: "/btw <question>", how: Queue}`, which the daemon answers beside the
   running turn (it never reaches the agent, so no `how` applies and the composer's "queued" notice
-  excludes it). Esc, the button, or a click outside closes it.
+  excludes it). The answer is a fork of the conversation (`claude -p --resume --fork-session
+  --tools=`); a fork that succeeds with no text in its result is asked once more, and one that
+  still gives nothing is shown as `/btw failed: <the CLI's reason>`, never as an empty reply. Esc, the button, or a click outside closes it.
 - **Chat ↔ terminal**: the desktop has no button or shortcut for handing a Claude chat to its own TUI
   (it had `open in terminal` and mod+shift+t; both are gone). The daemon still answers
   `Req::Takeover { sid, to }`.
