@@ -176,6 +176,11 @@ impl Composer {
                         for row in rows {
                             match row {
                                 Row::Item(item) => {
+                                    // A subagent's row, or a `/btw` side question: neither is a
+                                    // prompt of this conversation.
+                                    if item.parent.is_some() {
+                                        continue;
+                                    }
                                     h.item(item);
                                     changed |= fresh.item(item);
                                 }

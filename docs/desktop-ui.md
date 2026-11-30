@@ -117,7 +117,9 @@ Keep it current: when your module's public API changes, edit your section in the
 - **Side questions (`/btw`)**: the `?` button under the board's in the right strip opens a card;
   picking `/btw` in the `/` menu, or Enter on `/btw` alone, opens the same card. It lists the
   session's earlier questions and answers (the `btw-<id>` and `btw-<id>-a` items, newest first; a
-  question whose fork still runs reads `asking…`) and asks a new one from its own input: Enter
+  question whose fork still runs reads `asking…`). They sit on their own thread (`parent: "btw"`),
+  so the transcript never draws them as messages of the conversation and prompt history/Enter
+  steering ignore them and asks a new one from its own input: Enter
   sends `Req::Prompt{text: "/btw <question>", how: Queue}`, which the daemon answers beside the
   running turn (it never reaches the agent, so no `how` applies and the composer's "queued" notice
   excludes it). Esc, the button, or a click outside closes it.

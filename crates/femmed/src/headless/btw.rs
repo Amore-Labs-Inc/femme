@@ -1,7 +1,9 @@
 //! `/btw <question>`: a side question about a Claude session, answered without touching it. The
 //! TUI has it, `claude -p` does not, so FEMME asks a fork of the conversation (`--resume
-//! --fork-session`, nothing saved, no tools) and writes the question and the answer into the
-//! session's transcript. The session's own turn, status and agent never see it.
+//! --fork-session`, nothing saved, no tools) and stores the question and the answer as items of the
+//! session's own side thread (`parent: "btw"`): the transcript's main view does not draw them, so
+//! they never read as messages of the conversation; the desktop's btw card is where they show. The
+//! session's own turn, status and agent never see it.
 
 use femme_agents::items::{body, AssistantMessage, UserMessage};
 use femme_proto::state::{ItemKind, ItemStatus, Session};
@@ -12,6 +14,9 @@ use super::{event_item, new_item, put, Put};
 use crate::core::CoreError;
 use crate::daemon::{now_ms, Daemon};
 use crate::session::{find_on_path, gateway_env};
+
+/// The thread the question and the answer sit on: not the conversation's.
+const BTW_THREAD: &str = "btw";
 
 /// The question of a `/btw` prompt.
 pub(crate) fn question(text: &str) -> Option<&str> {
@@ -35,7 +40,7 @@ pub(crate) fn ask(d: &Daemon, s: &Session, q: &str) -> Result<(), CoreError> {
     let mut env = d.sessions.child_env(&d.cfg, &path);
     env.extend(gateway_env(&d.cfg.home, s.model.as_deref()).map_err(CoreError::Internal)?);
     let (sid, base) = (s.id, format!("btw-{}", Id::new()));
-    let asked = new_item(
+    let mut asked = new_item(
         sid,
         base.clone(),
         ItemKind::UserMessage,
@@ -45,6 +50,8 @@ pub(crate) fn ask(d: &Daemon, s: &Session, q: &str) -> Result<(), CoreError> {
         })),
         now_ms(),
     );
+    // Its own thread: the transcript's main view hides it, the btw card reads it (see the module).
+    asked.parent = Some(BTW_THREAD.into());
     d.write_items(|tx, _, published| put(tx, sid, &Put::Done(asked), published))?;
 
     let mut cmd = tokio::process::Command::new(claude);
@@ -78,7 +85,7 @@ pub(crate) fn ask(d: &Daemon, s: &Session, q: &str) -> Result<(), CoreError> {
             Err(_) => Err("/btw gave up after 5 minutes".into()),
         };
         let id = format!("{base}-a");
-        let item = match answer {
+        let mut item = match answer {
             Ok(text) => new_item(
                 sid,
                 id,
@@ -89,6 +96,7 @@ pub(crate) fn ask(d: &Daemon, s: &Session, q: &str) -> Result<(), CoreError> {
             ),
             Err(why) => event_item(sid, id, &why, now_ms()),
         };
+        item.parent = Some(BTW_THREAD.into());
         if let Err(e) = d.write_items(|tx, _, published| put(tx, sid, &Put::Done(item), published))
         {
             tracing::warn!(%sid, %e, "/btw answer not stored");
