@@ -603,7 +603,7 @@ mod tests {
         );
         assert_eq!(
             err.to_string(),
-            "big.bin is 8.0 MB: attachments are limited to 8.0 MB"
+            "big.bin is 64.0 MB: attachments are limited to 64.0 MB"
         );
         assert!(d.chips.is_empty());
         // Exactly the cap is fine.
@@ -804,7 +804,7 @@ mod tests {
         assert_eq!(d.notice, None);
 
         // A refusal is not about the uploads: it stays when they land.
-        d.notice = Some("big.bin is 9.0 MB: attachments are limited to 8.0 MB".into());
+        d.notice = Some("big.bin is 65.0 MB: attachments are limited to 64.0 MB".into());
         add(&mut d, 2, "b.png", b"b");
         d.uploaded(2, [2; 32]);
         assert!(d.notice.is_some());
