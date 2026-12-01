@@ -28,8 +28,8 @@ use sha2::{Digest, Sha256};
 use super::req::err;
 use crate::daemon::Daemon;
 
-/// The most `FsRead` sends: a frame holds under 16 MiB, and the answer's envelope takes a few
-/// bytes of that, so a file of exactly 16 MiB could not be delivered. Bigger is `Bad`.
+/// The most `FsRead` sends: a frame holds under `MAX_FRAME`, and the answer's envelope takes a
+/// few bytes of that, so a file of exactly `MAX_FRAME` could not be delivered. Bigger is `Bad`.
 pub(crate) const READ_MAX: u64 = (MAX_FRAME - 4096) as u64;
 /// The most entries `FsList` answers with (after sorting): a folder with more shows its first
 /// ones instead of a frame the connection cannot carry.

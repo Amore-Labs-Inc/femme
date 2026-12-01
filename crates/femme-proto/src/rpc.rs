@@ -426,8 +426,11 @@ pub struct FsEntry {
     pub len: u64,
 }
 
-/// The most a `BlobPut` carries: an attachment, not a transfer (M5 brings `Upload`).
-pub const MAX_BLOB_PUT: usize = 8 << 20;
+/// The most a `BlobPut` carries: one attachment (a phone video, a PDF), sent whole. The transport
+/// cuts every stream into 16 KiB chunks by priority, so a big one does not hold up keystrokes.
+pub const MAX_BLOB_PUT: usize = 64 << 20;
+// A `BlobPut` of that size, with its name and envelope, must fit in one frame.
+const _: () = assert!(MAX_BLOB_PUT + (1 << 20) <= crate::codec::MAX_FRAME);
 /// The most one `FsWrite` carries: a transfer goes in pieces of this.
 pub const MAX_FS_WRITE: usize = 4 << 20;
 

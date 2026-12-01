@@ -15,8 +15,9 @@ use serde::Serialize;
 
 pub const FLAG_ZSTD: u8 = 1;
 pub const MIN_COMPRESS: usize = 256;
-/// Largest frame a peer accepts (a bulk chunk of 256 rows or a 1 MiB blob fits well under this).
-pub const MAX_FRAME: usize = 16 << 20;
+/// Largest frame a peer accepts: a `BlobPut` of `rpc::MAX_BLOB_PUT` (64 MiB) and its envelope.
+/// Only what a frame really carries is buffered, so the cap costs nothing for small ones.
+pub const MAX_FRAME: usize = 72 << 20;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

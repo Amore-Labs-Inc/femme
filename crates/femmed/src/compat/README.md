@@ -20,7 +20,7 @@ One fallback handler (`mod.rs::dispatch` -> `route`) mirrors the board's `route(
 Auth classes: **public** (nothing), **loopback** (peer is 127.0.0.1/::1 and no `X-Forwarded-For`,
 `Forwarded` or `X-Real-IP`: Caddy always adds one), **key** (an API key or the owner),
 **owner** (cookie or worker token only). API keys and the worker token are compared in constant time.
-Bodies: JSON at most `MAX_BODY` (1 MiB, else 413); uploads at most `MAX_UPLOAD` (20 MB).
+Bodies: JSON at most `MAX_BODY` (1 MiB, else 413); uploads at most `MAX_UPLOAD` (64 MiB, `MAX_BLOB_PUT`).
 Errors are `{"error": "..."}`; a `CoreError` maps NotFound 404, Busy/Conflict 409, Bad 400, else 502.
 
 | Method | Path | Auth | Served by |

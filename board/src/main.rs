@@ -27,7 +27,7 @@ const LOGIN: &str = include_str!("login.html");
 const LOGO: &str = include_str!("logo.svg"); // also the favicon
 const OPENAPI: &str = include_str!("openapi.json"); // the API as another agent reads it
 const MAX_BODY: u64 = 1 << 20;
-const MAX_UPLOAD: u64 = 20 << 20; // a pasted screenshot or file, before base64
+const MAX_UPLOAD: u64 = 64 << 20; // a pasted screenshot or file, before base64 (femmed's MAX_BLOB_PUT)
 const UPLOAD_DAYS: u64 = 7;
 const SESSION_SECS: u64 = 7 * 86400;
 const LINK_SECS: u64 = 15 * 60;
@@ -530,7 +530,7 @@ fn route(req: &mut Request, app: &mut App) -> Resp {
         // A pasted or dropped file lands in <state>/uploads; the page then types its path into
         // the terminal, which Claude Code turns into an attached image.
         (Method::Post, ["api", "terminals", "upload"]) => {
-            let Ok(input) = read_json_up_to(req, MAX_UPLOAD / 3 * 4 + 4096) else { return err(413, "files up to 20 MB") };
+            let Ok(input) = read_json_up_to(req, MAX_UPLOAD / 3 * 4 + 4096) else { return err(413, "files up to 64 MB") };
             let Ok(bytes) = BASE64.decode(input["data"].as_str().unwrap_or("")) else { return err(400, "data must be base64") };
             let dir = app.meta.with_file_name("uploads");
             match save_upload(&dir, input["name"].as_str().unwrap_or(""), &bytes) {

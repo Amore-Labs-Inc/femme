@@ -1340,7 +1340,7 @@ async fn an_event_too_big_for_a_frame_is_skipped_and_the_connection_goes_on() {
     let rig = rig().await;
     let dev = rig.enroll("laptop");
     rig.d
-        .issue_create("o/r", "too big", &"x".repeat(17 << 20))
+        .issue_create("o/r", "too big", &"x".repeat(femme_proto::codec::MAX_FRAME + (1 << 20)))
         .await
         .unwrap();
     rig.d.issue_create("o/r", "small", "b").await.unwrap();
@@ -2229,7 +2229,7 @@ async fn folders_lists_the_folders_of_home_and_makes_a_missing_one_on_request() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_file_over_sixteen_mebibytes_is_not_sent_and_a_big_one_below_it_is() {
+async fn a_file_over_a_frame_is_not_sent_and_a_big_one_below_it_is() {
     let rig = rig().await;
     let dev = rig.enroll("laptop");
     let proj = rig.home().join("proj");
@@ -2239,7 +2239,7 @@ async fn a_file_over_sixteen_mebibytes_is_not_sent_and_a_big_one_below_it_is() {
     std::fs::write(proj.join("mid"), &bytes).unwrap();
     std::fs::File::create(proj.join("big"))
         .unwrap()
-        .set_len((16 << 20) + 1)
+        .set_len(femme_proto::codec::MAX_FRAME as u64 + 1)
         .unwrap();
     let mut c = rig.desktop(&dev, Cursors::default()).await;
     let sid = c.session(&proj).await;
@@ -2261,7 +2261,7 @@ async fn a_file_over_sixteen_mebibytes_is_not_sent_and_a_big_one_below_it_is() {
             FsEntry {
                 name: "big".into(),
                 dir: false,
-                len: (16 << 20) + 1
+                len: femme_proto::codec::MAX_FRAME as u64 + 1
             },
             FsEntry {
                 name: "mid".into(),

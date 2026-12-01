@@ -46,8 +46,8 @@ const LOGO: &[u8] = include_bytes!("../../../../assets/logo.svg"); // also the f
 const OPENAPI: &str = include_str!("../../../../assets/openapi.json"); // the API as another agent reads it
 /// Largest JSON body a route reads; more is a 413.
 const MAX_BODY: usize = 1 << 20;
-/// A pasted screenshot or file, before base64.
-const MAX_UPLOAD: usize = 20 << 20;
+/// A pasted screenshot or file, before base64: what an attachment may weigh anywhere.
+const MAX_UPLOAD: usize = femme_proto::rpc::MAX_BLOB_PUT;
 const UPLOAD_DAYS: u64 = 7;
 const SESSION_SECS: u64 = 7 * 86400;
 const LINK_SECS: u64 = 15 * 60;

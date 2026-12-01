@@ -24,8 +24,9 @@ use tokio::sync::mpsc;
 use super::{serve_conn, WsGate};
 
 /// The biggest carrier message either way: a `BlobPut` of `MAX_BLOB_PUT` bytes written as a JSON
-/// array is about four times its size.
-const MAX_MESSAGE: usize = 40 << 20;
+/// array is about four times its size. ponytail: a 64 MiB attachment is a ~260 MiB message held
+/// whole; base64 (or `FsWrite`-style pieces) for blobs if phones or the box feel it.
+const MAX_MESSAGE: usize = femme_proto::rpc::MAX_BLOB_PUT * 4 + (8 << 20);
 
 /// The device a request speaks for, by its token.
 fn device(

@@ -89,8 +89,9 @@ if [ -n "${BOARD_URL:-}" ] && [ "${BOARD_PUBLIC:-0}" = 1 ]; then
   # Caddy terminates HTTPS for the board (automatic certificate for BOARD_URL's host).
   command -v caddy >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq caddy; }
   # encode: the browser terminal polls the screen several times a second; compressed it is ~5x smaller.
-  # timeouts: the board takes one request at a time, so a client trickling a body may hold it 60 s, not forever.
-  # max_size: a 20 MB upload, base64'd. Headers: HSTS; no Referer, the magic link's token is in its URL.
+  # timeouts: the board takes one request at a time, so a client trickling a body may hold it 5 min, not forever
+  # (time for a 64 MiB attachment on a slow uplink).
+  # max_size: a 64 MiB upload (femme_proto's MAX_BLOB_PUT), base64'd. Headers: HSTS; no Referer, the magic link's token is in its URL.
   # /femme/*: femmed's own HTTP layer (the phone's WebSocket, crates/femmed/src/front/ws.rs), which
   # listens beside the board on 8788 while FEMMED=1; with FEMMED=2 femmed is the board itself.
   femme_ws=''
@@ -100,14 +101,14 @@ if [ -n "${BOARD_URL:-}" ] && [ "${BOARD_PUBLIC:-0}" = 1 ]; then
 	servers {
 		timeouts {
 			read_header 10s
-			read_body 60s
+			read_body 300s
 		}
 	}
 }
 ${BOARD_URL#https://} {
 	encode zstd gzip
 	request_body {
-		max_size 30MB
+		max_size 100MB
 	}
 	header {
 		Strict-Transport-Security "max-age=31536000"

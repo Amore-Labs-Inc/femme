@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// Largest message either side accepts (matches `femme_proto::codec::MAX_FRAME`).
+/// Largest message either side accepts (within `femme_proto::codec::MAX_FRAME`, so a screen fits a frame).
 pub const MAX_MSG: usize = 16 << 20;
 
 fn invalid(e: impl std::error::Error + Send + Sync + 'static) -> io::Error {

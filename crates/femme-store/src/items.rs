@@ -53,7 +53,7 @@ pub const INLINE_MAX: usize = 4096;
 pub const BLOB_MAX: usize = 1 << 20;
 /// Largest blob [`Tx::put_blob_bytes`] takes (`Error::TooLarge` past it), and the most
 /// [`get_blob`] decompresses. Over [`BLOB_MAX`] because an upload is not a transcript body.
-pub const BLOB_BYTES_MAX: usize = 8 << 20;
+pub const BLOB_BYTES_MAX: usize = 64 << 20;
 /// Longest `preview`.
 pub const PREVIEW_MAX: usize = 512;
 /// What a truncated blob ends with.
