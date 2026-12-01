@@ -556,7 +556,7 @@ verified in this repo. The "desktop line" column applies §4.1.
 
 ## 6. Pictures and videos: the `Attached:` convention
 
-- **Sending:** the client uploads each file with `Req::BlobPut{name, data}` (≤ `MAX_BLOB_PUT` = 8 MiB,
+- **Sending:** the client uploads each file with `Req::BlobPut{name, data}` (≤ `MAX_BLOB_PUT` = 64 MiB,
   `rpc.rs:189-194`, `:301-302`; desktop refuses bigger, `desktop/src/composer/draft.rs:288`) → hash,
   then `Req::Prompt{sid, text, attachments: [{name, blob}], how}` (`rpc.rs:111-116`, `:50-55`).
   At most 16 attachments (`crates/femmed/src/uploads.rs:24`). The daemon writes each blob to
@@ -566,7 +566,7 @@ verified in this repo. The "desktop line" column applies §4.1.
   `Prompt` must follow soon (`crates/femme-store/src/items.rs:26-29`).
 - **`femmed show`** (`Req::Show{sid, name, blob, caption}`, `rpc.rs:218-225`): same save, then a
   daemon-made `AssistantMessage` with text `<caption>\n\nAttached: <path>` (`uploads.rs:65-121`). The
-  CLI converts a video over 8 MiB into an animated GIF first (`crates/femmed/src/cli.rs:9-11`, `:411-435`).
+  CLI converts a video over 64 MiB into an animated GIF first (`crates/femmed/src/cli.rs:9-11`, `:411-435`).
 - **Parsing (desktop `desktop/src/transcript/attach.rs:21-43`):** every line that starts with exactly
   `Attached: ` and has a non-empty path is removed from the text wherever it stands; the rest is
   trimmed at the end. File name = last `/` component. "Image" = extension png/jpg/jpeg/gif/webp/bmp/svg

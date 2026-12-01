@@ -231,7 +231,7 @@ phone app ──QUIC (same femme-proto as the desktop)──► femmed on the bo
   `Blocked`/`Done`, carrying the session id and the question + up to 3 options as notification
   actions. Tapping an action sends `Req::AnswerQuestion` from the notification extension without
   opening the app.
-- **Uploads**: photos up to 8 MiB go as one `BlobPut`; `femmed` gains a chunked variant for videos.
+- **Uploads**: files up to 64 MiB go as one `BlobPut`; `femmed` gains a chunked variant for videos.
 - **Security**: a device cert per phone, enrolled through the pairing QR (today enrolment is
   `femmed enroll --name <dev> --spki <sha256>` over SSH, which a phone can't do), listed and
   revocable with `femmed devices` and on the desktop's accounts page; biometric lock optional

@@ -80,7 +80,7 @@ void main() {
 
   group('planOpen', () {
     test('boundaries', () {
-      expect(maxRead, (16 << 20) - 4096);
+      expect(maxRead, (72 << 20) - 4096);
       expect(planOpen(0), OpenPlan.read);
       expect(
         planOpen(askAboveWifi),

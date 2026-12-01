@@ -12,7 +12,7 @@ import '../net/rpc.dart';
 // Desktop: `desktop/src/files/{tree,plan,cache,source}.rs`. Plain data, no widgets.
 
 /// The daemon's largest frame (`femme_proto::codec::MAX_FRAME`).
-const maxFrame = 16 << 20;
+const maxFrame = 72 << 20;
 
 /// The most bytes one `FsRead` returns: a frame less 4 KiB for the envelope. Bigger files are not
 /// offered.

@@ -23,7 +23,8 @@ import '../theme.dart';
 import 'attached.dart';
 import 'look.dart';
 
-const maxFileBytes = 8 * 1024 * 1024;
+/// `MAX_BLOB_PUT`. It goes as a JSON array (~4x), so a full-size file briefly costs a few hundred MB.
+const maxFileBytes = 64 * 1024 * 1024;
 const maxFiles = 16;
 
 enum UploadState { uploading, ready, failed }
