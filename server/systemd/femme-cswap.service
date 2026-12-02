@@ -6,7 +6,9 @@ After=network-online.target
 EnvironmentFile=%h/femme/.env
 Environment=PATH=%h/.local/share/mise/shims:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 # $$ is a literal $ for the shell; systemd would expand ${CAP} itself. Same CAP as the worker's pause.
-ExecStart=/bin/sh -c 'exec cswap auto --threshold "$${CAP:-60}"'
+# consume-first: the box moves to the account whose 7-day window resets soonest (the quota that
+# would expire first), not to the one with the most left, which was always the least-used account.
+ExecStart=/bin/sh -c 'exec cswap auto --threshold "$${CAP:-60}" --strategy consume-first'
 Restart=always
 RestartSec=60
 
