@@ -16,9 +16,9 @@
 # account with more headroom; the next pass retries). A held account comes back (`cswap enable`) once
 # none of its rules trips; only accounts held here are re-enabled. Unknown usage (cswap has no recent
 # measurement, or a capped window has no pct) neither holds nor releases.
-# Limitation: femme-cswap.service (`cswap auto --threshold $CAP`) still moves the box off the active
-# account at the global CAP, so a per-account cap above CAP cannot keep the box on that account any
-# longer: per-account caps only take an account out of rotation earlier, or on their own.
+# femme-cswap.service (`cswap auto --threshold $CAP --strategy consume-first`) also moves the box off
+# the active account at the global CAP, so a per-account cap above CAP cannot keep the box on that
+# account: set CAP=99 (the highest a cap can be) and only the per-account caps move it.
 # $STATE is $FEMME_STATE, else ~/.local/state/femme. FABLE_CAP_ONCE=1 runs one pass and exits.
 set -u
 cd "$(dirname "$0")/.." || exit 1  # the checkout root: .env and every path below are relative to it
