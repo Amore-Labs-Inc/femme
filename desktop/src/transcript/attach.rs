@@ -42,6 +42,13 @@ fn attached(path: &str) -> Attached {
     }
 }
 
+/// Whether `name` is a markdown document (`.md`, `.markdown`, any case): such an attachment opens
+/// as a rendered document rather than as a chip with only its name.
+pub fn is_markdown(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.ends_with(".md") || n.ends_with(".markdown")
+}
+
 /// The image format a file name's extension says.
 pub fn image_format_of_name(name: &str) -> Option<ImageFormat> {
     let (_, ext) = name.rsplit_once('.')?;
@@ -84,6 +91,16 @@ pub fn image_format(name: &str, bytes: &[u8]) -> Option<ImageFormat> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+    #[test]
+    fn only_markdown_names_are_documents() {
+        assert!(is_markdown("README.md"));
+        assert!(is_markdown("docs/plan.MARKDOWN"));
+        assert!(!is_markdown("main.rs"));
+        assert!(!is_markdown("md"));
+        assert!(!is_markdown("notes.md.txt"));
+    }
 
     #[test]
     fn attachment_lines_become_files_and_leave_the_text() {

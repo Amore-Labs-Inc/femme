@@ -4,7 +4,8 @@
 //! window's [`crate::lightbox`] on a click. The
 //! bytes come from the box (`Req::FsRead`); the thumbnail and the preview both draw the picture
 //! with gpui's `img`, fitted whole into their box: it keeps its ratio, sits in the middle, and the
-//! panel colour shows around it. A right click on a thumbnail opens its menu (`copy image`, `open`),
+//! panel colour shows around it. A markdown file is a chip that opens it rendered (the lightbox). A
+//! right click on a thumbnail opens its menu (`copy image`, `open`),
 //! drawn by [`crate::ui::ctx`]: the picture to copy is the one the thumbnail already holds.
 
 use std::sync::Arc;
@@ -303,6 +304,27 @@ impl Transcript {
 }
 
 /// A file that is not shown as a picture: its name in a small box.
+/// A markdown attachment: a chip that reads `name` and opens the document when clicked.
+pub fn doc_chip(id: impl Into<ElementId>, name: &str) -> gpui::Stateful<Div> {
+    ruled(
+        div()
+            .id(id.into())
+            .flex_none()
+            .max_w(relative(1.))
+            .px(px(8.))
+            .py(px(3.))
+            .bg(paper())
+            .font_family(FONT_MONO)
+            .text_size(theme::META_SIZE)
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .text_ellipsis()
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::hover())),
+    )
+    .child(SharedString::from(format!("▤ {name}")))
+}
+
 fn chip(name: &str) -> impl IntoElement {
     ruled(
         div()

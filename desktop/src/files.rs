@@ -401,7 +401,7 @@ impl FilesPanel {
             return;
         }
         // A markdown file opens as a document over the window, rendered rather than as text.
-        if is_markdown(&name) {
+        if crate::transcript::attach::is_markdown(&name) {
             if let Ok(text) = std::str::from_utf8(&data) {
                 Lightbox::doc(&name, text, cx);
                 cx.notify();
@@ -1596,25 +1596,5 @@ impl Render for FilesPanel {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .child(page)
-    }
-}
-
-/// Whether `name` is a markdown document (`.md`, `.markdown`, any case).
-fn is_markdown(name: &str) -> bool {
-    let n = name.to_ascii_lowercase();
-    n.ends_with(".md") || n.ends_with(".markdown")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::is_markdown;
-
-    #[test]
-    fn only_markdown_names_are_documents() {
-        assert!(is_markdown("README.md"));
-        assert!(is_markdown("docs/plan.MARKDOWN"));
-        assert!(!is_markdown("main.rs"));
-        assert!(!is_markdown("md"));
-        assert!(!is_markdown("notes.md.txt"));
     }
 }
