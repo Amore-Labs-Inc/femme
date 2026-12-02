@@ -170,6 +170,9 @@ Keep it current: when your module's public API changes, edit your section in the
   over the whole window like the board. A video has play/pause, the time, a track to click or drag,
   and the sound; space, left/right (5 s) and `m` work too. `↓` in its title saves the file under
   its name in this machine's Downloads folder and says where. Esc, `‹` or the backdrop close it.
+  A markdown file (`.md`, `.markdown`) clicked in the files panel opens the same way, rendered as a
+  document (headings, lists, code blocks, tables; links open in the browser) and scrolling, instead
+  of the panel's plain-text page.
 - **Subagents** (`Agent` tool calls): the transcript shows one thread at a time. While the turn
   has subagents, a 24 px strip sits at the foot of the transcript box, above the composer:
   `‹ main` first, then one chip per subagent (`● description 1m 12s`, grey `done` when its call has
@@ -252,7 +255,8 @@ Keep it current: when your module's public API changes, edit your section in the
   opens the panel (320–480 px, resizable) with that tab (the strip between the icons opens nothing); it closes when the pointer leaves it and nothing
   is focused inside, or on `ctrl-k`. `terminal`: the session's panes as tabs, `+` opens a shell in
   the session's directory, `close` closes the pane. `files`: the session's directory as a tree;
-  a click shows the file in the panel (images, PDF, text/code, markdown). Files dropped on the
+  a click shows the file in the panel (images, PDF, text/code; a markdown file opens in the
+  lightbox, rendered). Files dropped on the
   panel go up into the folder on show (on a folder's line: into it; folders are refused), as do
   copied files and a pasted picture (`paste-N.png`) on Ctrl-V; each shows at once at its sorted
   place, greyed with a spinner and `uploading 3.2 / 30 MB`, one file after the other (`2 / 5` in the

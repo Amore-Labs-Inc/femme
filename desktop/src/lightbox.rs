@@ -1,5 +1,6 @@
-//! A picture or a video opened over the whole window, the way the drawing board opens: a dim
-//! backdrop and a card with `‹ name` over the picture, fitted whole. A left click on a transcript
+//! A picture, a video or a markdown file opened over the whole window, the way the drawing board
+//! opens: a dim backdrop and a card with `‹ name` over what it shows (a picture fitted whole, a
+//! document rendered and scrolling). A left click on a transcript
 //! thumbnail or on a picture or video in the files panel opens it; Esc, `‹` or a click on the
 //! backdrop closes it, and the keyboard goes back to whoever had it.
 //!
@@ -24,9 +25,12 @@ use gpui::{
 
 use crate::files::transfer::{downloads_dir, save_new, tilde};
 use crate::theme::{
-    self, bad, bar, bar_text, ink, muted, neon, panel, paper, FONT_MONO, FONT_PIXEL, FONT_UI,
-    TB_SIZE,
+    self, bad, bar, bar_text, ink, muted, neon, panel, paper, BODY_SIZE, FONT_MONO, FONT_PIXEL,
+    FONT_UI, TB_SIZE,
 };
+use crate::transcript::markdown::{self, Doc};
+use crate::transcript::md_view;
+use crate::transcript::select::{Sel, TAIL};
 use crate::ui::{button, ruled, title_button, Glyph};
 use crate::video::{clock, Clip, Player};
 
@@ -43,6 +47,8 @@ enum Body {
     /// `ffprobe` and the first frame are on their way.
     Opening,
     Video(Player),
+    /// A markdown file, parsed: drawn rendered, in a scroller of its own.
+    Doc(Doc),
     Failed(String),
 }
 
@@ -102,6 +108,15 @@ impl Lightbox {
         }
     }
 
+    /// Opens the markdown `text` as a rendered document, called `name`.
+    pub fn doc(name: &str, text: &str, cx: &mut App) {
+        if let Some(this) = installed(cx) {
+            this.update(cx, |t, cx| {
+                t.set(name, Body::Doc(markdown::parse(text)), cx)
+            });
+        }
+    }
+
     /// Opens the video `clip`, called `name`, and plays it.
     pub fn play(name: &str, clip: Arc<Clip>, cx: &mut App) {
         let Some(this) = installed(cx) else {
@@ -155,7 +170,7 @@ impl Lightbox {
             Body::Video(p) => std::fs::read(p.path())
                 .map_err(|e| format!("{}: {e}", p.path().display()))
                 .and_then(|data| save_new(&downloads_dir(), &name, &data)),
-            Body::Opening | Body::Failed(_) => return,
+            Body::Opening | Body::Doc(_) | Body::Failed(_) => return,
         };
         open.saved = Some(saved.map(|at| format!("saved to {}", tilde(&at))));
         cx.notify();
@@ -412,6 +427,19 @@ impl Render for Lightbox {
                         .size_full()
                         .object_fit(ObjectFit::Contain),
                 )
+                .into_any_element(),
+            Body::Doc(doc) => div()
+                .id("lightbox-doc")
+                .flex_1()
+                .min_h(px(0.))
+                .w_full()
+                .overflow_y_scroll()
+                .p(px(16.))
+                .font_family(FONT_UI)
+                .text_size(BODY_SIZE)
+                // Its own selection slots; the transcript's tail row uses TAIL too, and this card
+                // is painted after it (copying picks the later text).
+                .child(md_view::doc(doc, ink(), &Sel::new(0, TAIL)))
                 .into_any_element(),
             Body::Opening => note("opening the video", muted()).into_any_element(),
             Body::Failed(why) => note(format!("can't play it: {why}"), bad()).into_any_element(),
