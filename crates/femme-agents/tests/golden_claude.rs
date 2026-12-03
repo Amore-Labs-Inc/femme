@@ -95,6 +95,7 @@ golden_cases!(
     question_multi,
     question_two,
     question_deny,
+    safety_rm,
     plan,
     plan_modes,
     interrupt,

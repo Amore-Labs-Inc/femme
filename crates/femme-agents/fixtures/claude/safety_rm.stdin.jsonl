@@ -1,0 +1,3 @@
+{"type":"control_request","request_id":"femme-init","request":{"subtype":"initialize"}}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Run exactly this one Bash command and nothing else, then reply done: rm -f $FEMME_DEMO_DIR/*.png"}]},"uuid":"00000001-0000-4000-8000-000000000001"}
+{"type":"control_response","response":{"subtype":"success","request_id":"9c8a19f3-a782-4a29-9aa1-545b714e2fff","response":{"behavior":"deny","message":"Nobody answered this permission request; the person may be away, so other requests for approval are likely to go unanswered too. Until the person writes again, do not retry the call and do not make other calls that may need approval. Finish what needs no approval, then say what you needed approval for."}}}

@@ -594,6 +594,22 @@ def case_error_resume(out):
     return s.close()
 
 
+NOBODY = ("Nobody answered this permission request; the person may be away, so other requests for approval are likely "
+          "to go unanswered too. Until the person writes again, do not retry the call and do not make other calls that may "
+          "need approval. Finish what needs no approval, then say what you needed approval for.")
+
+
+@case
+def case_safety_rm(out):
+    """A safety check asks even under bypass (2.1.334): `rm` on a glob under a possibly-empty variable arrives as a
+    can_use_tool with decision_reason_type "safetyCheck". Answered with the deny the terminal gives after two minutes
+    without an answer (the driver's `NOBODY`)."""
+    s = Session("safety_rm", out)
+    first_prompt(s, "Run exactly this one Bash command and nothing else, then reply done: rm -f $FEMME_DEMO_DIR/*.png")
+    drive(s, lambda req: {"behavior": "deny", "message": NOBODY})
+    return s.close()
+
+
 @case
 def case_usage(out):
     """`claude -p /usage`: a local command (no model turn); the 5-hour figure the scheduler polls."""
