@@ -11,7 +11,8 @@
 //!   the host sent, including our `control_response`s), `result` (end of turn),
 //!   `rate_limit_event`, `command_lifecycle` (per-uuid queued/started/completed/cancelled),
 //!   `control_request{can_use_tool}` (with `--permission-prompt-tool stdio`; under bypass only for
-//!   `AskUserQuestion` and `ExitPlanMode`), `control_request{elicitation}` and
+//!   `AskUserQuestion`, `ExitPlanMode` and what no mode auto-approves, Claude Code's safety
+//!   checks), `control_request{elicitation}` and
 //!   `control_cancel_request`. Any other `control_request` gets an error reply at once (the CLI
 //!   would wait for one forever) and an Event item, once per subtype.
 //!
@@ -31,11 +32,18 @@
 //!   2.1.323). A bare allow would return the session to the mode it had just before `plan`,
 //!   which after Shift+Tab from bypass is `acceptEdits`. Any other `can_use_tool` (the session is
 //!   not in bypass) is a `Question` item `<tool_use_id>:ask` (Allow / Deny): the driver never
-//!   answers on its own — except that, in `bypassPermissions`, a subagent's ordinary tool ask (the
-//!   CLI does not carry the parent's bypass down to it) is answered allow here, as the user's
-//!   Allow would, so the subagent inherits the bypass instead of hanging unanswered;
-//!   `AskUserQuestion` and `ExitPlanMode` still wait for the user. Other agents (agy, pi, codex)
-//!   are unaffected and keep asking.
+//!   answers on its own, except in `bypassPermissions`. There the CLI (main thread and subagents
+//!   alike, bypass is inherited) asks only for what no mode auto-approves: its safety checks
+//!   (`decision_reason_type: "safetyCheck"`, checked on 2.1.334: an `rm` on a critical path or on
+//!   a glob it cannot rule out as dangerous, `fixtures/claude/safety_rm.*`), connector tools an
+//!   org set to ask and MCP tools that need the user. A safety check is the Allow / Deny item,
+//!   its prompt the CLI's `decision_reason` with the command under it, and it has the terminal's
+//!   time limit: unanswered after two minutes ([`SAFETY_WAIT_MS`], clocked by [`Driver::tick`])
+//!   it is denied with the terminal's own words ([`NOBODY`]) and ends `Answered` "Deny" with the
+//!   reason [`NO_ANSWER`]; after three such in a row ([`SAFETY_MAX`]) the next ones are denied at
+//!   once, with no item, until the user sends a message. Every other ask in bypass is answered
+//!   allow, as the user's Allow would. `AskUserQuestion` and `ExitPlanMode` wait for the user in
+//!   every mode. Other agents (agy, pi, codex) are unaffected and keep asking.
 //! * An MCP server's `elicitation` (form or URL mode) is a `Question` item `<request_id>:elicit`
 //!   (Accept / Decline, no free text; Accept sends the form with only its schema's defaults). It
 //!   has no tool call: the CLI's echo of our answer ends it `Answered`. A URL one the server
@@ -118,6 +126,15 @@ const PLAN_OPTIONS: [&str; 4] = [
     "Keep planning",
 ];
 const PLAN_MODES: [&str; 3] = ["bypassPermissions", "acceptEdits", "default"];
+/// How long a safety check asked in bypass waits for the user, as the terminal's countdown does.
+pub const SAFETY_WAIT_MS: u64 = 120_000;
+/// After this many safety checks nobody answered, the next are denied at once (until the user
+/// writes again), as in the terminal.
+const SAFETY_MAX: u8 = 3;
+/// The deny Claude Code 2.1.334 gives itself when its permission dialog runs out.
+const NOBODY: &str = "Nobody answered this permission request; the person may be away, so other requests for approval are likely to go unanswered too. Until the person writes again, do not retry the call and do not make other calls that may need approval. Finish what needs no approval, then say what you needed approval for.";
+/// The `reason` on a safety check that ran out.
+const NO_ANSWER: &str = "no answer in 2 min";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BlockKind {
@@ -235,6 +252,12 @@ struct Pending {
     /// The CLI withdrew it (`control_cancel_request`): its items already failed, the entry only
     /// swallows the call's late result.
     closed: bool,
+    /// A safety check asked in bypass: denied when nobody answers by `deadline`.
+    timed: bool,
+    /// Unix ms, set by the first [`Driver::tick`] after the request (the driver has no clock).
+    deadline: Option<u64>,
+    /// Nobody answered in time: the deny was ours ([`NOBODY`]).
+    timed_out: bool,
 }
 
 /// Driver for `claude` in stream-json mode. One instance per agent process; after a daemon
@@ -296,6 +319,8 @@ pub struct ClaudeDriver {
     /// The CLI's last `session_state_changed` was `requires_action`: it waits for someone, also
     /// when no request of ours says what for (`Blocked` until its next state).
     waits: bool,
+    /// Safety checks that ran out unanswered since the user's last message.
+    unanswered: u8,
     /// A request of ours was opened since that `requires_action`.
     waits_ours: bool,
     /// A wait without a request of ours was logged (once per driver).
@@ -375,6 +400,7 @@ impl ClaudeDriver {
             tails: BTreeMap::new(),
             model_asks: BTreeMap::new(),
             waits: false,
+            unanswered: 0,
             waits_ours: false,
             waits_logged: false,
             refused: BTreeSet::new(),
@@ -1207,7 +1233,7 @@ impl ClaudeDriver {
             ASK => {
                 if self.mirror {
                     let at = self.off.open_at(&id);
-                    self.ask(at, &id, &id, ASK, &input, None, ev);
+                    self.ask(at, &id, &id, ASK, &input, "", ev);
                 }
             }
             _ => ev.push(AgentEvent::ItemUpdated {
@@ -1543,7 +1569,7 @@ impl ClaudeDriver {
                 PendKind::Allow | PendKind::Plan | PendKind::Elicit => Some(Answer::Option(0)),
             };
             let (status, answered, reason) = match (is_error, part.answer.clone()) {
-                (true, Some(a)) => (ItemStatus::Answered, Some(a), None),
+                (true, Some(a)) => (ItemStatus::Answered, Some(a), no_answer(p.timed_out)),
                 (true, None) => {
                     let why = if content.is_empty() {
                         "the tool call failed before the question was answered"
@@ -1755,15 +1781,22 @@ impl ClaudeDriver {
     ) {
         self.activity(offset, ev);
         let tool = req["tool_name"].as_str().unwrap_or("");
-        // A Claude session in bypass lets its subagents through too: the CLI does not carry the
-        // parent's bypass down, so a subagent's ordinary tool still arrives here as a can_use_tool.
-        // Answer it allow, exactly as a user's Allow would, instead of opening a Question nobody
-        // sees. Real questions still wait for the user: AskUserQuestion and ExitPlanMode are never
-        // answered by the driver.
-        if self.permission.as_deref() == Some("bypassPermissions") && tool != ASK && tool != PLAN {
-            let body = json!({"behavior":"allow","updatedInput": req["input"].clone()});
-            out.line(&json!({"type":"control_response","response":{
-                "subtype":"success","request_id":rid,"response":body}}));
+        // In bypass the CLI asks only for what no mode auto-approves (main thread and subagents
+        // alike). Its safety checks go to the user, with the terminal's time limit; anything else
+        // is answered allow, exactly as a user's Allow would. Real questions wait for the user in
+        // every mode: AskUserQuestion and ExitPlanMode are never answered by the driver.
+        let bypass =
+            self.permission.as_deref() == Some("bypassPermissions") && tool != ASK && tool != PLAN;
+        let timed = bypass && req["decision_reason_type"] == "safetyCheck";
+        let reply = |body: Value| json!({"type":"control_response","response":{"subtype":"success","request_id":rid,"response":body}});
+        if bypass && !timed {
+            out.line(&reply(
+                json!({"behavior":"allow","updatedInput": req["input"].clone()}),
+            ));
+            return;
+        }
+        if timed && self.unanswered >= SAFETY_MAX && !self.pending.contains_key(rid) {
+            out.line(&reply(json!({"behavior":"deny","message":NOBODY})));
             return;
         }
         let tid = req["tool_use_id"].as_str().unwrap_or(rid).to_owned();
@@ -1771,7 +1804,31 @@ impl ClaudeDriver {
             .as_str()
             .or(req["description"].as_str())
             .or(req["display_name"].as_str());
-        self.ask(offset, rid, &tid, tool, &req["input"], title, ev);
+        // the CLI's reason names the risk and the safe rewrite; the command goes under it
+        let risk = req["decision_reason"].as_str().filter(|_| timed).map(|r| {
+            let cmd = req["input"]["command"].as_str().unwrap_or(tool);
+            format!("{r}\n{cmd}")
+        });
+        let prompt = risk.unwrap_or_else(|| allow_prompt(title.unwrap_or(tool)));
+        self.ask(offset, rid, &tid, tool, &req["input"], &prompt, ev);
+        // a card just opened (not a repeat, not one answered before a restart) is clocked: its
+        // body says so, for the client's countdown from the item's own time
+        let Some(p) = self.pending.get_mut(rid).filter(|p| timed && !p.timed) else {
+            return;
+        };
+        p.timed = true;
+        if let Some(x) = p.parts.first().filter(|_| !p.sent) {
+            let mut b = body(&QuestionItem {
+                q: x.q.clone(),
+                answered: None,
+                reason: None,
+            });
+            b["deny_after_ms"] = json!(SAFETY_WAIT_MS);
+            ev.push(AgentEvent::ItemUpdated {
+                id: x.item_id.clone(),
+                body: b,
+            });
+        }
     }
 
     /// An MCP server asks the user through the CLI (`elicitation/create`, claude 2.1.319:
@@ -1877,7 +1934,7 @@ impl ClaudeDriver {
     }
 
     /// The agent waits on the user: the `AskUserQuestion` call `tid` asks its questions, an
-    /// `ExitPlanMode` or any other tool `tool` asks for an approval. Opens the `Question` items
+    /// `ExitPlanMode` or any other tool `tool` asks for an approval (in the words `allow`). Opens the `Question` items
     /// and remembers the request `rid` (the tool call's own id for a mirror) until its result.
     #[allow(clippy::too_many_arguments)]
     fn ask(
@@ -1887,7 +1944,7 @@ impl ClaudeDriver {
         tid: &str,
         tool: &str,
         input: &Value,
-        title: Option<&str>,
+        allow: &str,
         ev: &mut Vec<AgentEvent>,
     ) {
         let input = input.clone();
@@ -1917,7 +1974,7 @@ impl ClaudeDriver {
                     &PLAN_OPTIONS,
                 )
             } else {
-                (allow_prompt(title.unwrap_or(tool)), &["Allow", "Deny"])
+                (allow.to_owned(), &["Allow", "Deny"])
             };
             let labels: Vec<String> = options.iter().map(|s| (*s).to_owned()).collect();
             parts.push(Part {
@@ -1978,6 +2035,9 @@ impl ClaudeDriver {
                 sent,
                 resolved: sent,
                 closed: false,
+                timed: false,
+                deadline: None,
+                timed_out: false,
             },
         );
     }
@@ -2062,7 +2122,7 @@ impl ClaudeDriver {
                             q: x.q.clone(),
                             // a part left unanswered when another was cancelled: the request is over
                             answered: Some(x.answer.clone().unwrap_or(Answer::Cancel)),
-                            reason: None,
+                            reason: no_answer(p.timed_out),
                         }),
                     });
                 }
@@ -2131,6 +2191,7 @@ impl ClaudeDriver {
         } else if let Some(p) = self.pending.get_mut(rid) {
             // `--replay-user-messages` echoes our answer: a replay (no `answer()` call in this
             // incarnation) learns what the user chose from it, so the outcome is the same one
+            p.timed_out |= r["response"]["message"] == NOBODY;
             echoed_answers(p, &r["response"]);
             if p.kind == PendKind::Elicit {
                 self.finish_elicit(rid, ev);
@@ -2368,6 +2429,7 @@ impl Driver for ClaudeDriver {
     }
 
     fn prompt(&mut self, text: &str, how: PromptHow, out: &mut Out) -> Result<(), Error> {
+        self.unanswered = 0; // the user is back
         self.send(held(text, how), out)
     }
 
@@ -2382,7 +2444,39 @@ impl Driver for ClaudeDriver {
     ) -> Result<(), Error> {
         let mut h = held(text, how);
         h.id = Some(id.to_owned());
+        self.unanswered = 0; // the user is back
         self.send(h, out)
+    }
+
+    fn tick(&mut self, now_ms: u64, out: &mut Out) -> Option<u64> {
+        if self.exited {
+            return None;
+        }
+        let mut next: Option<u64> = None;
+        for (cid, p) in &mut self.pending {
+            if !p.timed || p.sent || p.closed {
+                continue;
+            }
+            let at = *p
+                .deadline
+                .get_or_insert(now_ms.saturating_add(SAFETY_WAIT_MS));
+            if at > now_ms {
+                next = Some(next.map_or(at, |n| n.min(at)));
+                continue;
+            }
+            // as `answer()` with Deny: the CLI's echo resolves the item, the call's result ends it
+            p.sent = true;
+            p.timed_out = true;
+            for x in &mut p.parts {
+                x.answer = Some(Answer::Option(1));
+            }
+            self.unanswered = self.unanswered.saturating_add(1);
+            out.line(
+                &json!({"type":"control_response","response":{"subtype":"success",
+                "request_id":cid,"response":{"behavior":"deny","message":NOBODY}}}),
+            );
+        }
+        next
     }
 
     fn interrupt(&mut self, out: &mut Out) -> Result<(), Error> {
@@ -2654,6 +2748,11 @@ fn allow_prompt(what: &str) -> String {
     } else {
         format!("Allow {what}?")
     }
+}
+
+/// The `reason` of a safety check's item: set when the deny was ours, for want of an answer.
+fn no_answer(timed_out: bool) -> Option<String> {
+    timed_out.then(|| NO_ANSWER.to_owned())
 }
 
 fn hidden(name: &str) -> bool {
@@ -3139,7 +3238,7 @@ fn echoed_answers(p: &mut Pending, resp: &Value) {
                 .map(|a| parse_answer(a, &part.labels, part.q.multi)),
             (PendKind::Allow, false) => Some(Answer::Option(0)),
             (PendKind::Allow, true) => Some(match resp["message"].as_str() {
-                None | Some("The user said no.") => Answer::Option(1),
+                None | Some("The user said no." | NOBODY) => Answer::Option(1),
                 Some(t) => Answer::Text(t.to_owned()),
             }),
             // an approval without a mode is one sent before the modes were offered: the nearest
@@ -4656,6 +4755,180 @@ mod tests {
         let ev = feed(&mut d, &mut at, &mut out, ask);
         assert_eq!(questions(&ev).len(), 1, "{ev:?}");
         assert!(out.stdin.is_empty(), "a plan is not answered by the driver");
+    }
+
+    const RM: &str = "rm -f $O/*.xml";
+    const RISK: &str = "Dangerous rm operation on possibly-empty variable path: $O/*.xml";
+
+    /// The CLI's safety check about [`RM`] (2.1.334, `fixtures/claude/safety_rm.jsonl`).
+    fn safety_request(rid: &str, tid: &str) -> Value {
+        let mut v = permission_request(rid, tid, "Bash", json!({"command": RM}));
+        v["request"]["decision_reason"] = json!(RISK);
+        v["request"]["decision_reason_type"] = json!("safetyCheck");
+        v["request"]["classifier_approvable"] = json!(false);
+        v
+    }
+
+    fn bypassed() -> (ClaudeDriver, Out, u64) {
+        let (mut d, mut out, at) = sent_prompt();
+        d.permission = Some("bypassPermissions".into());
+        out.stdin.clear();
+        (d, out, at)
+    }
+
+    /// The CLI's echo of the one `control_response` in `out`, and the failed call's result.
+    fn echo_and_result(
+        d: &mut ClaudeDriver,
+        at: &mut u64,
+        out: &mut Out,
+        tid: &str,
+    ) -> Vec<AgentEvent> {
+        let mut echo: Value = serde_json::from_str(&out.lines()[0]).unwrap();
+        echo["isReplay"] = json!(true);
+        out.stdin.clear();
+        let mut ev = feed(d, at, out, echo);
+        ev.extend(feed(
+            d,
+            at,
+            out,
+            json!({"type":"user","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":tid,"is_error":true,"content":"denied"}]},
+            "parent_tool_use_id":null,"uuid":format!("u-{tid}")}),
+        ));
+        ev
+    }
+
+    fn question_done(ev: &[AgentEvent], id: &str) -> (ItemStatus, Value) {
+        ev.iter()
+            .find_map(|e| match e {
+                AgentEvent::ItemCompleted {
+                    id: i,
+                    status,
+                    body,
+                    ..
+                } if i == id => Some((*status, body.clone())),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no completed {id}: {ev:?}"))
+    }
+
+    /// In bypass a safety check is not allowed by the driver: it is a question with the CLI's
+    /// reason and the command, clocked. Any other ask is still answered allow at once.
+    #[test]
+    fn a_safety_check_in_bypass_is_asked_and_other_asks_are_allowed() {
+        let (mut d, mut out, mut at) = bypassed();
+        let ev = feed(&mut d, &mut at, &mut out, safety_request("r1", "t1"));
+        let qs = questions(&ev);
+        assert_eq!(qs.len(), 1, "{ev:?}");
+        assert_eq!(qs[0].0, "t1:ask");
+        assert_eq!(qs[0].1.prompt, format!("{RISK}\n{RM}"));
+        assert_eq!(qs[0].1.options, ["Allow", "Deny"]);
+        assert!(out.stdin.is_empty(), "not answered by the driver");
+        assert!(
+            ev.iter()
+                .any(|e| matches!(e, AgentEvent::ItemUpdated { id, body }
+                if id == "t1:ask" && body["deny_after_ms"] == SAFETY_WAIT_MS)),
+            "the item says its time limit: {ev:?}"
+        );
+        // the same request again changes nothing
+        let again = feed(&mut d, &mut at, &mut out, safety_request("r1", "t1"));
+        assert!(questions(&again).is_empty() && out.stdin.is_empty());
+
+        let plain = permission_request("r2", "t2", "Bash", json!({"command":"ls /"}));
+        let ev = feed(&mut d, &mut at, &mut out, plain);
+        assert!(questions(&ev).is_empty(), "{ev:?}");
+        assert_eq!(
+            answered(&out),
+            json!({"behavior":"allow","updatedInput":{"command":"ls /"}})
+        );
+    }
+
+    /// Outside bypass a safety check is the plain permission question, with no time limit.
+    #[test]
+    fn a_safety_check_outside_bypass_waits_for_ever() {
+        let (mut d, mut out, mut at) = sent_prompt();
+        d.permission = Some("acceptEdits".into());
+        out.stdin.clear();
+        let ev = feed(&mut d, &mut at, &mut out, safety_request("r1", "t1"));
+        assert_eq!(questions(&ev)[0].1.prompt, "Allow Bash?");
+        assert_eq!(d.tick(0, &mut out), None);
+        assert_eq!(d.tick(u64::MAX, &mut out), None);
+        assert!(out.stdin.is_empty());
+    }
+
+    /// Nobody answers: at the deadline the driver denies with the terminal's words and the item
+    /// ends as a Deny that says why. After three, the next is denied at once with no item, until
+    /// the user writes again.
+    #[test]
+    fn an_unanswered_safety_check_is_denied_and_the_fourth_at_once() {
+        let (mut d, mut out, mut at) = bypassed();
+        let deny = json!({"behavior":"deny","message":NOBODY});
+        let mut now = 1_000;
+        for n in 1..=3 {
+            let (rid, tid) = (format!("r{n}"), format!("t{n}"));
+            let ev = feed(&mut d, &mut at, &mut out, safety_request(&rid, &tid));
+            assert_eq!(questions(&ev).len(), 1, "ask {n}: {ev:?}");
+            // the first tick starts the clock
+            assert_eq!(d.tick(now, &mut out), Some(now + SAFETY_WAIT_MS));
+            assert_eq!(
+                d.tick(now + SAFETY_WAIT_MS - 1, &mut out),
+                Some(now + SAFETY_WAIT_MS)
+            );
+            assert!(out.stdin.is_empty(), "not before the deadline");
+            now += SAFETY_WAIT_MS;
+            assert_eq!(d.tick(now, &mut out), None);
+            assert_eq!(answered(&out), deny);
+            assert_eq!(d.tick(now + 1, &mut out), None);
+            assert_eq!(out.lines().len(), 1, "denied once");
+            assert!(matches!(
+                d.answer(&rid, &Answer::Option(0), &mut out),
+                Err(Error::UnknownRequest(_))
+            ));
+            let ev = echo_and_result(&mut d, &mut at, &mut out, &tid);
+            assert!(ev.contains(&AgentEvent::QuestionResolved { request_id: rid }));
+            let (status, body) = question_done(&ev, &format!("{tid}:ask"));
+            assert_eq!(status, ItemStatus::Answered);
+            assert_eq!(body["answered"], json!({"Option": 1}), "Deny");
+            assert_eq!(body["reason"], NO_ANSWER);
+            assert!(out.stdin.is_empty());
+        }
+        let ev = feed(&mut d, &mut at, &mut out, safety_request("r4", "t4"));
+        assert!(questions(&ev).is_empty(), "no card: {ev:?}");
+        assert_eq!(answered(&out), deny);
+        assert_eq!(d.tick(now, &mut out), None);
+        out.stdin.clear();
+
+        // a message from the user: the next one is asked again
+        d.prompt("go on", PromptHow::Queue, &mut out).unwrap();
+        out.stdin.clear();
+        let ev = feed(&mut d, &mut at, &mut out, safety_request("r5", "t5"));
+        assert_eq!(questions(&ev).len(), 1, "{ev:?}");
+        assert!(out.stdin.is_empty());
+    }
+
+    /// The user's own answer before the deadline is the usual one, and the clock stops.
+    #[test]
+    fn an_answer_before_the_deadline_stops_the_clock() {
+        for (pick, want) in [
+            (0, json!({"behavior":"allow","updatedInput":{"command":RM}})),
+            (1, json!({"behavior":"deny","message":"The user said no."})),
+        ] {
+            let (mut d, mut out, mut at) = bypassed();
+            feed(&mut d, &mut at, &mut out, safety_request("r1", "t1"));
+            assert_eq!(d.tick(1_000, &mut out), Some(1_000 + SAFETY_WAIT_MS));
+            d.answer("r1", &Answer::Option(pick), &mut out).unwrap();
+            assert_eq!(answered(&out), want);
+            assert_eq!(d.tick(u64::MAX, &mut out), None, "nothing is clocked");
+            assert_eq!(out.lines().len(), 1, "no second response");
+            assert_eq!(d.unanswered, 0);
+            if pick == 1 {
+                let ev = echo_and_result(&mut d, &mut at, &mut out, "t1");
+                let (status, body) = question_done(&ev, "t1:ask");
+                assert_eq!(status, ItemStatus::Answered);
+                assert_eq!(body["answered"], json!({"Option": 1}));
+                assert!(body.get("reason").is_none(), "the user's own Deny: {body}");
+            }
+        }
     }
 
     /// The daemon restarts between the answer and the CLI's echo of it: the persisted option index

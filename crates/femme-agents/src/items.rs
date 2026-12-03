@@ -97,7 +97,10 @@ pub struct QuestionItem {
     pub q: femme_proto::state::Question,
     /// The answer, once the user gave one.
     pub answered: Option<Answer>,
-    /// Why the question ended `Failed` without an answer; absent otherwise.
+    /// Why the question ended `Failed` without an answer, or why the driver gave the answer itself
+    /// (Claude: a safety check denied for want of one, "no answer in 2 min"); absent otherwise.
+    /// A pending item's body may also carry `deny_after_ms` (Claude, a safety check in bypass): the
+    /// driver denies it that long after the item's own time unless the user answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }

@@ -503,6 +503,15 @@ pub trait Driver: Send {
         self.prompt(text, how, out)
     }
 
+    /// The driver's clock: `now_ms` is Unix milliseconds. Whatever is due is done (Claude denies a
+    /// safety check nobody answered in time), and the return is when to call again at the latest,
+    /// `None` when nothing waits on time. The daemon calls it after every other call and when
+    /// that time has come; a driver with nothing timed ignores it, which is the default.
+    fn tick(&mut self, now_ms: u64, out: &mut Out) -> Option<u64> {
+        let _ = (now_ms, out);
+        None
+    }
+
     /// Stop the current turn (like Esc in the TUI). Held prompts are kept ([`Driver::prompt`]).
     /// While no turn runs this is an `Ok` that writes nothing (Pi still cancels an open dialog,
     /// Claude refuses with `Error::State` until its `initialize` is answered); after
