@@ -624,7 +624,8 @@ impl Actor {
             self.begin(&d).await;
         }
         while !self.stop {
-            let wake = [self.restart_at, self.tick_at, self.upgrade_at]
+            let driver_at = self.tick_driver().await;
+            let wake = [self.restart_at, self.tick_at, self.upgrade_at, driver_at]
                 .into_iter()
                 .flatten()
                 .min();
@@ -1104,6 +1105,19 @@ impl Actor {
             Ok(_) => {}
             Err(e) => tracing::warn!(sid = %self.sid, %e, "holder gone; session not marked"),
         }
+    }
+
+    /// The driver's own clock ([`Driver::tick`]), before every wait: what is due is written (Claude
+    /// denies a safety check nobody answered), and the return is when it wants to be called again.
+    /// The agent's echo of what was written brings the events, as after an answer.
+    async fn tick_driver(&mut self) -> Option<Instant> {
+        self.ready().ok()?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        let next = self.driver.tick(now, &mut self.out);
+        self.flush().await;
+        next.map(|at| Instant::now() + Duration::from_millis(at.saturating_sub(now)))
     }
 
     async fn on_timer(&mut self, d: &Daemon) {
