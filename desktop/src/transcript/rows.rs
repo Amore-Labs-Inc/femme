@@ -1057,6 +1057,7 @@ impl Transcript {
             return div().into_any_element();
         };
         let pending = e.item.status == ItemStatus::Pending;
+        let asked = e.item.ts;
         let preview = e.item.preview.clone();
         let question = match self.items.parsed(e) {
             Parsed::Question(q) => Some(q.clone()),
@@ -1072,7 +1073,11 @@ impl Transcript {
         };
         if pending && q.open() {
             self.ask_for(seq, &q.q, window, cx);
-            return self.open_question(seq, &q, sel, cx);
+            let denies = q.deny_after_ms.map(|after| {
+                self.count_down(cx);
+                super::question::denies_in(asked, after, super::live::now_ms())
+            });
+            return self.open_question(seq, &q, denies, sel, cx);
         }
         answered_question(&q, sel)
     }
@@ -1083,6 +1088,7 @@ impl Transcript {
         &self,
         seq: u64,
         q: &QuestionBody,
+        denies: Option<String>,
         sel: &Sel,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1147,7 +1153,8 @@ impl Transcript {
                     cx.listener(move |this, _, _, cx| this.answer(seq, Answer::Cancel, cx)),
                 ),
             )
-            .when(sending, |d| d.child(meta("sending…")));
+            .when(sending, |d| d.child(meta("sending…")))
+            .when_some(denies.filter(|_| !sending), |d, t| d.child(meta(t)));
 
         column(
             dialog().flex().flex_col().child(tb("question")).child(
@@ -1183,7 +1190,8 @@ struct ToolView {
 /// A question that was answered, or ended unanswered: the prompt and what became of it.
 fn answered_question(q: &QuestionBody, sel: &Sel) -> AnyElement {
     let fate = match (q.answer_text(), &q.reason) {
-        (Some(answer), _) => format!("→ {answer}"),
+        (Some(answer), Some(reason)) => format!("→ {answer} · {reason}"),
+        (Some(answer), None) => format!("→ {answer}"),
         (None, Some(reason)) => format!("not answered: {reason}"),
         (None, None) => "not answered".to_owned(),
     };

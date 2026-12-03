@@ -125,6 +125,8 @@ pub struct Transcript {
     pub(super) ctx: Entity<crate::ui::ctx::Menu>,
     /// Redraws once a second while the session works, for the clock in the working line.
     ticker: Option<Task<()>>,
+    /// The next redraw of a question that counts down ([`Self::count_down`]).
+    countdown: Option<Task<()>>,
     /// The working line the last row shows, `None` when the session is idle.
     pub(super) working: Option<String>,
     /// The prompts on their way that the last row shows ([`crate::net::Model::outbox`]).
@@ -214,6 +216,7 @@ impl Transcript {
             note: None,
             ctx: cx.new(crate::ui::ctx::Menu::new),
             ticker: None,
+            countdown: None,
             working: None,
             sent: Vec::new(),
             sent_timer: None,
@@ -859,6 +862,21 @@ impl Transcript {
             .is_some_and(|s| s.status == SessionStatus::Working)
     }
 
+    /// A question on screen counts down: draw again in a second. Each draw of such a row asks
+    /// anew, so the redraws end with the row.
+    pub(super) fn count_down(&mut self, cx: &mut Context<Self>) {
+        if self.countdown.is_some() {
+            return;
+        }
+        self.countdown = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::power::tick()).await;
+            let _ = this.update(cx, |this, cx| {
+                this.countdown = None;
+                cx.notify();
+            });
+        }));
+    }
+
     fn working_line(&mut self, cx: &mut Context<Self>) -> Option<String> {
         // A subagent's view works while its call has no result.
         let view_done = self
@@ -1353,7 +1371,7 @@ fn goal_card(condition: &str, reason: Option<&str>) -> Div {
 }
 
 /// Unix ms now.
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)

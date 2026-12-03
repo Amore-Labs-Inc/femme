@@ -104,7 +104,12 @@ Keep it current: when your module's public API changes, edit your section in the
 - **Centre**: for a Claude/Codex/Pi session the transcript (top) + composer (bottom). For a shell
   session the terminal pane fills it. The transcript shows what the agent streams: the user's own
   messages (with their attachments as thumbnails, hover = preview), assistant text as markdown, tool
-  calls folded, questions as answerable rows. A link in the markdown, and a bare `http://` or
+  calls folded, questions as answerable rows. A Claude chat in bypass asks only what Claude Code
+  never auto-approves, its safety checks (an `rm` on a glob it cannot rule out as dangerous): the
+  row is Claude Code's reason with the command under it, Allow / Deny and a countdown
+  (`denies in 1:42`). As in the terminal it is denied after two minutes without an answer (the
+  row then reads `→ Deny · no answer in 2 min` and Claude goes on with what needs no approval),
+  and after three of those the next are denied at once until the user writes. A link in the markdown, and a bare `http://` or
   `https://` address in its text, opens in the system's browser on a click (the pointer turns to a
   hand over it): the words of a link are the target, not the dim address after them, and only web
   and mail addresses open (a `file:`, `javascript:` or app-scheme link is shown, not followed).

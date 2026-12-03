@@ -13,8 +13,12 @@ pub struct QuestionBody {
     pub q: Question,
     /// The answer, once the user gave one.
     pub answered: Option<Answer>,
-    /// Why the question ended without an answer (the turn was interrupted, the agent exited).
+    /// Why the question ended without an answer (the turn was interrupted, the agent exited), or
+    /// why the agent's driver answered it itself ("no answer in 2 min").
     pub reason: Option<String>,
+    /// The driver denies it this long after the item's own time unless the user answers (a Claude
+    /// safety check in a bypass chat).
+    pub deny_after_ms: Option<i64>,
 }
 
 /// Reads the body of a `Question` item; `None` when it carries no usable question.
@@ -26,11 +30,22 @@ pub fn parse(json: &str) -> Option<QuestionBody> {
         .filter(|a| !a.is_null())
         .and_then(|a| serde_json::from_value::<Answer>(a.clone()).ok());
     let reason = v.get("reason").and_then(Value::as_str).map(str::to_owned);
+    let deny_after_ms = v.get("deny_after_ms").and_then(Value::as_i64);
     Some(QuestionBody {
         q,
         answered,
         reason,
+        deny_after_ms,
     })
+}
+
+/// The countdown of a question asked at `asked_ms` that is denied `after_ms` later: "denies in
+/// 1:42", down to 0:00.
+// ponytail: the item's time is the daemon's clock and `now_ms` is this machine's; two clocks that
+// disagree shift the label by as much. Send the time left instead if that is ever seen.
+pub fn denies_in(asked_ms: i64, after_ms: i64, now_ms: i64) -> String {
+    let left = (asked_ms + after_ms - now_ms).clamp(0, after_ms) / 1000;
+    format!("denies in {}:{:02}", left / 60, left % 60)
 }
 
 impl QuestionBody {
@@ -138,6 +153,26 @@ mod tests {
         assert!(!q.open());
         assert_eq!(q.reason.as_deref(), Some("interrupted"));
         assert_eq!(q.answer_text(), None);
+    }
+
+    #[test]
+    fn a_safety_check_counts_down_and_says_why_it_was_denied() {
+        let q = parse(&body(json!({"answered": null, "deny_after_ms": 120_000}))).unwrap();
+        assert!(q.open());
+        assert_eq!(q.deny_after_ms, Some(120_000));
+        assert_eq!(parse(&body(json!({}))).unwrap().deny_after_ms, None);
+        assert_eq!(denies_in(5_000, 120_000, 23_400), "denies in 1:41");
+        assert_eq!(denies_in(5_000, 120_000, 125_000), "denies in 0:00");
+        assert_eq!(denies_in(5_000, 120_000, 999_000), "denies in 0:00");
+        assert_eq!(denies_in(5_000, 120_000, 0), "denies in 2:00", "clocks apart");
+        // denied for want of an answer: the driver's Deny, and its reason
+        let q = parse(&body(
+            json!({"answered": {"Option": 1}, "reason": "no answer in 2 min"}),
+        ))
+        .unwrap();
+        assert!(!q.open());
+        assert_eq!(q.answer_text().as_deref(), Some("beta"));
+        assert_eq!(q.reason.as_deref(), Some("no answer in 2 min"));
     }
 
     #[test]
