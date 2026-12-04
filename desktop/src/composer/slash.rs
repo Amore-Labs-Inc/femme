@@ -122,6 +122,38 @@ pub fn runs_now(text: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
 }
 
+/// The most characters of a command a notice quotes.
+const HEAD: usize = 60;
+
+/// `text` cut to its first line and [`HEAD`] characters, with `…` where anything is left out: how a
+/// notice names a command, so that a `/goal` of thousands of characters is never printed whole.
+pub fn head(text: &str) -> String {
+    let text = text.trim();
+    let cut: String = text
+        .lines()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .take(HEAD)
+        .collect();
+    if cut.len() < text.len() {
+        format!("{cut}…")
+    } else {
+        cut
+    }
+}
+
+/// The line under the input once `text` was sent: a `/` command sent to a session that was
+/// `working` (read when it went out; the daemon marks a session working for a command's own turn
+/// at once) waits for the running turn, and without a line it looks as if nothing happened. `None`
+/// when nothing waits: the session was idle, the text is no command, the model's switch is done by
+/// the daemon at once, and `/btw` forks the conversation beside the turn instead.
+pub fn queued_notice(working: bool, text: &str) -> Option<String> {
+    let t = text.trim_start();
+    (working && t.starts_with('/') && !t.starts_with("/model ") && !runs_now(t))
+        .then(|| format!("{} is queued: it runs when the current turn ends", head(t)))
+}
+
 /// How a send reaches a session that is `working`, as the terminal's keys do: Enter joins the
 /// running turn at its next tool boundary (`Steer`), ctrl-Enter (`secondary`) stops the turn and
 /// sends now (`InterruptThenSend`), and a `/command` waits for the turn to end (`Queue`), since the
@@ -154,6 +186,34 @@ mod tests {
         assert_eq!(how_for(true, true, "/compact"), Queue);
         assert_eq!(how_for(false, false, "hi"), Queue);
         assert_eq!(how_for(false, true, "hi"), Queue);
+    }
+
+    #[test]
+    fn a_notice_quotes_a_command_by_its_head() {
+        assert_eq!(head("/effort low"), "/effort low");
+        assert_eq!(head("  /goal ship it\nmore\n"), "/goal ship it…");
+        let long = format!("/goal {}", "x".repeat(23_000));
+        let h = head(&long);
+        assert_eq!(h.chars().count(), HEAD + 1);
+        assert!(h.starts_with("/goal xxx") && h.ends_with('…'));
+        assert_eq!(head(""), "");
+    }
+
+    #[test]
+    fn only_a_command_sent_mid_turn_is_queued_and_the_line_stays_short() {
+        let goal = format!("/goal {}", "x".repeat(23_000));
+        // sent to an idle session, a command is no wait: it runs as its own turn
+        assert_eq!(queued_notice(false, &goal), None);
+        let line = queued_notice(true, &goal).unwrap();
+        assert!(line.ends_with("is queued: it runs when the current turn ends"));
+        assert!(line.chars().count() < 120, "{}", line.chars().count());
+        assert_eq!(
+            queued_notice(true, "  /compact").as_deref(),
+            Some("/compact is queued: it runs when the current turn ends")
+        );
+        for no in ["also say banana", "/model opus", "/btw what is 2+2"] {
+            assert_eq!(queued_notice(true, no), None, "{no}");
+        }
     }
 
     #[test]

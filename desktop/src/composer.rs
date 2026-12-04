@@ -134,6 +134,10 @@ struct Pending {
     /// The op id it went under, which names its faded bubble in the transcript
     /// ([`crate::net::Model::outbox`]) until its stored message comes, and is dropped if refused.
     shown: OpId,
+    /// Whether the session was working when the prompt went out: a `/` command sent then waits for
+    /// that turn. Read at the send, not when the daemon answers, because by then the daemon has
+    /// marked the session working for the command's own turn, and there is nothing to wait for.
+    working: bool,
 }
 
 impl Composer {
@@ -777,6 +781,7 @@ impl Composer {
         };
         let text = input.read(cx).value().to_string();
         let target = self.target(cx);
+        let working = self.working(cx);
         let gate = match self.drafts.get(sid) {
             Some(draft) => draft.gate(&text, target),
             None => draft::Draft::default().gate(&text, target),
@@ -825,6 +830,7 @@ impl Composer {
             text,
             ids,
             shown,
+            working,
         };
         cx.spawn_in(window, async move |this, cx| {
             let result = answer.await;
@@ -850,6 +856,7 @@ impl Composer {
             text,
             ids,
             shown,
+            working,
         } = pending;
         // A `/` command is the agent's business: the daemon stores no message for it.
         if result.is_err() || text.trim_start().starts_with('/') {
@@ -861,15 +868,6 @@ impl Composer {
                 });
             }
         }
-        // A `/` command (the model's switch aside, which the daemon does at once) waits for the
-        // running turn to end: say so, or it looks as if nothing happened. `/btw` runs at once too:
-        // the daemon forks the conversation beside the turn instead of handing it to the agent.
-        let t = text.trim_start();
-        let waits = result.is_ok()
-            && t.starts_with('/')
-            && !t.starts_with("/model ")
-            && !slash::runs_now(t)
-            && self.working(cx);
         let Some(draft) = self.drafts.get_mut(sid) else {
             return;
         };
@@ -890,8 +888,7 @@ impl Composer {
                 }
             }
             Ok(_) => {
-                draft.notice =
-                    waits.then(|| format!("{t} is queued: it runs when the current turn ends"));
+                draft.notice = slash::queued_notice(working, &text);
                 let gone = draft.sent(&ids);
                 if draft.text == text {
                     draft.text.clear();
