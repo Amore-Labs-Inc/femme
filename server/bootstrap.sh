@@ -87,7 +87,14 @@ case $femmed in 1) units="$units femmed" ;; 2) units=femmed ;; esac
 if [ -n "${BOARD_URL:-}" ] && [ "${BOARD_PUBLIC:-0}" = 1 ]; then
   # Optional (BOARD_PUBLIC=1): the board on the internet, for agents that call the API from elsewhere.
   # Caddy terminates HTTPS for the board (automatic certificate for BOARD_URL's host).
-  command -v caddy >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq caddy; }
+  # From Caddy's own apt repository: Ubuntu 24.04's caddy is 2.6.2, too old to offer the hybrid
+  # post-quantum TLS key exchange (X25519MLKEM768, the default from 2.10). An older one is upgraded.
+  if ! caddy version 2>/dev/null | grep -qE '^v(2\.(1[0-9]|[2-9][0-9])|[3-9])'; then
+    sudo apt-get install -y -qq debian-keyring debian-archive-keyring apt-transport-https curl gnupg
+    curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/gpg.key | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+    curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt | sudo tee /etc/apt/sources.list.d/caddy-stable.list >/dev/null
+    sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq -o Dpkg::Options::=--force-confold caddy
+  fi
   # encode: the browser terminal polls the screen several times a second; compressed it is ~5x smaller.
   # timeouts: the board takes one request at a time, so a client trickling a body may hold it 5 min, not forever
   # (time for a 64 MiB attachment on a slow uplink).
