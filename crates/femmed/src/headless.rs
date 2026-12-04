@@ -2049,6 +2049,10 @@ fn effort_switch(text: &str) -> Option<String> {
     (!level.is_empty() && !level.contains(char::is_whitespace)).then(|| level.to_lowercase())
 }
 
+/// The longest `/goal` condition Claude Code takes: it answers a longer one with "Goal condition is
+/// limited to 4000 characters" and sets no goal.
+const GOAL_MAX_CHARS: usize = 4000;
+
 /// What a `/goal` prompt does to the session's goal: `/goal <condition>` sets one (`Active`,
 /// the checker's sentinel confirms it), `/goal clear` ends it; `/goal` alone only asks.
 fn goal_switch(text: &str) -> Option<Goal> {
@@ -2057,6 +2061,10 @@ fn goal_switch(text: &str) -> Option<Goal> {
         return None;
     }
     let condition = rest.trim();
+    // refused by the CLI: no goal is set, so none may show as working on the row
+    if condition.chars().count() > GOAL_MAX_CHARS {
+        return None;
+    }
     let state = match condition {
         "" => return None,
         "clear" => GoalState::Cleared,
@@ -3888,6 +3896,10 @@ mod tests {
         );
         assert_eq!(goal_switch("/goal"), None);
         assert_eq!(goal_switch("/goals x"), None);
+        // the CLI refuses a condition over its limit: it is no goal, whatever the row says
+        let at = |n| goal_switch(&format!("/goal {}", "x".repeat(n))).map(|g| g.state);
+        assert_eq!(at(GOAL_MAX_CHARS), Some(GoalState::Active));
+        assert_eq!(at(GOAL_MAX_CHARS + 1), None);
         // the stream's `not met` of the turn that queued the clear does not undo it; a new goal does
         let g = |state| Goal {
             condition: "c".into(),
