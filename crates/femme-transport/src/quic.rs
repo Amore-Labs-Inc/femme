@@ -309,8 +309,14 @@ impl DeviceIdentity {
 // ---------------------------------------------------------------------------------------------
 // TLS verifiers
 
+/// Key exchange is the hybrid post-quantum group only (X25519 with ML-KEM-768): both ends are
+/// this code, so there is no classical peer to fall back for, and traffic recorded today stays
+/// closed to a later quantum computer. Builds before this one already offered it first.
 fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+    Arc::new(CryptoProvider {
+        kx_groups: vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768],
+        ..rustls::crypto::aws_lc_rs::default_provider()
+    })
 }
 
 /// What the client says when the server's certificate is not the pinned one.
@@ -974,6 +980,14 @@ fn peer_spki(conn: &quinn::Connection) -> Option<[u8; 32]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A classical-only key exchange must never come back: a handshake that completes at all
+    /// (every connecting test in this crate) is then a hybrid post-quantum one.
+    #[test]
+    fn key_exchange_is_hybrid_post_quantum_only() {
+        let names: Vec<_> = provider().kx_groups.iter().map(|g| g.name()).collect();
+        assert_eq!(names, [rustls::NamedGroup::X25519MLKEM768]);
+    }
 
     #[test]
     fn the_client_keeps_no_resumption_store() {
