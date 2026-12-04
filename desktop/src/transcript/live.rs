@@ -53,6 +53,10 @@ const PAGE: u16 = 100;
 /// How long to wait before joining a scope again after the daemon refused.
 const RETRY: Duration = Duration::from_secs(3);
 
+/// The tallest a goal's card is, opened or as a tooltip, before it scrolls or is cut: a goal can
+/// run to thousands of characters, and the card must not push the transcript out of the pane.
+const GOAL_CARD_H: f32 = 220.;
+
 /// How long the user has to be away from the end before the "↓" pill shows: a short scroll up
 /// and back does not make it blink.
 const PILL_AFTER: Duration = Duration::from_millis(150);
@@ -1117,9 +1121,10 @@ impl Transcript {
         net.read(cx).model.sessions.get(&sid)?.goal.clone()
     }
 
-    /// The strip above the composer while the session has a `/goal`: `◎ goal · <condition> ·
+    /// The strip above the composer while the session has a `/goal`: `▸ ◎ goal · <condition> ·
     /// working | not met yet`, then `✓ goal · … · achieved` until the next prompt. Hovering shows
-    /// the whole condition and the checker's last reason; a click keeps them under the strip.
+    /// the condition and the checker's last reason (cut at [`GOAL_CARD_H`]); a click opens them
+    /// under the strip (`▾`, scrolling past [`GOAL_CARD_H`]) and a second click minimizes it again.
     fn goal_strip(&self, cx: &mut Context<Self>) -> Option<Div> {
         let g = self.goal.as_ref()?;
         let (mark, colour, verdict) = match g.state {
@@ -1145,9 +1150,18 @@ impl Transcript {
             }))
             .tooltip(move |window, cx| {
                 let card = card.clone();
-                Tooltip::element(move |_, _| goal_card(&card.0, card.1.as_deref()))
-                    .build(window, cx)
+                Tooltip::element(move |_, _| {
+                    goal_card(&card.0, card.1.as_deref())
+                        .max_h(px(GOAL_CARD_H))
+                        .overflow_hidden()
+                })
+                .build(window, cx)
             })
+            .child(
+                div()
+                    .flex_none()
+                    .child(if self.goal_open { "▾" } else { "▸" }),
+            )
             .child(div().flex_none().text_color(colour).child(mark))
             .child(div().flex_none().child("goal ·"))
             .child(
@@ -1182,9 +1196,15 @@ impl Transcript {
                 .child(row)
                 .when(self.goal_open, |d| {
                     d.child(
-                        goal_card(&g.condition, g.reason.as_deref())
-                            .px(px(6.))
-                            .pb(px(6.)),
+                        div()
+                            .id("goal-card")
+                            .max_h(px(GOAL_CARD_H))
+                            .overflow_y_scroll()
+                            .child(
+                                goal_card(&g.condition, g.reason.as_deref())
+                                    .px(px(6.))
+                                    .pb(px(6.)),
+                            ),
                     )
                 }),
         )

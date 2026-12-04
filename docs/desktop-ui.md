@@ -186,11 +186,13 @@ Keep it current: when your module's public API changes, edit your section in the
   is unchanged: a message sent while a subagent is on show goes to the session as always.
 - **Goal** (Claude's `/goal <condition>`, 2.1.319+): while the session has a goal, a 24 px strip in
   the subagent strip's dress sits at the foot of the transcript box, above the composer:
-  `◎ goal · <condition, one line, cut with …> · working`, `· not met yet` after the checker said no
+  `▸ ◎ goal · <condition, one line, cut with …> · working`, `· not met yet` after the checker said no
   (Claude goes on by itself), then `✓ goal · … · achieved` (mark and verdict in `goal_met`), which
   stays until the next prompt; `/goal clear` or `/clear` take it down at once. Hovering the strip
-  shows the whole condition and the checker's last reason; a click keeps them under the strip
-  until the next click or verdict. Each "not yet" is also a muted row in the transcript,
+  shows the condition and the checker's last reason, cut at 220 px; a click opens them under the
+  strip (`▾`, a scrolling card at most 220 px tall, so a long goal never pushes the transcript out
+  of the pane) and the next click minimizes it again. A goal is at most 4000 characters: Claude
+  refuses a longer one and the strip does not show it. Each "not yet" is also a muted row in the transcript,
   `◎ goal not met yet · <the checker's reason, whole>` (a note row shows all its lines now, not the
   first). A Monitor event (Claude's `<task-notification>` line, never a "you" bubble) is such a
   row too, `◷ <description> · <event>`: one of several lines shows the first and unfolds on a click.
