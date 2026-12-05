@@ -163,7 +163,10 @@ Keep it current: when your module's public API changes, edit your section in the
   lightbox when clicked, like the files panel does. Tell the agent in its CLAUDE.md: "to show the user a picture, run `femmed show <path>
   \"what it is\"`".
   A video (`.mp4`, `.mov`, `.webm`, `.mkv`, `.avi`, `.m4v`) goes up as it is when it fits one
-  blob (64 MiB); the transcript shows a still of it with a ▶, and a click plays it in the lightbox
+  blob (64 MiB) and the phone can play it; one in a container iOS's player cannot open (WebM, MKV,
+  AVI, VP8/VP9/AV1, or sound other than AAC/MP3) is converted on the box to an H.264/AAC MP4 with
+  faststart first (`femmed show`: ffprobe decides, ffmpeg converts, the name keeps its stem). The
+  transcript shows a still of it with a ▶, and a click plays it in the lightbox
   (`desktop/src/video.rs`: `ffmpeg` decodes raw frames and the sound, `pw-play` or `paplay` plays
   it). A bigger one goes as a silent, looping animated GIF that ffmpeg makes on the box (640 px,
   the first minute, at most 200 frames; gpui animates a GIF held in memory, not a WebP).

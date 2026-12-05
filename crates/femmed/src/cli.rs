@@ -9,7 +9,9 @@
 //!   A bare `claude` typed in a FEMME shell pane runs it (`server/claude-shim.sh`).
 //! - `femmed show <file> [caption]`: run by the agent inside a session, puts the file in the
 //!   transcript for the user to see (a screenshot of its work, say); the daemon keeps a copy.
-//!   A video goes as it is (the desktop plays it); one over a blob's size as an animated GIF.
+//!   A video goes as it is when the phone can play it (MP4/MOV, H.264/HEVC); one in a container the
+//!   phone cannot open (WebM, MKV, ...) is converted to an MP4 first, and one over a blob's size is
+//!   an animated GIF.
 //! - `femmed mcp`: the daemon's chats as a stdio MCP server for Claude Code ([`crate::mcp`]).
 //! - `femmed hook <agent> <event> [PAYLOAD]`: what a PTY-mode agent runs to report its status
 //!   (Claude `--settings` hooks, Codex `-c notify=[...]`, the pi extension). It wraps the agent's
@@ -546,18 +548,37 @@ async fn open(
 async fn show(file: &Path, caption: Option<String>) -> anyhow::Result<String> {
     let env_sid: Option<femme_proto::Sid> =
         std::env::var("FEMME_SID").ok().and_then(|s| s.parse().ok());
-    // a video goes as it is, for the desktop's player; one too big for a blob goes as an
-    // animated GIF instead (gpui animates a GIF from memory, not a WebP)
+    // A video the phone can't open (WebM, MKV, AVI, VP9 ...: iOS's player takes MP4/MOV with
+    // H.264/HEVC and AAC/MP3) is converted to an MP4 first; the desktop plays both. One too big for
+    // a blob goes as an animated GIF instead (gpui animates a GIF from memory, not a WebP).
     let too_big =
         std::fs::metadata(file).is_ok_and(|m| m.len() as usize > femme_proto::rpc::MAX_BLOB_PUT);
-    let gif = if is_video(file) && too_big {
-        Some(to_gif(file).await?)
+    let mut temp: Vec<std::path::PathBuf> = Vec::new();
+    let mut src = file.to_path_buf();
+    if is_video(file) && !too_big && !plays_on_ios(file).await {
+        let mp4 = to_mp4(file).await?;
+        if let Some(dir) = mp4.parent() {
+            temp.push(dir.to_path_buf());
+        }
+        let fits = std::fs::metadata(&mp4)
+            .is_ok_and(|m| m.len() as usize <= femme_proto::rpc::MAX_BLOB_PUT);
+        if fits {
+            src = mp4;
+        }
+    }
+    let gif = if is_video(&src)
+        && std::fs::metadata(&src).is_ok_and(|m| m.len() as usize > femme_proto::rpc::MAX_BLOB_PUT)
+    {
+        Some(to_gif(&src).await?)
     } else {
         None
     };
-    let file = gif.as_deref().unwrap_or(file);
+    let file = gif.as_deref().unwrap_or(&src);
     let read = std::fs::read(file).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()));
     if let Some(dir) = gif.as_deref().and_then(Path::parent) {
+        temp.push(dir.to_path_buf());
+    }
+    for dir in &temp {
         let _ = std::fs::remove_dir_all(dir);
     }
     let data = read?;
@@ -668,6 +689,95 @@ fn own_conversation(home: &Path) -> Option<String> {
     })
 }
 
+/// Whether the phone's own player opens a file: `format` is ffprobe's container names, `video` and
+/// `audio` its codecs (`None`: no such stream). iOS takes MP4/MOV with H.264/HEVC video and AAC or
+/// MP3 sound; WebM, MKV, AVI and VP8/VP9/AV1 do not open there.
+fn ios_playable(format: &str, video: Option<&str>, audio: Option<&str>) -> bool {
+    let container = format
+        .split(',')
+        .any(|f| f == "mp4" || f == "mov");
+    let video_ok = matches!(video, Some("h264") | Some("hevc"));
+    let audio_ok = matches!(audio, None | Some("aac") | Some("mp3"));
+    container && video_ok && audio_ok
+}
+
+/// [`ios_playable`] for the streams of `file`, from ffprobe. A file ffprobe cannot read is not.
+async fn plays_on_ios(file: &Path) -> bool {
+    let Ok(out) = tokio::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type,codec_name:format=format_name",
+            "-of",
+            "json",
+        ])
+        .arg(file)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let Ok(v) = serde_json::from_slice::<Value>(&out.stdout) else {
+        return false;
+    };
+    let format = v["format"]["format_name"].as_str().unwrap_or("");
+    let stream = |kind: &str| -> Option<&str> {
+        v["streams"]
+            .as_array()?
+            .iter()
+            .find(|s| s["codec_type"].as_str() == Some(kind))?["codec_name"]
+            .as_str()
+    };
+    ios_playable(format, stream("video"), stream("audio"))
+}
+
+/// `file` as an MP4 the phone plays: H.264 (yuv420p, for the widest support) and AAC, index at the
+/// front so it starts before it is all downloaded. In a temporary folder; the caller removes it.
+async fn to_mp4(file: &Path) -> anyhow::Result<std::path::PathBuf> {
+    let dir = std::env::temp_dir().join(format!("femmed-show-mp4-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+    let out = dir.join(format!("{stem}.mp4"));
+    let ran = tokio::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-i"])
+        .arg(file)
+        .args([
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "22",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-movflags",
+            "+faststart",
+        ])
+        .arg(&out)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .map_err(|e| anyhow::anyhow!("a video needs ffmpeg: {e}"))?;
+    if !ran.status.success() {
+        let _ = std::fs::remove_dir_all(&dir);
+        anyhow::bail!(
+            "ffmpeg could not convert {}: {}",
+            file.display(),
+            String::from_utf8_lossy(&ran.stderr).trim()
+        );
+    }
+    Ok(out)
+}
+
 /// A video `femmed show` turns into an animated GIF, by its extension.
 fn is_video(file: &Path) -> bool {
     file.extension().and_then(|e| e.to_str()).is_some_and(|e| {
@@ -767,6 +877,19 @@ fn finish(what: &str, out: anyhow::Result<String>) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use super::ios_playable;
+
+    #[test]
+    fn a_phone_plays_mp4_h264_aac_and_not_webm() {
+        assert!(ios_playable("mov,mp4,m4a,3gp,3g2,mj2", Some("h264"), Some("aac")));
+        assert!(ios_playable("mov,mp4,m4a,3gp,3g2,mj2", Some("hevc"), None));
+        assert!(ios_playable("mov,mp4,m4a,3gp,3g2,mj2", Some("h264"), Some("mp3")));
+        assert!(!ios_playable("matroska,webm", Some("vp9"), Some("opus")));
+        assert!(!ios_playable("matroska,webm", Some("h264"), Some("aac")));
+        assert!(!ios_playable("mov,mp4,m4a,3gp,3g2,mj2", Some("h264"), Some("opus")));
+        assert!(!ios_playable("avi", Some("mpeg4"), Some("mp3")));
+    }
+
     use std::path::PathBuf;
     use std::pin::Pin;
     use std::task::{Context, Poll};
