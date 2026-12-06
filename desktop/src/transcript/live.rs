@@ -89,6 +89,8 @@ pub struct Transcript {
     task_open: Option<(String, Option<Vec<String>>)>,
     /// Asks for that output again every [`TASK_POLL`].
     task_poll: Option<Task<()>>,
+    /// The chat's MCP servers: sign-in steps and the `/mcp` panel ([`super::mcp`]).
+    pub(super) mcp: super::mcp::Mcp,
     /// The session's `/goal` as the model last said it, for the strip above the composer.
     goal: Option<Goal>,
     /// The goal strip was clicked: the whole condition and the last reason show under it.
@@ -198,6 +200,7 @@ impl Transcript {
             task_poll: None,
             goal: None,
             goal_open: false,
+            mcp: super::mcp::Mcp::default(),
             layout: Layout::default(),
             open: HashSet::new(),
             list,
@@ -240,6 +243,7 @@ impl Transcript {
         self.close_task();
         self.goal = None;
         self.goal_open = false;
+        self.mcp_reset();
         self.layout = Layout::default();
         self.open.clear();
         self.asks.clear();
@@ -365,7 +369,8 @@ impl Transcript {
     }
 
     /// Back from a subagent to the main thread; false when that is what was showing.
-    pub fn back(&mut self, cx: &mut Context<Self>) -> bool {        if self.view.is_none() {
+    pub fn back(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.view.is_none() {
             return false;
         }
         self.set_view(None, cx);
@@ -1287,6 +1292,7 @@ impl Render for Transcript {
         let pill = self.pill(window, cx);
         let strip = self.strip(cx);
         let goal_strip = self.goal_strip(cx);
+        let mcp_panel = self.mcp_panel(cx);
         div()
             .size_full()
             .flex()
@@ -1349,6 +1355,7 @@ impl Render for Transcript {
             )
             .children(strip)
             .children(goal_strip)
+            .children(mcp_panel)
             .child(self.ctx.clone())
     }
 }
