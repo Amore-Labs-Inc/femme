@@ -100,6 +100,8 @@ use crate::{
     StopReason,
 };
 
+mod mcp;
+
 /// `request_id` of the `initialize` control request [`ClaudeDriver::on_start`] sends.
 const INIT_ID: &str = "femme-init";
 /// Request ids of our `get_context_usage` questions start with this (`control("ctx", ..)`).
@@ -324,6 +326,18 @@ pub struct ClaudeDriver {
     /// The items built from each wire line of the open turn, by the line's uuid: what a
     /// `model_refusal_fallback` retracts.
     lines: BTreeMap<String, Vec<String>>,
+    /// The MCP servers as `init` or `mcp_status` last listed them: name to status ([`mcp`]).
+    mcp: BTreeMap<String, String>,
+    /// Our MCP requests the CLI has not answered, by request id.
+    mcp_asks: BTreeMap<String, mcp::Ask>,
+    /// An `mcp_status` to write once the line is done, and for whom.
+    mcp_next: Option<Option<String>>,
+    /// Servers a reply named next to a sign-in word, until the list says whether they need it.
+    mcp_said: BTreeSet<String>,
+    /// Servers that have their "needs sign-in" row, until they connect.
+    // ponytail: a driver made after a daemon restart knows none; a server noticed before it gets
+    // a second row the next time it is wanted
+    mcp_noticed: BTreeSet<String>,
 }
 
 /// A running task (a Bash command or a subagent) of a tool call.
@@ -387,6 +401,11 @@ impl ClaudeDriver {
             version: None,
             fired: None,
             lines: BTreeMap::new(),
+            mcp: BTreeMap::new(),
+            mcp_asks: BTreeMap::new(),
+            mcp_next: None,
+            mcp_said: BTreeSet::new(),
+            mcp_noticed: BTreeSet::new(),
         }
     }
 
@@ -910,7 +929,7 @@ impl ClaudeDriver {
                 detail: (!content.is_empty() && content != text).then(|| content.to_owned()),
                 text,
                 warning: true,
-                task: None,
+                ..Event::default()
             }),
         ));
         // a refusal or the credit gate swaps the session's model unless it covers one reply
@@ -992,6 +1011,7 @@ impl ClaudeDriver {
                 .collect();
             ev.push(AgentEvent::Commands(names));
         }
+        self.mcp_init(v, ev);
         self.permission_mode(v, ev);
     }
 
@@ -1461,6 +1481,12 @@ impl ClaudeDriver {
         } else {
             ItemStatus::Completed
         };
+        // only a failed call's words: a file that quotes the CLI's message is not a lapsed server
+        let said = if is_error {
+            output.clone()
+        } else {
+            String::new()
+        };
         let link = call
             .as_ref()
             .filter(|c| c.name == "Artifact")
@@ -1482,6 +1508,7 @@ impl ClaudeDriver {
             // has, completing it here would overwrite name and input with blanks; only the result
             // is new.
             ev.push(result);
+            self.mcp_result(id, &said, ev);
             return;
         };
         ev.push(done(
@@ -1496,6 +1523,7 @@ impl ClaudeDriver {
             }),
         ));
         ev.push(result);
+        self.mcp_result(id, &said, ev);
     }
 
     /// The tool call `tool_use_id` finished: complete its Question items. Returns whether there were any.
@@ -2161,6 +2189,8 @@ impl ClaudeDriver {
                     .then(|| resp["output"].as_str().unwrap_or("").to_owned()),
                 truncated: resp["truncated"].as_bool().unwrap_or(false),
             });
+        } else if self.mcp_answer(rid, offset, r, ev) {
+            // the list, or a reconnect that asks for it next
         } else if rid.starts_with(CTX_ID) {
             // an error is a CLI older than the request: the bar keeps filling against the window
             if r["subtype"] == "success" {
@@ -2359,6 +2389,8 @@ impl Driver for ClaudeDriver {
         }
         self.track(was, &ev);
         self.take_step(out);
+        self.mcp_hear(&ev);
+        self.mcp_step(out);
         if asks {
             self.ask_context(out);
         }
@@ -2466,6 +2498,10 @@ impl Driver for ClaudeDriver {
         );
         self.tails.insert(rid, task_id.to_owned());
         Ok(())
+    }
+
+    fn mcp(&mut self, reconnect: Option<&str>, out: &mut Out) -> Result<(), Error> {
+        self.mcp_ask(reconnect, out)
     }
 
     fn answer(&mut self, request_id: &str, answer: &Answer, out: &mut Out) -> Result<(), Error> {
