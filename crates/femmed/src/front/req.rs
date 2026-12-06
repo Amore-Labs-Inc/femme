@@ -15,6 +15,7 @@ use femme_store::{items, sessions};
 use super::{Ctx, BODY_MAX};
 use crate::core::{Core, CoreError, CreateSession, PaneRef};
 use crate::daemon::{core_err, Daemon};
+use crate::headless::mcp::SignIn;
 use crate::session::MAIN;
 
 /// The most rows a transcript page returns, whatever the client asked for.
@@ -51,7 +52,8 @@ pub(crate) fn wire(e: CoreError) -> WireErr {
 /// each time the desktop polls) would sit in the `ops` table for a day for nothing. A POST or
 /// DELETE is, so a retry gets what the first try got (a new key's secret is shown once, and a
 /// second `POST /api/keys` would only say the name is taken). A `TaskOutput` reads too, every two
-/// seconds while its panel is open: its 8 KiB answers are not kept.
+/// seconds while its panel is open: its 8 KiB answers are not kept. The MCP requests answer with what
+/// is so now (a list, a fresh sign-in link): a retry asks again.
 pub(crate) fn mutates(req: &Req) -> bool {
     if let Req::BoardApi { method, .. } = req {
         return !method.eq_ignore_ascii_case("GET");
@@ -74,6 +76,9 @@ pub(crate) fn mutates(req: &Req) -> bool {
             | Req::PrVideo { .. }
             | Req::PrAutoFix { on: None }
             | Req::TaskOutput { .. }
+            | Req::McpStatus { .. }
+            | Req::McpSignIn { .. }
+            | Req::McpReconnect { .. }
             | Req::Conversations { .. }
             | Req::PiConversations { .. }
     )
@@ -87,6 +92,10 @@ pub(crate) fn body_max(req: &Req) -> usize {
         Req::FsWrite { .. } => MAX_FS_WRITE + BODY_MAX,
         _ => BODY_MAX,
     }
+}
+
+fn mcp(r: Result<Vec<femme_proto::state::McpServer>, CoreError>) -> Result<Resp, WireErr> {
+    r.map(|servers| Resp::Mcp { servers }).map_err(wire)
 }
 
 fn done(r: Result<(), CoreError>) -> Result<Resp, WireErr> {
@@ -159,6 +168,20 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
         Req::TaskStop { sid, task_id } => done(d.stop_task(sid, &task_id).await),
         Req::TaskOutput { sid, task_id } => match d.task_output(sid, &task_id).await {
             Ok((output, truncated)) => Ok(Resp::TaskOutput { output, truncated }),
+            Err(e) => Err(wire(e)),
+        },
+        Req::McpStatus { sid } => mcp(d.mcp_servers(sid, None).await),
+        Req::McpReconnect { sid, server } => mcp(d.mcp_servers(sid, Some(&server)).await),
+        Req::McpRestart { sid } => done(d.mcp_restart(sid).await),
+        Req::McpSignIn { sid, server } => match d.mcp_sign_in(sid, &server).await {
+            Ok(SignIn::Url(url)) => Ok(Resp::McpSignIn {
+                url: Some(url),
+                command: None,
+            }),
+            Ok(SignIn::Command(command)) => Ok(Resp::McpSignIn {
+                url: None,
+                command: Some(command),
+            }),
             Err(e) => Err(wire(e)),
         },
         Req::Conversations { limit } => conversations(d, limit, false).await,
