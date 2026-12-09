@@ -29,8 +29,8 @@ use femme_agents::{
 use femme_proto::holder::{HolderEvent, Target};
 use femme_proto::rpc::{Answer, PromptHow};
 use femme_proto::state::{
-    Agent, Attention, BgTask, Context, Goal, GoalState, Item, ItemKind, ItemStatus, Mode, Question,
-    Session, SessionStatus,
+    Agent, Attention, BgTask, Context, Goal, GoalState, Item, ItemKind, ItemStatus, McpServer,
+    Mode, Question, Session, SessionStatus,
 };
 use femme_proto::{Id, Sid};
 use femme_store::{items as store_items, sessions, Store, Tx};
@@ -55,6 +55,7 @@ pub(crate) mod btw;
 pub(crate) mod convs;
 pub(crate) mod pi_convs;
 pub(crate) mod fork;
+pub(crate) mod mcp;
 pub(crate) mod title;
 pub(crate) mod upgrade;
 
@@ -166,6 +167,15 @@ enum Cmd {
     TaskOutput {
         task_id: String,
         reply: Tail,
+    },
+    /// Claude's MCP servers, after connecting to `reconnect` again when one is named.
+    Mcp {
+        reconnect: Option<String>,
+        reply: mcp::Listed,
+    },
+    /// End an idle chat's process so that it starts again and reads its MCP servers anew.
+    Restart {
+        reply: Reply,
     },
     Answer {
         request_id: String,
@@ -482,6 +492,8 @@ struct Actor {
     taking: Option<Taken>,
     /// Who waits for a background task's output, by task id.
     tails: Vec<(String, Tail)>,
+    /// Who waits for Claude's MCP servers, by what was asked ([`AgentEvent::McpServers::asked`]).
+    mcp_waits: Vec<(String, mcp::Listed)>,
     /// What the agent said about the saved messages, for the next commit ([`sent::settle`]).
     missed: Vec<sent::Gone>,
     /// Prompts for the next process: the ones the last one dropped, the ones saved before a restart.
@@ -499,6 +511,8 @@ struct Actor {
     failed: bool,
     /// The agent was stopped to start again on another provider's model.
     switching: bool,
+    /// The agent was stopped to start again and read its MCP servers anew (`Req::McpRestart`).
+    reconnecting: bool,
     /// The agent was stopped to start again on a newly installed Claude Code: the version it ran
     /// and the new one.
     upgrading: Option<(String, String)>,
@@ -580,6 +594,7 @@ impl Actor {
             pending_puts: Vec::new(),
             taking: None,
             tails: Vec::new(),
+            mcp_waits: Vec::new(),
             missed: Vec::new(),
             resend: Vec::new(),
             restart_at: None,
@@ -590,6 +605,7 @@ impl Actor {
             tui_from: None,
             failed: false,
             switching: false,
+            reconnecting: false,
             upgrading: None,
             upgraded_to: None,
             version,
@@ -713,6 +729,24 @@ impl Actor {
                         let _ = reply.send(Err(e));
                     }
                 }
+            }
+            Cmd::Mcp { reconnect, reply } => {
+                match self
+                    .task_call(|dr, out| dr.mcp(reconnect.as_deref(), out))
+                    .await
+                {
+                    Ok(()) => {
+                        self.mcp_waits.retain(|(_, w)| !w.is_closed());
+                        self.mcp_waits.push((reconnect.unwrap_or_default(), reply));
+                    }
+                    Err(e) => {
+                        let _ = reply.send(Err(e));
+                    }
+                }
+            }
+            Cmd::Restart { reply } => {
+                let r = self.restart_idle(d).await;
+                let _ = reply.send(r);
             }
             Cmd::Answer {
                 request_id,
@@ -1153,6 +1187,25 @@ impl Actor {
             && self.quiet_since.elapsed() >= d.cfg.upgrade_idle
     }
 
+    /// `Req::McpRestart`: the chat's process ends between turns (its stdin is closed) and
+    /// [`Actor::agent_exited`] starts it again on the same conversation; a new process reads the
+    /// connectors again. `Busy` unless the chat is idle with nothing asked and nothing held.
+    async fn restart_idle(&mut self, d: &Daemon) -> Result<(), CoreError> {
+        self.ready()?;
+        let idle = d.session(self.sid)?.status == SessionStatus::Idle
+            && self.driver.status() == AgentStatus::Idle
+            && self.driver.held_prompts().is_empty();
+        if !self.live || !idle || self.switching || self.upgrading.is_some() {
+            return Err(CoreError::Busy);
+        }
+        self.holder
+            .agent_close_stdin()
+            .await
+            .map_err(|e| CoreError::Internal(e.to_string()))?;
+        self.reconnecting = true;
+        Ok(())
+    }
+
     /// The Claude Code the agent's process runs, as far as known.
     fn running(&self) -> Option<&str> {
         self.driver.version().or(self.version.as_deref())
@@ -1400,6 +1453,13 @@ impl Actor {
             if let Some(i) = self.tails.iter().position(|(id, _)| *id == task_id) {
                 let (_, reply) = self.tails.remove(i);
                 let _ = reply.send(output.map(|o| (o, truncated)).ok_or(CoreError::NotFound));
+            }
+        }
+        for (asked, servers) in f.mcp {
+            // the oldest asker of the same thing: the CLI answers in the order it was asked
+            if let Some(i) = self.mcp_waits.iter().position(|(a, _)| *a == asked) {
+                let (_, reply) = self.mcp_waits.remove(i);
+                let _ = reply.send(Ok(servers));
             }
         }
         let first = row_first(row.state);
@@ -1722,6 +1782,7 @@ impl Actor {
         self.fold.streams.clear();
         // its background tasks died with it, and nobody answers for their output any more
         self.tails.clear();
+        self.mcp_waits.clear();
         self.update(d, None, |s| s.bg_tasks.clear());
         let acts = self.machine.step(Ev::AgentExited);
         if !acts.is_empty() {
@@ -1736,6 +1797,13 @@ impl Actor {
             );
             self.restart(d).await;
             // a switch is not a crash: the next exit may restart it again
+            self.restarted_at = None;
+            return;
+        }
+        if std::mem::take(&mut self.reconnecting) {
+            self.event(d, "Claude restarted to read its MCP servers again");
+            self.restart(d).await;
+            // asked for: the next exit may restart it again
             self.restarted_at = None;
             return;
         }
@@ -2286,14 +2354,14 @@ fn save_commands(d: &Daemon, names: &[String]) {
     }
 }
 
-/// The `/` commands a Claude session takes: the saved list plus FEMME's own `btw` and `fork`,
-/// sorted.
+/// The `/` commands a Claude session takes: the saved list plus FEMME's own `btw`, `fork` and
+/// `mcp`, sorted.
 pub(crate) fn commands(d: &Daemon) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_to_string(d.cfg.state_path("commands.json"))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
-    names.extend(["btw".into(), "fork".into()]);
+    names.extend(["btw".into(), "fork".into(), "mcp".into()]);
     names.sort();
     names.dedup();
     names
@@ -2409,6 +2477,8 @@ struct Folded {
     bg_tasks: Option<Vec<BgTask>>,
     /// Answers to `Driver::task_output`: `(task id, tail, truncated)`.
     tails: Vec<(String, Option<String>, bool)>,
+    /// Answers to `Driver::mcp`: `(what was asked, the servers)`.
+    mcp: Vec<(String, Vec<McpServer>)>,
     /// A prompt of the main thread landed (a mirrored pane's typed line).
     prompted: bool,
     /// The agent gave a prompt back: its text.
@@ -2686,6 +2756,10 @@ fn fold(st: &mut FoldState, sid: Sid, base: &str, events: Vec<AgentEvent>, now: 
                 output,
                 truncated,
             } => f.tails.push((task_id, output, truncated)),
+            // the list nobody asked for (an `init`, the driver's own check) is the driver's
+            AgentEvent::McpServers { servers, asked } => {
+                f.mcp.extend(asked.map(|a| (a, servers)));
+            }
             AgentEvent::Exited { .. } | AgentEvent::Raw(_) => {}
         }
     }
@@ -4321,6 +4395,37 @@ mod tests {
         assert_eq!(a2.try_recv().unwrap(), Ok(("tick 1\ntick 2".into(), false)));
         assert_eq!(a1.try_recv().unwrap(), Err(CoreError::NotFound));
         assert!(rig.a.tails.is_empty());
+    }
+
+    /// Claude's MCP servers go to who asked for that list (plain, or after a reconnect); the list
+    /// nobody asked for (an `init`) answers nobody.
+    #[tokio::test]
+    async fn the_mcp_servers_go_to_who_asked() {
+        let mut rig = Rig::new(Mode::Headless).await;
+        rig.row();
+        let (r1, mut plain) = oneshot::channel();
+        let (r2, mut after) = oneshot::channel();
+        rig.a.mcp_waits.push((String::new(), r1));
+        rig.a.mcp_waits.push(("claude.ai Notion".into(), r2));
+        let list = |status: &str, asked: Option<&str>| AgentEvent::McpServers {
+            servers: vec![McpServer {
+                name: "claude.ai Notion".into(),
+                status: status.into(),
+                wanted: true,
+            }],
+            asked: asked.map(str::to_owned),
+        };
+        let events = vec![list("pending", None)];
+        rig.a.apply(&rig.d, Src::Line(0), events).await;
+        assert!(plain.try_recv().is_err() && after.try_recv().is_err());
+        let events = vec![
+            list("connected", Some("claude.ai Notion")),
+            list("needs-auth", Some("")),
+        ];
+        rig.a.apply(&rig.d, Src::Line(1), events).await;
+        assert_eq!(after.try_recv().unwrap().unwrap()[0].status, "connected");
+        assert_eq!(plain.try_recv().unwrap().unwrap()[0].status, "needs-auth");
+        assert!(rig.a.mcp_waits.is_empty());
     }
 
     /// A `/model` that waited for a restart goes out as the control request with the exact id,

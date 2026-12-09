@@ -159,6 +159,7 @@ fn kinds(ev: &[AgentEvent]) -> Vec<String> {
             AgentEvent::Goal(g) => format!("goal:{:?}", g.state),
             AgentEvent::BackgroundTasks(t) => format!("bg-tasks:{}", t.len()),
             AgentEvent::TaskOutput { task_id, .. } => format!("task-output:{task_id}"),
+            AgentEvent::McpServers { servers, .. } => format!("mcp-servers:{}", servers.len()),
             AgentEvent::Raw(_) => "raw".into(),
             AgentEvent::ItemRetracted { id } => format!("retracted:{id}"),
             AgentEvent::TakenBack { prompt_id, .. } => format!("taken-back:{prompt_id}"),

@@ -98,6 +98,19 @@ pub struct BgTask {
     pub since: i64,
 }
 
+/// One MCP server of a Claude session, as `system/init` and the `mcp_status` control request list
+/// it. Only what a client shows: the server's `config` (it can hold keys) never leaves the daemon.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServer {
+    /// As Claude names it: `claude.ai Google Drive`, `context7`, `plugin:x:y`.
+    pub name: String,
+    /// `connected`, `needs-auth`, `failed`, `pending`, `disabled`.
+    pub status: String,
+    /// The chat tried to use it while it needed sign-in (a failed call, or Claude said so).
+    #[serde(default)]
+    pub wanted: bool,
+}
+
 /// A `/goal` of a Claude session (2.1.319+): a Stop hook keeps Claude working until a checker
 /// judges `condition` met. The transcript on disk says each verdict as a `goal_status` line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

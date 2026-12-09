@@ -123,6 +123,10 @@ pub struct Event {
     /// The agent's own longer wording of the line, shown when its row is unfolded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// The line says this MCP server needs sign-in (Claude: a call to it failed for that, or
+    /// Claude said so): a client offers the sign-in next to it (`Req::McpSignIn`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<String>,
 }
 
 /// A background task's end (Claude's `task_notification`): an `Agent` run in the background or a

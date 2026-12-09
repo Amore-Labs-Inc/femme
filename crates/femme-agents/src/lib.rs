@@ -98,7 +98,7 @@ pub mod pi;
 pub use common::uuid_v4;
 
 use femme_proto::rpc::{Answer, PromptHow};
-use femme_proto::state::{Agent, BgTask, Goal, ItemKind, ItemStatus, Question, Usage};
+use femme_proto::state::{Agent, BgTask, Goal, ItemKind, ItemStatus, McpServer, Question, Usage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -415,6 +415,15 @@ pub enum AgentEvent {
         /// There was more output before `output`.
         truncated: bool,
     },
+    /// The agent's MCP servers as it has them now (Claude: each `init`, and the answer to
+    /// [`Driver::mcp`]).
+    McpServers {
+        /// Every server, with its status.
+        servers: Vec<McpServer>,
+        /// Whose question this answers: `None` when nobody asked through [`Driver::mcp`],
+        /// `Some("")` for its plain list, `Some(server)` for the list after reconnecting `server`.
+        asked: Option<String>,
+    },
     /// The process exited (from [`Driver::on_exit`]).
     Exited {
         /// Exit code, `None` if it was signalled.
@@ -540,6 +549,13 @@ pub trait Driver: Send {
     /// The answer comes from [`Driver::on_line`] as [`AgentEvent::TaskOutput`].
     fn task_output(&mut self, _task_id: &str, _out: &mut Out) -> Result<(), Error> {
         Err(Error::Unsupported("background tasks"))
+    }
+
+    /// Ask for the agent's MCP servers, with `reconnect` after it connected to that server again
+    /// (Claude's `/mcp reconnect`, for after a sign-in). The answer comes from [`Driver::on_line`]
+    /// as [`AgentEvent::McpServers`] with `asked` set.
+    fn mcp(&mut self, _reconnect: Option<&str>, _out: &mut Out) -> Result<(), Error> {
+        Err(Error::Unsupported("MCP servers"))
     }
 
     /// Answer a pending [`AgentEvent::QuestionAsked`]. A question that was already answered

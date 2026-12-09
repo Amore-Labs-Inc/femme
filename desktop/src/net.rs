@@ -167,7 +167,11 @@ fn req_sid(req: &Req) -> Option<Sid> {
         | Req::Resend { sid, .. }
         | Req::TakeBack { sid }
         | Req::TaskStop { sid, .. }
-        | Req::TaskOutput { sid, .. } => Some(*sid),
+        | Req::TaskOutput { sid, .. }
+        | Req::McpStatus { sid }
+        | Req::McpSignIn { sid, .. }
+        | Req::McpReconnect { sid, .. }
+        | Req::McpRestart { sid } => Some(*sid),
         Req::PaneClose { pane } => Some(pane.sid),
         _ => None,
     }

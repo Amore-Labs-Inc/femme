@@ -88,6 +88,8 @@ pub struct Composer {
     ctx: Entity<crate::ui::ctx::Menu>,
     /// The btw card of the right strip: picking `/btw`, or Enter on it alone, opens it.
     btw: Option<Entity<crate::app::btw::Btw>>,
+    /// The transcript above: `/mcp` opens its panel of the chat's MCP servers.
+    transcript: Option<Entity<crate::transcript::Transcript>>,
     /// The daemon's slash commands (`Req::Commands`), names without the `/`; empty until it answers.
     commands: Vec<String>,
     /// When `Req::Commands` was last sent on this connection (`None`: not yet).
@@ -227,6 +229,7 @@ impl Composer {
             previews: Rc::default(),
             ctx: cx.new(crate::ui::ctx::Menu::new),
             btw: None,
+            transcript: None,
             commands: Vec::new(),
             asked: None,
             link_up: false,
@@ -507,6 +510,10 @@ impl Composer {
                 if text.trim() == "/btw" && self.open_btw(window, cx) {
                     return;
                 }
+                // `/mcp` is the terminal's panel, which `claude -p` does not have: FEMME's own.
+                if text.trim() == "/mcp" && self.open_mcp(window, cx) {
+                    return;
+                }
                 let how = slash::how_for(self.working(cx), *secondary, &text);
                 self.send(how, window, cx);
             }
@@ -557,6 +564,40 @@ impl Composer {
         true
     }
 
+    /// Gives the composer the transcript the shell mounts above it: `/mcp` opens its panel.
+    pub(crate) fn set_transcript(&mut self, transcript: Entity<crate::transcript::Transcript>) {
+        self.transcript = Some(transcript);
+    }
+
+    /// Shows the chat's MCP servers instead of sending `/mcp` (Claude would only answer with one
+    /// line): the input is cleared. False when the shell mounted no transcript, or the session is
+    /// not a Claude chat.
+    fn open_mcp(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(transcript) = self.transcript.clone() else {
+            return false;
+        };
+        let claude = self
+            .net
+            .as_ref()
+            .zip(self.session)
+            .and_then(|(net, sid)| net.read(cx).model.sessions.get(&sid))
+            .is_some_and(|s| s.agent == Agent::Claude);
+        if !claude {
+            return false;
+        }
+        if let Some(input) = &self.input {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        self.input_empty = true;
+        self.menu_off = true;
+        if let Some(sid) = self.session {
+            self.keep(sid, "");
+        }
+        transcript.update(cx, |t, cx| t.mcp_toggle(cx));
+        cx.notify();
+        true
+    }
+
     /// `Req::Commands` for the `/` menu, once per connection; when the list came back empty or
     /// failed, again on a later call, at most every [`COMMANDS_RETRY`]. A daemon that does not know
     /// the request leaves the list empty, and the menu never shows.
@@ -602,6 +643,9 @@ impl Composer {
     fn complete(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         // `/btw` takes its question in the card, not in the composer.
         if name == "btw" && self.open_btw(window, cx) {
+            return;
+        }
+        if name == "mcp" && self.open_mcp(window, cx) {
             return;
         }
         let Some(input) = self.input.clone() else {

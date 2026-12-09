@@ -390,6 +390,7 @@ impl FemmeApp {
         let picker = cx.new(|cx| Picker::new(net.clone(), cx));
         let btw = cx.new(|cx| btw::Btw::new(net.clone(), transcript.clone(), cx));
         composer.update(cx, |c, cx| c.set_btw(btw.clone(), cx));
+        composer.update(cx, |c, _| c.set_transcript(transcript.clone()));
         let board = cx.new(Board::new);
         let lightbox = crate::lightbox::Lightbox::install(cx);
         // Synthetic terminals exist for the benchmark only; the app itself has no mock.

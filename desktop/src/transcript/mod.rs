@@ -8,6 +8,7 @@ pub mod body;
 pub mod items;
 pub mod live;
 pub mod markdown;
+pub mod mcp;
 pub mod md_view;
 pub mod outbox;
 pub mod question;

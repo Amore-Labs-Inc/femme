@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::state::{Agent, IssueStatus, Item, Mode, Row};
+use crate::state::{Agent, IssueStatus, Item, McpServer, Mode, Row};
 use crate::{OpId, PaneId, Sid};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -341,6 +341,32 @@ pub enum Req {
     PiConversations {
         limit: u16,
     },
+    /// The MCP servers of a headless Claude session as its `claude` has them now (the terminal's
+    /// `/mcp`, which `claude -p` does not have). Answered with `Resp::Mcp`.
+    McpStatus {
+        sid: Sid,
+    },
+    /// Starts the sign-in of the claude.ai connector `server` (as the session's `claude` names it,
+    /// `claude.ai Google Drive`): runs `claude mcp login "<server>" --no-browser` as the chat's
+    /// `claude` would run and answers with the claude.ai page that authorizes it
+    /// (`Resp::McpSignIn.url`). Any other server needs a redirect URL pasted back, which FEMME does
+    /// not do: the answer is the command to run (`Resp::McpSignIn.command`).
+    McpSignIn {
+        sid: Sid,
+        server: String,
+    },
+    /// Has the session's `claude` connect to `server` again (the terminal's `/mcp reconnect`),
+    /// after a sign-in. Answered with `Resp::Mcp`: the servers as they are after it.
+    McpReconnect {
+        sid: Sid,
+        server: String,
+    },
+    /// Ends an idle headless Claude session's process; it starts again on the same conversation
+    /// and reads its MCP servers anew: for a connector that still needs sign-in after a reconnect.
+    /// `Busy` while the session works or waits for an answer.
+    McpRestart {
+        sid: Sid,
+    },
 }
 
 /// Where a phone's pushes are delivered.
@@ -502,6 +528,16 @@ pub enum Resp {
     Conversations(Vec<Conversation>),
     /// The answer to `PiConversations`.
     PiConversations(Vec<Conversation>),
+    /// The answer to `McpStatus` and `McpReconnect`.
+    Mcp {
+        servers: Vec<McpServer>,
+    },
+    /// The answer to `McpSignIn`: the page to open, or for a server FEMME cannot sign in to, the
+    /// command to run in a terminal.
+    McpSignIn {
+        url: Option<String>,
+        command: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

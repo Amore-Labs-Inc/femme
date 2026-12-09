@@ -56,7 +56,7 @@ fn is_handoff(text: &str) -> bool {
 }
 
 /// `inner` in the text column, centred.
-fn column(inner: impl IntoElement) -> AnyElement {
+pub(super) fn column(inner: impl IntoElement) -> AnyElement {
     div()
         .w_full()
         .flex()
@@ -289,6 +289,7 @@ impl Transcript {
         let kind = e.item.kind;
         let read = read_of(&e.item);
         let warning = warning_of(&e.item);
+        let sign_in = super::mcp::sign_in_of(&e.item);
         let handoff = is_handoff(&e.item.preview);
         let before_handoff = self
             .items
@@ -312,6 +313,9 @@ impl Transcript {
             ItemKind::Thinking => self.thinking_row(seq, sel, cx),
             ItemKind::Question => self.question_row(seq, sel, window, cx),
             ItemKind::ToolResult => self.tool_row(seq, sel, cx),
+            ItemKind::Event if sign_in.is_some() => {
+                self.mcp_row(seq, &sign_in.unwrap_or_default(), sel, cx)
+            }
             ItemKind::Event => match (read, warning) {
                 (Some(id), _) => self.read_row(seq, &id, sel, cx),
                 (None, Some(detail)) => self.warning_row(seq, &detail, sel, cx),
