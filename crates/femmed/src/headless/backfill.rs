@@ -664,6 +664,7 @@ const BOOKKEEPING: &[&str] = &[
     "ai-title",
     "api-request",
     "api-request-blob",
+    "api-request-route",
     "api-request-shape",
     "artifact-autoreact-ledger",
     "artifact-comment-monitor",
@@ -688,20 +689,26 @@ const BOOKKEEPING: &[&str] = &[
 /// What Claude Code attaches to the model's context (reminders, listings, hook output): not the
 /// conversation. A `queued_command` is, and is read.
 const CONTEXT: &[&str] = &[
+    "agent_ask_notice",
     "agent_listing_delta",
+    "attached_file_names",
     "auto_mode",
     "auto_mode_exit",
+    "auto_mode_rules",
     "bash_output_audience_note",
     "batching_reminder_sent",
+    "blocked_prompts_withdrawn",
     "command_permissions",
     "compact_file_reference",
     "credential_org",
     "date",
     "deferred_tools_delta",
     "deferred_tools_record",
+    "dynamic_skill",
     "edited_text_file",
     "environment",
     "file",
+    "hook_additional_context",
     "hook_cancelled",
     "hook_non_blocking_error",
     "hook_success",
@@ -709,6 +716,7 @@ const CONTEXT: &[&str] = &[
     "invoked_skills",
     "mcp_instructions_delta",
     "model",
+    "nested_memory",
     "plan_file_reference",
     "plan_mode",
     "plan_mode_exit",
@@ -716,6 +724,7 @@ const CONTEXT: &[&str] = &[
     "prompt_snapshot",
     "read_truncation_notice",
     "remote_session_change",
+    "session_cron_carry",
     "session_context",
     "silent_turn_reminder",
     "skill_listing",
@@ -723,6 +732,7 @@ const CONTEXT: &[&str] = &[
     "thinking_drop",
     "thinking_stripped",
     "total_tokens_reminder",
+    "unknown_command_fallback",
 ];
 
 /// A line of Claude's transcript file as the driver reads it from `--output-format stream-json`,
@@ -1303,6 +1313,29 @@ mod tests {
             serde_json::json!({"type":"last-prompt"}),
         ] {
             assert!(read(known).is_none());
+        }
+    }
+
+    #[test]
+    fn the_kinds_claude_code_2_1_337_writes_are_not_rows() {
+        let read = |v: Value| disk_line(v.to_string().as_bytes(), Path::new("/nonexistent"));
+        assert!(read(serde_json::json!({
+            "type":"api-request-route","provider":"unrecorded","credential":"unrecorded","sessionId":"x"
+        }))
+        .is_none());
+        for kind in [
+            "blocked_prompts_withdrawn",
+            "attached_file_names",
+            "auto_mode_rules",
+            "nested_memory",
+            "agent_ask_notice",
+            "session_cron_carry",
+            "dynamic_skill",
+            "hook_additional_context",
+            "unknown_command_fallback",
+        ] {
+            let v = serde_json::json!({"type":"attachment","attachment":{"type":kind}});
+            assert!(read(v).is_none(), "{kind}");
         }
     }
 
