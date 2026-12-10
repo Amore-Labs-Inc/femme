@@ -71,8 +71,27 @@ pub fn working(items: &Items, view: Option<&str>) -> Working {
     }
 }
 
+/// Since when the turn has been compacting the conversation, from its items: the last of the
+/// driver's "Compacting the conversation…" row and its "Conversation compacted" one. `None` when
+/// the last said it is done, or it never started.
+pub fn compacting(items: &Items, view: Option<&str>) -> Option<i64> {
+    let mut since = None;
+    for e in items.view(view) {
+        if e.item.kind != ItemKind::Event {
+            continue;
+        }
+        let text = items.shown(e).text;
+        if text.starts_with("Compacting the conversation") {
+            since = Some(e.item.ts);
+        } else if text.starts_with("Conversation compacted") {
+            since = None;
+        }
+    }
+    since
+}
+
 /// `42s`, `5m 42s`, `1h 3m`.
-fn elapsed(secs: i64) -> String {
+pub(super) fn elapsed(secs: i64) -> String {
     let s = secs.max(0);
     match s {
         0..60 => format!("{s}s"),
@@ -197,6 +216,25 @@ mod tests {
             line(&w, 10_000 + 342_000),
             "· Writing… (5m 42s · ↓ 1.5k tokens)"
         );
+    }
+
+    #[test]
+    fn a_compacting_row_runs_until_the_boundary_row() {
+        use ItemKind::*;
+        use ItemStatus::*;
+        let started = items(vec![
+            item(1, UserMessage, Completed, "go", 1_000),
+            item(2, Event, Completed, "Compacting the conversation…", 2_000),
+        ]);
+        assert_eq!(compacting(&started, None), Some(2_000));
+        let done = items(vec![
+            item(1, UserMessage, Completed, "go", 1_000),
+            item(2, Event, Completed, "Compacting the conversation…", 2_000),
+            item(3, Event, Completed, "Conversation compacted", 9_000),
+        ]);
+        assert_eq!(compacting(&done, None), None);
+        let never = items(vec![item(1, UserMessage, Completed, "go", 1_000)]);
+        assert_eq!(compacting(&never, None), None);
     }
 
     #[test]

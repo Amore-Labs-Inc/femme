@@ -302,6 +302,9 @@ pub struct ClaudeDriver {
     waits_ours: bool,
     /// A wait without a request of ours was logged (once per driver).
     waits_logged: bool,
+    /// The CLI's `compacting` status seen and not yet ended by a `compact_boundary`: one Event
+    /// item per compaction, so the transcript can say it is compacting.
+    compacting: bool,
     /// `control_request` subtypes we refused, each said once as an Event item.
     refused: BTreeSet<String>,
     /// The ids of the items the turn that runs (or ran last) made: what a take-back retracts.
@@ -391,6 +394,7 @@ impl ClaudeDriver {
             waits: false,
             waits_ours: false,
             waits_logged: false,
+            compacting: false,
             refused: BTreeSet::new(),
             turn_items: BTreeSet::new(),
             take: None,
@@ -799,8 +803,12 @@ impl ClaudeDriver {
         match v["subtype"].as_str().unwrap_or("") {
             "init" => self.init(v, ev),
             "status" => {
-                if v["status"].as_str().is_some_and(|s| !s.is_empty()) {
+                let status = v["status"].as_str().unwrap_or("");
+                if !status.is_empty() {
                     self.activity(offset, ev);
+                }
+                if status == "compacting" {
+                    self.compacting(offset, v, ev);
                 }
                 self.permission_mode(v, ev);
             }
@@ -858,6 +866,7 @@ impl ClaudeDriver {
                 ev.push(row);
             }
             "compact_boundary" => {
+                self.compacting = false;
                 ev.push(event_item(item_id(v, offset), "Conversation compacted"));
                 // the stream says `compact_metadata`, the transcript on disk `compactMetadata`
                 ev.push(AgentEvent::Compacted {
@@ -873,6 +882,9 @@ impl ClaudeDriver {
             "session_state_changed" => {
                 let state = v["state"].as_str().unwrap_or("");
                 self.cli_state(state);
+                if state == "compacting" {
+                    self.compacting(offset, v, ev);
+                }
                 // nothing is running and nothing is queued: a command the CLI reported and never
                 // ended (it has no terminal frame, or ours was dropped silently) would keep `busy()`
                 // true forever
@@ -959,6 +971,20 @@ impl ClaudeDriver {
     /// (`can_use_tool`, `elicitation`), and also for a wait no request of ours shows (a dialog kind
     /// we never declared): `Blocked` either way, until the next state. A wait that ended without a
     /// request of ours is logged, once.
+    /// The CLI is compacting the conversation by itself (auto-compaction): one Event item per
+    /// compaction, until its `compact_boundary`. A typed `/compact` sends no such status; the
+    /// desktop marks that one from its own send.
+    fn compacting(&mut self, offset: u64, v: &Value, ev: &mut Vec<AgentEvent>) {
+        if self.compacting {
+            return;
+        }
+        self.compacting = true;
+        ev.push(event_item(
+            item_id(v, offset),
+            "Compacting the conversation…",
+        ));
+    }
+
     fn cli_state(&mut self, state: &str) {
         if self.waits && !self.waits_ours && !self.waits_logged {
             self.waits_logged = true;
@@ -978,6 +1004,7 @@ impl ClaudeDriver {
         // in `pending`, which the exit closed.
         self.waits = false;
         self.waits_ours = false;
+        self.compacting = false;
         let model = v["model"].as_str().map(str::to_owned);
         let mut started = false;
         if let Some(ver) = v["claude_code_version"].as_str() {
@@ -3717,6 +3744,32 @@ mod tests {
             contexts(f.line(result_line(usage(2, 0, 100), one))),
             [ctx(102, Some(1_000_000))]
         );
+    }
+
+    #[test]
+    fn a_compacting_status_is_one_event_item_until_the_boundary() {
+        let mut f = Feed::new();
+        let status = |uuid: &str| {
+            json!({"type":"system","subtype":"status","status":"compacting","session_id":"s","uuid":uuid})
+        };
+        let ev = f.line(status("c1"));
+        assert!(
+            ev.contains(&event_item("c1".into(), "Compacting the conversation…")),
+            "the line announces the compaction: {ev:?}"
+        );
+        // the status repeats while it runs; one row, not one per frame
+        let again = f.line(status("c2"));
+        assert!(
+            !again.iter().any(|e| matches!(
+                e,
+                AgentEvent::ItemStarted { preview, .. } if preview.starts_with("Compacting the")
+            )),
+            "a repeated status says nothing: {again:?}"
+        );
+        // the boundary ends it, and the next compaction says again
+        f.line(json!({"type":"system","subtype":"compact_boundary","session_id":"s","uuid":"c3"}));
+        let ev = f.line(status("c4"));
+        assert!(ev.contains(&event_item("c4".into(), "Compacting the conversation…")));
     }
 
     #[test]

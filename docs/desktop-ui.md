@@ -128,7 +128,12 @@ Keep it current: when your module's public API changes, edit your section in the
 - **Chat ↔ terminal**: the desktop has no button or shortcut for handing a Claude chat to its own TUI
   (it had `open in terminal` and mod+shift+t; both are gone). The daemon still answers
   `Req::Takeover { sid, to }`.
-- **Compaction hand-off**: a compaction shows as one row, `· Conversation compacted`. Claude Code
+- **Compaction hand-off**: while the conversation is being compacted, the transcript says so
+  instead of standing on "Thinking": a ruled strip with `compacting the conversation…`, the elapsed
+  time and a pink sweep on the panel grey (the driver's `Compacting the conversation…` row for an
+  automatic one, the composer's own mark for a typed `/compact`; the working line reads
+  `✻ Compacting…` meanwhile). When it is done, a compaction shows as one row, `· Conversation
+  compacted`. Claude Code
   restarts the model with a summary it writes itself ("This session is being continued from a
   previous conversation… Summary: …", after an `<artifact-content-authored-by-others/>` preamble
   when the conversation held artifact content): the summary is Claude's, not a message. Its

@@ -212,6 +212,16 @@ impl Transcript {
                 .flex()
                 .flex_col()
                 .children(self.sent.iter().map(|sent| sent_row(sent, &sel)))
+                .when_some(self.compacting, |d, since| {
+                    d.child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .justify_center()
+                            .py(px(6.))
+                            .child(compaction_strip(since, window)),
+                    )
+                })
                 .when_some(self.working.clone(), |d, line| {
                     d.child(
                         div()
@@ -1403,4 +1413,53 @@ mod tests {
             format!("… {} more bytes not shown", text.len() - kept.len())
         );
     }
+}
+
+/// While the session compacts the conversation: a ruled strip with the words and a pink sweep over
+/// the panel grey, drawn where the working line is (and keeping the window animating meanwhile).
+fn compaction_strip(since: i64, window: &mut Window) -> Div {
+    /// Width of the bar's track.
+    const BAR_W: f32 = 480.;
+    let now = super::live::now_ms();
+    let elapsed = ((now - since) / 1000).max(0);
+    let phase = (now - since).rem_euclid(1200) as f32 / 1200.;
+    window.request_animation_frame();
+    let sweep = div()
+        .absolute()
+        .top_0()
+        .h_full()
+        .w(px(BAR_W * 0.3))
+        .left(px((phase * 1.3 - 0.3) * BAR_W))
+        .bg(neon());
+    ruled(
+        div()
+            .w_full()
+            .max_w(px(BAR_W))
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .p(px(9.))
+            .bg(paper()),
+    )
+    .child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .font_family(FONT_PIXEL)
+            .text_size(px(12.))
+            .text_color(ink())
+            .child("compacting the conversation…")
+            .child(meta(super::working::elapsed(elapsed))),
+    )
+    .child(
+        div()
+            .relative()
+            .h(px(9.))
+            .w_full()
+            .bg(panel())
+            .overflow_hidden()
+            .child(sweep),
+    )
 }

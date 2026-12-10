@@ -81,6 +81,9 @@ pub struct Model {
     /// (empty if need be), so [`Load::Done`] means "this is everything", and after a `Reset` it is
     /// [`Load::Rebuilding`] until the full set follows.
     pub load: Load,
+    /// Sessions compacting since when (unix ms), so the transcript can show the bar while it
+    /// runs: marked by the composer for a typed `/compact`, cleared when the session stops working.
+    pub compacting: BTreeMap<Sid, i64>,
     /// Prompts sent and not yet echoed by the daemon, drawn faded at the end of their transcript.
     /// The composer adds them; the `UserMessage` rows of a session's scope take them off.
     pub outbox: Outbox,
@@ -298,6 +301,11 @@ impl Model {
                     self.alerts.push((s.id, s.attention));
                 }
                 self.sessions.insert(s.id, s.clone());
+                // A session that stopped working is not compacting any more (a compaction that
+                // ended, failed or was interrupted all leave it idle at some point).
+                if s.status != SessionStatus::Working {
+                    self.compacting.remove(&s.id);
+                }
                 true
             }
             Row::Pane(p) if self.panes.get(&p.id).is_none_or(|old| old.rev < p.rev) => {
@@ -361,6 +369,13 @@ impl Model {
             self.current = claude;
         }
         claude.is_some()
+    }
+
+    /// Marks `sid` as compacting now: the composer sent a typed `/compact` (a status the CLI does
+    /// not report for one). The transcript's bar reads it; the first non-working session row clears
+    /// it.
+    pub fn mark_compacting(&mut self, sid: Sid, now: i64) {
+        self.compacting.insert(sid, now);
     }
 
     /// The session the centre shows, when the daemon has listed it.

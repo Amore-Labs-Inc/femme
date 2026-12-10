@@ -133,6 +133,9 @@ pub struct Transcript {
     ticker: Option<Task<()>>,
     /// The working line the last row shows, `None` when the session is idle.
     pub(super) working: Option<String>,
+    /// Since when the session is compacting the conversation (`None`: it is not), from the model
+    /// (a typed `/compact`) or from the driver's own rows (auto-compaction).
+    pub(super) compacting: Option<i64>,
     /// The prompts on their way that the last row shows ([`crate::net::Model::outbox`]).
     pub(super) sent: Vec<Sent>,
     /// The outbox's version when the transcript last looked.
@@ -222,6 +225,7 @@ impl Transcript {
             ctx: cx.new(crate::ui::ctx::Menu::new),
             ticker: None,
             working: None,
+            compacting: None,
             sent: Vec::new(),
             sent_timer: None,
             sent_ver: 0,
@@ -868,6 +872,29 @@ impl Transcript {
             .is_some_and(|s| s.status == SessionStatus::Working)
     }
 
+    /// Since when the session on show is compacting: the model's mark (a typed `/compact`) until a
+    /// "Conversation compacted" row says it ended, else the driver's own rows.
+    fn compacting_now(&self, cx: &App) -> Option<i64> {
+        let sid = self.items.sid()?;
+        if let Some(since) = working::compacting(&self.items, self.view.as_deref()) {
+            return Some(since);
+        }
+        let marked = self
+            .net
+            .as_ref()
+            .and_then(|n| n.read(cx).model.compacting.get(&sid).copied())?;
+        let ended = self.items.view(self.view.as_deref()).any(|e| {
+            e.item.kind == ItemKind::Event
+                && e.item.ts >= marked
+                && self
+                    .items
+                    .shown(e)
+                    .text
+                    .starts_with("Conversation compacted")
+        });
+        (!ended).then_some(marked)
+    }
+
     fn working_line(&mut self, cx: &mut Context<Self>) -> Option<String> {
         // A subagent's view works while its call has no result.
         let view_done = self
@@ -889,6 +916,14 @@ impl Transcript {
                 }
             }));
         }
+        let work = if self.compacting.is_some() {
+            working::Working {
+                verb: "Compacting",
+                ..work
+            }
+        } else {
+            work
+        };
         line.then(|| working::line(&work, now_ms()))
     }
 
@@ -1281,6 +1316,12 @@ impl Render for Transcript {
         for hash in wanted {
             self.fetch_blob(hash, cx);
         }
+        let compacting = self.compacting_now(cx);
+        if compacting != self.compacting {
+            let last = self.layout.rows.len();
+            self.list.remeasure_items(last..last + 1);
+        }
+        self.compacting = compacting;
         let working = self.working_line(cx);
         let sent = self.sent_now(cx);
         if working.is_some() != self.working.is_some() || sent != self.sent {
@@ -1380,7 +1421,7 @@ fn goal_card(condition: &str, reason: Option<&str>) -> Div {
 }
 
 /// Unix ms now.
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)

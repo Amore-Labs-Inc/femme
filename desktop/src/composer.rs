@@ -845,6 +845,20 @@ impl Composer {
         };
         self.browse.end();
         self.history.entry(sid).or_default().sent(&text);
+        // A typed `/compact` sends no status the CLI would report; mark it so the transcript can
+        // show the bar (the first non-working session row clears it).
+        if body.trim() == "/compact" {
+            if let Some(net) = &self.net {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                net.update(cx, |net, cx| {
+                    net.model.mark_compacting(sid, now);
+                    cx.notify();
+                });
+            }
+        }
         let draft = self.drafts.entry(sid);
         draft.sending = true;
         draft.notice = None;
