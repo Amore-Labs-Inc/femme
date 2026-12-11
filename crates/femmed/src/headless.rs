@@ -4518,18 +4518,26 @@ mod tests {
         rig.a.agent_exited(&rig.d, 0).await;
         assert!(rig.a.live && rig.a.restart_at.is_none(), "started at once");
         assert!(rig.a.restarted_at.is_none(), "not a crash");
-        let spawns: Vec<Vec<String>> = rig
+        let spawns: Vec<(Vec<String>, Vec<(String, String)>)> = rig
             .fake
             .asked()
             .into_iter()
             .filter_map(|r| match r {
-                HolderReq::SpawnAgent { cmd, .. } => Some(cmd),
+                HolderReq::SpawnAgent { cmd, env, .. } => Some((cmd, env)),
                 _ => None,
             })
             .collect();
         assert_eq!(spawns.len(), 2);
         assert!(
-            spawns[1].contains(&"--resume=conv-1".to_string()),
+            spawns[1].0.contains(&"--resume=conv-1".to_string()),
+            "{spawns:?}"
+        );
+        // by then the box may be signed in to another account: Claude Code 2.1.341 would refuse
+        assert!(
+            spawns[1].1.contains(&(
+                "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG".to_owned(),
+                "1".to_owned()
+            )),
             "{spawns:?}"
         );
         // the prompt: once, with the new process (which holds it until `initialize` is answered)
