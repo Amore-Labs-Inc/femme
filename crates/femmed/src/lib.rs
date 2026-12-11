@@ -23,9 +23,11 @@ mod headless;
 pub mod holder_client;
 pub mod hub;
 mod mcp;
+mod models;
 pub mod notify;
 pub mod scheduler;
 mod sent;
+mod spawn;
 pub mod session;
 pub mod takeover;
 #[cfg(test)]

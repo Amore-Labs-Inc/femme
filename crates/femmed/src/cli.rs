@@ -98,6 +98,32 @@ pub enum Command {
         #[arg(long, value_parser = NonEmptyStringValueParser::new())]
         prompt: Option<String>,
     },
+    /// Start a chat per `--model` on one task, from inside a chat: they are listed under it in
+    /// the sidebar and stay when they are done. Prints `<id> <model>` for each; `wait` reads them.
+    Spawn {
+        /// A model by the name it is said: "opus 5.5 max", "subq savant", "gemini 4 neon",
+        /// "deepseek". Its last word may be the effort. Once per chat to start.
+        #[arg(long = "model", required = true, value_parser = NonEmptyStringValueParser::new())]
+        models: Vec<String>,
+        /// The effort of every chat (low, medium, high, xhigh, max), over one in a model's name.
+        /// Default: each harness's own.
+        #[arg(long, value_parser = NonEmptyStringValueParser::new())]
+        effort: Option<String>,
+        /// The directory the chats start in (default: here).
+        #[arg(long, value_parser = NonEmptyStringValueParser::new())]
+        cwd: Option<String>,
+        /// What each chat is asked: its first message.
+        #[arg(value_parser = NonEmptyStringValueParser::new())]
+        task: String,
+    },
+    /// Print the answer of each chat (ids from `spawn`) as its turn ends.
+    Wait {
+        #[arg(required = true)]
+        ids: Vec<String>,
+        /// Give up after this many seconds, naming the chats still working (run it again on them).
+        #[arg(long, default_value_t = 540)]
+        timeout: u64,
+    },
     /// Serve the daemon's chats to Claude Code as a stdio MCP server (`ssh -T host femmed mcp`).
     Mcp,
     /// Show the user a file (a screenshot, a chart) in the transcript, from inside a session.
@@ -442,6 +468,16 @@ pub async fn run(cli: Cli) -> ExitCode {
             prompt,
         } => finish("open", open(cwd, resume, fork, prompt).await),
         Command::Show { file, caption } => finish("show", show(&file, caption).await),
+        Command::Spawn {
+            models,
+            effort,
+            cwd,
+            task,
+        } => finish("spawn", crate::spawn::spawn(models, effort, cwd, task).await),
+        Command::Wait { ids, timeout } => {
+            let limit = Duration::from_secs(timeout);
+            finish("wait", crate::spawn::wait(ids, limit).await)
+        }
         Command::Mcp => match crate::mcp::run().await {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -653,7 +689,7 @@ async fn show(file: &Path, caption: Option<String>) -> anyhow::Result<String> {
     }
 }
 
-fn home_dir() -> anyhow::Result<std::path::PathBuf> {
+pub(crate) fn home_dir() -> anyhow::Result<std::path::PathBuf> {
     std::env::var_os("HOME")
         .map(Into::into)
         .ok_or_else(|| anyhow::anyhow!("no HOME"))
@@ -682,7 +718,7 @@ fn ancestors() -> Vec<u32> {
 
 /// The conversation of the nearest Claude Code above this process: Claude writes
 /// `~/.claude/sessions/<pid>.json` with its `sessionId` (the mirror reads the same files).
-fn own_conversation(home: &Path) -> Option<String> {
+pub(crate) fn own_conversation(home: &Path) -> Option<String> {
     let dir = home.join(".claude/sessions");
     ancestors().into_iter().find_map(|pid| {
         let bytes = std::fs::read(dir.join(format!("{pid}.json"))).ok()?;
