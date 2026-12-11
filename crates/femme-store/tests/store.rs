@@ -56,6 +56,7 @@ fn session(name: Option<&str>) -> Session {
         effort: None,
         goal: None,
         bg_tasks: Vec::new(),
+        parent: None,
     }
 }
 
@@ -194,7 +195,7 @@ fn every_connection_gets_the_pragmas() {
     let version: i64 = s
         .read(|c| Ok(c.pragma_query_value(None, "user_version", |r| r.get(0))?))
         .unwrap();
-    assert_eq!(version, 10);
+    assert_eq!(version, 11);
     // the file holds API keys: private from the first byte, and SQLite gives its side files the same mode
     for file in [
         path.clone(),
@@ -578,6 +579,34 @@ fn a_session_keeps_its_background_tasks() {
         .unwrap();
     let back = s.read(|c| sessions::get_session(c, a.id)).unwrap().unwrap();
     assert!(back.bg_tasks.is_empty());
+}
+
+#[test]
+fn a_session_keeps_the_chat_that_spawned_it() {
+    let s = store();
+    let parent = insert_session(&s, Some("alpha"));
+    let child = s
+        .write(|tx| {
+            tx.insert_session(&Session {
+                parent: Some(parent.id),
+                ..session(None)
+            })
+        })
+        .unwrap();
+    let read = |id| s.read(|c| sessions::get_session(c, id)).unwrap().unwrap();
+    assert_eq!(read(child.id).parent, Some(parent.id));
+    assert_eq!(read(parent.id).parent, None);
+    // it is set once: an update cannot move the chat under another
+    let moved = s
+        .write(|tx| {
+            tx.update_session(child.id, |s| {
+                s.parent = None;
+                s.status = SessionStatus::Working;
+            })
+        })
+        .unwrap();
+    assert_eq!(moved.parent, Some(parent.id));
+    assert_eq!(read(child.id).parent, Some(parent.id));
 }
 
 #[test]

@@ -140,9 +140,11 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
             model,
             resume,
             fork,
+            effort,
+            parent,
         } => {
             create(
-                ctx, cwd, agent, mode, label, name, prompt, model, resume, fork,
+                ctx, cwd, agent, mode, label, name, prompt, model, resume, fork, effort, parent,
             )
             .await
         }
@@ -462,6 +464,8 @@ async fn create(
     model: Option<String>,
     resume: Option<String>,
     fork: bool,
+    effort: Option<String>,
+    parent: Option<Sid>,
 ) -> Result<Resp, WireErr> {
     let d = &ctx.daemon;
     let resume = resume
@@ -514,6 +518,8 @@ async fn create(
     let owner = owner(ctx);
     let info = d
         .create_session(CreateSession {
+            effort,
+            parent,
             cwd,
             agent,
             mode,

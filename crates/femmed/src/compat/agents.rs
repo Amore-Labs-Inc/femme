@@ -322,6 +322,8 @@ async fn open_agent(
     };
     let owner = caller.map_or_else(|| "board".to_string(), |k| format!("key:{}", k.name));
     let req = CreateSession {
+        effort: None,
+        parent: None,
         cwd: dir,
         agent: Agent::Claude,
         mode: Mode::Headless,

@@ -106,6 +106,8 @@ pub(super) async fn create(app: &Arc<App>, req: &mut Req) -> Response {
         .and_then(parse_agent)
         .unwrap_or(Agent::Shell);
     let open = CreateSession {
+        effort: None,
+        parent: None,
         cwd,
         agent,
         mode: Mode::Tui,

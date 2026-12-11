@@ -114,6 +114,13 @@ pub enum Req {
         /// gets the model and effort of the session that holds the original.
         #[serde(default)]
         fork: bool,
+        /// Reasoning effort to start at (`low` ... `max`), where the agent takes one; `None` is
+        /// the agent's own default.
+        #[serde(default)]
+        effort: Option<String>,
+        /// The chat this one is spawned from ([`crate::state::Session::parent`]).
+        #[serde(default)]
+        parent: Option<Sid>,
     },
     SessionClose {
         sid: Sid,

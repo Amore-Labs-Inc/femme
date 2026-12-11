@@ -90,6 +90,7 @@ mod tests {
             effort: None,
             goal: None,
             bg_tasks: Vec::new(),
+            parent: None,
         };
         let parent = row(Some("Fix the cart"));
         assert_eq!(label(Some(&parent), "/x", &[]), "Fix the cart · fork");

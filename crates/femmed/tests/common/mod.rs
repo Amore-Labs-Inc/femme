@@ -207,6 +207,8 @@ pub fn port_of(d: &Daemon) -> u16 {
 /// A Claude in a terminal: its TUI in pane 1.
 pub fn claude(home: &Path) -> CreateSession {
     CreateSession {
+        effort: None,
+        parent: None,
         cwd: home.display().to_string(),
         agent: Agent::Claude,
         mode: Mode::Tui,
@@ -222,6 +224,8 @@ pub fn claude(home: &Path) -> CreateSession {
 /// A headless Claude: a driver in the daemon, no terminal.
 pub fn headless(home: &Path) -> CreateSession {
     CreateSession {
+        effort: None,
+        parent: None,
         mode: Mode::Headless,
         ..claude(home)
     }

@@ -87,6 +87,10 @@ pub struct Session {
     /// agent process is not running.
     #[serde(default)]
     pub bg_tasks: Vec<BgTask>,
+    /// The chat that spawned this one (`femmed spawn`, `Req::SessionCreate.parent`): the sidebar
+    /// lists it under that chat. Set when the session is made and never changed.
+    #[serde(default)]
+    pub parent: Option<Sid>,
 }
 
 /// One background task of a Claude session, as `system/background_tasks_changed` lists it.
@@ -281,6 +285,9 @@ pub enum Entity {
 
 /// One replicated row, as carried by `S2C::Changes`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+// a session row is the big one and most rows are sessions: a box would be one more allocation
+// per row for every match on it to unwrap
+#[allow(clippy::large_enum_variant)]
 pub enum Row {
     Session(Session),
     Pane(Pane),

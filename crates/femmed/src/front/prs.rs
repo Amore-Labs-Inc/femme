@@ -285,6 +285,8 @@ async fn start_fix(d: &Daemon, owner: String, number: u64) -> Result<Sid, WireEr
     let prompt = fix_prompt(number, &branch, v["title"].as_str().unwrap_or(""), &wt);
     let info = d
         .create_session(CreateSession {
+            effort: None,
+            parent: None,
             cwd: wt.display().to_string(),
             agent: Agent::Claude,
             mode: Mode::Headless,

@@ -185,6 +185,8 @@ async fn start(d: &Daemon, issue: Issue) -> Result<(), CoreError> {
         }
     };
     let req = CreateSession {
+        effort: None,
+        parent: None,
         cwd: dir.display().to_string(),
         agent: Agent::Claude,
         mode: Mode::Headless,
@@ -279,6 +281,7 @@ mod tests {
                         effort: None,
                         goal: None,
                         bg_tasks: Vec::new(),
+                        parent: None,
                     })?
                     .id)
             })

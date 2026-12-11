@@ -678,7 +678,8 @@ impl Daemon {
                 req.label.clone(),
                 req.resume.clone().filter(|_| headless),
                 req.model.clone(),
-                None,
+                // asked for with the chat (`femmed spawn`); a resumed one's is read below
+                req.effort.clone().filter(|_| req.resume.is_none()),
             ),
         };
         // A resumed conversation goes on with the model and effort it last ran on, as Claude
@@ -725,6 +726,7 @@ impl Daemon {
                 effort: effort.clone(),
                 goal: None,
                 bg_tasks: Vec::new(),
+                parent: req.parent,
             })?;
             let p = tx.upsert_pane(&Pane {
                 id: PaneId {
@@ -839,6 +841,8 @@ impl Daemon {
         };
         let new = self
             .open_session(CreateSession {
+                effort: None,
+                parent: None,
                 cwd: s.cwd.clone(),
                 agent: Agent::Claude,
                 mode: Mode::Headless,
@@ -1068,6 +1072,7 @@ mod tests {
             effort: None,
             goal: None,
             bg_tasks: Vec::new(),
+            parent: None,
         }
     }
 

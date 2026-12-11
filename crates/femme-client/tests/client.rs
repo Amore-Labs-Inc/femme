@@ -144,6 +144,8 @@ impl Rig {
         let made = self
             .d
             .create_session(CreateSession {
+                effort: None,
+                parent: None,
                 cwd: self.b.home().display().to_string(),
                 agent: Agent::Shell,
                 mode: Mode::Tui,
@@ -198,6 +200,8 @@ impl Rig {
 
 fn shell_req(home: &Path) -> Req {
     Req::SessionCreate {
+        effort: None,
+        parent: None,
         cwd: home.display().to_string(),
         agent: Agent::Shell,
         mode: Mode::Tui,

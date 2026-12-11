@@ -725,6 +725,8 @@ async fn a_restarted_chat_keeps_its_effort_and_never_gets_a_display_name_as_its_
     let b = Box_::new();
     let (d, _stop) = b.start(None).await;
     let req = CreateSession {
+        effort: None,
+        parent: None,
         owner: "device:t".into(),
         model: Some("Fable 5.1".into()),
         ..headless(&b.home())
@@ -792,6 +794,8 @@ async fn an_idle_chat_moves_to_a_newly_installed_claude_code_once() {
         .start_with(None, |cfg| cfg.upgrade_idle = Duration::from_secs(1))
         .await;
     let req = CreateSession {
+        effort: None,
+        parent: None,
         owner: "device:t".into(),
         ..headless(&b.home())
     };

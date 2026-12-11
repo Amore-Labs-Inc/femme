@@ -696,6 +696,7 @@ mod tests {
             effort: None,
             goal: None,
             bg_tasks: Vec::new(),
+            parent: None,
         };
         let sid = store.write(|tx| Ok(tx.insert_session(&s)?.id)).unwrap();
         (store, sid)

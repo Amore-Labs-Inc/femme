@@ -65,6 +65,8 @@ fn argv(b: &Box_) -> Vec<String> {
 
 fn fork_of(b: &Box_, parent: &str) -> CreateSession {
     CreateSession {
+        effort: None,
+        parent: None,
         label: None,
         resume: Some(parent.into()),
         fork: true,
@@ -89,6 +91,8 @@ async fn a_fork_is_a_copy_under_its_own_id_and_resumes_itself_once_it_has_a_tran
     // a desktop's chat thinks at medium; a board session (as the fork is asked for here) at the
     // agent's default
     let parent = CreateSession {
+        effort: None,
+        parent: None,
         resume: Some("p-1".into()),
         owner: "device:ssh".into(),
         ..headless(&b.home())
@@ -102,6 +106,8 @@ async fn a_fork_is_a_copy_under_its_own_id_and_resumes_itself_once_it_has_a_tran
     let note = format!(r#"{{"pid":{},"sessionId":"p-1"}}"#, std::process::id());
     std::fs::write(notes.join("1.json"), note).unwrap();
     let again = CreateSession {
+        effort: None,
+        parent: None,
         fork: false,
         ..fork_of(&b, "p-1")
     };
@@ -167,10 +173,14 @@ async fn a_fork_needs_a_claude_conversation_with_a_transcript() {
     for bad in [
         fork_of(&b, "no-such"),
         CreateSession {
+            effort: None,
+            parent: None,
             mode: femme_proto::state::Mode::Tui,
             ..fork_of(&b, "no-such")
         },
         CreateSession {
+            effort: None,
+            parent: None,
             resume: None,
             ..fork_of(&b, "no-such")
         },
@@ -190,6 +200,8 @@ async fn a_fork_command_makes_the_copy_prompts_it_and_leaves_a_note() {
     let (d, _stop) = b.start(None).await;
     transcript(&b.home(), "p-2");
     let parent = CreateSession {
+        effort: None,
+        parent: None,
         resume: Some("p-2".into()),
         ..headless(&b.home())
     };

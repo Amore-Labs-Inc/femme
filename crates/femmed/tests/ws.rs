@@ -155,6 +155,8 @@ async fn a_phone_asks_subscribes_and_is_answered_in_json() {
     // a session made behind the phone's back shows up on the events stream once it subscribes
     let s =
         r.d.create_session(femmed::core::CreateSession {
+            effort: None,
+            parent: None,
             cwd: r._b.home().display().to_string(),
             agent: femme_proto::state::Agent::Shell,
             mode: femme_proto::state::Mode::Tui,

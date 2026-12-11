@@ -136,6 +136,8 @@ impl Local {
 
     async fn create(&mut self, agent: Agent) -> Sid {
         let req = Req::SessionCreate {
+            effort: None,
+            parent: None,
             cwd: self.home.display().to_string(),
             agent,
             mode: Mode::Tui,

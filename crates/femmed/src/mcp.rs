@@ -177,6 +177,8 @@ impl Server {
                     model: s("model"),
                     resume: s("resume"),
                     fork: a["fork"].as_bool().unwrap_or(false),
+                    effort: None,
+                    parent: None,
                 };
                 match self.client.request_timeout(req, WAIT).await? {
                     Resp::Session(sid) => Ok(format!("started chat {sid}")),

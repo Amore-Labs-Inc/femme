@@ -535,6 +535,8 @@ async fn open(
         model: None,
         resume,
         fork,
+        effort: None,
+        parent: None,
     };
     match client.request_timeout(req, ANSWER_WAIT).await? {
         Resp::Session(sid) => Ok(sid.to_string()),

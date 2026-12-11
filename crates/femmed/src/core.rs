@@ -279,6 +279,11 @@ pub struct CreateSession {
     pub resume: Option<String>,
     /// With `resume`: a copy of that conversation ([`femme_proto::rpc::Req::SessionCreate`]).
     pub fork: bool,
+    /// How hard the agent thinks from its first turn, `None` for the harness's own default.
+    /// Not for a resumed conversation or a fork: those go on with what they ran on.
+    pub effort: Option<String>,
+    /// The chat that spawned this one (`femmed spawn`); the sidebar lists it under that chat.
+    pub parent: Option<femme_proto::Sid>,
 }
 
 /// A pane's screen and the status of the agent in it.

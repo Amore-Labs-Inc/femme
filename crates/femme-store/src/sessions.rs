@@ -19,7 +19,7 @@ use crate::{all, blob_id, enum_col, exists, id_blob, one, Error, Result, Tx};
 
 macro_rules! session_cols {
     () => {
-        "id, handle, rev, name, owner, agent, mode, cwd, label, agent_sid, model, status, attention, created, closed, permission, ctx_used, ctx_window, compactions, effort, goal, ctx_compact_at, bg_tasks"
+        "id, handle, rev, name, owner, agent, mode, cwd, label, agent_sid, model, status, attention, created, closed, permission, ctx_used, ctx_window, compactions, effort, goal, ctx_compact_at, bg_tasks, parent"
     };
 }
 macro_rules! pane_cols {
@@ -52,6 +52,7 @@ pub(crate) fn session_from_row(r: &Row<'_>) -> Result<Session> {
         effort: r.get(19)?,
         goal: goal_col(r.get(20)?),
         bg_tasks: bg_tasks_col(r.get(22)?),
+        parent: r.get::<_, Option<[u8; 16]>>(23)?.map(blob_id),
     })
 }
 
@@ -275,7 +276,7 @@ impl Tx<'_> {
         self.prepare_cached(concat!(
             "INSERT INTO sessions (",
             session_cols!(),
-            ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)"
+            ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)"
         ))?
         .execute(params![
             id_blob(s.id),
@@ -301,13 +302,14 @@ impl Tx<'_> {
             goal_json(s.goal.as_ref()),
             s.context.and_then(|c| c.compact_at).map(|n| n as i64),
             bg_tasks_json(&s.bg_tasks),
+            s.parent.map(id_blob),
         ])?;
         self.clear_tombstone(Entity::Session, &s.id.to_string())?; // an explicit id may come back (restore)
         Ok(s)
     }
 
     /// Loads the session, lets `f` change it, stores it with a fresh rev and returns it. `id`,
-    /// `handle` and `created` cannot be changed. If `f` changes nothing, nothing is written and
+    /// `handle`, `created` and `parent` cannot be changed. If `f` changes nothing, nothing is written and
     /// the rev stays (so repeating a status update is free). `NotFound` if there is no such
     /// session; `Exists("name")` if `f` gives it the name of another open session.
     pub fn update_session(&mut self, id: Sid, f: impl FnOnce(&mut Session)) -> Result<Session> {
@@ -317,6 +319,7 @@ impl Tx<'_> {
         after.id = before.id;
         after.handle = before.handle.clone();
         after.created = before.created;
+        after.parent = before.parent;
         after.rev = before.rev;
         if after == before {
             return Ok(before);

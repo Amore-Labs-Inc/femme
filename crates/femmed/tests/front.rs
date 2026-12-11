@@ -141,6 +141,8 @@ impl Rig {
     async fn shell(&self) -> femmed::core::SessionInfo {
         self.d
             .create_session(CreateSession {
+                effort: None,
+                parent: None,
                 cwd: self.home().display().to_string(),
                 agent: Agent::Shell,
                 mode: Mode::Tui,
@@ -158,6 +160,8 @@ impl Rig {
 
 fn shell_req(home: &Path) -> Req {
     Req::SessionCreate {
+        effort: None,
+        parent: None,
         cwd: home.display().to_string(),
         agent: Agent::Shell,
         mode: Mode::Tui,
@@ -386,6 +390,39 @@ async fn a_device_enrolled_by_spki_connects_over_quic_says_hello_and_is_welcomed
     );
 }
 
+/// `femmed spawn` asks for a chat with the chat it runs in as parent, and an effort: both are in
+/// the session's row, where the sidebar and the agent's launch read them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_asked_for_with_a_parent_and_an_effort_keeps_both() {
+    let rig = rig().await;
+    let dev = rig.enroll("laptop");
+    let mut c = rig.desktop(&dev, Cursors::default()).await;
+    let parent = c.session(&rig.home()).await;
+    let req = Req::SessionCreate {
+        effort: Some("max".into()),
+        parent: Some(parent),
+        cwd: rig.home().display().to_string(),
+        agent: Agent::Shell,
+        mode: Mode::Tui,
+        label: Some("opus 5.5 max".into()),
+        name: None,
+        prompt: None,
+        model: None,
+        resume: None,
+        fork: false,
+    };
+    let Ok(Resp::Session(child)) = c.call(req).await else {
+        panic!("the spawned chat was not made");
+    };
+    let row = |sid| {
+        let got = rig.d.store.read(|c| sessions::get_session(c, sid));
+        got.unwrap().expect("the session's row")
+    };
+    assert_eq!(row(child).parent, Some(parent));
+    assert_eq!(row(child).effort.as_deref(), Some("max"));
+    assert_eq!(row(parent).parent, None);
+}
+
 /// A connection has one request channel: another `ctrl` stream is refused, and the first goes on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_second_ctrl_stream_is_refused_and_the_first_one_goes_on() {
@@ -593,6 +630,8 @@ async fn errors_keep_their_meaning_and_what_is_not_built_says_so() {
         ErrCode::NotFound
     );
     let req = Req::SessionCreate {
+        effort: None,
+        parent: None,
         cwd: "/no/such/folder".into(),
         agent: Agent::Shell,
         mode: Mode::Tui,
@@ -760,6 +799,8 @@ async fn the_front_checks_repos_titles_names_and_folders_the_way_the_board_does(
 
     // A shell under an agent's name: /api/agents/bob would type the agent's text into it.
     let session = |cwd: &str, agent, label: Option<&str>, name: Option<&str>| Req::SessionCreate {
+        effort: None,
+        parent: None,
         cwd: cwd.into(),
         agent,
         mode: Mode::Tui,
@@ -893,6 +934,8 @@ async fn an_internal_failure_is_not_remembered_so_the_retry_runs_the_op_again() 
         rig.b.dir.path().join("claude.away"),
     );
     let req = Req::SessionCreate {
+        effort: None,
+        parent: None,
         cwd: rig.home().display().to_string(),
         agent: Agent::Claude,
         mode: Mode::Tui,
@@ -929,6 +972,8 @@ async fn a_session_made_but_not_prompted_is_one_session_however_often_the_op_is_
     let dev = rig.enroll("laptop");
     let mut c = rig.desktop(&dev, Cursors::default()).await;
     let req = Req::SessionCreate {
+        effort: None,
+        parent: None,
         cwd: rig.home().display().to_string(),
         agent: Agent::Shell, // a shell has no agent to prompt
         mode: Mode::Tui,
@@ -1597,6 +1642,7 @@ async fn a_pane_opens_in_a_session_that_has_no_holder() {
                 effort: None,
                 goal: None,
                 bg_tasks: Vec::new(),
+                parent: None,
             })
         })
         .unwrap();
@@ -2343,6 +2389,8 @@ async fn a_prompt_names_its_uploads_to_the_agent_and_a_missing_one_is_refused() 
     let dev = rig.enroll("laptop");
     let mut c = rig.desktop(&dev, Cursors::default()).await;
     let create = Req::SessionCreate {
+        effort: None,
+        parent: None,
         cwd: rig.home().display().to_string(),
         agent: Agent::Claude,
         mode: Mode::Headless,
@@ -2603,6 +2651,8 @@ async fn a_resumed_conversation_keeps_its_model_and_effort() {
         (None, "claude-opus-5-5", "medium"),
     ] {
         let create = Req::SessionCreate {
+            effort: None,
+            parent: None,
             cwd: rig.home().display().to_string(),
             agent: Agent::Claude,
             mode: Mode::Headless,
@@ -2668,6 +2718,8 @@ async fn a_session_resumes_an_existing_conversation_with_its_history() {
     )
     .unwrap();
     let create = |resume: &str| Req::SessionCreate {
+        effort: None,
+        parent: None,
         cwd: rig.home().display().to_string(),
         agent: Agent::Claude,
         mode: Mode::Headless,
@@ -2724,6 +2776,8 @@ async fn a_session_resumes_an_existing_conversation_with_its_history() {
     assert_eq!(refused.code, ErrCode::Conflict, "{refused:?}");
     // a fork copies the conversation the first session holds, under an id of its own
     let fork = Req::SessionCreate {
+        effort: None,
+        parent: None,
         cwd: rig.home().display().to_string(),
         agent: Agent::Claude,
         mode: Mode::Headless,
@@ -2745,6 +2799,8 @@ async fn a_session_resumes_an_existing_conversation_with_its_history() {
     assert_eq!(copy.model, s.model);
     // a shell cannot resume anything
     let shell = Req::SessionCreate {
+        effort: None,
+        parent: None,
         cwd: rig.home().display().to_string(),
         agent: Agent::Shell,
         mode: Mode::Tui,
@@ -2785,6 +2841,8 @@ async fn conversations_lists_what_claude_code_ran_until_a_session_holds_it() {
     assert!(got[0].modified > 0);
     // a chat goes on with it: it is a session now, not a conversation to pick
     let create = Req::SessionCreate {
+        effort: None,
+        parent: None,
         cwd: home.clone(),
         agent: Agent::Claude,
         mode: Mode::Headless,
@@ -2859,6 +2917,8 @@ async fn pi_conversations_resume_into_a_chat_that_shows_the_history() {
         Ok(Resp::Conversations(Vec::new()))
     );
     let create = |resume: &str| Req::SessionCreate {
+        effort: None,
+        parent: None,
         cwd: home.clone(),
         agent: Agent::Pi,
         mode: Mode::Headless,
@@ -2920,6 +2980,8 @@ async fn an_antigravity_chat_talks_acp_stops_a_turn_and_resumes_a_conversation()
     let mut c = rig.desktop(&dev, Cursors::default()).await;
     let home = rig.home().display().to_string();
     let create = |resume: Option<&str>| Req::SessionCreate {
+        effort: None,
+        parent: None,
         cwd: home.clone(),
         agent: Agent::Antigravity,
         mode: Mode::Headless,
@@ -3016,6 +3078,8 @@ async fn an_antigravity_chat_talks_acp_stops_a_turn_and_resumes_a_conversation()
     );
     // not for a terminal chat
     let tui = Req::SessionCreate {
+        effort: None,
+        parent: None,
         cwd: home.clone(),
         agent: Agent::Antigravity,
         mode: Mode::Tui,
@@ -3045,6 +3109,8 @@ async fn real_agy_answers_a_prompt_through_the_daemon() {
     let dev = rig.enroll("laptop");
     let mut c = rig.desktop(&dev, Cursors::default()).await;
     let create = Req::SessionCreate {
+        effort: None,
+        parent: None,
         cwd: rig.home().display().to_string(),
         agent: Agent::Antigravity,
         mode: Mode::Headless,

@@ -166,6 +166,8 @@ async fn a_shell_session_takes_input_and_an_agent_that_is_missing_never_leaves_a
     let b = Box_::new();
     let (d, _stop) = b.start(None).await;
     let sh = CreateSession {
+        effort: None,
+        parent: None,
         agent: Agent::Shell,
         ..claude(&b.home())
     };
@@ -190,6 +192,8 @@ async fn a_shell_session_takes_input_and_an_agent_that_is_missing_never_leaves_a
     // no `codex` on the fake PATH: a readable error and no session
     let r = d
         .create_session(CreateSession {
+            effort: None,
+            parent: None,
             agent: Agent::Codex,
             ..claude(&b.home())
         })
