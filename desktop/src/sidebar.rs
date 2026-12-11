@@ -56,6 +56,7 @@ pub const STRIP: f32 = 28.;
 // The strip must be narrower than the list, or collapsing would widen the sidebar.
 const _: () = assert!(STRIP < WIDTH);
 /// Height of a row of the expanded list.
+mod carry;
 mod ctx;
 mod new;
 

@@ -126,6 +126,34 @@ pub(crate) fn fork_of(cwd: &str, agent_sid: &str) -> Req {
     }
 }
 
+/// [`fork_of`] for a conversation that was copied to this machine from the other one
+/// (`sidebar/carry.rs`): no session here holds the original, so the row's title is passed for the
+/// copy's label, which the daemon would otherwise make from the folder.
+pub(crate) fn fork_carried(cwd: &str, agent_sid: &str, title: &str) -> Req {
+    let Req::SessionCreate {
+        cwd,
+        agent,
+        mode,
+        resume,
+        fork,
+        ..
+    } = fork_of(cwd, agent_sid)
+    else {
+        unreachable!("fork_of makes a SessionCreate")
+    };
+    Req::SessionCreate {
+        cwd,
+        agent,
+        mode,
+        label: Some(format!("{title} · fork")),
+        name: None,
+        prompt: None,
+        model: None,
+        resume,
+        fork,
+    }
+}
+
 /// [`create`] in the folder `cwd` (absolute; empty is the daemon's home).
 pub(crate) fn create_in(cwd: &str, agent: Agent, mode: Mode, model: Option<&str>) -> Req {
     Req::SessionCreate {

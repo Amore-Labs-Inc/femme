@@ -107,6 +107,13 @@ Keep it current: when your module's public API changes, edit your section in the
   worktree. `/fork [prompt]` typed in a chat does the same and gives the copy the prompt; the
   original shows `forked into <title>`. From a shell, `femmed open --fork [--resume <uuid>]
   [--prompt <text>]`; without `--resume`, run inside a FEMME chat, it forks that chat.
+  While `femmed local` is connected and the box has an ssh alias, the menu's `fork` asks a second
+  question, as the `+` menu asks for the box: `fork on femme` or `fork on this laptop` (the chat's
+  own machine first). The other machine has no copy of the conversation, so the desktop carries
+  the transcript there first over the ssh alias (`sidebar/carry.rs`: `ssh -C`, one end is a local
+  file since the app runs on the laptop; the status line says `copying the conversation to …`,
+  and why when it fails), into the same folder if that machine has it, else its home, and then
+  asks that daemon for the fork. Only the transcript is carried, not the files the chat edited.
 - **Centre**: for a Claude/Codex/Pi session the transcript (top) + composer (bottom). For a shell
   session the terminal pane fills it. The transcript shows what the agent streams: the user's own
   messages (with their attachments as thumbnails, hover = preview), assistant text as markdown, tool
