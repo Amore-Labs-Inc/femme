@@ -111,8 +111,8 @@ Keep it current: when your module's public API changes, edit your section in the
   spawned it (indented; a chevron on the parent folds them and says how many), stays when its turn
   ends, and can be gone on with. `femmed wait <id>...` prints each one's last answer as its turn
   ends (or that it waits on a question, failed or was closed), for up to `--timeout` seconds
-  (540), then names the ones still working. A chat whose parent is closed or sits in another
-  folder is listed on its own.
+  (540), then names the ones still working. A spawned chat is in its parent's project even when
+  it was started in another folder (`--cwd`); one whose parent is closed is listed on its own.
 - **Fork**: a row's right-click menu reads `rename`, `fork`, `close`; `fork` shows on Claude chats
   only, dimmed until the chat has a conversation. It makes a new headless chat that starts as a copy
   of it, `<title> · fork` in the same folder, same model and effort, the original untouched, no

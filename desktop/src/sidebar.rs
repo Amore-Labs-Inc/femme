@@ -228,7 +228,8 @@ struct Row {
     /// The chat that spawned this one (`femmed spawn`), as the daemon has it.
     parent: Option<Sid>,
     /// The row this one is listed under, indented: the chat its line of parents starts at, when
-    /// that chat is on the list and in the same folder ([`nest`]).
+    /// that chat is on the list ([`nest`]). The row is then in that chat's project, whatever
+    /// folder its own session works in.
     under: Option<Sid>,
     /// How many rows are listed under this one.
     kids: usize,
@@ -271,23 +272,27 @@ fn rows(model: &Model) -> Vec<Row> {
 }
 
 /// Puts each spawned chat under the chat its line of parents starts at, one level deep (a chat
-/// spawned by a spawned chat sits beside it), keeping the order otherwise. A chat whose parent is
-/// closed, or in another folder (another project of the list), stays where it was.
+/// spawned by a spawned chat sits beside it), keeping the order otherwise. It goes there even
+/// when it was started in another folder (`femmed spawn --cwd`): it is listed in its parent's
+/// project, not in one of its own. A chat whose parent is closed stays where it was.
 fn nest(mut rows: Vec<Row>) -> Vec<Row> {
-    let of: HashMap<Sid, (Option<Sid>, String)> = rows
+    let of: HashMap<Sid, (Option<Sid>, String, String)> = rows
         .iter()
-        .map(|r| (r.sid, (r.parent, r.cwd.clone())))
+        .map(|r| (r.sid, (r.parent, r.cwd.clone(), r.dir.clone())))
         .collect();
     for r in &mut rows {
         let mut at = r.sid;
         // ponytail: 8 parents up at most, which also ends a loop the daemon should never make
         for _ in 0..8 {
-            match of.get(&at).and_then(|(p, _)| *p) {
-                Some(p) if of.get(&p).is_some_and(|(_, cwd)| *cwd == r.cwd) => at = p,
+            match of.get(&at).and_then(|(p, ..)| *p) {
+                Some(p) if of.contains_key(&p) => at = p,
                 _ => break,
             }
         }
-        r.under = (at != r.sid).then_some(at);
+        if at != r.sid {
+            r.under = Some(at);
+            (r.cwd, r.dir) = (of[&at].1.clone(), of[&at].2.clone());
+        }
     }
     let (tops, kids): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(|r| r.under.is_none());
     let mut out = Vec::with_capacity(tops.len() + kids.len());
@@ -1085,20 +1090,29 @@ mod tests {
 
     #[test]
     fn a_spawned_chat_is_listed_under_the_chat_that_spawned_it() {
-        // newest first: 4 (spawned by 3, which 1 spawned), 3 and 2 (spawned by 1), 1, and 5
-        // spawned by 1 into another folder
+        // 4 (spawned by 3, which 1 spawned), 3 and 2 (spawned by 1), and 5, spawned by 1 into
+        // another folder: all under 1, newest first, in its project
         let child = |id, created, parent| Session {
             parent: Some(Id(parent)),
             ..session(id, created)
         };
         let mut away = child(5, 9, 1);
         away.cwd = "/home/u/other".into();
-        let all = vec![session(1, 1), child(2, 2, 1), child(3, 3, 1), child(4, 4, 3), away];
+        let all = vec![
+            session(1, 1),
+            child(2, 2, 1),
+            child(3, 3, 1),
+            child(4, 4, 3),
+            away,
+        ];
         let rows = rows(&model(all));
-        assert_eq!(ids(&rows), [5, 1, 4, 3, 2]);
+        assert_eq!(ids(&rows), [1, 5, 4, 3, 2]);
         let under: Vec<Option<u128>> = rows.iter().map(|r| r.under.map(|s| s.0)).collect();
-        assert_eq!(under, [None, None, Some(1), Some(1), Some(1)]);
-        assert_eq!(rows[1].kids, 3);
+        assert_eq!(under, [None, Some(1), Some(1), Some(1), Some(1)]);
+        assert_eq!(rows[0].kids, 4);
+        let projects = groups(&rows);
+        assert_eq!(projects.len(), 1, "{projects:?}");
+        assert_eq!(projects[0].cwd, "/home/u/work");
         // the parent closed: its chats stand on their own
         let rows = super::rows(&model(vec![child(2, 2, 1), child(3, 3, 1)]));
         assert!(rows.iter().all(|r| r.under.is_none() && r.kids == 0));
