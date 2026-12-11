@@ -17,8 +17,9 @@
 //! any hour.
 //!
 //! [`Warmth`] is the switch. While it is on it looks at the clock every [`LOOK_EVERY`] and sets the
-//! screen through [`hypr`] when the value changed; a jump of more than [`FADE_OVER`] (switching on
-//! or off, starting FEMME in the evening) fades in steps of [`FADE_STEP`] every [`FADE_EVERY`].
+//! screen through [`hypr`] when the value changed (a tint is said again at every look, so that it
+//! survives a restart of hyprsunset); a jump of more than [`FADE_OVER`] (switching on or off,
+//! starting FEMME in the evening) fades in steps of [`FADE_STEP`] every [`FADE_EVERY`].
 //! Switching off fades back to no tint and then leaves the screen alone; quitting with it on sets
 //! no tint at once, so a closed FEMME never leaves the screen orange. While it is off the screen is
 //! never touched.
@@ -186,13 +187,21 @@ impl Warmth {
     }
 }
 
+/// Whether the screen must be told `target` when the last thing it was told is `applied`. A tint
+/// is said again at every look: hyprsunset forgets it when it restarts and when one of its own
+/// profiles comes due (seen with hyprsunset 0.4.0), and the screen would then stay white until the
+/// schedule next moves. No tint is said once: after that the screen is left alone.
+fn must_say(applied: Option<u32>, target: u32) -> bool {
+    applied != Some(target) || target < DAY_K
+}
+
 /// Takes the screen from what it was last set to towards `target`, step by step, each command on
 /// a background thread. A failure while the switch is on becomes its trouble.
 async fn fade(this: &WeakEntity<Warmth>, target: u32, cx: &mut AsyncApp) -> Result<(), ()> {
     let (from, mut started) = this
         .read_with(cx, |t, _| (t.applied, t.started))
         .map_err(|_| ())?;
-    if from == Some(target) {
+    if !must_say(from, target) {
         return Ok(());
     }
     let steps = fade_steps(from.unwrap_or(DAY_K), target);
@@ -311,6 +320,20 @@ mod tests {
         assert_eq!(sh.log.last().unwrap(), "hyprsunset identity");
         assert_eq!(sh.log.len(), 35);
         assert_eq!(sh.log.iter().filter(|l| l.ends_with("identity")).count(), 1);
+    }
+
+    #[test]
+    fn a_tint_is_said_again_and_no_tint_only_once() {
+        assert!(must_say(None, DAY_K), "the first look");
+        assert!(must_say(Some(2800), NIGHT_K), "the schedule moved");
+        assert!(
+            must_say(Some(NIGHT_K), NIGHT_K),
+            "hyprsunset may have forgotten"
+        );
+        assert!(
+            !must_say(Some(DAY_K), DAY_K),
+            "by day the screen is left alone"
+        );
     }
 
     #[test]
