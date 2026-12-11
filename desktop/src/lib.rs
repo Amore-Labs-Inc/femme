@@ -78,8 +78,48 @@ pub fn run(cfg: app::Config) -> anyhow::Result<()> {
             async {}
         })
         .detach();
+        #[cfg(unix)]
+        quit_on_signals(&handle, cx);
         app::open(cfg, handle, started, cx);
     });
     drop(rt);
     Ok(())
+}
+
+/// A polite kill (SIGTERM, Ctrl-C in the terminal it was started from, that terminal closing)
+/// quits the app as the menu's Quit does, so what is undone at the end is undone then too: the
+/// screen's tint (`eyecare::warmth`), the local daemon. A second signal ends the process at once,
+/// in case the quit hangs.
+#[cfg(unix)]
+fn quit_on_signals(handle: &tokio::runtime::Handle, cx: &mut gpui::App) {
+    use tokio::signal::unix::{signal, SignalKind};
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    handle.spawn(async move {
+        let kinds = [
+            SignalKind::terminate(),
+            SignalKind::interrupt(),
+            SignalKind::hangup(),
+        ];
+        let (told, mut any) = tokio::sync::mpsc::channel(2);
+        for kind in kinds {
+            let Ok(mut stream) = signal(kind) else { return };
+            let told = told.clone();
+            tokio::spawn(async move {
+                while stream.recv().await.is_some() && told.send(()).await.is_ok() {}
+            });
+        }
+        drop(told);
+        if any.recv().await.is_some() {
+            let _ = tx.send(());
+        }
+        if any.recv().await.is_some() {
+            std::process::exit(1);
+        }
+    });
+    cx.spawn(async move |cx| {
+        if rx.await.is_ok() {
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
 }
