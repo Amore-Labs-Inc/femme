@@ -4518,7 +4518,7 @@ mod tests {
         rig.a.agent_exited(&rig.d, 0).await;
         assert!(rig.a.live && rig.a.restart_at.is_none(), "started at once");
         assert!(rig.a.restarted_at.is_none(), "not a crash");
-        let spawns: Vec<(Vec<String>, Vec<(String, String)>)> = rig
+        let spawns: Vec<_> = rig
             .fake
             .asked()
             .into_iter()
