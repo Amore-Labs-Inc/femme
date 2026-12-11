@@ -37,6 +37,8 @@ femme-term = { path = "../crates/femme-term", default-features = false }
 # The network layer: the client of the daemon's front, its device identity and the ULID that names this process.
 femme-client = { path = "../crates/femme-client" }
 femme-transport = { path = "../crates/femme-transport" }
+# The blink reminder: the camera's frames (through ffmpeg) to "blinked" and "eyes open too long". No dependencies.
+femme-blink = { path = "../crates/femme-blink" }
 ulid = "3"
 # The drawing board (src/board): tiny-skia strokes and fills the exported PNG with no GPU (it is already in the
 # graph through gpui's resvg, same version), ttf-parser gives the outlines of the bundled body font for the

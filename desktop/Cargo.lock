@@ -1869,6 +1869,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3296eb97d869113eaf148a6bdf01884e90b3828ad7ae2340b0f93362fc158611"
 
 [[package]]
+name = "femme-blink"
+version = "0.1.0"
+
+[[package]]
 name = "femme-client"
 version = "0.1.0"
 dependencies = [
@@ -1886,6 +1890,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "femme-blink",
  "femme-client",
  "femme-proto",
  "femme-term",
