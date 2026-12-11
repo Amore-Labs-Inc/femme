@@ -526,11 +526,12 @@ free `opencode/subq-savant-1.4-free`: 9 model turns, plus ~5 in probes.
 - **opencode keeps a session's model, effort and mode**: `session/resume` answers `{configOptions}`
   with them (and **no `sessionId`**: the driver keeps the launch's). The daemon therefore does not
   guess a model for a resumed opencode chat.
-- **The last model chosen in any session becomes opencode's default for new sessions** (stored in
-  `~/.local/share/opencode/opencode.db`, not in a config file): after one `set_config_option` to
-  the SubQ free model, every later `session/new` started on it. Harmless for FEMME (the launch's
-  model is set when it differs), but a switch made by a FEMME chat changes what the user's own
-  opencode TUI starts on.
+- **The model of the last turn run, in any session, becomes opencode's default for new sessions**
+  (kept in `~/.local/share/opencode/opencode.db`, not in a config file). A `set_config_option`
+  alone does not change it; a prompt run on the model does. Harmless for FEMME (the launch's model
+  is set when it differs), but a FEMME chat's turns change what the user's own opencode starts on.
+  (The probes moved it from `opencode/muse-ember-1.1-free` to the SubQ free model; one free turn
+  on muse-ember put it back.)
 - No permission requests: reading `/etc/hostname`, running shell commands and writing files all
   ran without a `session/request_permission`. The driver still maps one to a question, as for agy.
 - No mid-turn input: `initialize` advertises `_meta.steering.supported: true`, but a second
@@ -545,6 +546,17 @@ free `opencode/subq-savant-1.4-free`: 9 model turns, plus ~5 in probes.
   and load with `-32602 "Invalid params: session not found: <id>"`, and the driver starts anew.
 - `agentInfo {name: "OpenCode", version: "2.5.1"}`; the process does not leave a server behind
   (`opencode acp` runs its own, not the `opencode service` background one).
+
+### Through the daemon (verified on a scratch `femmed local`)
+A headless opencode chat created with `model: subq/subq-savant-1.4` and a first prompt: the session
+row is `agent opencode`, `model subq/subq-savant-1.4`, `permission build`, context window 4194304;
+the spool shows the `set_config_option` answer with `model = subq/subq-savant-1.4` before the
+prompt, and the transcript is the user message, "opencode read your message", the reply `ok`, and
+`turn_end EndTurn` with usage. Then `SetModel` to the free model (row updated), a daemon restart
+(the session reattached), a prompt with a `sleep 30` shell interrupted (tool call and result
+`failed`, `turn_end Interrupted`), and a new chat resuming the closed one by its `ses_...` id with
+no model: it ran on the model opencode kept and quoted the first message. The resumed chat's
+transcript starts empty (no history backfill, as for agy).
 
 ### Where a turn's answer is
 One `session/prompt` is one turn: the driver's `TurnEnded` is its response. The final assistant
