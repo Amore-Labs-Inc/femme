@@ -624,6 +624,8 @@ fn spawn_line_matches_the_capture() {
             "CLAUDE_CODE_SDK_READS_SESSION_STATE".to_owned(),
             "1".to_owned()
         )));
+        // 2.1.341: a chat resumed after an account rotation is not refused
+        assert!(sp.env.contains(&account_switch()), "{case}");
         if resume.is_none() {
             assert!(
                 sp.cmd.iter().any(|a| a.starts_with("--session-id=")),
@@ -648,6 +650,14 @@ fn spawn_line_matches_the_capture() {
             "--settings=/h.json"
         ]
     );
+    assert!(tui.env.contains(&account_switch()));
+}
+
+fn account_switch() -> (String, String) {
+    (
+        "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG".to_owned(),
+        "1".to_owned(),
+    )
 }
 
 /// A fork (2.1.325): the parent is resumed with `--fork-session`, and the copy gets the id the

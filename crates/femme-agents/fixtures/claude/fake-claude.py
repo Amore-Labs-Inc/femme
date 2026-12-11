@@ -14,6 +14,12 @@
 #   (a `rewind_conversation` control request answers `rewound` with the named message's text)
 #   quit   exits 0 mid-turn        crash   exits 1 with text on stderr
 #   <any>  replies "echo: <any>", with a 100 ms pause mid-turn
+# Other owner (claude 2.1.341): with `1` in env FAKE_CLAUDE_OTHER_OWNER or in the file
+# `$HOME/claude.other-owner` (femmed's holder passes the agent only an allowlist of the daemon's
+# environment, so there the file is the switch), every resumed conversation began under another
+# account: headless, a `--resume` without `--fork-session` answers the next message with the
+# "Nothing was sent" error result and exits, unless CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 or
+# `--allow-account-switch` is given. With `strict` it refuses even then (a CLI that ignores both).
 import json
 import os
 import select
@@ -48,6 +54,26 @@ def version():
 
 
 VERSION = version()
+
+
+def other_owner():
+    """Whether this launch continues a conversation it must refuse (see the header)."""
+    mode = os.environ.get("FAKE_CLAUDE_OTHER_OWNER", "")
+    try:
+        with open(os.path.join(HOME, "claude.other-owner")) as f:
+            mode = f.read().strip() or mode
+    except OSError:
+        pass
+    if mode not in ("1", "strict") or FORK or arg("--resume=", None) is None:
+        return False
+    allowed = os.environ.get("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG") == "1" or "--allow-account-switch" in ARGV
+    return mode == "strict" or not allowed
+
+
+OTHER_OWNER = other_owner()
+REFUSAL = ("Nothing was sent: this session can't continue on your current sign-in. To continue it here, sign in again with "
+           "the account or API key it began with. To keep your current sign-in, start a new session, or resume with "
+           "--fork-session to continue in a copy.")
 if "--version" in ARGV:
     print(f"{VERSION} (Claude Code)")
     sys.exit(0)
@@ -357,6 +383,11 @@ def turn(v):
     u = v.get("uuid") or uid()
     text = "".join(b.get("text", "") for b in v.get("message", {}).get("content", []) if b.get("type") == "text")
     PROMPTS[u] = text
+    if OTHER_OWNER:
+        # nothing is sent, so no turn begins: the one result, and the process ends
+        out({"type": "result", "subtype": "success", "is_error": True, "duration_ms": 0, "duration_api_ms": 0, "num_turns": 0,
+             "result": REFUSAL, "stop_reason": None, "session_id": SID, "total_cost_usd": 0, "usage": usage(0), "uuid": uid()})
+        sys.exit(1)
     word = text.split("\n", 1)[0].strip()  # the daemon appends standing orders: the first line is the cue
     lifecycle(u, "queued")
     system("session_state_changed", state="running", sdk_host_only=True)

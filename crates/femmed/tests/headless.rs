@@ -619,6 +619,104 @@ async fn an_agent_that_dies_is_restarted_once_with_resume_and_fails_on_the_secon
     d.close_session(sid).await.unwrap();
 }
 
+/// Crashes the chat's process and waits for the one FEMME starts on the same conversation.
+async fn crash_and_resume(d: &Daemon, b: &Box_, sid: Sid, pane: &PaneRef) {
+    let pid1 = b.claude_pid();
+    d.prompt(pane, "crash").await.unwrap();
+    let t0 = Instant::now();
+    while b.claude_pid() == pid1 || claude_processes(b) != 1 {
+        assert!(t0.elapsed() < Duration::from_secs(10), "no restart");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let args = b.claude_args();
+    assert!(args.iter().any(|a| a.starts_with("--resume=")), "{args:?}");
+    wait_for(d, sid, "idle again", |s| {
+        s.is_some_and(|s| s.status == SessionStatus::Idle)
+    })
+    .await;
+}
+
+/// Claude Code 2.1.341 refuses to continue a conversation begun under another account. FEMME
+/// resumes chats after every account rotation, so its launches opt out: the fake, told that every
+/// resumed conversation has another owner, answers as ever after a restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_resumed_under_another_account_goes_on() {
+    let b = Box_::new();
+    std::fs::write(b.home().join("claude.other-owner"), "1").unwrap();
+    let (d, _stop) = b.start(None).await;
+    let s = d.create_session(headless(&b.home())).await.unwrap();
+    let (sid, pane) = (s.sid, pane_of(&s));
+    wait_for(&d, sid, "idle", |s| {
+        s.is_some_and(|s| s.status == SessionStatus::Idle)
+    })
+    .await;
+    crash_and_resume(&d, &b, sid, &pane).await;
+    let environ = std::fs::read(format!("/proc/{}/environ", b.claude_pid())).unwrap();
+    assert!(
+        environ
+            .split(|c| *c == 0)
+            .any(|kv| kv == b"CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1"),
+        "the process has the opt-out"
+    );
+    d.prompt(&pane, "still there?").await.unwrap();
+    let v = wait_items(&d, sid, "a turn after the restart", |v| {
+        has_text(v, ItemKind::AssistantMessage, "echo: still there?")
+    })
+    .await;
+    assert!(
+        !v.iter().any(|i| text_of(i).contains("Nothing was sent")),
+        "{:#?}",
+        shape(&v)
+    );
+    d.close_session(sid).await.unwrap();
+}
+
+/// A refusal that arrives all the same (a Claude Code that ignores the opt-out, `strict` in the
+/// fake) is on the transcript in the CLI's words, and the chat does not sit idle as if it were fine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refusal_to_resume_under_another_account_is_shown() {
+    let b = Box_::new();
+    std::fs::write(b.home().join("claude.other-owner"), "strict").unwrap();
+    let (d, _stop) = b.start(None).await;
+    let s = d.create_session(headless(&b.home())).await.unwrap();
+    let (sid, pane) = (s.sid, pane_of(&s));
+    wait_for(&d, sid, "idle", |s| {
+        s.is_some_and(|s| s.status == SessionStatus::Idle)
+    })
+    .await;
+    crash_and_resume(&d, &b, sid, &pane).await;
+    d.prompt(&pane, "still there?").await.unwrap();
+    let v = wait_items(&d, sid, "the refusal", |v| {
+        v.iter().any(|i| {
+            i.kind == ItemKind::Event
+                && text_of(i).contains(
+                    "Nothing was sent: this session can't continue on your current sign-in",
+                )
+        })
+    })
+    .await;
+    assert!(
+        !has_text(&v, ItemKind::AssistantMessage, "echo: still there?"),
+        "{:#?}",
+        shape(&v)
+    );
+    // the CLI exits after refusing: a second death right after a restart, so the chat is failed,
+    // and the message is marked as not run
+    wait_for(&d, sid, "failed", |s| {
+        s.is_some_and(|s| s.status == SessionStatus::Failed)
+    })
+    .await;
+    let v = items(&d, sid);
+    assert!(
+        v.iter().any(|i| i.kind == ItemKind::UserMessage
+            && i.status == ItemStatus::Failed
+            && text_of(i).contains("still there?")),
+        "{:#?}",
+        shape(&v)
+    );
+    d.close_session(sid).await.unwrap();
+}
+
 /// A chat's effort is the row's at every process start (`/effort` survives a restart), and a row
 /// model that is a display name, not an id, is never passed as `--model`: the init's model
 /// replaces it.
