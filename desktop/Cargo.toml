@@ -123,6 +123,11 @@ opt-level = 3
 [profile.dev.package.bincode]
 opt-level = 3
 
+# The blink watcher's two networks run on every camera frame: unoptimised, one look for the face
+# takes over half a second and no blink is ever seen.
+[profile.dev.package.femme-blink]
+opt-level = 3
+
 # Faster optimised builds while iterating (no LTO, parallel codegen); numbers in the README use `release`.
 [profile.quick]
 inherits = "release"
