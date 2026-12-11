@@ -1679,9 +1679,12 @@ impl Actor {
         let effort = fork_from
             .as_ref()
             .and(known_effort(s.effort.clone()))
-            .or_else(|| {
-                (s.owner.starts_with("device:") && !is_gateway(s.model.as_deref()))
-                    .then(|| known_effort(s.effort).unwrap_or_else(|| "medium".into()))
+            .or_else(|| match self.agent {
+                // every opencode model is a `provider/model`: it thinks at its own default
+                // unless the chat was asked for with an effort (`femmed spawn`)
+                Agent::Opencode => known_effort(s.effort.clone()),
+                _ => (s.owner.starts_with("device:") && !is_gateway(s.model.as_deref()))
+                    .then(|| known_effort(s.effort.clone()).unwrap_or_else(|| "medium".into())),
             });
         self.update(d, None, |s| s.effort = effort.clone());
         let launch = Launch {
