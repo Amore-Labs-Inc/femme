@@ -5,6 +5,7 @@ Paths from Simple Icons 16.40.0 (https://simpleicons.org, CC0-1.0): `claude`, `d
 `googlegemini`. The names and marks are their owners' trademarks; they are used here only to say
 which model a chat runs on.
 
-`subq.svg` is Subquadratic's own five squares in their colours (https://subq.ai/favicon.svg), and
-`inkling.svg` is the dark square of Thinking Machines Lab, the maker of Inkling, as on its site icon
-(https://thinkingmachines.ai). Both sit on the light ground their makers put them on.
+`subq.svg` is Subquadratic's own five squares in their colours (https://subq.ai/favicon.svg), on the
+light ground their site puts them on. `inkling.svg` is Inkling's mark as Thinking Machines Lab shows
+it over "Introducing Inkling 2 Mini": four black dots in a diamond, the left one running into the
+bottom one (one frame of their animation, redrawn by hand), on white.

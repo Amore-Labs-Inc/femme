@@ -108,7 +108,7 @@ impl Brand {
                 linear_color_stop(rgb(0x4285F4), 0.),
                 linear_color_stop(rgb(0x9B72CB), 1.),
             ),
-            Brand::Inkling => solid(0xE6E7E8),
+            Brand::Inkling => solid(0xFFFFFF),
             Brand::SubQ => solid(0xF4F1EC),
             Brand::Shell => solid(0x1B1B1F),
             Brand::Other => solid(0x6F6F78),

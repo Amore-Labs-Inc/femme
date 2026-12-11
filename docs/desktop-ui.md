@@ -55,7 +55,7 @@ Keep it current: when your module's public API changes, edit your section in the
   API's name and a label already set win; a chat with no title yet shows its folder. A row is one
   line: the status dot, the title, and at the right end the model's tile (`ui/brand.rs`), an 18 px
   ruled square in the colour of the maker's logo with the maker's mark (Claude, DeepSeek, OpenAI,
-  Gemini on its blue-to-purple gradient, Inkling as Thinking Machines' dark square, SubQ as its five
+  Gemini on its blue-to-purple gradient, Inkling as its four black dots, SubQ as its five
   coloured squares; a letter for a terminal and a maker the table does not know). The tile
   is read from the session's model, not its agent, so it changes when the model is switched
   mid-chat (`/model deepseek`); its tooltip is the model's id. `ctrl-shift-b` and a thin edge
