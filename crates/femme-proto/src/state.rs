@@ -14,6 +14,9 @@ pub enum Agent {
     Pi,
     /// Google's Antigravity CLI (`agy`), driven over its Agent Client Protocol server (`agy acp`).
     Antigravity,
+    /// opencode, driven over its Agent Client Protocol server (`opencode acp`). Appended: postcard
+    /// numbers variants in order.
+    Opencode,
 }
 
 /// How the agent runs: headless (stream-json pipes, structured transcript) or in a PTY (its own TUI).

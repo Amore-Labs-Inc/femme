@@ -183,6 +183,7 @@ impl Target {
             Target::Agent(Agent::Codex) => "message codex",
             Target::Agent(Agent::Pi) => "message pi",
             Target::Agent(Agent::Antigravity) => "message antigravity",
+            Target::Agent(Agent::Opencode) => "message opencode",
             Target::Agent(_) => "message claude",
         }
     }

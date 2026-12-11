@@ -75,7 +75,7 @@ impl Brand {
                 Agent::Claude => Brand::Claude,
                 Agent::Codex => Brand::OpenAi,
                 Agent::Antigravity => Brand::Gemini,
-                Agent::Pi | Agent::Shell => Brand::Other,
+                Agent::Pi | Agent::Opencode | Agent::Shell => Brand::Other,
             }
         }
     }
@@ -211,6 +211,8 @@ mod tests {
         assert_eq!(Brand::of(Agent::Codex, None), Brand::OpenAi);
         assert_eq!(Brand::of(Agent::Antigravity, None), Brand::Gemini);
         assert_eq!(Brand::of(Agent::Pi, None), Brand::Other);
+        assert_eq!(Brand::of(Agent::Opencode, None), Brand::Other);
+        assert_eq!(of(Agent::Opencode, "subq/subq-savant-1.4"), Brand::SubQ);
         assert_eq!(of(Agent::Pi, "somebody/new-model"), Brand::Other);
         // A terminal has no model, whatever the row says.
         assert_eq!(of(Agent::Shell, "claude-opus-5-5"), Brand::Shell);

@@ -137,6 +137,7 @@ fn agent_name(a: Agent) -> &'static str {
         Agent::Codex => "codex",
         Agent::Pi => "pi",
         Agent::Antigravity => "antigravity",
+        Agent::Opencode => "opencode",
     }
 }
 

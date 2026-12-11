@@ -413,8 +413,8 @@ pub fn parse_hook(agent: Agent, event: &str, payload: &str) -> Option<HookEvent>
         Agent::Claude => parse_claude(named("hook_event_name"), &p),
         Agent::Codex => parse_codex(named("hook_event_name"), &p),
         Agent::Pi => parse_pi(named("event"), &p),
-        // `agy` has no hooks: its ACP stream is the status
-        Agent::Shell | Agent::Antigravity => None,
+        // `agy` and opencode have no hooks: their ACP stream is the status
+        Agent::Shell | Agent::Antigravity | Agent::Opencode => None,
     }
 }
 

@@ -1,6 +1,6 @@
 //! Sans-IO drivers for the coding agents FEMME runs headless: Claude Code (`stream-json` +
-//! control requests), Codex (`app-server` JSON-RPC), Pi (`--mode rpc`) and Antigravity (`agy acp`,
-//! the Agent Client Protocol). Each speaks one
+//! control requests), Codex (`app-server` JSON-RPC), Pi (`--mode rpc`), and Antigravity (`agy acp`)
+//! and opencode (`opencode acp`), both the Agent Client Protocol. Each speaks one
 //! protocol on the agent's stdin/stdout and turns it into the same [`AgentEvent`] stream.
 //!
 //! **No IO here.** A driver takes one stdout line at a time and returns events, and pushes the
@@ -94,6 +94,7 @@ pub mod codex;
 mod common;
 pub mod hooks;
 pub mod items;
+pub mod opencode;
 pub mod pi;
 
 pub use common::uuid_v4;
@@ -630,6 +631,7 @@ pub fn driver_for(agent: Agent) -> Box<dyn Driver> {
         Agent::Codex => Box::new(codex::CodexDriver::new()),
         Agent::Pi => Box::new(pi::PiDriver::new()),
         Agent::Antigravity => Box::new(agy::AgyDriver::new()),
+        Agent::Opencode => Box::new(opencode::OpencodeDriver::new()),
         Agent::Shell => Box::new(common::ShellDriver),
     }
 }

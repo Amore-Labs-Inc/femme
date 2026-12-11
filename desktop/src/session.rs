@@ -34,13 +34,14 @@ pub enum Choice {
     CreateClaude,
 }
 
-/// Claude, then Codex, then Pi, then Antigravity; a shell is not an agent.
+/// Claude, then Codex, then Pi, then Antigravity, then opencode; a shell is not an agent.
 fn rank(agent: Agent) -> Option<u8> {
     match agent {
         Agent::Claude => Some(0),
         Agent::Codex => Some(1),
         Agent::Pi => Some(2),
         Agent::Antigravity => Some(3),
+        Agent::Opencode => Some(4),
         Agent::Shell => None,
     }
 }

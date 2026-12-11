@@ -151,6 +151,7 @@ impl Sessions {
             Agent::Pi => ("pi".into(), vec!["-e".into(), file("pi.ts")]),
             // a terminal session: the plain TUI, with no hooks to report through
             Agent::Antigravity => ("agy".into(), vec![]),
+            Agent::Opencode => ("opencode".into(), vec![]),
         };
         let prog = find_on_path(&prog, path)
             .ok_or_else(|| CoreError::Internal(format!("{prog}: not found on PATH")))?;
@@ -217,7 +218,7 @@ impl Sessions {
         let file = match agent {
             Agent::Claude => "claude.json",
             Agent::Pi => "pi.ts",
-            Agent::Shell | Agent::Codex | Agent::Antigravity => return None,
+            Agent::Shell | Agent::Codex | Agent::Antigravity | Agent::Opencode => return None,
         };
         Some(self.hooks_dir.join(file).to_string_lossy().into_owned())
     }
@@ -320,6 +321,7 @@ pub(crate) fn agent_label(agent: Agent) -> &'static str {
         Agent::Codex => "Codex",
         Agent::Pi => "pi",
         Agent::Antigravity => "Antigravity",
+        Agent::Opencode => "opencode",
     }
 }
 
