@@ -1,7 +1,7 @@
 # femme-agents: protocol notes (prototype P3)
 
 What the installed CLIs really do, verified 2026-11-02 against `claude` 2.1.302, `codex` 0.163.0
-and `pi` 1.3.0 (this VPS), and 2026-11-29 against `agy` 1.5.20 (Antigravity). Fixtures live in `fixtures/<agent>/`: `<case>.jsonl` is the agent's raw
+and `pi` 1.3.0 (this VPS), 2026-11-29 against `agy` 1.5.20 (Antigravity) and 2026-12-11 against `opencode` 2.5.1. Fixtures live in `fixtures/<agent>/`: `<case>.jsonl` is the agent's raw
 stdout, `<case>.stdin.jsonl` what the capture script sent, `<case>.events.json` the golden
 `AgentEvent` list (reviewed by eye). Capture scripts are in `scripts/`; re-run them when the CLI
 version is bumped and diff the fixtures.
@@ -384,7 +384,7 @@ pi's `docs/rpc-extension-ui.md`.
 ## Antigravity
 
 `agy acp --dangerously-skip-permissions` (agy 1.5.20; the brief said 1.5.17, agy updated itself
-on this box before the probes), driver `src/agy.rs`, fixtures `fixtures/agy/`
+on this box before the probes), driver `src/agy.rs` (the protocol in `src/acp.rs`, shared with opencode), fixtures `fixtures/agy/`
 (`scripts/capture-agy.py`), fake for daemon tests `fixtures/agy/fake-agy.py` (exercised by
 `tests/fake_agy.rs`). The box is logged in with a real account, so the captures run a real model
 (`gemini-3.8-flash-low`, tiny prompts): 25 model turns in all, 17 of them in the fixtures' first
@@ -489,6 +489,69 @@ the flag (FEMME's chats run without permission prompts) and still maps a request
 - Not exercised against the real agy: `plan` updates, `max_tokens`/`refusal` stop reasons, a
   failing model call (the fake's `fail` prompt makes it a JSON-RPC error, a guess), images.
 
+
+## Opencode
+
+`opencode acp` (opencode 2.5.1, verified 2026-12-11), driver `src/opencode.rs` on the shared ACP
+driver `src/acp.rs` (the agy driver, made generic over a `Flavor`), fixtures `fixtures/opencode/`
+(`scripts/capture-opencode.py`), fake `fixtures/opencode/fake-opencode.py` (exercised by
+`tests/fake_opencode.rs`). Credentials come from opencode's own `~/.local/share/opencode/auth.json`
+(providers `subq`, `deepseek`, `openrouter` on this box); FEMME passes none. The captures ran the
+free `opencode/subq-savant-1.4-free`: 9 model turns, plus ~5 in probes.
+
+### What is the same as agy
+- `initialize` and `session/new` can be written together. The turn marker works unchanged: the
+  unknown `_femme/mark` gets `-32601 "\"Method not found\": _femme/mark"` at once, before any content.
+- `session/update` kinds seen: `agent_message_chunk`, `agent_thought_chunk` (both with a
+  `messageId`; reasoning ids end in `:reasoning:<n>`), `user_message_chunk` (history only),
+  `tool_call` / `tool_call_update`, `usage_update` (`used`, `size`, `cost`),
+  `available_commands_update`, `config_option_update`, `session_info_update` (a title).
+- `session/prompt` answers `{stopReason, usage {inputTokens, outputTokens, totalTokens,
+  thoughtTokens, cachedReadTokens}}`; `inputTokens` is the uncached part, as agy's.
+- `session/cancel`: the running shell call goes `failed` ("Command interrupted by the user"), then
+  `stopReason: "cancelled"`.
+
+### What differs from agy (and mattered)
+- **Model, effort and mode are session config options**, not `session/set_model` / `set_mode`.
+  The `session/new` answer is `{sessionId, configOptions}` with ids `model` (select, ~350 values
+  `provider/model` across every provider with a key; `subq/subq-savant-1.4` is the paid SubQ key,
+  `opencode/subq-savant-1.4-free` the free one), `effort` (category `thought_level`: `minimal`,
+  `low`, `medium`, `high`, `xhigh`, `max`, `default`) and `mode` (`build`, `plan`). There is no
+  `models` or `modes` member. `session/set_config_option {sessionId, configId, value}` answers
+  `{configOptions}` with the new current values; an unknown model is `-32602 "Invalid params:
+  model not found: <id>"`. So the flavor sets `CONFIG`: the driver reads the current model and
+  mode from `configOptions`, sends the model switch as a config option, sends the launch's effort
+  as one only when the session's `effort` option lists that value and it is not the current one,
+  and reports a mode switch from the answer (`PermissionMode`).
+- **opencode keeps a session's model, effort and mode**: `session/resume` answers `{configOptions}`
+  with them (and **no `sessionId`**: the driver keeps the launch's). The daemon therefore does not
+  guess a model for a resumed opencode chat.
+- **The last model chosen in any session becomes opencode's default for new sessions** (stored in
+  `~/.local/share/opencode/opencode.db`, not in a config file): after one `set_config_option` to
+  the SubQ free model, every later `session/new` started on it. Harmless for FEMME (the launch's
+  model is set when it differs), but a switch made by a FEMME chat changes what the user's own
+  opencode TUI starts on.
+- No permission requests: reading `/etc/hostname`, running shell commands and writing files all
+  ran without a `session/request_permission`. The driver still maps one to a question, as for agy.
+- No mid-turn input: `initialize` advertises `_meta.steering.supported: true`, but a second
+  `session/prompt` while one runs is refused with `-32603 "Internal error: Session already has an
+  active ACP prompt: <id>"`. The driver holds `Queue` prompts and refuses `Steer`, as for agy.
+- Tool calls: `tool_call` arrives `pending` with `name` (`shell`, `read`, `write`), `title` = the
+  name and an empty `rawInput`; the `tool_call_update` `in_progress` brings the real input and a
+  title (`echo hi`); `completed` brings `content` text and a `rawOutput {metadata}` without output.
+  Several calls run in parallel (a `read` completed before the earlier `shell`).
+- `session/load` replays history (`user_message_chunk`, empty `agent_thought_chunk`s, tool calls
+  with their final status, `agent_message_chunk`) before its answer. A bogus id fails both resume
+  and load with `-32602 "Invalid params: session not found: <id>"`, and the driver starts anew.
+- `agentInfo {name: "OpenCode", version: "2.5.1"}`; the process does not leave a server behind
+  (`opencode acp` runs its own, not the `opencode service` background one).
+
+### Where a turn's answer is
+One `session/prompt` is one turn: the driver's `TurnEnded` is its response. The final assistant
+text is the `AssistantMessage` item(s) completed before that `TurnEnded` (consecutive
+`agent_message_chunk`s are one item; a tool call in between splits them, so the last one is the
+reply). Usage comes with `TurnEnded`, the context window with `Context` (`4194304` for SubQ
+Savant, `200000` for DeepSeek Flash).
 
 ## Hooks (PTY mode)
 
