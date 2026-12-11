@@ -61,12 +61,20 @@ Keep it current: when your module's public API changes, edit your section in the
   mid-chat (`/model deepseek`); its tooltip is the model's id. `ctrl-shift-b` and a thin edge
   handle collapse/expand it. The title bar's `+` is the one place a chat starts
   (`sidebar/new.rs`): a menu under it asks the model (`claude`, `deepseek`, `inkling 2 mini
-  (uncensored)`, `antigravity`, `subq savant`), then, for claude, deepseek, antigravity and subq savant while `femmed local` is connected, the box (`femme`
+  (uncensored)`, `antigravity`, `subq savant`, `opengateway…`), then, for claude, deepseek, antigravity and subq savant while `femmed local` is connected, the box (`femme`
   or `this laptop`); without the local daemon they start on femme at once. Inkling is served on the
   laptop only (pi's `inkling` provider, a local llama.cpp server): it starts there without asking,
   and is dimmed with `needs this laptop` while the local daemon is down. `subq savant` starts a
   headless opencode chat (`opencode acp`, `crates/femme-agents/src/opencode.rs`) on
-  `subq/subq-savant-1.4`, with the key opencode has on that machine. `antigravity`
+  `subq/subq-savant-1.4`, with the key opencode has on that machine. `opengateway…` lists the
+  chat models OpenGateway serves now, asked of that box's daemon (`Req::GatewayModels`,
+  `crates/femmed/src/gateway.rs`: the public catalogue, and the same list fetched with the key in
+  `~/.config/opengateway/key` to know which ones its plan covers): `on your plan` first, each
+  with its maker's tile, then `not on your plan`, dimmed and inert. Typing filters by maker or
+  model, the arrows scroll. Picking one starts a headless pi chat on `opengateway/<maker>/<model>`;
+  the daemon wrote the usable models into pi's `~/.pi/agent/models.json` when it listed them
+  (entries already there are kept), so a model the plan gains later is pickable with no setup.
+  `antigravity`
   starts a headless chat on Google's Antigravity CLI (`agy acp --dangerously-skip-permissions`, the
   Agent Client Protocol over stdio; `crates/femme-agents/src/agy.rs`) on the model agy starts with:
   like a Claude chat it never stops to ask for a permission, a message sent while it works waits
