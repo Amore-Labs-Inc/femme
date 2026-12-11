@@ -2233,6 +2233,18 @@ impl ClaudeDriver {
     }
 }
 
+/// Claude Code 2.1.341 refuses to resume a conversation begun under another account or API key
+/// ("Nothing was sent: this session can't continue on your current sign-in"). FEMME's account
+/// rotation and provider switches resume across the user's own accounts on purpose, so every
+/// launch opts out. The variable, not `--allow-account-switch`: the flag works only with `-p` and
+/// an older Claude Code rejects it as unknown, while the variable is harmless everywhere.
+fn account_switch() -> (String, String) {
+    (
+        "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG".to_owned(),
+        "1".to_owned(),
+    )
+}
+
 impl Driver for ClaudeDriver {
     fn agent(&self) -> Agent {
         Agent::Claude
@@ -2273,10 +2285,13 @@ impl Driver for ClaudeDriver {
         if let Some(p) = &l.hooks_path {
             cmd.push(format!("--settings={p}"));
         }
-        let mut env = vec![(
-            "CLAUDE_CODE_SDK_READS_SESSION_STATE".to_owned(),
-            "1".to_owned(),
-        )];
+        let mut env = vec![
+            (
+                "CLAUDE_CODE_SDK_READS_SESSION_STATE".to_owned(),
+                "1".to_owned(),
+            ),
+            account_switch(),
+        ];
         env.extend(l.extra_env.iter().cloned());
         Spawn {
             cmd,
@@ -2306,9 +2321,12 @@ impl Driver for ClaudeDriver {
         if let Some(p) = &l.hooks_path {
             cmd.push(format!("--settings={p}"));
         }
+        // else a chat opened in a terminal after an account switch stops on the account dialog
+        let mut env = vec![account_switch()];
+        env.extend(l.extra_env.iter().cloned());
         Some(Spawn {
             cmd,
-            env: l.extra_env.clone(),
+            env,
             cwd: l.cwd.clone(),
         })
     }
