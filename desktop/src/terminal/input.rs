@@ -5,8 +5,8 @@ use femme_proto::term::{Key, KeyCode, Modes, Mods};
 use gpui::{Keystroke, Modifiers, Pixels, Point};
 
 /// The key a keystroke stands for. `None` for what is not the program's: chords with the platform
-/// key (`cmd`, `super`) belong to the app, `ctrl+shift+c` is copy (there is no selection yet, so it
-/// must not become `^C`), and modifier-only presses and keys the proto has no code for.
+/// key (`cmd`, `super`) belong to the app, `ctrl+shift+c` is copy (the pane copies its selection;
+/// it must not become `^C`), and modifier-only presses and keys the proto has no code for.
 pub fn key(ks: &Keystroke) -> Option<Key> {
     let m = ks.modifiers;
     if m.platform || (m.control && m.shift && ks.key == "c") {

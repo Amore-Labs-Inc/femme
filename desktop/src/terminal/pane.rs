@@ -21,9 +21,9 @@ use femme_proto::term::{Frame, Mods, MouseEv, MouseKind, RowPatch, TermDown, Ter
 use femme_proto::{Id, PaneId};
 use femme_term::client::{ApplyError, RowCache};
 use gpui::{
-    div, App, Context, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement as _, Pixels, Point, Render, ScrollEvent, SharedString, Styled as _,
-    Task, Window,
+    div, App, ClipboardItem, Context, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point,
+    Render, ScrollEvent, SharedString, Styled as _, Task, Window,
 };
 use tokio::sync::mpsc;
 
@@ -31,6 +31,7 @@ use super::bridge::spawn_term;
 use super::element::TerminalElement;
 use super::input;
 use super::runs::{BgRun, Palette};
+use super::select::{Pos, Sel};
 use super::synth::{Fire, FrameSource, Holder, ShellScroll, WINDOW};
 use crate::bench::PaneStats;
 use crate::theme;
@@ -98,6 +99,13 @@ pub struct PaneState {
     pub metrics: Option<Metrics>,
     /// Where the grid's top left was last painted: the origin of the cell under the pointer.
     pub origin: Point<Pixels>,
+    /// What the grid last painted: the absolute row of its first row, and its columns and rows.
+    /// With `origin` and `metrics` it says which cell the pointer is on.
+    pub view: (u64, u16, u16),
+    /// The text selected with the mouse, if any.
+    pub sel: Option<Sel>,
+    /// The cell the left button went down on, while it is held: a drag from it selects.
+    drag: Option<Pos>,
     /// Grid size last requested from the holder.
     pub wanted: (u16, u16),
     /// How many rows the view is scrolled back from the live screen (0: it follows the output).
@@ -129,6 +137,9 @@ impl PaneState {
             bgs: Vec::new(),
             metrics: None,
             origin: Point::default(),
+            view: (0, 0, 0),
+            sel: None,
+            drag: None,
             wanted: initial,
             scroll: 0,
             applied: 0,
@@ -277,6 +288,44 @@ impl PaneState {
         if after.is_some() && after != before {
             self.want_rows();
         }
+    }
+
+    /// The cell under `at`, in the rows the grid last painted.
+    fn pos_at(&self, at: Point<Pixels>) -> Option<Pos> {
+        let m = self.metrics?;
+        let (first, cols, rows) = self.view;
+        let (col, row) = input::cell(at, self.origin, (m.cell_w, m.line_h), (cols, rows));
+        (cols > 0 && rows > 0).then_some((first + u64::from(row), col))
+    }
+
+    /// The left button went down at `at`: what was selected is let go, and a drag from here
+    /// selects.
+    pub fn press(&mut self, at: Point<Pixels>) {
+        self.sel = None;
+        self.drag = self.pos_at(at);
+    }
+
+    /// The pointer moved to `at` with the left button held: the selection runs from the cell the
+    /// button went down on to this one (none until it leaves that cell). Whether it changed.
+    pub fn drag_to(&mut self, at: Point<Pixels>) -> bool {
+        let (Some(anchor), Some(head)) = (self.drag, self.pos_at(at)) else {
+            return false;
+        };
+        let next = (self.sel.is_some() || head != anchor).then_some(Sel { anchor, head });
+        let changed = next != self.sel;
+        self.sel = next;
+        changed
+    }
+
+    /// The button came up: the drag is over.
+    pub fn release(&mut self) {
+        self.drag = None;
+    }
+
+    /// The selected text, when there is some.
+    pub fn selected(&self) -> Option<String> {
+        let text = self.sel?.text(|abs| self.cache.row(abs));
+        (!text.is_empty()).then_some(text)
     }
 
     /// Scrolls the view `lines` back (negative: forward) through the rows the holder keeps; whether
@@ -483,6 +532,12 @@ impl TerminalPane {
     /// the shell. Paste reads the clipboard.
     fn key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
+        // ctrl+shift+c copies the selection (a release copied it already; this is the habit)
+        if ks.modifiers.control && ks.modifiers.shift && ks.key == "c" {
+            self.copy(cx);
+            cx.stop_propagation();
+            return;
+        }
         let up = if input::is_paste(ks) {
             cx.read_from_clipboard()
                 .and_then(|c| c.text())
@@ -497,6 +552,23 @@ impl TerminalPane {
             }
             None => cx.propagate(),
         }
+    }
+
+    /// Puts the selected text on the clipboard (on Linux the primary selection too, for a
+    /// middle-click paste).
+    fn copy(&self, cx: &mut Context<Self>) {
+        let Some(text) = self.state.borrow().selected() else {
+            return;
+        };
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        cx.write_to_primary(ClipboardItem::new_string(text.clone()));
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+
+    /// The left button came up, here or elsewhere: a drag that selected something copies it.
+    fn released(&mut self, cx: &mut Context<Self>) {
+        self.state.borrow_mut().release();
+        self.copy(cx);
     }
 
     fn scrolled(&mut self, ev: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -529,7 +601,26 @@ impl Render for TerminalPane {
             .track_focus(&self.focus)
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)),
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    window.focus(&this.focus, cx);
+                    this.state.borrow_mut().press(ev.position);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if ev.pressed_button == Some(MouseButton::Left)
+                    && this.state.borrow_mut().drag_to(ev.position)
+                {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.released(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.released(cx)),
             )
             .on_key_down(cx.listener(Self::key_down))
             .on_scroll(cx.listener(Self::scrolled))

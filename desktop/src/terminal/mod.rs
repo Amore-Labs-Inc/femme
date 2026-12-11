@@ -7,6 +7,7 @@ pub mod input;
 pub mod pane;
 pub mod panel;
 pub mod runs;
+pub mod select;
 pub mod synth;
 
 pub use pane::{SourceKind, TerminalPane};

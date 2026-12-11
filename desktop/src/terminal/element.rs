@@ -22,7 +22,7 @@ use unicode_width::UnicodeWidthChar;
 
 use super::pane::{Metrics, PaneState};
 use super::runs::{batch_row, Rgb, TextRun, UnderlineKind};
-use crate::theme::{neon, paper, FONT_MONO, TERM_SIZE};
+use crate::theme::{accent, neon, paper, FONT_MONO, TERM_SIZE};
 
 /// Converts an 8-bit colour to gpui's [`Hsla`].
 pub fn hsla(c: Rgb) -> Hsla {
@@ -262,6 +262,8 @@ impl Element for TerminalElement {
             cache,
             palette,
             bgs,
+            view,
+            sel,
             ..
         } = &mut *guard;
         let cols = pre.cols.min(cache.cols);
@@ -269,6 +271,8 @@ impl Element for TerminalElement {
         let cache = &*cache;
         // Scrolled back, the rows on show start `scroll` rows above the live screen's.
         let first = (cache.top_abs + u64::from(skip)).saturating_sub(scroll);
+        *view = (first, cols, rows);
+        let sel = *sel;
 
         // Batch every visible row first so backgrounds and text can be painted as two groups.
         bgs.clear();
@@ -303,6 +307,19 @@ impl Element for TerminalElement {
                     Bounds::new(origin, size(cell_w * f32::from(b.cols), line_h)),
                     hsla(b.color),
                 ));
+            }
+            // the selection, over the cells' own backgrounds and under their glyphs
+            let tint = Hsla {
+                a: 0.45,
+                ..Hsla::from(accent())
+            };
+            for r in 0..rows {
+                let picked = sel.and_then(|s| s.cols_of(first + u64::from(r), cols));
+                if let Some((from, to)) = picked {
+                    let at = origin + point(cell_w * f32::from(from), line_h * f32::from(r));
+                    let span = size(cell_w * f32::from(to - from), line_h);
+                    window.paint_quad(fill(Bounds::new(at, span), tint));
+                }
             }
         });
 
