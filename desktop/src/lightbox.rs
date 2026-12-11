@@ -33,6 +33,7 @@ use crate::transcript::md_view;
 use crate::transcript::select::{Sel, TAIL};
 use crate::ui::{button, ruled, title_button, Glyph};
 use crate::video::{clock, Clip, Player};
+use crate::viewer::FileView;
 
 /// The card's size as a share of the window, as the board's.
 const CARD_W: f32 = 0.94;
@@ -49,6 +50,9 @@ enum Body {
     Video(Player),
     /// A markdown file, parsed: drawn rendered, in a scroller of its own.
     Doc(Doc),
+    /// Any other file (a PDF, source, text), drawn by the files panel's viewer in a scroller of its
+    /// own, with its bytes for `↓`.
+    File(Entity<FileView>, Arc<Vec<u8>>),
     Failed(String),
 }
 
@@ -117,6 +121,16 @@ impl Lightbox {
         }
     }
 
+    /// Opens the file `data`, called `name`, as the files panel shows it: a PDF as its pages, text
+    /// and source with line numbers, anything else as a hex dump.
+    pub fn file(name: &str, data: Vec<u8>, cx: &mut App) {
+        if let Some(this) = installed(cx) {
+            let kept = Arc::new(data.clone());
+            let view = cx.new(|cx| FileView::new(name.to_owned(), data, cx));
+            this.update(cx, |t, cx| t.set(name, Body::File(view, kept), cx));
+        }
+    }
+
     /// Opens the video `clip`, called `name`, and plays it.
     pub fn play(name: &str, clip: Arc<Clip>, cx: &mut App) {
         let Some(this) = installed(cx) else {
@@ -170,6 +184,7 @@ impl Lightbox {
             Body::Video(p) => std::fs::read(p.path())
                 .map_err(|e| format!("{}: {e}", p.path().display()))
                 .and_then(|data| save_new(&downloads_dir(), &name, &data)),
+            Body::File(_, data) => save_new(&downloads_dir(), &name, data),
             Body::Opening | Body::Doc(_) | Body::Failed(_) => return,
         };
         open.saved = Some(saved.map(|at| format!("saved to {}", tilde(&at))));
@@ -411,7 +426,10 @@ impl Render for Lightbox {
         };
         let name = open.name.clone();
         let saved = open.saved.clone();
-        let can_save = matches!(open.body, Body::Picture(_) | Body::Video(_));
+        let can_save = matches!(
+            open.body,
+            Body::Picture(_) | Body::Video(_) | Body::File(..)
+        );
         let body: AnyElement = match &open.body {
             Body::Picture(image) => div()
                 .relative()
@@ -440,6 +458,16 @@ impl Render for Lightbox {
                 // Its own selection slots; the transcript's tail row uses TAIL too, and this card
                 // is painted after it (copying picks the later text).
                 .child(md_view::doc(doc, ink(), &Sel::new(0, TAIL)))
+                .into_any_element(),
+            // As tall as its content (viewer.rs): the scroller is ours.
+            Body::File(view, _) => div()
+                .id("lightbox-file")
+                .flex_1()
+                .min_h(px(0.))
+                .w_full()
+                .overflow_y_scroll()
+                .bg(paper())
+                .child(view.clone())
                 .into_any_element(),
             Body::Opening => note("opening the video", muted()).into_any_element(),
             Body::Failed(why) => note(format!("can't play it: {why}"), bad()).into_any_element(),

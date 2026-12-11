@@ -353,31 +353,45 @@ impl Transcript {
         for file in files.iter().filter(|f| f.image) {
             self.want_thumb(&file.path, cx);
         }
-        let (docs, images): (Vec<_>, Vec<_>) =
+        let (docs, rest): (Vec<_>, Vec<_>) =
             files.iter().partition(|f| attach::is_markdown(&f.name));
-        let bubble = you_card(text, accent_text(), sel)
-            .when(!images.is_empty(), |d| {
-                d.child(div().flex().flex_wrap().gap(px(8.)).children(
-                    images.iter().enumerate().map(|(i, file)| {
-                        let thumb = self.thumbs.get(&file.path);
-                        let path = file.path.clone();
-                        let menu = cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                            this.thumb_menu(&path, ev.position, window, cx)
-                        });
-                        thumb::attachment(format!("attached-{seq}-{i}"), file, thumb, menu)
-                    }),
-                ))
-            })
-            .when(!docs.is_empty(), |d| {
-                d.child(div().flex().flex_wrap().gap(px(8.)).children(
-                    docs.iter().enumerate().map(|(i, file)| {
-                        let path = file.path.clone();
-                        thumb::doc_chip(format!("attached-doc-{seq}-{i}"), &file.name).on_click(
-                            cx.listener(move |this, _, _, cx| this.open_doc(&path, cx)),
-                        )
-                    }),
-                ))
-            });
+        // A file that is neither a picture nor markdown (a PDF, a sheet) is a chip that opens it.
+        let (images, others): (Vec<_>, Vec<_>) = rest.into_iter().partition(|f| f.image);
+        let bubble =
+            you_card(text, accent_text(), sel)
+                .when(!images.is_empty(), |d| {
+                    d.child(div().flex().flex_wrap().gap(px(8.)).children(
+                        images.iter().enumerate().map(|(i, file)| {
+                            let thumb = self.thumbs.get(&file.path);
+                            let path = file.path.clone();
+                            let menu = cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                this.thumb_menu(&path, ev.position, window, cx)
+                            });
+                            thumb::attachment(format!("attached-{seq}-{i}"), file, thumb, menu)
+                        }),
+                    ))
+                })
+                .when(!docs.is_empty(), |d| {
+                    d.child(div().flex().flex_wrap().gap(px(8.)).children(
+                        docs.iter().enumerate().map(|(i, file)| {
+                            let path = file.path.clone();
+                            thumb::doc_chip(format!("attached-doc-{seq}-{i}"), &file.name).on_click(
+                                cx.listener(move |this, _, _, cx| this.open_doc(&path, cx)),
+                            )
+                        }),
+                    ))
+                })
+                .when(!others.is_empty(), |d| {
+                    d.child(div().flex().flex_wrap().gap(px(8.)).children(
+                        others.iter().enumerate().map(|(i, file)| {
+                            let path = file.path.clone();
+                            thumb::doc_chip(format!("attached-file-{seq}-{i}"), &file.name)
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.open_file(&path, cx)),
+                                )
+                        }),
+                    ))
+                });
         let state = self.delivery_line(seq, cx);
         column(
             div()
@@ -544,8 +558,9 @@ impl Transcript {
             self.want_thumb(&file.path, cx);
         }
         let doc = self.doc(seq, &text);
-        let (docs, images): (Vec<_>, Vec<_>) =
+        let (docs, rest): (Vec<_>, Vec<_>) =
             files.iter().partition(|f| attach::is_markdown(&f.name));
+        let (images, others): (Vec<_>, Vec<_>) = rest.into_iter().partition(|f| f.image);
         column(
             div()
                 .flex()
@@ -573,6 +588,16 @@ impl Transcript {
                             let path = file.path.clone();
                             thumb::doc_chip(format!("shown-doc-{seq}-{i}"), &file.name).on_click(
                                 cx.listener(move |this, _, _, cx| this.open_doc(&path, cx)),
+                            )
+                        }),
+                    ))
+                })
+                .when(!others.is_empty(), |d| {
+                    d.child(div().flex().flex_wrap().gap(px(8.)).children(
+                        others.iter().enumerate().map(|(i, file)| {
+                            let path = file.path.clone();
+                            thumb::doc_chip(format!("shown-file-{seq}-{i}"), &file.name).on_click(
+                                cx.listener(move |this, _, _, cx| this.open_file(&path, cx)),
                             )
                         }),
                     ))

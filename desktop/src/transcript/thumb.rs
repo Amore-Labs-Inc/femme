@@ -4,8 +4,9 @@
 //! window's [`crate::lightbox`] on a click. The
 //! bytes come from the box (`Req::FsRead`); the thumbnail and the preview both draw the picture
 //! with gpui's `img`, fitted whole into their box: it keeps its ratio, sits in the middle, and the
-//! panel colour shows around it. A markdown file is a chip that opens it rendered (the lightbox). A
-//! right click on a thumbnail opens its menu (`copy image`, `open`),
+//! panel colour shows around it. A markdown file is a chip that opens it rendered (the lightbox),
+//! and any other file that is not a picture (a PDF, a text file) a chip that opens it there as the
+//! files panel shows it. A right click on a thumbnail opens its menu (`copy image`, `open`),
 //! drawn by [`crate::ui::ctx`]: the picture to copy is the one the thumbnail already holds.
 
 use std::sync::Arc;
@@ -21,6 +22,8 @@ use gpui::{
 use gpui::prelude::FluentBuilder as _;
 use gpui::Div;
 use gpui_component::WindowExt as _;
+
+use femme_proto::rpc::{Req, Resp};
 
 use super::attach::{self, Attached};
 use super::live::Transcript;
@@ -240,6 +243,28 @@ fn entries(image: &Image) -> &'static [Entry] {
 }
 
 impl Transcript {
+    /// Opens a shown or attached file that is not a picture (a PDF, a text file, a spreadsheet) in
+    /// the lightbox, as the files panel would show it: read from the box, then shown.
+    pub(super) fn open_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Some(sid) = self.items.sid() else {
+            return;
+        };
+        let path = path.to_owned();
+        let req = Req::FsRead {
+            sid,
+            path: path.clone(),
+        };
+        self.request(req, cx, move |this, answer, cx| {
+            let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+            match answer {
+                Ok(Resp::FsData(bytes)) => Lightbox::file(&name, bytes, cx),
+                Ok(_) => this.note = Some(format!("{name}: no data")),
+                Err(e) => this.note = Some(format!("{name}: {e}")),
+            }
+            cx.notify();
+        });
+    }
+
     /// A right click at `at` on the thumbnail of the file at `path`: its menu opens. A file whose
     /// picture is not there (yet) has none. The click leaves the keyboard where it is.
     pub(super) fn thumb_menu(

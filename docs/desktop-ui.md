@@ -177,8 +177,9 @@ Keep it current: when your module's public API changes, edit your section in the
   `<state>/uploads/<sid>/` and appends an assistant item whose text is the caption plus an
   `Attached: <path>` line. The transcript draws an assistant row's `Attached:` images as 360×240
   pictures (hover = preview, right click = copy image / open), so the picture stays with the session even when the original file
-  goes. Any other file shows as a chip with its name; a markdown file's chip (`.md`, `.markdown`) opens it rendered in the
-  lightbox when clicked, like the files panel does. Tell the agent in its CLAUDE.md: "to show the user a picture, run `femmed show <path>
+  goes. Any other file shows as a chip with its name, and a click opens it in the lightbox: a markdown
+  file (`.md`, `.markdown`) rendered, anything else (a PDF, text, source) as the files panel's viewer
+  shows it, with `↓` to save it. The same holds for a file attached to a user message. Tell the agent in its CLAUDE.md: "to show the user a picture, run `femmed show <path>
   \"what it is\"`".
   A video (`.mp4`, `.mov`, `.webm`, `.mkv`, `.avi`, `.m4v`) goes up as it is when it fits one
   blob (64 MiB) and the phone can play it; one in a container iOS's player cannot open (WebM, MKV,
