@@ -15,6 +15,28 @@
 //!
 //! `FEMME_WARMTH_NOW=21:15` pretends the local time is 21:15, to see (and test) the evening at
 //! any hour.
+//!
+//! [`Warmth`] is the switch. While it is on it looks at the clock every [`LOOK_EVERY`] and sets the
+//! screen through [`hypr`] when the value changed; a jump of more than [`FADE_OVER`] (switching on
+//! or off, starting FEMME in the evening) fades in steps of [`FADE_STEP`] every [`FADE_EVERY`].
+//! Switching off fades back to no tint and then leaves the screen alone; quitting with it on sets
+//! no tint at once, so a closed FEMME never leaves the screen orange. While it is off the screen is
+//! never touched.
+
+use std::time::Duration;
+
+use gpui::{AppContext as _, AsyncApp, Context, Subscription, Task, WeakEntity};
+
+pub mod hypr;
+
+/// How often the clock is looked at while the switch is on.
+pub const LOOK_EVERY: Duration = Duration::from_secs(60);
+/// A change bigger than this (in kelvin) fades instead of jumping.
+pub const FADE_OVER: u32 = 150;
+/// The biggest step of a fade, in kelvin.
+pub const FADE_STEP: u32 = 100;
+/// The time between two steps of a fade: 6500 K to 2700 K takes about two seconds.
+pub const FADE_EVERY: Duration = Duration::from_millis(50);
 
 /// No tint: at or above this the screen is left as it is.
 pub const DAY_K: u32 = 6500;
@@ -66,6 +88,147 @@ pub fn minute_now() -> u32 {
     (local.rem_euclid(86_400) / 60) as u32
 }
 
+/// The values a change from `from` to `to` goes through, `to` last: one step when the change is
+/// small, else even steps of at most [`FADE_STEP`].
+pub fn fade_steps(from: u32, to: u32) -> Vec<u32> {
+    let diff = from.abs_diff(to);
+    if diff <= FADE_OVER {
+        return vec![to];
+    }
+    let n = diff.div_ceil(FADE_STEP);
+    let (from, to) = (i64::from(from), i64::from(to));
+    (1..=i64::from(n))
+        .map(|i| (from + (to - from) * i / i64::from(n)) as u32)
+        .collect()
+}
+
+/// The screen warmth switch.
+pub struct Warmth {
+    on: bool,
+    /// Why the screen cannot be tinted; the switch does nothing more until it is turned again.
+    trouble: Option<String>,
+    /// What this switch last set the screen to; `None` while it has not touched it.
+    applied: Option<u32>,
+    /// The hyprsunset daemon was started once since the switch was turned on.
+    started: bool,
+    /// The clock loop, or the fade back to no tint; dropping it stops it.
+    work: Option<Task<()>>,
+    _quit: Subscription,
+}
+
+impl Warmth {
+    /// The switch, on when `on` (the saved choice): then it sets the screen at once.
+    pub fn new(on: bool, cx: &mut Context<Self>) -> Self {
+        // A closed FEMME must not leave the screen orange: one fast process, before the app ends.
+        // Also when it is off but still fading back.
+        let quit = cx.on_app_quit(|t: &mut Warmth, _| {
+            if t.applied.is_some_and(|k| k < DAY_K) {
+                let mut started = true;
+                let _ = hypr::set(&mut hypr::System, DAY_K, &mut started);
+            }
+            async {}
+        });
+        let mut this = Warmth {
+            on: false,
+            trouble: None,
+            applied: None,
+            started: false,
+            work: None,
+            _quit: quit,
+        };
+        if on {
+            this.set_on(true, cx);
+        }
+        this
+    }
+
+    /// Whether the switch is on.
+    pub fn is_on(&self) -> bool {
+        self.on
+    }
+
+    /// Why it cannot do its work, while it cannot.
+    pub fn trouble(&self) -> Option<&str> {
+        self.trouble.as_deref()
+    }
+
+    /// Turns the switch. On: the screen follows the clock from now. Off: it fades back to no tint
+    /// (if this switch had tinted it) and is left alone.
+    pub fn set_on(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on == self.on {
+            return;
+        }
+        self.on = on;
+        self.trouble = None;
+        self.started = false;
+        self.work = Some(if on {
+            cx.spawn(async move |this, cx| loop {
+                let target = kelvin_at(minute_now());
+                if fade(&this, target, cx).await.is_err() {
+                    break;
+                }
+                cx.background_executor().timer(LOOK_EVERY).await;
+            })
+        } else {
+            cx.spawn(async move |this, cx| {
+                if this
+                    .read_with(cx, |t, _| t.applied)
+                    .ok()
+                    .flatten()
+                    .is_some()
+                {
+                    let _ = fade(&this, DAY_K, cx).await;
+                }
+                this.update(cx, |t, _| t.applied = None).ok();
+            })
+        });
+        cx.notify();
+    }
+}
+
+/// Takes the screen from what it was last set to towards `target`, step by step, each command on
+/// a background thread. A failure while the switch is on becomes its trouble.
+async fn fade(this: &WeakEntity<Warmth>, target: u32, cx: &mut AsyncApp) -> Result<(), ()> {
+    let (from, mut started) = this
+        .read_with(cx, |t, _| (t.applied, t.started))
+        .map_err(|_| ())?;
+    if from == Some(target) {
+        return Ok(());
+    }
+    let steps = fade_steps(from.unwrap_or(DAY_K), target);
+    let last = steps.len() - 1;
+    for (i, k) in steps.into_iter().enumerate() {
+        let (done, s) = cx
+            .background_spawn(async move {
+                let mut s = started;
+                (hypr::set(&mut hypr::System, k, &mut s), s)
+            })
+            .await;
+        started = s;
+        this.update(cx, |t, cx| {
+            t.started = s;
+            match done {
+                Ok(()) => {
+                    t.applied = Some(k);
+                    Ok(())
+                }
+                Err(why) => {
+                    if t.on {
+                        t.trouble = Some(why);
+                        cx.notify();
+                    }
+                    Err(())
+                }
+            }
+        })
+        .map_err(|_| ())??;
+        if i < last {
+            cx.background_executor().timer(FADE_EVERY).await;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,6 +270,47 @@ mod tests {
         // One minute into a ramp it has moved, but only a little.
         assert!((6400..6500).contains(&at(19, 1)));
         assert!((2700..2800).contains(&at(6, 1)));
+    }
+
+    #[test]
+    fn a_big_change_fades_in_small_even_steps() {
+        let down = fade_steps(6500, 2700);
+        assert_eq!(down.len(), 38, "about two seconds at 50 ms a step");
+        assert_eq!(down.first(), Some(&6400));
+        assert_eq!(down.last(), Some(&2700));
+        let mut last = 6500;
+        for k in &down {
+            assert!(last - k <= FADE_STEP && *k < last, "{last} to {k}");
+            last = *k;
+        }
+        let up = fade_steps(2700, 6500);
+        assert_eq!(up.last(), Some(&6500));
+        assert!(up
+            .windows(2)
+            .all(|w| w[0] < w[1] && w[1] - w[0] <= FADE_STEP));
+        // An uneven change still ends exactly where it should.
+        assert_eq!(fade_steps(4600, 4321).last(), Some(&4321));
+    }
+
+    #[test]
+    fn a_small_change_jumps() {
+        assert_eq!(fade_steps(4600, 4558), [4558]);
+        assert_eq!(fade_steps(4600, 4750), [4750]);
+        assert_eq!(fade_steps(6500, 6500), [6500]);
+        assert_eq!(fade_steps(4600, 4751).len(), 2);
+    }
+
+    #[test]
+    fn a_fade_back_ends_with_no_tint_at_all() {
+        let mut sh = hypr::tests::Fake::default();
+        let mut started = false;
+        for k in fade_steps(3000, DAY_K) {
+            hypr::set(&mut sh, k, &mut started).unwrap();
+        }
+        assert_eq!(sh.log.first().unwrap(), "hyprsunset temperature 3100");
+        assert_eq!(sh.log.last().unwrap(), "hyprsunset identity");
+        assert_eq!(sh.log.len(), 35);
+        assert_eq!(sh.log.iter().filter(|l| l.ends_with("identity")).count(), 1);
     }
 
     #[test]
