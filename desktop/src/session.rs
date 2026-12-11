@@ -120,6 +120,13 @@ pub(crate) fn new_subq(cwd: &str) -> Req {
     create_in(cwd, Agent::Opencode, Mode::Headless, Some(SUBQ_MODEL))
 }
 
+/// The `+` menu's `opengateway…`: a headless pi chat on OpenGateway's model `id` (`maker/model`),
+/// which the daemon put in pi's `models.json` when it listed the models.
+pub(crate) fn new_gateway(id: &str) -> Req {
+    let model = format!("opengateway/{id}");
+    create_in("", Agent::Pi, Mode::Headless, Some(&model))
+}
+
 /// The session row menu's `fork`: a new headless Claude chat in `cwd` that starts as a copy of the
 /// conversation `agent_sid`. The daemon gives the copy the parent's model, effort and label.
 pub(crate) fn fork_of(cwd: &str, agent_sid: &str) -> Req {
