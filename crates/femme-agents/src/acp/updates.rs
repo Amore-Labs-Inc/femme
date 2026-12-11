@@ -4,12 +4,12 @@ use femme_proto::state::{ItemKind, ItemStatus};
 use serde_json::Value;
 
 use super::wire::{done, flatten_block, num, plan_text, str_of, text_body, tool_output};
-use super::{AgyDriver, AskKind, Text, Tool};
+use super::{AcpDriver, AskKind, Flavor, Text, Tool};
 use crate::common;
 use crate::items::{self, body};
 use crate::AgentEvent;
 
-impl AgyDriver {
+impl<F: Flavor> AcpDriver<F> {
     pub(super) fn on_update(&mut self, offset: u64, v: &Value, ev: &mut Vec<AgentEvent>) {
         let u = &v["params"]["update"];
         match str_of(u, "sessionUpdate") {

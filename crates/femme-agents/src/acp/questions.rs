@@ -5,10 +5,10 @@ use femme_proto::state::Question;
 use serde_json::{json, Value};
 
 use super::wire::{perm_reply, str_of, unanswered};
-use super::{AgyDriver, Ask, AskKind};
+use super::{AcpDriver, Ask, AskKind, Flavor};
 use crate::{AgentEvent, Driver, Error, Out};
 
-impl AgyDriver {
+impl<F: Flavor> AcpDriver<F> {
     pub(super) fn on_ask(
         &mut self,
         offset: u64,
@@ -19,9 +19,10 @@ impl AgyDriver {
         ev: &mut Vec<AgentEvent>,
     ) {
         if matches!(status, "completed" | "failed") {
-            // agy closed the call itself: what nobody answered is withdrawn
+            // the agent closed the call itself: what nobody answered is withdrawn
             for id in self.call_questions(call) {
-                self.drop_question(&id, "withdrawn by agy", ev);
+                let why = format!("withdrawn by {}", F::NAME);
+                self.drop_question(&id, &why, ev);
             }
             return self.update_status(ev);
         }
@@ -189,7 +190,7 @@ impl AgyDriver {
         out: &mut Out,
     ) -> Result<(), Error> {
         if self.exited {
-            return Err(Error::State("agy has exited"));
+            return Err(Error::State(F::EXITED));
         }
         let a = self
             .questions

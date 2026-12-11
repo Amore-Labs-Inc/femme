@@ -87,6 +87,7 @@
 //!   Buffered prompts are visible through [`Driver::held_prompts`] and announced by
 //!   [`AgentEvent::PromptDropped`] if they are lost.
 
+pub mod acp;
 pub mod agy;
 pub mod claude;
 pub mod codex;

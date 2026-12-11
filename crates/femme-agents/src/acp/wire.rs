@@ -1,4 +1,4 @@
-//! The free helpers of the agy driver: JSON access, item bodies, ACP content as text.
+//! The free helpers of the ACP driver: JSON access, item bodies, ACP content as text.
 
 use femme_proto::state::{ItemKind, ItemStatus, Question, Usage};
 use serde_json::{json, Value};
@@ -52,6 +52,21 @@ pub(super) fn note(offset: u64, text: String) -> AgentEvent {
             ..Default::default()
         }),
     )
+}
+
+/// The config option `id` of a session response (`configOptions`, opencode).
+pub(super) fn config<'a>(r: &'a Value, id: &str) -> Option<&'a Value> {
+    r["configOptions"]
+        .as_array()?
+        .iter()
+        .find(|o| o["id"].as_str() == Some(id))
+}
+
+/// The select option `o` has the value `v`.
+pub(super) fn offers(o: &Value, v: &str) -> bool {
+    o["options"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|x| x["value"].as_str() == Some(v)))
 }
 
 pub(super) fn str_of<'a>(v: &'a Value, k: &str) -> &'a str {
