@@ -467,9 +467,13 @@ async fn create(
     let resume = resume
         .map(|r| r.trim().to_owned())
         .filter(|r| !r.is_empty());
-    let resumable = matches!(agent, Agent::Claude | Agent::Pi | Agent::Antigravity);
+    let resumable = matches!(
+        agent,
+        Agent::Claude | Agent::Pi | Agent::Antigravity | Agent::Opencode
+    );
     if resume.is_some() && (!resumable || mode != Mode::Headless) {
-        let why = "only a headless Claude, pi or Antigravity session resumes a conversation";
+        let why =
+            "only a headless Claude, pi, Antigravity or opencode session resumes a conversation";
         return Err(err(ErrCode::Bad, why));
     }
     if fork && resume.is_none() {
