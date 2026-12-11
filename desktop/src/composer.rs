@@ -516,6 +516,13 @@ impl Composer {
                 }
                 let how = slash::how_for(self.working(cx), *secondary, &text);
                 self.send(how, window, cx);
+                // `/btw <question>` typed here is asked as it is, and the card opens on it: its
+                // answer lands there, not in the chat.
+                if slash::runs_now(&text) {
+                    if let Some(btw) = self.btw.clone() {
+                        btw.update(cx, |btw, cx| btw.open(window, cx));
+                    }
+                }
             }
             InputEvent::Change => {
                 self.menu_off = false;
