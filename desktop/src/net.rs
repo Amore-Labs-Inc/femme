@@ -508,6 +508,8 @@ pub struct Started {
     pub daemon: Option<LocalDaemon>,
     /// The command that enrolls this device with the daemon, for the hint.
     pub enroll: String,
+    /// The ssh alias of the box, when one is configured: [`Net::ssh`].
+    pub ssh: Option<String>,
 }
 
 /// Starts the client for `c` with this device's identity and a fresh client instance (one per
@@ -534,6 +536,7 @@ pub fn start(c: &Connect) -> anyhow::Result<Started> {
         local,
         daemon,
         enroll: connect::enroll_line(c.ssh.as_deref(), &spki),
+        ssh: c.ssh.clone(),
     })
 }
 
@@ -661,6 +664,9 @@ pub struct Net {
     pub error: Option<String>,
     /// The line that enrolls this device, for the hint when QUIC refuses it.
     pub enroll: String,
+    /// The ssh alias of the box, when one is configured: what a conversation is copied over for a
+    /// fork on the other machine (`sidebar/carry.rs`).
+    pub ssh: Option<String>,
     /// What the app is waiting for the daemon to do for it ("starting claude…"): in the status line.
     starting: Option<String>,
     /// How far the choice of a first session has got.
@@ -704,6 +710,7 @@ impl Net {
             model,
             error: None,
             enroll,
+            ssh: None,
             starting: None,
             opening: Opening::default(),
             client,

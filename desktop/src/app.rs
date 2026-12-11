@@ -377,8 +377,13 @@ impl FemmeApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let net =
-            started.map(|s| cx.new(|cx| Net::new(s.client, s.local, rt.clone(), s.enroll, cx)));
+        let net = started.map(|s| {
+            cx.new(|cx| {
+                let mut net = Net::new(s.client, s.local, rt.clone(), s.enroll, cx);
+                net.ssh = s.ssh;
+                net
+            })
+        });
         let menu = cx.new(|cx| FemmeMenu::new(net.clone(), cx));
         let sidebar = cx.new(|cx| Sidebar::new(net.clone(), cx));
         let transcript = cx.new(|cx| Transcript::new(net.clone(), cx));
