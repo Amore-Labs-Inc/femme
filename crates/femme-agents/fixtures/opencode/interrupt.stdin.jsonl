@@ -1,0 +1,5 @@
+{"jsonrpc":"2.0","id":"f1","method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"femme","version":"1"}}}
+{"jsonrpc":"2.0","id":"f2","method":"session/new","params":{"cwd":"/work/repo","mcpServers":[]}}
+{"jsonrpc":"2.0","id":"f3","method":"session/prompt","params":{"sessionId":"ses_d9a6c48efffeW0f6Ng5GBB83gC","prompt":[{"type":"text","text":"Run the shell command `sleep 30` and then reply with the single word done."}]}}
+{"jsonrpc":"2.0","id":"f3:turn:Run the shell command `sleep 30` and then reply with the single word done.","method":"_femme/mark"}
+{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"ses_d9a6c48efffeW0f6Ng5GBB83gC"}}

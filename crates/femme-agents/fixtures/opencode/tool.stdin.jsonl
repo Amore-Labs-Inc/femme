@@ -1,0 +1,5 @@
+{"jsonrpc":"2.0","id":"f1","method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"femme","version":"1"}}}
+{"jsonrpc":"2.0","id":"f2","method":"session/new","params":{"cwd":"/work/repo","mcpServers":[]}}
+{"jsonrpc":"2.0","id":"f3","method":"session/set_config_option","params":{"sessionId":"ses_d9a6c6714ffekjvmUuwMSBpzhu","configId":"effort","value":"high"}}
+{"jsonrpc":"2.0","id":"f4","method":"session/prompt","params":{"sessionId":"ses_d9a6c6714ffekjvmUuwMSBpzhu","prompt":[{"type":"text","text":"Run the shell command `echo hi`, then read the file note.txt, then create the file hello.txt containing the single word hi, then reply with the single word done."}]}}
+{"jsonrpc":"2.0","id":"f4:turn:Run the shell command `echo hi`, then read the file note.txt, then create the file hello.txt containing the single word hi, then reply with the single word done.","method":"_femme/mark"}

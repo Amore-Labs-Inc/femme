@@ -1,0 +1,31 @@
+{
+ "argv": [
+  "opencode",
+  "acp"
+ ],
+ "launch": {
+  "cwd": "/work/repo",
+  "model": "opencode/subq-savant-1.4-free",
+  "resume": "ses_d9a6c0113ffevGGj2Bvv2WT5s6",
+  "effort": null
+ },
+ "exit": 0,
+ "calls": [
+  {
+   "at": 0,
+   "call": "on_start"
+  },
+  {
+   "at": 0,
+   "call": "prompt",
+   "text": "What word did I ask you to remember? Reply with that word only.",
+   "how": "Queue"
+  }
+ ],
+ "stdin_at": [
+  0,
+  0,
+  2,
+  2
+ ]
+}

@@ -1,0 +1,6 @@
+{"jsonrpc":"2.0","id":"f1","method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"femme","version":"1"}}}
+{"jsonrpc":"2.0","id":"f2","method":"session/new","params":{"cwd":"/work/repo","mcpServers":[]}}
+{"jsonrpc":"2.0","id":"f3","method":"session/prompt","params":{"sessionId":"ses_d9a6c27ecffeX5asUuReFE8WFX","prompt":[{"type":"text","text":"Reply with the single word one."}]}}
+{"jsonrpc":"2.0","id":"f3:turn:Reply with the single word one.","method":"_femme/mark"}
+{"jsonrpc":"2.0","id":"f4","method":"session/prompt","params":{"sessionId":"ses_d9a6c27ecffeX5asUuReFE8WFX","prompt":[{"type":"text","text":"Reply with the single word two."}]}}
+{"jsonrpc":"2.0","id":"f4:turn:Reply with the single word two.","method":"_femme/mark"}

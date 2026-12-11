@@ -1,0 +1,5 @@
+{"jsonrpc":"2.0","id":"f1","method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"femme","version":"1"}}}
+{"jsonrpc":"2.0","id":"f2","method":"session/new","params":{"cwd":"/work/repo","mcpServers":[]}}
+{"jsonrpc":"2.0","id":"f3","method":"session/set_config_option","params":{"sessionId":"ses_d9a6c0113ffevGGj2Bvv2WT5s6","configId":"model","value":"opencode/subq-savant-1.4-free"}}
+{"jsonrpc":"2.0","id":"f4","method":"session/prompt","params":{"sessionId":"ses_d9a6c0113ffevGGj2Bvv2WT5s6","prompt":[{"type":"text","text":"Remember the word banana. Reply with the single word ok."}]}}
+{"jsonrpc":"2.0","id":"f4:turn:Remember the word banana. Reply with the single word ok.","method":"_femme/mark"}
