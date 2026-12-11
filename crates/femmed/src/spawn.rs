@@ -60,8 +60,18 @@ pub async fn spawn(
         Some(c) => c,
         None => std::env::current_dir()?.to_string_lossy().into_owned(),
     };
-    let client = connect("femmed spawn")?;
-    let parent = own_sid(&client).await;
+    let srv = crate::mcp::connect("femmed spawn").await?;
+    let client = &srv.client;
+    let parent = own_sid(client).await;
+    // A spawned chat is told who started it and how to answer: it may run on any harness, and
+    // none of them knows FEMME's commands by itself.
+    let task = match parent {
+        Some(p) => match srv.session(p).await {
+            Some(by) => format!("{task}\n\n{}", spawned_note(&by.handle)),
+            None => task,
+        },
+        None => task,
+    };
     let mut out = Vec::new();
     for spec in specs {
         let req = Req::SessionCreate {
@@ -85,6 +95,41 @@ pub async fn spawn(
         });
     }
     Ok(out.join("\n"))
+}
+
+/// What a spawned chat is told under its task: the chat that started it, and the commands that
+/// reach it.
+fn spawned_note(parent: &str) -> String {
+    format!(
+        "(FEMME: you were started by chat {parent}. To tell it something or ask it, run \
+         `femmed send {parent} \"<text>\"`; it can message you, stop you or close you. \
+         `femmed chats` lists the open chats.)"
+    )
+}
+
+/// `femmed chats | read | send | stop | close`: one of the chat tools (`crate::mcp`), as a
+/// command for an agent of any harness. A message says which chat sent it, so the other one can
+/// answer the same way.
+pub async fn chat(tool: &str, mut args: Value) -> anyhow::Result<String> {
+    let srv = crate::mcp::connect("femmed chat").await?;
+    if tool == "send_message" {
+        let from = match own_sid(&srv.client).await {
+            Some(sid) => srv.session(sid).await,
+            None => None,
+        };
+        if let (Some(by), Some(text)) = (from, args["text"].as_str()) {
+            args["text"] = Value::String(signed(&by.handle, by.label.as_deref(), text));
+        }
+    }
+    srv.call(tool, &args).await
+}
+
+/// `text` as chat `handle` (called `label`) sends it to another chat.
+fn signed(handle: &str, label: Option<&str>, text: &str) -> String {
+    let name = label.map(|l| format!(" \"{l}\"")).unwrap_or_default();
+    format!(
+        "[from FEMME chat {handle}{name}; answer with: femmed send {handle} \"<text>\"]\n{text}"
+    )
 }
 
 /// What `wait` says of a chat that needs no more waiting, `None` while it works.
@@ -227,6 +272,17 @@ pub async fn wait(ids: Vec<String>, limit: Duration) -> anyhow::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_message_between_chats_says_who_sent_it_and_how_to_answer() {
+        assert_eq!(
+            signed("cnjnwr", Some("trgpt2"), "stop: you are over the cap"),
+            "[from FEMME chat cnjnwr \"trgpt2\"; answer with: femmed send cnjnwr \"<text>\"]\n\
+             stop: you are over the cap"
+        );
+        assert!(signed("ab12cd", None, "hi").starts_with("[from FEMME chat ab12cd; answer"));
+        assert!(spawned_note("cnjnwr").contains("femmed send cnjnwr"));
+    }
 
     #[test]
     fn a_chat_is_done_when_its_agent_spoke_last() {

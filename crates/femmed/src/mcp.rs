@@ -3,6 +3,10 @@
 //! read one, start one, send one a message. It is a client of the daemon over its socket, like
 //! `femmed open`.
 //!
+//! The same tools are commands for an agent of any harness, which all have a shell
+//! (`femmed chats`, `read`, `send`, `stop`, `close`: `crate::spawn::chat`): how a chat talks to
+//! another chat, whatever runs in either.
+//!
 //! The protocol is JSON-RPC 2.0, one message per line on stdin/stdout. Only what Claude Code needs
 //! for tools is answered: `initialize`, `ping`, `tools/list`, `tools/call`; notifications get no
 //! answer, any other request `-32601`.
@@ -41,14 +45,14 @@ struct Chats {
     loaded: bool,
 }
 
-/// Runs the server until stdin closes.
-pub async fn run() -> anyhow::Result<()> {
+/// A client of the daemon that follows its list of sessions: what the tools run on. `name` is
+/// the device it says it is.
+pub(crate) async fn connect(name: &str) -> anyhow::Result<Server> {
     let sock = config::sock_path();
     anyhow::ensure!(sock.exists(), "no FEMME daemon at {}", sock.display());
     let mut proxy = tokio::process::Command::new(std::env::current_exe()?);
     proxy.arg("proxy");
-    let mut cfg =
-        femme_client::Config::new(DeviceIdentity::generate("femmed mcp"), Ulid::generate());
+    let mut cfg = femme_client::Config::new(DeviceIdentity::generate(name), Ulid::generate());
     cfg.ssh_command = Some(proxy);
     let client = Client::start(cfg);
 
@@ -95,11 +99,16 @@ pub async fn run() -> anyhow::Result<()> {
         .await
         .map_err(|e| anyhow::anyhow!("subscribe: {e}"))?;
 
-    let srv = Server {
+    Ok(Server {
         client,
         chats,
         loaded,
-    };
+    })
+}
+
+/// Runs the server until stdin closes.
+pub async fn run() -> anyhow::Result<()> {
+    let srv = connect("femmed mcp").await?;
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut out = tokio::io::stdout();
     while let Some(line) = lines.next_line().await? {
@@ -124,8 +133,8 @@ pub async fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
-struct Server {
-    client: Client,
+pub(crate) struct Server {
+    pub(crate) client: Client,
     chats: Arc<Mutex<Chats>>,
     loaded: Arc<Notify>,
 }
@@ -156,7 +165,15 @@ impl Server {
         }
     }
 
-    async fn call(&self, name: &str, a: &Value) -> anyhow::Result<String> {
+    /// The open session `sid`, as the list has it.
+    pub(crate) async fn session(&self, sid: Sid) -> Option<Session> {
+        self.ready().await;
+        let c = self.chats.lock().unwrap_or_else(|e| e.into_inner());
+        c.by_id.get(&sid).cloned()
+    }
+
+    /// Runs tool `name` with arguments `a`; the answer is what the agent reads.
+    pub(crate) async fn call(&self, name: &str, a: &Value) -> anyhow::Result<String> {
         let s = |k: &str| a[k].as_str().filter(|v| !v.is_empty()).map(str::to_owned);
         match name {
             "list_chats" => self.list().await,
@@ -188,15 +205,38 @@ impl Server {
             "send_message" => {
                 let sid = self.sid(&s("chat").unwrap_or_default()).await?;
                 let text = s("text").ok_or_else(|| anyhow::anyhow!("text is required"))?;
+                let now = a["now"].as_bool().unwrap_or(false);
                 let req = Req::Prompt {
                     sid,
                     text,
                     attachments: Vec::new(),
-                    how: PromptHow::Queue,
+                    how: if now {
+                        PromptHow::InterruptThenSend
+                    } else {
+                        PromptHow::Queue
+                    },
                 };
                 self.client.request_timeout(req, WAIT).await?;
+                Ok(if now {
+                    format!("sent to {sid}; its current turn was stopped for it")
+                } else {
+                    format!("sent to {sid}; it runs after the chat's current turn")
+                })
+            }
+            "stop_chat" => {
+                let sid = self.sid(&s("chat").unwrap_or_default()).await?;
+                self.client
+                    .request_timeout(Req::Interrupt { sid }, WAIT)
+                    .await?;
+                Ok(format!("stopped the turn of {sid}; the chat stays open"))
+            }
+            "close_chat" => {
+                let sid = self.sid(&s("chat").unwrap_or_default()).await?;
+                self.client
+                    .request_timeout(Req::SessionClose { sid }, WAIT)
+                    .await?;
                 Ok(format!(
-                    "sent to {sid}; it runs after the chat's current turn"
+                    "closed {sid}: its agent is ended and will not restart"
                 ))
             }
             _ => anyhow::bail!("no tool {name}"),
@@ -212,18 +252,33 @@ impl Server {
         let _ = tokio::time::timeout(WAIT, notified).await;
     }
 
-    /// A chat by its id or its handle.
+    /// A chat by its id, its handle, or its label when one open chat only has it.
     async fn sid(&self, chat: &str) -> anyhow::Result<Sid> {
         if let Ok(sid) = chat.parse() {
             return Ok(sid);
         }
         self.ready().await;
         let c = self.chats.lock().unwrap_or_else(|e| e.into_inner());
-        c.by_id
-            .values()
-            .find(|s| s.handle == chat)
+        let open = || c.by_id.values().filter(|s| s.closed.is_none());
+        if let Some(s) = open().find(|s| s.handle == chat) {
+            return Ok(s.id);
+        }
+        let named: Vec<Sid> = open()
+            .filter(|s| {
+                s.label
+                    .as_deref()
+                    .is_some_and(|l| l.eq_ignore_ascii_case(chat))
+            })
             .map(|s| s.id)
-            .ok_or_else(|| anyhow::anyhow!("no chat {chat:?}: use an id or handle from list_chats"))
+            .collect();
+        match named[..] {
+            [sid] => Ok(sid),
+            [] => anyhow::bail!("no chat {chat:?}: use an id or handle from list_chats"),
+            _ => anyhow::bail!(
+                "{} chats are called {chat:?}: use an id or handle",
+                named.len()
+            ),
+        }
     }
 
     async fn list(&self) -> anyhow::Result<String> {
@@ -238,7 +293,7 @@ impl Server {
             .iter()
             .map(|s| {
                 format!(
-                    "{} ({}) {:?} {:?}/{:?} {}{}{}",
+                    "{} ({}) {:?} {:?}/{:?} {}{}{}{}",
                     s.id,
                     s.handle,
                     s.agent,
@@ -252,6 +307,10 @@ impl Server {
                     s.model
                         .as_deref()
                         .map(|m| format!(" [{m}]"))
+                        .unwrap_or_default(),
+                    s.parent
+                        .and_then(|p| c.by_id.get(&p))
+                        .map(|p| format!(" spawned by {}", p.handle))
                         .unwrap_or_default(),
                 )
             })
@@ -332,7 +391,18 @@ fn tools() -> Value {
             "inputSchema": {"type": "object", "properties": {
                 "chat": chat,
                 "text": {"type": "string", "description": "The message"},
+                "now": {"type": "boolean", "description": "Stop the chat's current turn and deliver it at once"},
             }, "required": ["chat", "text"]},
+        },
+        {
+            "name": "stop_chat",
+            "description": "Stop what a chat on the box is doing now (its current turn), as Esc does. The chat stays open and can be messaged.",
+            "inputSchema": {"type": "object", "properties": {"chat": chat}, "required": ["chat"]},
+        },
+        {
+            "name": "close_chat",
+            "description": "Close a chat on the box: its agent process is ended and is not restarted. Use it to end a chat for good; killing its process does not, FEMME starts it again.",
+            "inputSchema": {"type": "object", "properties": {"chat": chat}, "required": ["chat"]},
         },
     ])
 }
@@ -352,7 +422,14 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["list_chats", "read_chat", "start_chat", "send_message"]
+            [
+                "list_chats",
+                "read_chat",
+                "start_chat",
+                "send_message",
+                "stop_chat",
+                "close_chat"
+            ]
         );
         for x in t.as_array().unwrap() {
             assert_eq!(x["inputSchema"]["type"], "object");

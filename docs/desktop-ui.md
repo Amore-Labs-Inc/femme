@@ -121,6 +121,16 @@ Keep it current: when your module's public API changes, edit your section in the
   ends (or that it waits on a question, failed or was closed), for up to `--timeout` seconds
   (540), then names the ones still working. A spawned chat is in its parent's project even when
   it was started in another folder (`--cwd`); one whose parent is closed is listed on its own.
+- **Chats talk to each other**: from a shell in any chat, whatever harness runs it (Claude Code,
+  opencode, pi, Antigravity, Codex), `femmed chats` lists the open chats, `femmed read <chat>`
+  prints one's latest messages, `femmed send <chat> "<text>"` sends it a message (after its
+  current turn; `--now` stops the turn and delivers at once), `femmed stop <chat>` stops its
+  turn as Esc does, and `femmed close <chat>` ends it for good (a killed agent process is
+  started again by its holder; a closed chat is not). `<chat>` is an id, a handle or a label only
+  one open chat has. A sent message opens with the sender's handle and the command that answers
+  it, and a spawned chat's task ends with a line naming its parent and these commands, so an
+  agent that has never heard of FEMME can still reply. The same tools are `femmed mcp`'s
+  (`crates/femmed/src/mcp.rs`).
 - **Fork**: a row's right-click menu reads `rename`, `fork`, `close`; `fork` shows on Claude chats
   only, dimmed until the chat has a conversation. It makes a new headless chat that starts as a copy
   of it, `<title> · fork` in the same folder, same model and effort, the original untouched, no

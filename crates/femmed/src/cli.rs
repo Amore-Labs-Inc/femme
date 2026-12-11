@@ -40,6 +40,7 @@ use tokio::net::{TcpStream, UnixStream};
 use ulid::Ulid;
 
 use crate::config::{self, Config};
+use crate::spawn::chat;
 
 /// How long `femmed hook` waits for the agent to write its JSON and close stdin.
 const STDIN_WAIT: Duration = Duration::from_secs(2);
@@ -116,6 +117,30 @@ pub enum Command {
         #[arg(value_parser = NonEmptyStringValueParser::new())]
         task: String,
     },
+    /// List the open chats: id, handle, agent, status, folder, label, model.
+    Chats,
+    /// Print the latest messages of a chat (its id, handle or label).
+    Read {
+        chat: String,
+        /// How many recent items.
+        #[arg(long, default_value_t = 20)]
+        limit: u16,
+    },
+    /// Send a chat a message, from inside another chat: any harness. It is delivered after the
+    /// chat's current turn, and says which chat it is from.
+    Send {
+        /// The chat: its id, handle or label.
+        chat: String,
+        #[arg(value_parser = NonEmptyStringValueParser::new())]
+        text: String,
+        /// Stop the chat's current turn and deliver the message at once.
+        #[arg(long)]
+        now: bool,
+    },
+    /// Stop a chat's current turn (as Esc does); the chat stays open.
+    Stop { chat: String },
+    /// Close a chat: its agent is ended and not restarted.
+    Close { chat: String },
     /// Print the answer of each chat (ids from `spawn`) as its turn ends.
     Wait {
         #[arg(required = true)]
@@ -474,6 +499,21 @@ pub async fn run(cli: Cli) -> ExitCode {
             cwd,
             task,
         } => finish("spawn", crate::spawn::spawn(models, effort, cwd, task).await),
+        Command::Chats => finish("chats", chat("list_chats", serde_json::json!({})).await),
+        Command::Read { chat: c, limit } => {
+            let args = serde_json::json!({"chat": c, "limit": limit});
+            finish("read", chat("read_chat", args).await)
+        }
+        Command::Send { chat: c, text, now } => {
+            let args = serde_json::json!({"chat": c, "text": text, "now": now});
+            finish("send", chat("send_message", args).await)
+        }
+        Command::Stop { chat: c } => {
+            finish("stop", chat("stop_chat", serde_json::json!({"chat": c})).await)
+        }
+        Command::Close { chat: c } => {
+            finish("close", chat("close_chat", serde_json::json!({"chat": c})).await)
+        }
         Command::Wait { ids, timeout } => {
             let limit = Duration::from_secs(timeout);
             finish("wait", crate::spawn::wait(ids, limit).await)
