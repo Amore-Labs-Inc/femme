@@ -10,6 +10,7 @@
 //! The choices are kept between runs by [`prefs`].
 
 pub mod blink;
+pub mod eye;
 pub mod heart;
 pub mod prefs;
 mod sprite;
