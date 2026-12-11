@@ -1,0 +1,3 @@
+# Raw pictures and models: never diffed or line-ending-converted as text.
+*.bgr binary
+*.onnx binary
