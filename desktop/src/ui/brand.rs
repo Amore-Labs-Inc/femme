@@ -1,5 +1,5 @@
 //! Whose model a chat runs on, as the sidebar shows it: a small ruled tile in the maker's colour
-//! with the maker's mark in white (`assets/brands/`), or a letter where there is no mark.
+//! with the maker's mark (`assets/brands/`), or a letter where there is no mark.
 //!
 //! The brand comes from the session's model first and its agent second: one harness runs several
 //! makers' models (pi runs DeepSeek and Inkling, Claude Code runs DeepSeek through a gateway), and
@@ -9,7 +9,8 @@ use std::sync::{Arc, OnceLock};
 
 use femme_proto::state::Agent;
 use gpui::{
-    div, img, px, rgb, Div, FontWeight, Image, ImageFormat, ParentElement as _, Rgba, Styled as _,
+    div, img, linear_color_stop, linear_gradient, px, rgb, Background, Div, FontWeight, Image,
+    ImageFormat, ParentElement as _, Styled as _,
 };
 
 use super::ruled;
@@ -26,8 +27,10 @@ pub enum Brand {
     OpenAi,
     /// Google's Gemini: what Antigravity runs.
     Gemini,
-    /// The Inkling model of the laptop's own llama.cpp server.
+    /// Thinking Machines Lab's Inkling: the model the laptop serves itself.
     Inkling,
+    /// Subquadratic's SubQ models (`subq-savant-1.4`).
+    SubQ,
     /// A terminal: no model.
     Shell,
     /// A model of a maker this table does not know.
@@ -36,12 +39,13 @@ pub enum Brand {
 
 impl Brand {
     /// Every brand, in the order the style sheet shows them.
-    pub const ALL: [Brand; 7] = [
+    pub const ALL: [Brand; 8] = [
         Brand::Claude,
         Brand::DeepSeek,
         Brand::OpenAi,
         Brand::Gemini,
         Brand::Inkling,
+        Brand::SubQ,
         Brand::Shell,
         Brand::Other,
     ];
@@ -64,6 +68,8 @@ impl Brand {
             Brand::Gemini
         } else if has(&["inkling"]) {
             Brand::Inkling
+        } else if has(&["subq", "savant", "subquadratic"]) {
+            Brand::SubQ
         } else {
             match agent {
                 Agent::Claude => Brand::Claude,
@@ -82,26 +88,34 @@ impl Brand {
             Brand::OpenAi => "openai",
             Brand::Gemini => "gemini",
             Brand::Inkling => "inkling",
+            Brand::SubQ => "subq",
             Brand::Shell => "shell",
             Brand::Other => "model",
         }
     }
 
-    /// The tile's fill: the colour of the maker's logo. The same in both palettes, as a logo is;
-    /// the tile's ink rule keeps a dark one apart from dark paper.
-    pub fn color(self) -> Rgba {
-        rgb(match self {
-            Brand::Claude => 0xD97757,
-            Brand::DeepSeek => 0x4D6BFE,
-            Brand::OpenAi => 0x10A37F,
-            Brand::Gemini => 0x8E75B2,
-            Brand::Inkling => 0x1B1B1F,
-            Brand::Shell => 0x1B1B1F,
-            Brand::Other => 0x6F6F78,
-        })
+    /// The tile's fill: the colour of the maker's logo, or the ground the maker puts a coloured logo
+    /// on. Gemini's is its blue running into its purple. The same in both palettes, as a logo is; the
+    /// tile's ink rule keeps a dark one apart from dark paper.
+    pub fn fill(self) -> Background {
+        let solid = |c: u32| Background::from(rgb(c));
+        match self {
+            Brand::Claude => solid(0xD97757),
+            Brand::DeepSeek => solid(0x4D6BFE),
+            Brand::OpenAi => solid(0x10A37F),
+            Brand::Gemini => linear_gradient(
+                135.,
+                linear_color_stop(rgb(0x4285F4), 0.),
+                linear_color_stop(rgb(0x9B72CB), 1.),
+            ),
+            Brand::Inkling => solid(0xE6E7E8),
+            Brand::SubQ => solid(0xF4F1EC),
+            Brand::Shell => solid(0x1B1B1F),
+            Brand::Other => solid(0x6F6F78),
+        }
     }
 
-    /// The maker's mark, white on transparent, decoded once. `None`: the tile shows [`Self::letter`].
+    /// The maker's mark in the colours it is drawn in (white, or the maker's own), decoded once. `None`: the tile shows [`Self::letter`].
     fn mark(self) -> Option<Arc<Image>> {
         macro_rules! mark {
             ($file:literal) => {{
@@ -116,14 +130,15 @@ impl Brand {
             Brand::DeepSeek => mark!("deepseek.svg"),
             Brand::OpenAi => mark!("openai.svg"),
             Brand::Gemini => mark!("gemini.svg"),
-            Brand::Inkling | Brand::Shell | Brand::Other => return None,
+            Brand::Inkling => mark!("inkling.svg"),
+            Brand::SubQ => mark!("subq.svg"),
+            Brand::Shell | Brand::Other => return None,
         })
     }
 
     /// What a tile without a mark says.
     fn letter(self) -> &'static str {
         match self {
-            Brand::Inkling => "i",
             Brand::Shell => ">",
             _ => "?",
         }
@@ -133,7 +148,7 @@ impl Brand {
 /// The side of a [`brand_tile`].
 pub const BRAND_TILE: f32 = 18.;
 
-/// The model tile of a row: an 18 px ruled square in the brand's colour with its mark in white.
+/// The model tile of a row: an 18 px ruled square in the brand's colour with its mark.
 pub fn brand_tile(brand: Brand) -> Div {
     let tile = ruled(
         div()
@@ -142,7 +157,7 @@ pub fn brand_tile(brand: Brand) -> Div {
             .items_center()
             .justify_center()
             .size(px(BRAND_TILE))
-            .bg(brand.color()),
+            .bg(brand.fill()),
     );
     match brand.mark() {
         Some(mark) => tile.child(img(mark).flex_none().size(px(12.))),
@@ -183,6 +198,11 @@ mod tests {
         assert_eq!(
             of(Agent::Pi, "inkling/inkling-2-mini-sq-10"),
             Brand::Inkling
+        );
+        // SubQ, whatever harness and provider carry it.
+        assert_eq!(
+            of(Agent::Pi, "opencode-go/subq-savant-1.4-free"),
+            Brand::SubQ
         );
         assert_eq!(of(Agent::Codex, "gpt-5.2-codex"), Brand::OpenAi);
         assert_eq!(of(Agent::Antigravity, "gemini-3-pro"), Brand::Gemini);
