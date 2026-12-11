@@ -373,6 +373,8 @@ impl TerminalPanel {
         let req = match self.session {
             Some(sid) => Req::PaneOpen { sid },
             None => Req::SessionCreate {
+                effort: None,
+                parent: None,
                 cwd: String::new(),
                 agent: Agent::Shell,
                 mode: Mode::Tui,

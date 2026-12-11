@@ -22,7 +22,7 @@
 //! the projects picker (`sidebar/new.rs`); a folder header's `+` starts a Claude chat in that
 //! folder. Shells start from the terminal panel's own `+`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use femme_proto::rpc::{Req, Resp};
 use femme_proto::state::{Agent, Attention, Session, SessionStatus};
@@ -225,6 +225,13 @@ struct Row {
     claude: bool,
     /// The agent's conversation id, once it has one: what a fork copies.
     agent_sid: Option<String>,
+    /// The chat that spawned this one (`femmed spawn`), as the daemon has it.
+    parent: Option<Sid>,
+    /// The row this one is listed under, indented: the chat its line of parents starts at, when
+    /// that chat is on the list and in the same folder ([`nest`]).
+    under: Option<Sid>,
+    /// How many rows are listed under this one.
+    kids: usize,
 }
 
 impl Row {
@@ -247,20 +254,54 @@ impl Row {
             local: false,
             claude: s.agent == Agent::Claude,
             agent_sid: s.agent_sid.clone(),
+            parent: s.parent,
+            under: None,
+            kids: 0,
         }
     }
 }
 
-/// The rows of the list: the live sessions, newest first.
+/// The rows of the list: the live sessions, newest first, the chats a chat spawned under it.
 fn rows(model: &Model) -> Vec<Row> {
-    model
-        .live()
-        .into_iter()
-        .map(|s| Row {
-            local: model.is_local(s.id),
-            ..Row::of(s)
-        })
-        .collect()
+    let rows = model.live().into_iter().map(|s| Row {
+        local: model.is_local(s.id),
+        ..Row::of(s)
+    });
+    nest(rows.collect())
+}
+
+/// Puts each spawned chat under the chat its line of parents starts at, one level deep (a chat
+/// spawned by a spawned chat sits beside it), keeping the order otherwise. A chat whose parent is
+/// closed, or in another folder (another project of the list), stays where it was.
+fn nest(mut rows: Vec<Row>) -> Vec<Row> {
+    let of: HashMap<Sid, (Option<Sid>, String)> = rows
+        .iter()
+        .map(|r| (r.sid, (r.parent, r.cwd.clone())))
+        .collect();
+    for r in &mut rows {
+        let mut at = r.sid;
+        // ponytail: 8 parents up at most, which also ends a loop the daemon should never make
+        for _ in 0..8 {
+            match of.get(&at).and_then(|(p, _)| *p) {
+                Some(p) if of.get(&p).is_some_and(|(_, cwd)| *cwd == r.cwd) => at = p,
+                _ => break,
+            }
+        }
+        r.under = (at != r.sid).then_some(at);
+    }
+    let (tops, kids): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(|r| r.under.is_none());
+    let mut out = Vec::with_capacity(tops.len() + kids.len());
+    for mut top in tops {
+        let mine: Vec<Row> = kids
+            .iter()
+            .filter(|k| k.under == Some(top.sid))
+            .cloned()
+            .collect();
+        top.kids = mine.len();
+        out.push(top);
+        out.extend(mine);
+    }
+    out
 }
 
 /// Everything the list is drawn from. The sidebar redraws when this changes, not whenever `Net`
@@ -367,6 +408,8 @@ pub struct Sidebar {
     collapsed: bool,
     /// The projects folded shut, by folder.
     folded: HashSet<String>,
+    /// The chats whose spawned chats are folded away.
+    folded_chats: HashSet<Sid>,
     /// A session request is out: a second pick would queue a second session.
     creating: bool,
     /// The right-click menu open on a row.
@@ -408,6 +451,7 @@ impl Sidebar {
             cursor: None,
             collapsed: false,
             folded: HashSet::new(),
+            folded_chats: HashSet::new(),
             creating: false,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
@@ -502,7 +546,7 @@ impl Sidebar {
             return self.shown.rows.iter().position(|r| r.sid == sid);
         }
         let mut ix = 0;
-        for g in groups(&self.shown.rows) {
+        for g in self.listed() {
             ix += 1;
             if self.folded.contains(&g.cwd) {
                 continue;
@@ -530,9 +574,22 @@ impl Sidebar {
         cx.notify();
     }
 
-    /// The sessions on the list, in its order: the folded projects' are not.
+    /// The projects of the expanded list, without the rows of the chats folded shut.
+    fn listed(&self) -> Vec<Group> {
+        let mut groups = groups(&self.shown.rows);
+        for g in &mut groups {
+            g.rows
+                .retain(|r| r.under.is_none_or(|top| !self.folded_chats.contains(&top)));
+        }
+        groups
+    }
+
+    /// The sessions on the list, in its order: the folded projects' are not, nor a folded chat's.
     fn visible(&self) -> Vec<Sid> {
-        groups(&self.shown.rows)
+        if self.collapsed {
+            return self.shown.rows.iter().map(|r| r.sid).collect();
+        }
+        self.listed()
             .into_iter()
             .filter(|g| self.collapsed || !self.folded.contains(&g.cwd))
             .flat_map(|g| g.rows.into_iter().map(|r| r.sid))
@@ -697,12 +754,32 @@ impl Sidebar {
             .flex_none()
             .child(brand_tile(r.brand))
             .tooltip(move |window, cx| Tooltip::new(model.clone()).build(window, cx));
+        // A chat with spawned chats under it folds them: the chevron, and their count when shut.
+        let shut = self.folded_chats.contains(&sid);
+        let fold = (r.kids > 0).then(|| {
+            div()
+                .id(SharedString::from(format!("sb-f-{sid}")))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(4.))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if !this.folded_chats.remove(&sid) {
+                        this.folded_chats.insert(sid);
+                    }
+                    cx.notify();
+                }))
+                .when(shut, |d| d.child(meta(r.kids.to_string())))
+                .child(icon(if shut { Glyph::Right } else { Glyph::Down }))
+        });
         row(SharedString::from(format!("sb-{sid}")), on)
             .flex_none()
             .gap(px(9.))
             .w_full()
             .h(px(ROW_H))
-            .pl(px(13.))
+            .pl(px(if r.under.is_some() { 29. } else { 13. }))
             .pr(px(8.))
             .on_hover(cx.listener(Self::hover_changed))
             .on_click(cx.listener(move |this, _, _, cx| this.open(sid, cx)))
@@ -733,6 +810,7 @@ impl Sidebar {
                         .when(r.local, |d| d.child(st("local", muted()).flex_none())),
                 ),
             )
+            .children(fold)
             .child(tile)
             .when(cursor, |d| d.child(ring()))
             .children(self.menu_for(sid, cx))
@@ -861,7 +939,7 @@ impl Sidebar {
                 });
         }
         let mut rows = Vec::new();
-        for g in groups(&shown.rows) {
+        for g in self.listed() {
             let folded = self.folded.contains(&g.cwd);
             rows.push(self.project(&g, folded, cx));
             if !folded {
@@ -989,6 +1067,7 @@ mod tests {
             effort: None,
             goal: None,
             bg_tasks: Vec::new(),
+            parent: None,
         }
     }
 
@@ -1002,6 +1081,27 @@ mod tests {
 
     fn ids(rows: &[Row]) -> Vec<u128> {
         rows.iter().map(|r| r.sid.0).collect()
+    }
+
+    #[test]
+    fn a_spawned_chat_is_listed_under_the_chat_that_spawned_it() {
+        // newest first: 4 (spawned by 3, which 1 spawned), 3 and 2 (spawned by 1), 1, and 5
+        // spawned by 1 into another folder
+        let child = |id, created, parent| Session {
+            parent: Some(Id(parent)),
+            ..session(id, created)
+        };
+        let mut away = child(5, 9, 1);
+        away.cwd = "/home/u/other".into();
+        let all = vec![session(1, 1), child(2, 2, 1), child(3, 3, 1), child(4, 4, 3), away];
+        let rows = rows(&model(all));
+        assert_eq!(ids(&rows), [5, 1, 4, 3, 2]);
+        let under: Vec<Option<u128>> = rows.iter().map(|r| r.under.map(|s| s.0)).collect();
+        assert_eq!(under, [None, None, Some(1), Some(1), Some(1)]);
+        assert_eq!(rows[1].kids, 3);
+        // the parent closed: its chats stand on their own
+        let rows = super::rows(&model(vec![child(2, 2, 1), child(3, 3, 1)]));
+        assert!(rows.iter().all(|r| r.under.is_none() && r.kids == 0));
     }
 
     fn dot_of(status: SessionStatus, attention: Attention) -> Rgba {

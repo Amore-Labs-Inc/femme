@@ -492,6 +492,7 @@ mod tests {
             effort: None,
             goal: None,
             bg_tasks: Vec::new(),
+            parent: None,
         }
     }
 

@@ -94,6 +94,8 @@ pub(super) struct Past {
 fn resume(p: &Past) -> Req {
     let c = &p.conv;
     Req::SessionCreate {
+        effort: None,
+        parent: None,
         cwd: c.cwd.clone(),
         agent: if p.pi { Agent::Pi } else { Agent::Claude },
         mode: Mode::Headless,
@@ -892,6 +894,8 @@ mod tests {
         assert_eq!(Pick::Existing.req(), None);
         let of = |p: Pick| match p.req().unwrap() {
             Req::SessionCreate {
+                effort: None,
+                parent: None,
                 agent, model, cwd, ..
             } => (agent, model.unwrap(), cwd),
             other => panic!("{other:?}"),
@@ -904,6 +908,8 @@ mod tests {
         assert_eq!(
             match Pick::Antigravity.req().unwrap() {
                 Req::SessionCreate {
+                    effort: None,
+                    parent: None,
                     agent, model, mode, ..
                 } => (agent, model, mode),
                 other => panic!("{other:?}"),
@@ -1175,6 +1181,8 @@ mod tests {
         assert_eq!(
             resume(&p),
             Req::SessionCreate {
+                effort: None,
+                parent: None,
                 cwd: "/home/cem/x".into(),
                 agent: Agent::Pi,
                 mode: Mode::Headless,
@@ -1195,6 +1203,8 @@ mod tests {
             pi: false,
         }) {
             Req::SessionCreate {
+                effort: None,
+                parent: None,
                 cwd,
                 agent,
                 mode,

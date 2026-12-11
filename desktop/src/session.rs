@@ -111,10 +111,21 @@ pub(crate) fn new_antigravity(cwd: &str) -> Req {
     create_in(cwd, Agent::Antigravity, Mode::Headless, None)
 }
 
+/// SubQ Savant, as opencode names it (`provider/model`).
+pub(crate) const SUBQ_MODEL: &str = "subq/subq-savant-1.4";
+
+/// The `+` menu's subq savant chat: a headless opencode session in `cwd` (empty: the daemon's
+/// home) on SubQ Savant, the harness it runs best in.
+pub(crate) fn new_subq(cwd: &str) -> Req {
+    create_in(cwd, Agent::Opencode, Mode::Headless, Some(SUBQ_MODEL))
+}
+
 /// The session row menu's `fork`: a new headless Claude chat in `cwd` that starts as a copy of the
 /// conversation `agent_sid`. The daemon gives the copy the parent's model, effort and label.
 pub(crate) fn fork_of(cwd: &str, agent_sid: &str) -> Req {
     Req::SessionCreate {
+        effort: None,
+        parent: None,
         cwd: cwd.to_owned(),
         agent: Agent::Claude,
         mode: Mode::Headless,
@@ -132,6 +143,8 @@ pub(crate) fn fork_of(cwd: &str, agent_sid: &str) -> Req {
 /// copy's label, which the daemon would otherwise make from the folder.
 pub(crate) fn fork_carried(cwd: &str, agent_sid: &str, title: &str) -> Req {
     let Req::SessionCreate {
+        effort: None,
+        parent: None,
         cwd,
         agent,
         mode,
@@ -143,6 +156,8 @@ pub(crate) fn fork_carried(cwd: &str, agent_sid: &str, title: &str) -> Req {
         unreachable!("fork_of makes a SessionCreate")
     };
     Req::SessionCreate {
+        effort: None,
+        parent: None,
         cwd,
         agent,
         mode,
@@ -158,6 +173,8 @@ pub(crate) fn fork_carried(cwd: &str, agent_sid: &str, title: &str) -> Req {
 /// [`create`] in the folder `cwd` (absolute; empty is the daemon's home).
 pub(crate) fn create_in(cwd: &str, agent: Agent, mode: Mode, model: Option<&str>) -> Req {
     Req::SessionCreate {
+        effort: None,
+        parent: None,
         cwd: cwd.to_owned(),
         agent,
         mode,
@@ -385,6 +402,8 @@ mod tests {
         assert_eq!(
             fork_of("/home/u/app", "0b5e-uuid"),
             Req::SessionCreate {
+                effort: None,
+                parent: None,
                 cwd: "/home/u/app".into(),
                 agent: Agent::Claude,
                 mode: Mode::Headless,
@@ -534,6 +553,8 @@ mod tests {
         assert_eq!(
             create(Agent::Claude, Mode::Headless, None),
             Req::SessionCreate {
+                effort: None,
+                parent: None,
                 cwd: String::new(),
                 agent: Agent::Claude,
                 mode: Mode::Headless,
@@ -554,6 +575,8 @@ mod tests {
     #[test]
     fn a_new_claude_session_starts_on_opus() {
         let Req::SessionCreate {
+            effort: None,
+            parent: None,
             cwd,
             agent,
             mode,
