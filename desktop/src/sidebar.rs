@@ -29,9 +29,9 @@ use femme_proto::state::{Agent, Attention, Session, SessionStatus};
 use femme_proto::Sid;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, relative, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
-    Render, Rgba, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
+    div, px, relative, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _,
+    Pixels, Render, Rgba, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Subscription, Window,
 };
 use gpui_component::input::Escape;
@@ -78,6 +78,24 @@ pub struct OpenSession(pub Sid);
 /// own `‹`/`›` button, or by a click on a dot of the strip. It is [`Sidebar::width`] that changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CollapsedChanged(pub bool);
+
+/// A chat's row picked up by the pointer: dropped on the centre, the chat opens beside the one
+/// shown (`app/split.rs`). The view is the chip that follows the pointer.
+#[derive(Clone)]
+pub struct DraggedChat {
+    /// The chat.
+    pub sid: Sid,
+    title: String,
+}
+
+impl gpui::Render for DraggedChat {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        ruled(div().bg(accent_soft()).px(px(8.)).py(px(3.)))
+            .text_size(BODY_SIZE)
+            .text_color(ink())
+            .child(self.title.clone())
+    }
+}
 
 /// The `+` menu's `project…`: the shell opens the folder picker.
 pub struct AddProject;
@@ -788,6 +806,14 @@ impl Sidebar {
             .pr(px(8.))
             .on_hover(cx.listener(Self::hover_changed))
             .on_click(cx.listener(move |this, _, _, cx| this.open(sid, cx)))
+            // Dragged onto the centre, the chat opens beside the one shown.
+            .on_drag(
+                DraggedChat {
+                    sid,
+                    title: r.title.clone(),
+                },
+                |chat, _, _, cx| cx.new(|_| chat.clone()),
+            )
             // The right button opens the row's menu (rename, close) and gives the sidebar the keys.
             .on_mouse_down(
                 MouseButton::Right,

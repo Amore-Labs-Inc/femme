@@ -121,6 +121,14 @@ Keep it current: when your module's public API changes, edit your section in the
   ends (or that it waits on a question, failed or was closed), for up to `--timeout` seconds
   (540), then names the ones still working. A spawned chat is in its parent's project even when
   it was started in another folder (`--cwd`); one whose parent is closed is listed on its own.
+- **Several chats on screen**: drag a chat's row from the sidebar onto the centre and it opens
+  beside the one shown, in a tile of its own: its name and model tile, its transcript, its own
+  composer (`app/split.rs`). While it is dragged a chip follows the pointer and the centre is
+  outlined. Up to five beside the selected chat, in rows of three. Each added tile has a `×` in
+  its top left corner that closes the tile (the chat goes on). The first tile is the chat the
+  sidebar has selected, with the right-hand panels as before; selecting a chat that is in a tile
+  makes it the first tile, and a chat that closes takes its tile with it. Tiles are not kept
+  across a restart of the app.
 - **Chats talk to each other**: from a shell in any chat, whatever harness runs it (Claude Code,
   opencode, pi, Antigravity, Codex), `femmed chats` lists the open chats, `femmed read <chat>`
   prints one's latest messages, `femmed send <chat> "<text>"` sends it a message (after its

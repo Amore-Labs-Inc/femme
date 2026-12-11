@@ -63,6 +63,7 @@ use crate::ui::{self, ruled, DotGrid};
 pub(crate) mod btw;
 mod diffs;
 mod right;
+mod split;
 
 use right::CLOSE_AFTER;
 
@@ -348,6 +349,8 @@ pub struct FemmeApp {
     board: Entity<Board>,
     /// A picture opened over the whole window (a click on a transcript thumbnail).
     lightbox: Entity<crate::lightbox::Lightbox>,
+    /// The chats open beside the selected one (`app/split.rs`).
+    splits: Vec<split::Split>,
     /// The benchmark's synthetic terminals; empty otherwise.
     panes: Vec<Entity<TerminalPane>>,
     /// The window's own stop: the key context of the shell is always in the dispatch path.
@@ -502,6 +505,7 @@ impl FemmeApp {
             diffs,
             board,
             lightbox,
+            splits: Vec::new(),
             panes,
             shown,
             right: Right::new(),
@@ -567,6 +571,7 @@ impl FemmeApp {
                 self.files.update(cx, |f, cx| f.set_session(sid, &cwd, cx));
             }
         }
+        self.prune_splits(cx);
         if new_session {
             self.land_focus(window, cx);
         } else if self.want_focus {
@@ -890,7 +895,8 @@ impl FemmeApp {
                 }))
                 .into_any_element();
         }
-        self.centre_body(window, cx)
+        let first = self.centre_body(window, cx);
+        self.tiled(first, cx)
     }
 
     /// The centre: a transcript over its composer, a terminal, or a card.
