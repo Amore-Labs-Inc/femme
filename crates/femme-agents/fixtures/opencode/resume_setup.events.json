@@ -1,0 +1,86 @@
+[
+  {
+    "Started": {
+      "agent_sid": "ses_d9a6c0113ffevGGj2Bvv2WT5s6",
+      "model": "opencode/deepseek-v4.1-flash-free"
+    }
+  },
+  {
+    "PermissionMode": "build"
+  },
+  {
+    "Commands": [
+      "init",
+      "review",
+      "goal",
+      "automation",
+      "compact"
+    ]
+  },
+  {
+    "ModelChanged": "opencode/subq-savant-1.4-free"
+  },
+  "TurnStarted",
+  {
+    "Status": "Working"
+  },
+  {
+    "ItemCompleted": {
+      "id": "o3508",
+      "kind": "UserMessage",
+      "status": "Completed",
+      "body": {
+        "text": "Remember the word banana. Reply with the single word ok."
+      }
+    }
+  },
+  {
+    "ItemStarted": {
+      "id": "o5144",
+      "kind": "AssistantMessage",
+      "preview": ""
+    }
+  },
+  {
+    "ItemDelta": {
+      "id": "o5144",
+      "text": "ok"
+    }
+  },
+  {
+    "Context": {
+      "used": 13022,
+      "window": 4194304
+    }
+  },
+  {
+    "ItemCompleted": {
+      "id": "o5144",
+      "kind": "AssistantMessage",
+      "status": "Completed",
+      "body": {
+        "text": "ok"
+      }
+    }
+  },
+  {
+    "TurnEnded": {
+      "stop": "EndTurn",
+      "usage": {
+        "input": 3442,
+        "output": 3,
+        "cache_read": 9472,
+        "cache_write": 0
+      },
+      "duration_ms": null
+    }
+  },
+  {
+    "Status": "Idle"
+  },
+  {
+    "Exited": {
+      "code": 0
+    }
+  }
+]

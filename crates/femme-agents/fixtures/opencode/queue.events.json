@@ -1,0 +1,141 @@
+[
+  {
+    "Started": {
+      "agent_sid": "ses_d9a6c27ecffeX5asUuReFE8WFX",
+      "model": "opencode/subq-savant-1.4-free"
+    }
+  },
+  {
+    "PermissionMode": "build"
+  },
+  {
+    "Commands": [
+      "init",
+      "review",
+      "goal",
+      "automation",
+      "compact"
+    ]
+  },
+  "TurnStarted",
+  {
+    "Status": "Working"
+  },
+  {
+    "ItemCompleted": {
+      "id": "o2358",
+      "kind": "UserMessage",
+      "status": "Completed",
+      "body": {
+        "text": "Reply with the single word one."
+      }
+    }
+  },
+  {
+    "ItemStarted": {
+      "id": "o3782",
+      "kind": "AssistantMessage",
+      "preview": ""
+    }
+  },
+  {
+    "ItemDelta": {
+      "id": "o3782",
+      "text": "one"
+    }
+  },
+  {
+    "Context": {
+      "used": 12923,
+      "window": 4194304
+    }
+  },
+  {
+    "ItemCompleted": {
+      "id": "o3782",
+      "kind": "AssistantMessage",
+      "status": "Completed",
+      "body": {
+        "text": "one"
+      }
+    }
+  },
+  {
+    "TurnEnded": {
+      "stop": "EndTurn",
+      "usage": {
+        "input": 11757,
+        "output": 3,
+        "cache_read": 1152,
+        "cache_write": 0
+      },
+      "duration_ms": null
+    }
+  },
+  {
+    "Status": "Idle"
+  },
+  "TurnStarted",
+  {
+    "Status": "Working"
+  },
+  {
+    "ItemCompleted": {
+      "id": "o4406",
+      "kind": "UserMessage",
+      "status": "Completed",
+      "body": {
+        "text": "Reply with the single word two."
+      }
+    }
+  },
+  {
+    "ItemStarted": {
+      "id": "o4750",
+      "kind": "AssistantMessage",
+      "preview": ""
+    }
+  },
+  {
+    "ItemDelta": {
+      "id": "o4750",
+      "text": "two"
+    }
+  },
+  {
+    "Context": {
+      "used": 12952,
+      "window": 4194304
+    }
+  },
+  {
+    "ItemCompleted": {
+      "id": "o4750",
+      "kind": "AssistantMessage",
+      "status": "Completed",
+      "body": {
+        "text": "two"
+      }
+    }
+  },
+  {
+    "TurnEnded": {
+      "stop": "EndTurn",
+      "usage": {
+        "input": 133,
+        "output": 3,
+        "cache_read": 12800,
+        "cache_write": 0
+      },
+      "duration_ms": null
+    }
+  },
+  {
+    "Status": "Idle"
+  },
+  {
+    "Exited": {
+      "code": 0
+    }
+  }
+]

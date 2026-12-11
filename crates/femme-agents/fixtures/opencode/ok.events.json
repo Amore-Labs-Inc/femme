@@ -1,0 +1,83 @@
+[
+  {
+    "Started": {
+      "agent_sid": "ses_d9a6c74f9ffe09uNA1yuRIk7OO",
+      "model": "opencode/subq-savant-1.4-free"
+    }
+  },
+  {
+    "PermissionMode": "build"
+  },
+  {
+    "Commands": [
+      "init",
+      "review",
+      "goal",
+      "automation",
+      "compact"
+    ]
+  },
+  "TurnStarted",
+  {
+    "Status": "Working"
+  },
+  {
+    "ItemCompleted": {
+      "id": "o2358",
+      "kind": "UserMessage",
+      "status": "Completed",
+      "body": {
+        "text": "Reply with the single word ok."
+      }
+    }
+  },
+  {
+    "ItemStarted": {
+      "id": "o3781",
+      "kind": "AssistantMessage",
+      "preview": ""
+    }
+  },
+  {
+    "ItemDelta": {
+      "id": "o3781",
+      "text": "ok"
+    }
+  },
+  {
+    "Context": {
+      "used": 12931,
+      "window": 4194304
+    }
+  },
+  {
+    "ItemCompleted": {
+      "id": "o3781",
+      "kind": "AssistantMessage",
+      "status": "Completed",
+      "body": {
+        "text": "ok"
+      }
+    }
+  },
+  {
+    "TurnEnded": {
+      "stop": "EndTurn",
+      "usage": {
+        "input": 11757,
+        "output": 3,
+        "cache_read": 1152,
+        "cache_write": 0
+      },
+      "duration_ms": null
+    }
+  },
+  {
+    "Status": "Idle"
+  },
+  {
+    "Exited": {
+      "code": 0
+    }
+  }
+]

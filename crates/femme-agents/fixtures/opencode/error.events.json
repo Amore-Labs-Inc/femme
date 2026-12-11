@@ -1,0 +1,45 @@
+[
+  {
+    "ItemCompleted": {
+      "id": "o758",
+      "kind": "Event",
+      "status": "Completed",
+      "body": {
+        "text": "opencode could not resume session ses_00000000000000000000000000: Invalid params: session not found: ses_00000000000000000000000000. Started a new session."
+      }
+    }
+  },
+  {
+    "Started": {
+      "agent_sid": "ses_d9a6bdd8bffeD6r3IIFml1fvzQ",
+      "model": "opencode/subq-savant-1.4-free"
+    }
+  },
+  {
+    "PermissionMode": "build"
+  },
+  {
+    "Commands": [
+      "init",
+      "review",
+      "goal",
+      "automation",
+      "compact"
+    ]
+  },
+  {
+    "ItemCompleted": {
+      "id": "o3983",
+      "kind": "Event",
+      "status": "Completed",
+      "body": {
+        "text": "opencode did not switch to no-such/model: Invalid params: model not found: no-such/model"
+      }
+    }
+  },
+  {
+    "Exited": {
+      "code": 0
+    }
+  }
+]

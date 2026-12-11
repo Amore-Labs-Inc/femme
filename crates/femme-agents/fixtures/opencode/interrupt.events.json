@@ -1,0 +1,142 @@
+[
+  {
+    "Started": {
+      "agent_sid": "ses_d9a6c48efffeW0f6Ng5GBB83gC",
+      "model": "opencode/subq-savant-1.4-free"
+    }
+  },
+  {
+    "PermissionMode": "build"
+  },
+  {
+    "Commands": [
+      "init",
+      "review",
+      "goal",
+      "automation",
+      "compact"
+    ]
+  },
+  "TurnStarted",
+  {
+    "Status": "Working"
+  },
+  {
+    "ItemCompleted": {
+      "id": "o2358",
+      "kind": "UserMessage",
+      "status": "Completed",
+      "body": {
+        "text": "Run the shell command `sleep 30` and then reply with the single word done."
+      }
+    }
+  },
+  {
+    "ItemStarted": {
+      "id": "o3825",
+      "kind": "Thinking",
+      "preview": ""
+    }
+  },
+  {
+    "ItemDelta": {
+      "id": "o3825",
+      "text": "The user wants me to run `sleep 30` and then reply \"done\". I should run the command with the shell tool. The default timeout is 120000 ms, so 30s is fine."
+    }
+  },
+  {
+    "ItemCompleted": {
+      "id": "o3825",
+      "kind": "Thinking",
+      "status": "Completed",
+      "body": {
+        "text": "The user wants me to run `sleep 30` and then reply \"done\". I should run the command with the shell tool. The default timeout is 120000 ms, so 30s is fine."
+      }
+    }
+  },
+  {
+    "ItemStarted": {
+      "id": "call_5c7f0911faedd0c8c33c0d12",
+      "kind": "ToolCall",
+      "preview": "shell"
+    }
+  },
+  {
+    "ItemUpdated": {
+      "id": "call_5c7f0911faedd0c8c33c0d12",
+      "body": {
+        "call_id": "call_5c7f0911faedd0c8c33c0d12",
+        "input": {
+          "cwd": "/work/repo"
+        },
+        "name": "shell"
+      }
+    }
+  },
+  {
+    "ItemUpdated": {
+      "id": "call_5c7f0911faedd0c8c33c0d12",
+      "body": {
+        "call_id": "call_5c7f0911faedd0c8c33c0d12",
+        "input": {
+          "command": "sleep 30",
+          "cwd": "/work/repo"
+        },
+        "name": "shell"
+      }
+    }
+  },
+  {
+    "ItemCompleted": {
+      "id": "call_5c7f0911faedd0c8c33c0d12",
+      "kind": "ToolCall",
+      "status": "Failed",
+      "body": {
+        "call_id": "call_5c7f0911faedd0c8c33c0d12",
+        "input": {
+          "command": "sleep 30",
+          "cwd": "/work/repo"
+        },
+        "name": "shell"
+      }
+    }
+  },
+  {
+    "ItemCompleted": {
+      "id": "call_5c7f0911faedd0c8c33c0d12:result",
+      "kind": "ToolResult",
+      "status": "Failed",
+      "body": {
+        "call_id": "call_5c7f0911faedd0c8c33c0d12",
+        "is_error": true,
+        "output": "[no output; output file: /home/user/.local/share/opencode/shell/3e056a228e5d5278864ccb871e8b016632c5d3d4/sh_26593bfe5001fJByRu0IkOdNUP.out]\n\nCommand interrupted by the user (shell ID: sh_26593bfe5001fJByRu0IkOdNUP)."
+      }
+    }
+  },
+  {
+    "Context": {
+      "used": 13063,
+      "window": 4194304
+    }
+  },
+  {
+    "TurnEnded": {
+      "stop": "Interrupted",
+      "usage": {
+        "input": 11828,
+        "output": 40,
+        "cache_read": 1152,
+        "cache_write": 0
+      },
+      "duration_ms": null
+    }
+  },
+  {
+    "Status": "Idle"
+  },
+  {
+    "Exited": {
+      "code": 0
+    }
+  }
+]

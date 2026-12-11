@@ -1,0 +1,86 @@
+[
+  {
+    "Started": {
+      "agent_sid": "ses_d9a6c11defferTDNjK4d3OQH9m",
+      "model": "opencode/subq-savant-1.4-free"
+    }
+  },
+  {
+    "PermissionMode": "build"
+  },
+  {
+    "Commands": [
+      "init",
+      "review",
+      "goal",
+      "automation",
+      "compact"
+    ]
+  },
+  {
+    "ModelChanged": "opencode/deepseek-v4.1-flash-free"
+  },
+  "TurnStarted",
+  {
+    "Status": "Working"
+  },
+  {
+    "ItemCompleted": {
+      "id": "o3508",
+      "kind": "UserMessage",
+      "status": "Completed",
+      "body": {
+        "text": "Reply with the single word ok."
+      }
+    }
+  },
+  {
+    "ItemStarted": {
+      "id": "o4935",
+      "kind": "AssistantMessage",
+      "preview": ""
+    }
+  },
+  {
+    "ItemDelta": {
+      "id": "o4935",
+      "text": "ok"
+    }
+  },
+  {
+    "Context": {
+      "used": 12914,
+      "window": 200000
+    }
+  },
+  {
+    "ItemCompleted": {
+      "id": "o4935",
+      "kind": "AssistantMessage",
+      "status": "Completed",
+      "body": {
+        "text": "ok"
+      }
+    }
+  },
+  {
+    "TurnEnded": {
+      "stop": "EndTurn",
+      "usage": {
+        "input": 11759,
+        "output": 3,
+        "cache_read": 1152,
+        "cache_write": 0
+      },
+      "duration_ms": null
+    }
+  },
+  {
+    "Status": "Idle"
+  },
+  {
+    "Exited": {
+      "code": 0
+    }
+  }
+]
