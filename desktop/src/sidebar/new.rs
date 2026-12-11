@@ -1,5 +1,5 @@
 //! The title bar's `+`: the one place a chat starts. Its menu asks for the model (`claude`,
-//! `deepseek`, `inkling 2 mini (uncensored)`), then, for claude and deepseek while `femmed local`
+//! `deepseek`, `inkling 2 mini (uncensored)`, `antigravity`, `subq savant`), then, while `femmed local`
 //! is connected, the box: `femme` or `this laptop`. Inkling is served on the laptop only, so it goes
 //! there without asking and is dimmed while that daemon is down. `past chats…` asks the box the
 //! same way, then lists that machine's Claude Code conversations and pi sessions (deepseek, inkling)
@@ -35,17 +35,20 @@ pub(super) enum Pick {
     Inkling,
     /// Google's Antigravity CLI (`agy`), driven over ACP: a headless chat on its default model.
     Antigravity,
+    /// Subquadratic's SubQ Savant, through opencode (`opencode acp`).
+    Subq,
     /// Not a model: a past chat on that box (a Claude Code conversation or a pi session), picked
     /// from a list.
     Existing,
 }
 
 impl Pick {
-    const ALL: [Pick; 5] = [
+    const ALL: [Pick; 6] = [
         Pick::Claude,
         Pick::Deepseek,
         Pick::Inkling,
         Pick::Antigravity,
+        Pick::Subq,
         Pick::Existing,
     ];
 
@@ -55,6 +58,7 @@ impl Pick {
             Pick::Deepseek => "deepseek",
             Pick::Inkling => "inkling 2 mini (uncensored)",
             Pick::Antigravity => "antigravity",
+            Pick::Subq => "subq savant",
             Pick::Existing => "past chats…",
         }
     }
@@ -67,6 +71,7 @@ impl Pick {
             Pick::Deepseek => Some(session::new_deepseek("")),
             Pick::Inkling => Some(session::new_inkling("")),
             Pick::Antigravity => Some(session::new_antigravity("")),
+            Pick::Subq => Some(session::new_subq("")),
             Pick::Existing => None,
         }
     }
@@ -847,6 +852,7 @@ mod tests {
                     Some("needs this laptop")
                 ),
                 ("antigravity", Start(Pick::Antigravity, Remote), None),
+                ("subq savant", Start(Pick::Subq, Remote), None),
                 ("past chats…", List(Remote), None),
                 ("project…", Project, None),
             ]
@@ -858,6 +864,7 @@ mod tests {
                 ("deepseek", Ask(Pick::Deepseek), None),
                 (inkling, Start(Pick::Inkling, Local), None),
                 ("antigravity", Ask(Pick::Antigravity), None),
+                ("subq savant", Ask(Pick::Subq), None),
                 ("past chats…", Ask(Pick::Existing), None),
                 ("project…", Project, None),
             ]
@@ -921,6 +928,10 @@ mod tests {
             (Agent::Pi, session::DEEPSEEK_MODEL.into(), String::new())
         );
         assert_eq!(
+            of(Pick::Subq),
+            (Agent::Opencode, "subq/subq-savant-1.4".into(), String::new())
+        );
+        assert_eq!(
             of(Pick::Inkling),
             (
                 Agent::Pi,
@@ -934,7 +945,7 @@ mod tests {
     fn past_chats_asks_the_box_like_claude_then_lists_it() {
         use Act::*;
         use BoxId::*;
-        let row = |remote, local| say(Step::Model, remote, local)[4];
+        let row = |remote, local| say(Step::Model, remote, local)[5];
         let name = "past chats…";
         assert_eq!(row(true, true), (name, Ask(Pick::Existing), None));
         assert_eq!(row(true, false), (name, List(Remote), None));
