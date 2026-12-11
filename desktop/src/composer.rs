@@ -477,6 +477,16 @@ impl Composer {
                     text = disk::load(dir, sid).unwrap_or_default();
                 }
             }
+            // And what was attached: the files are on disk exactly while the draft has them, so
+            // a draft with none here and some there is one from before the app closed. They go
+            // up again as if pasted.
+            if let (Some(sid), Some(dir)) = (self.session, self.disk.clone()) {
+                if self.drafts.get(sid).is_none_or(|d| d.chips.is_empty()) {
+                    for (name, data) in disk::load_files(&dir, sid) {
+                        self.attach(sid, name, data, cx);
+                    }
+                }
+            }
             self.input_empty = text.is_empty();
             input.update(cx, |input, cx| {
                 input.set_value(text, window, cx);
@@ -805,6 +815,7 @@ impl Composer {
             (None, _) => {}
         }
         self.keep(sid, &text);
+        self.keep_files(sid);
         match (&self.input, here) {
             (Some(input), true) => {
                 input.update(cx, |input, cx| {
@@ -980,6 +991,8 @@ impl Composer {
                 self.drafts.prune(sid);
             }
         }
+        // sent, or not: the files on disk are those the draft still has
+        self.keep_files(sid);
         cx.notify();
     }
 
@@ -990,6 +1003,20 @@ impl Composer {
             if let Err(e) = disk::save(dir, sid, text) {
                 eprintln!("femme-desktop: draft of {sid} not saved: {e}");
             }
+        }
+    }
+
+    /// Keeps the files attached to `sid`'s draft on disk, and only those (see [`disk`]): called
+    /// whenever the draft's chips change, so they are back after a quit and gone once sent.
+    fn keep_files(&self, sid: Sid) {
+        let Some(dir) = &self.disk else { return };
+        let chips = self.drafts.get(sid).map_or(&[][..], |d| &d.chips[..]);
+        let files: Vec<(&str, &[u8])> = chips
+            .iter()
+            .map(|c| (c.name.as_str(), c.data.as_slice()))
+            .collect();
+        if let Err(e) = disk::save_files(dir, sid, &files) {
+            eprintln!("femme-desktop: attachments of {sid}'s draft not saved: {e}");
         }
     }
 
@@ -1088,6 +1115,7 @@ impl Composer {
         let id = self.drafts.new_id();
         match self.drafts.entry(sid).add(id, &name, data).map(|_| ()) {
             Ok(()) => {
+                self.keep_files(sid);
                 self.upload(sid, id, cx);
                 None
             }
@@ -1144,6 +1172,7 @@ impl Composer {
         if let Some(chip) = self.drafts.get_mut(sid).and_then(|d| d.remove(id)) {
             forget(&self.previews, &chip, cx);
             self.drafts.prune(sid);
+            self.keep_files(sid);
             cx.notify();
         }
     }
