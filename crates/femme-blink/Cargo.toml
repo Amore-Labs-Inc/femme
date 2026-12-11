@@ -1,0 +1,10 @@
+[package]
+name = "femme-blink"
+description = "Watches a webcam for blinks and says when the eyes have stayed open too long."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# No dependencies on purpose: the desktop links this crate, and ffmpeg (a program, not a library)
+# does the capture.
+[dependencies]

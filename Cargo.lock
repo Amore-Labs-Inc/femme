@@ -735,6 +735,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "femme-blink"
+version = "0.1.0"
+
+[[package]]
 name = "femme-client"
 version = "0.1.0"
 dependencies = [
