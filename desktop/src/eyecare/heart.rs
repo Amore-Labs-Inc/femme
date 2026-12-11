@@ -19,43 +19,63 @@ use gpui::{
 };
 
 use super::sprite;
-use crate::theme::{accent, ink, paper, rgb8};
+use crate::theme::{accent, rgb8};
 
-/// Wings up. `#` outline (ink), `p` the heart (the theme's pink), `w` its highlight (white), `o`
-/// the feathers (paper).
-pub const WINGS_UP: [&str; 12] = [
-    "#...............................#",
-    "#o#..........##...##..........#o#",
-    "#oo#..#.....#pp#.#pp#.....#..#oo#",
-    ".#oo##o#.#.#pwpp#pppp#.#.#o##oo#.",
-    ".#ooo#oo#o##pwppppppp##o#oo#ooo#.",
-    "..#ooo#oooo#ppppppppp#oooo#ooo#..",
-    "..#oooooooo#ppppppppp#oooooooo#..",
-    "...##ooooo#.#ppppppp#.#ooooo##...",
-    ".....#####...#ppppp#...#####.....",
-    "..............#ppp#..............",
-    "...............#p#...............",
+/// Wings up. `#` the outline, `p` the heart (the theme's pink), `w` its highlight, `o` the feathers,
+/// `g` the shade between them.
+pub const WINGS_UP: [&str; 11] = [
+    "..##.........##...##.........##..",
+    ".#oo#.......#pp#.#pp#.......#oo#.",
+    "#ooo#.#....#pwpp#pppp#....#.#ooo#",
+    "#oooo#o#...#pwppppppp#...#o#oooo#",
+    "#ooooooo##.#ppppppppp#.##ooooooo#",
+    ".#oooooooo##ppppppppp##oooooooo#.",
+    ".#ooogoooo#.#ppppppp#.#oooogooo#.",
+    "..#oogoog#...#ppppp#...#googoo#..",
+    "...#o#o##.....#ppp#.....##o#o#...",
+    "....#.#........#p#........#.#....",
     "................#................",
 ];
 
-/// Wings down; the heart stays where it is.
-pub const WINGS_DOWN: [&str; 12] = [
-    ".................................",
+/// Wings level, between the two; the heart stays where it is in every frame.
+pub const WINGS_LEVEL: [&str; 11] = [
+    ".............##...##.............",
+    "............#pp#.#pp#............",
+    ".###.......#pwpp#pppp#.......###.",
+    "#ooo###....#pwppppppp#....###ooo#",
+    "#oooooo##..#ppppppppp#..##oooooo#",
+    ".#oooooooo##ppppppppp##oooooooo#.",
+    ".#oogooooo#.#ppppppp#.#ooooogoo#.",
+    "..#ogoogo#...#ppppp#...#ogoogo#..",
+    "...#o#o##.....#ppp#.....##o#o#...",
+    "....#.#........#p#........#.#....",
+    "................#................",
+];
+
+/// Wings down.
+pub const WINGS_DOWN: [&str; 11] = [
     ".............##...##.............",
     "............#pp#.#pp#............",
     "...........#pwpp#pppp#...........",
-    "....######.#pwppppppp#.######....",
-    "..##oooooo##ppppppppp##oooooo##..",
-    ".#ooooooooo#ppppppppp#ooooooooo#.",
-    "#oooo#oooo#.#ppppppp#.#oooo#oooo#",
-    "#ooo#ooo##...#ppppp#...##ooo#ooo#",
-    ".#o#oo##......#ppp#......##oo#o#.",
-    "..#.##.........#p#.........##.#..",
+    "......###..#pwppppppp#..###......",
+    "..####ooo#.#ppppppppp#.#ooo####..",
+    ".#oooooooo##ppppppppp##oooooooo#.",
+    "#ooooogooo#.#ppppppp#.#ooogooooo#",
+    "#ooogogoo#...#ppppp#...#oogogooo#",
+    "#oo#o#o##.....#ppp#.....##o#o#oo#",
+    ".##.#.#........#p#........#.#.##.",
     "................#................",
 ];
 
-/// Both frames, flapped in turn.
-pub const FRAMES: [&[&str]; 2] = [&WINGS_UP, &WINGS_DOWN];
+/// One beat of the wings: up, level, down, level.
+pub const FRAMES: [&[&str]; 4] = [&WINGS_UP, &WINGS_LEVEL, &WINGS_DOWN, &WINGS_LEVEL];
+
+/// The outline: near black in both themes. White wings need a dark edge on paper, and on the dark
+/// theme the edge simply is not seen.
+const OUTLINE: u32 = 0x1A1714;
+/// The feathers and the shade between them: white in both themes, as wings are.
+const FEATHER: u32 = 0xFFFCF6;
+const SHADE: u32 = 0xD8D2C8;
 
 /// Size of a cell, px.
 pub const CELL: f32 = 3.;
@@ -69,8 +89,8 @@ const RISE: f32 = 0.9;
 const SWAY: (f32, f32) = (14., 1.6);
 /// The bob while it hovers: amplitude (px) and period (s).
 const BOB: (f32, f32) = (3., 1.2);
-/// How long each wing frame shows.
-const FLAP: f32 = 0.14;
+/// How long each wing frame shows: a beat of the wings is four of them.
+const FLAP: f32 = 0.09;
 /// A blink pops it: it grows to [`POP_GROW`] times and fades over this long.
 const POP: f32 = 0.25;
 /// How big it grows as it pops.
@@ -119,7 +139,7 @@ fn flying(t: f32, w: f32, h: f32) -> Pose {
         y,
         scale: 1.,
         alpha: 1.,
-        frame: (t / FLAP) as usize % 2,
+        frame: (t / FLAP) as usize % FRAMES.len(),
     }
 }
 
@@ -151,7 +171,7 @@ pub fn pose(t: f32, popped: Option<f32>, w: f32, h: f32) -> Option<Pose> {
     Some(Pose {
         y: at.y - LEAVE_RISE * u * u,
         alpha: 1. - u,
-        frame: (t / FLAP) as usize % 2,
+        frame: (t / FLAP) as usize % FRAMES.len(),
         ..at
     })
 }
@@ -260,7 +280,8 @@ impl Render for Heart {
         if !still {
             window.request_animation_frame();
         }
-        let (ink, pink, feather, white) = (ink(), accent(), paper(), rgb8(0xFFFFFF));
+        let (outline, pink, white) = (rgb8(OUTLINE), accent(), rgb8(0xFFFFFF));
+        let (feather, shade) = (rgb8(FEATHER), rgb8(SHADE));
         let rows = FRAMES[p.frame];
         let (cw, ch) = sprite::dims(rows);
         let cell = CELL * p.scale;
@@ -276,10 +297,11 @@ impl Render for Heart {
                         cell,
                         p.alpha,
                         |c| match c {
-                            b'#' => Some(ink),
+                            b'#' => Some(outline),
                             b'p' => Some(pink),
                             b'w' => Some(white),
                             b'o' => Some(feather),
+                            b'g' => Some(shade),
                             _ => None,
                         },
                         window,
@@ -305,7 +327,7 @@ mod tests {
             assert_eq!(f.len(), h, "frame {i}");
             for (y, row) in f.iter().enumerate() {
                 assert_eq!(row.len(), w, "frame {i}, row {y}");
-                assert!(row.bytes().all(|c| b".#pwo".contains(&c)), "{row}");
+                assert!(row.bytes().all(|c| b".#pwog".contains(&c)), "{row}");
             }
         }
     }
@@ -335,10 +357,12 @@ mod tests {
     }
 
     #[test]
-    fn the_wings_flap_every_140_ms() {
-        assert_eq!(pose(0.0, None, W, H).unwrap().frame, 0);
-        assert_eq!(pose(0.15, None, W, H).unwrap().frame, 1);
-        assert_eq!(pose(0.29, None, W, H).unwrap().frame, 0);
+    fn the_wings_beat_up_level_down_level() {
+        let frames: Vec<usize> = (0..5)
+            .map(|i| pose(0.01 + 0.09 * i as f32, None, W, H).unwrap().frame)
+            .collect();
+        assert_eq!(frames, [0, 1, 2, 3, 0]);
+        assert_eq!(FRAMES[1], FRAMES[3], "level both ways");
     }
 
     #[test]
