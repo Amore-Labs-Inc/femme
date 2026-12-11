@@ -52,7 +52,12 @@ Keep it current: when your module's public API changes, edit your section in the
   by its chat's title: Claude Code's own for a conversation that ran in its TUI (`ai-title` in the
   transcript, or the user's `/rename`), and for a headless chat one a fork of the conversation
   gives after its first turn (`headless/title.rs`, the small model, nothing saved); the agents
-  API's name and a label already set win; a chat with no title yet shows its folder. `ctrl-shift-b` and a thin edge
+  API's name and a label already set win; a chat with no title yet shows its folder. A row is one
+  line: the status dot, the title, and at the right end the model's tile (`ui/brand.rs`), an 18 px
+  ruled square in the colour of the maker's logo with the maker's mark in white (Claude, DeepSeek,
+  OpenAI, Gemini; a letter for Inkling, a terminal and a maker the table does not know). The tile
+  is read from the session's model, not its agent, so it changes when the model is switched
+  mid-chat (`/model deepseek`); its tooltip is the model's id. `ctrl-shift-b` and a thin edge
   handle collapse/expand it. The title bar's `+` is the one place a chat starts
   (`sidebar/new.rs`): a menu under it asks the model (`claude`, `deepseek`, `inkling 2 mini
   (uncensored)`, `antigravity`), then, for claude, deepseek and antigravity while `femmed local` is connected, the box (`femme`

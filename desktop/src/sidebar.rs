@@ -41,11 +41,12 @@ use gpui_component::tooltip::Tooltip;
 use crate::net::{self, BoxId, Link, Model, Net};
 use crate::session;
 use crate::theme::{
-    accent_soft, bad, bar, bar_text, done, ink, muted, on_accent_strong, paper, pause, queue, work,
-    BODY_SIZE, FONT_MONO, FONT_PIXEL, FONT_UI, META_SIZE, RULE, TB_SIZE,
+    accent_soft, bad, bar, bar_text, done, ink, muted, paper, pause, queue, work, BODY_SIZE,
+    FONT_MONO, FONT_PIXEL, FONT_UI, META_SIZE, RULE, TB_SIZE,
 };
 use crate::ui::{
-    dot, icon, icon_button, meta, row, ruled, ruled_sides, st, title_bar, title_button, Glyph,
+    brand_tile, dot, icon, icon_button, meta, row, ruled, ruled_sides, st, title_bar, title_button,
+    Brand, Glyph,
 };
 
 /// Width of the expanded sidebar, in logical pixels.
@@ -58,7 +59,7 @@ const _: () = assert!(STRIP < WIDTH);
 mod ctx;
 mod new;
 
-const ROW_H: f32 = 46.;
+const ROW_H: f32 = 32.;
 /// Height of a dot cell of the collapsed strip.
 const CELL_H: f32 = 28.;
 /// The chord the shell binds to collapse and expand, for the hint at the foot of the list.
@@ -208,6 +209,11 @@ struct Row {
     title: String,
     /// The agent, or the provider of a model run through OpenGateway (`deepseek`).
     agent: String,
+    /// Whose model the chat runs on now: the tile at the row's right end. It follows the session's
+    /// model, so a `/model` switch mid-chat changes it.
+    brand: Brand,
+    /// The model as the daemon has it (`claude-opus-5-5`), else the agent: the tile's tooltip.
+    model: String,
     dir: String,
     /// The folder as the daemon has it: what the project groups by.
     cwd: String,
@@ -228,6 +234,11 @@ impl Row {
             agent: match s.model.as_deref().and_then(|m| m.split_once('/')) {
                 Some((provider, _)) => provider.to_owned(),
                 None => agent_name(s.agent).to_owned(),
+            },
+            brand: Brand::of(s.agent, s.model.as_deref()),
+            model: match s.model.as_deref() {
+                Some(m) if !m.is_empty() => m.to_owned(),
+                _ => agent_name(s.agent).to_owned(),
             },
             dir: short_dir(&s.cwd),
             cwd: s.cwd.trim_end_matches('/').to_string(),
@@ -672,28 +683,19 @@ impl Sidebar {
         self.net.is_some() && self.shown.can_create_local()
     }
 
-    /// A row of the expanded list: status dot, title, and agent and directory below it.
+    /// A row of the expanded list: status dot, title, and the model's tile at the right end.
     fn entry(&self, r: &Row, focused: bool, cx: &Context<Self>) -> Stateful<Div> {
         let sid = r.sid;
         let on = self.selected == Some(sid);
         let cursor = focused && self.cursor == Some(sid);
-        // While the row is pressed it is neon and its labels take the colour that reads on neon:
-        // the title inherits the row's, the second line has its own colour and follows the press
-        // through the row's group.
-        let press = SharedString::from(format!("sb-press-{sid}"));
-        let second = div()
-            .id(SharedString::from(format!("sb-2-{sid}")))
-            .flex()
-            .gap(px(6.))
-            .font_family(FONT_MONO)
-            .text_size(META_SIZE)
-            .line_height(px(16.))
-            .text_color(if on { ink() } else { muted() })
-            .group_active(press.clone(), |s| s.text_color(on_accent_strong()))
-            // The folder is the project's header above.
-            .child(div().flex_none().child(r.agent.clone()));
+        // The model's tile says whose model it is by colour and mark; its name is the tooltip.
+        let model = SharedString::from(r.model.clone());
+        let tile = div()
+            .id(SharedString::from(format!("sb-m-{sid}")))
+            .flex_none()
+            .child(brand_tile(r.brand))
+            .tooltip(move |window, cx| Tooltip::new(model.clone()).build(window, cx));
         row(SharedString::from(format!("sb-{sid}")), on)
-            .group(press)
             .flex_none()
             .gap(px(9.))
             .w_full()
@@ -713,28 +715,23 @@ impl Sidebar {
             )
             .child(dot(r.lane.color()))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(BODY_SIZE)
-                                    .line_height(px(20.))
-                                    .child(r.title.clone()),
-                            )
-                            .when(r.local, |d| d.child(st("local", muted()).flex_none())),
-                    )
-                    .child(second),
+                div().flex().flex_col().flex_1().min_w_0().child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .min_w_0()
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(BODY_SIZE)
+                                .line_height(px(20.))
+                                .child(r.title.clone()),
+                        )
+                        .when(r.local, |d| d.child(st("local", muted()).flex_none())),
+                ),
             )
+            .child(tile)
             .when(cursor, |d| d.child(ring()))
             .children(self.menu_for(sid, cx))
     }
@@ -1083,6 +1080,21 @@ mod tests {
         assert_eq!(Row::of(&deep).agent, "deepseek");
         deep.model = Some("opus".into());
         assert_eq!(Row::of(&deep).agent, "claude");
+        // The tile is the model's maker, and a model switch mid-chat is a different row: the list
+        // redraws on it. The tooltip is the model as the daemon has it.
+        let on_opus = Row::of(&deep);
+        assert_eq!(
+            (on_opus.brand, on_opus.model.as_str()),
+            (Brand::Claude, "opus")
+        );
+        deep.model = Some("deepseek/deepseek-v4.1-flash-ultrafast".into());
+        assert_eq!(Row::of(&deep).brand, Brand::DeepSeek);
+        assert_ne!(Row::of(&deep), on_opus);
+        deep.model = None;
+        assert_eq!(
+            (Row::of(&deep).brand, Row::of(&deep).model.as_str()),
+            (Brand::Claude, "claude")
+        );
         // Any Claude chat can be forked, once it has a conversation to copy.
         assert!(Row::of(&deep).claude && Row::of(&deep).agent_sid.is_none());
         deep.agent_sid = Some("0b5e-uuid".into());

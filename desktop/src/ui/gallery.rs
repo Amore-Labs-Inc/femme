@@ -6,9 +6,9 @@ use gpui::{
 };
 
 use super::{
-    apply, button, button_box, button_dark, button_disabled, card, chip, dialog, dot, frame, icon,
-    icon_button, icon_button_on, look, menu, menu_item, meta, row, ruled, ruled_sides, st, strip,
-    title_bar, title_button, win, Glyph, Kind, State,
+    apply, brand_tile, button, button_box, button_dark, button_disabled, card, chip, dialog, dot,
+    frame, icon, icon_button, icon_button_on, look, menu, menu_item, meta, row, ruled, ruled_sides,
+    st, strip, title_bar, title_button, win, Brand, Glyph, Kind, State,
 };
 use crate::theme::{
     self, accent, accent_soft, accent_strong, bar, ink, neon, on_accent_strong, on_bar, FONT_BRAND,
@@ -336,6 +336,20 @@ fn column_controls() -> Div {
                         .w(px(64.))
                         .child(icon_button(("g-icon", i), *g))
                         .child(meta(g.name()))
+                }),
+            )),
+        )
+        .child(
+            block("model tiles").child(div().flex().flex_wrap().gap(px(8.)).children(
+                Brand::ALL.iter().map(|b| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(2.))
+                        .w(px(64.))
+                        .child(brand_tile(*b))
+                        .child(meta(b.name()))
                 }),
             )),
         )

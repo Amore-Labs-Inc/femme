@@ -26,9 +26,11 @@ use crate::theme::{
     RULE, STRIP_W, TITLE_SIZE,
 };
 
+pub mod brand;
 pub mod clip;
 pub mod ctx;
 mod gallery;
+pub use brand::{brand_tile, Brand};
 pub use gallery::gallery;
 
 /// Sets the four border widths of `el` (top, right, bottom, left) and the ink border colour.
