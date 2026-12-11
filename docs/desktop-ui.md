@@ -61,10 +61,12 @@ Keep it current: when your module's public API changes, edit your section in the
   mid-chat (`/model deepseek`); its tooltip is the model's id. `ctrl-shift-b` and a thin edge
   handle collapse/expand it. The title bar's `+` is the one place a chat starts
   (`sidebar/new.rs`): a menu under it asks the model (`claude`, `deepseek`, `inkling 2 mini
-  (uncensored)`, `antigravity`), then, for claude, deepseek and antigravity while `femmed local` is connected, the box (`femme`
+  (uncensored)`, `antigravity`, `subq savant`), then, for claude, deepseek, antigravity and subq savant while `femmed local` is connected, the box (`femme`
   or `this laptop`); without the local daemon they start on femme at once. Inkling is served on the
   laptop only (pi's `inkling` provider, a local llama.cpp server): it starts there without asking,
-  and is dimmed with `needs this laptop` while the local daemon is down. `antigravity`
+  and is dimmed with `needs this laptop` while the local daemon is down. `subq savant` starts a
+  headless opencode chat (`opencode acp`, `crates/femme-agents/src/opencode.rs`) on
+  `subq/subq-savant-1.4`, with the key opencode has on that machine. `antigravity`
   starts a headless chat on Google's Antigravity CLI (`agy acp --dangerously-skip-permissions`, the
   Agent Client Protocol over stdio; `crates/femme-agents/src/agy.rs`) on the model agy starts with:
   like a Claude chat it never stops to ask for a permission, a message sent while it works waits
@@ -101,6 +103,16 @@ Keep it current: when your module's public API changes, edit your section in the
   (`FEMME_UPGRADE_IDLE_SECS`) with nothing a restart would lose (no turn, question, background
   task, goal, wakeup, scheduled task or held message), its process starts again on the same
   conversation, model and effort, and a row says `Claude Code 2.1.330 → 2.1.331`.
+- **Spawned chats**: inside a chat, `femmed spawn --model "<name>" [--model ...] [--effort <level>]
+  [--cwd <dir>] "<task>"` starts one headless chat per model on the task and prints `<id> <name>`
+  for each. A name is as it is said (`opus 5.5 max`, `subq savant`, `gemini 4 neon`, `deepseek`;
+  `crates/femmed/src/models.rs` turns it into the harness, its model id and the effort, each with
+  a default). Unlike a subagent a spawned chat is a session: it is listed under the chat that
+  spawned it (indented; a chevron on the parent folds them and says how many), stays when its turn
+  ends, and can be gone on with. `femmed wait <id>...` prints each one's last answer as its turn
+  ends (or that it waits on a question, failed or was closed), for up to `--timeout` seconds
+  (540), then names the ones still working. A chat whose parent is closed or sits in another
+  folder is listed on its own.
 - **Fork**: a row's right-click menu reads `rename`, `fork`, `close`; `fork` shows on Claude chats
   only, dimmed until the chat has a conversation. It makes a new headless chat that starts as a copy
   of it, `<title> · fork` in the same folder, same model and effort, the original untouched, no
