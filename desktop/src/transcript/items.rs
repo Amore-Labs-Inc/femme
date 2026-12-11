@@ -12,7 +12,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use femme_proto::state::{Entity, Item, ItemStatus, Row};
+use femme_proto::state::{Entity, Item, ItemKind, ItemStatus, Row};
 use femme_proto::Sid;
 
 use super::body::{self, Parsed};
@@ -456,10 +456,117 @@ pub fn btws(items: &Items) -> Vec<(String, Option<String>)> {
     rows.into_iter().map(|(_, q, a)| (q, a)).collect()
 }
 
+/// One change an agent made to a file: an `Edit`, `MultiEdit`, `Write` or `NotebookEdit` call, or a
+/// Codex `apply_patch`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileEdit {
+    /// The call's place in the session: newer is higher.
+    pub seq: u64,
+    /// The file, as the agent named it (`patch` for a patch that names several).
+    pub path: String,
+    /// What was replaced by what, in the call's order. A `Write` is one pair with nothing before.
+    pub hunks: Vec<(String, String)>,
+    /// A patch in its own notation (`apply_patch`): shown as it is, it has no pairs.
+    pub patch: Option<String>,
+    /// The call's input is not here yet (a long one is a blob the transcript fetches).
+    pub loading: bool,
+}
+
+/// The tools that change a file.
+fn edits_files(tool: &str) -> bool {
+    matches!(
+        tool,
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "apply_patch"
+    )
+}
+
+/// What an edit call's input says it changed; `None` when it names nothing to show.
+fn file_edit(seq: u64, tool: &str, input: &serde_json::Value) -> Option<FileEdit> {
+    let text = |v: &serde_json::Value, key: &str| v[key].as_str().unwrap_or("").to_owned();
+    let path = ["file_path", "notebook_path", "path"]
+        .iter()
+        .find_map(|k| input[*k].as_str())
+        .unwrap_or("patch")
+        .to_owned();
+    let mut edit = FileEdit {
+        seq,
+        path,
+        hunks: Vec::new(),
+        patch: None,
+        loading: false,
+    };
+    match tool {
+        "Edit" => edit
+            .hunks
+            .push((text(input, "old_string"), text(input, "new_string"))),
+        "MultiEdit" => edit.hunks.extend(
+            input["edits"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|e| (text(e, "old_string"), text(e, "new_string"))),
+        ),
+        "Write" => edit.hunks.push((String::new(), text(input, "content"))),
+        "NotebookEdit" => edit.hunks.push((String::new(), text(input, "new_source"))),
+        _ => {
+            let patch = ["patch", "input"].iter().find_map(|k| input[*k].as_str());
+            edit.patch = Some(patch.or(input.as_str())?.to_owned());
+        }
+    }
+    (edit.patch.is_some() || edit.hunks.iter().any(|(a, b)| a != b)).then_some(edit)
+}
+
+/// The last `n` changes to files among `items`, newest first, whichever thread made them (a
+/// subagent's count), and the blobs the transcript must fetch before the `loading` ones can show.
+/// A call that failed changed nothing and is left out.
+pub fn edits(items: &Items, n: usize) -> (Vec<FileEdit>, Vec<[u8; 32]>) {
+    let (mut out, mut wants) = (Vec::new(), Vec::new());
+    for e in items.entries.values().rev() {
+        if out.len() >= n {
+            break;
+        }
+        if e.item.kind != ItemKind::ToolCall || e.item.status == ItemStatus::Failed {
+            continue;
+        }
+        let loading = |path: &str| FileEdit {
+            seq: e.item.seq,
+            path: path.to_owned(),
+            hunks: Vec::new(),
+            patch: None,
+            loading: true,
+        };
+        // A tool call's preview is its name and what it is about (`Edit /w/a.rs`).
+        let (tool, about) = e
+            .item
+            .preview
+            .split_once(' ')
+            .unwrap_or((&e.item.preview, ""));
+        match items.parsed(e) {
+            Parsed::ToolCall(call) if edits_files(&call.name) => match &call.input {
+                Some(input) => out.extend(file_edit(e.item.seq, &call.name, input)),
+                None => {
+                    wants.extend(items.wants_blob(e));
+                    out.push(loading(about));
+                }
+            },
+            // Another tool's call.
+            Parsed::ToolCall(call) if !call.name.is_empty() => {}
+            // A long body is a blob that has not been fetched: only the preview says which tool
+            // it is. An edit's is fetched, and shows once it is here.
+            _ => {
+                if let Some(hash) = items.wants_blob(e).filter(|_| edits_files(tool)) {
+                    wants.push(hash);
+                    out.push(loading(about));
+                }
+            }
+        }
+    }
+    (out, wants)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use femme_proto::state::ItemKind;
     use femme_proto::Id;
 
     const SID: Sid = Id(7);
@@ -687,6 +794,76 @@ mod tests {
         assert!(it.apply_delta("a", 0, "fine"));
     }
 
+    fn call(seq: u64, id: &str, body: serde_json::Value) -> Item {
+        let mut i = item(seq, 1, ItemKind::ToolCall, ItemStatus::Completed, id);
+        i.body = Some(body.to_string());
+        i
+    }
+
+    #[test]
+    fn the_latest_edits_are_the_file_changes_newest_first() {
+        use serde_json::json;
+        let mut it = Items::new(Some(SID));
+        let edit = |old: &str, new: &str| json!({"name": "Edit", "input": {"file_path": "/w/a.rs", "old_string": old, "new_string": new}});
+        let mut failed = call(6, "t6", edit("x", "y"));
+        failed.status = ItemStatus::Failed;
+        // A long call: its body is a blob, and only the preview names its tool and file.
+        let mut long = item(7, 1, ItemKind::ToolCall, ItemStatus::Completed, "t7");
+        long.blob_hash = Some([7; 32]);
+        long.preview = "Edit /w/big.rs".into();
+        let mut long_bash = item(8, 1, ItemKind::ToolCall, ItemStatus::Completed, "t8");
+        long_bash.blob_hash = Some([8; 32]);
+        long_bash.preview = "Bash cat <<EOF".into();
+        it.apply_rows(&rows(vec![
+            call(1, "t1", edit("one", "uno")),
+            call(2, "t2", json!({"name": "Bash", "input": {"command": "ls"}})),
+            call(
+                3,
+                "t3",
+                json!({"name": "Write", "input": {"file_path": "/w/new.txt", "content": "hi\n"}}),
+            ),
+            call(
+                4,
+                "t4",
+                json!({"name": "MultiEdit", "input": {"file_path": "/w/b.rs", "edits": [
+                {"old_string": "a", "new_string": "b"}, {"old_string": "c", "new_string": "d"}]}}),
+            ),
+            call(
+                5,
+                "t5",
+                json!({"name": "apply_patch", "input": {"patch": "*** Begin Patch\n+x\n"}}),
+            ),
+            failed,
+            long,
+            long_bash,
+            // An edit that changes nothing has nothing to show.
+            call(9, "t9", edit("same", "same")),
+        ]));
+        let (got, wants) = edits(&it, 5);
+        let said: Vec<_> = got
+            .iter()
+            .map(|e| (e.seq, e.path.as_str(), e.hunks.len(), e.loading))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (7, "/w/big.rs", 0, true),
+                (5, "patch", 0, false),
+                (4, "/w/b.rs", 2, false),
+                (3, "/w/new.txt", 1, false),
+                (1, "/w/a.rs", 1, false),
+            ]
+        );
+        assert_eq!(wants, [[7; 32]]);
+        assert_eq!(got[1].patch.as_deref(), Some("*** Begin Patch\n+x\n"));
+        assert_eq!(got[3].hunks, [(String::new(), "hi\n".to_owned())]);
+        // Only as many as asked for, counted from the newest.
+        assert_eq!(
+            edits(&it, 2).0.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            [7, 5]
+        );
+    }
+
     #[test]
     fn deltas_for_a_final_item_are_ignored() {
         let mut it = Items::new(Some(SID));
@@ -822,12 +999,7 @@ mod tests {
         let a = done(2, 1, "btw-01-a", "4");
         let q2 = done(3, 1, "btw-02", "/btw and 3+3");
         let other = done(4, 1, "msg-1", "/btw not a side question");
-        items.apply_rows(&[
-            Row::Item(q),
-            Row::Item(a),
-            Row::Item(q2),
-            Row::Item(other),
-        ]);
+        items.apply_rows(&[Row::Item(q), Row::Item(a), Row::Item(q2), Row::Item(other)]);
         assert_eq!(
             btws(&items),
             vec![

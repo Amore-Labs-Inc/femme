@@ -372,6 +372,19 @@ impl Transcript {
         super::items::btws(&self.items)
     }
 
+    /// The session's last `n` changes to files, newest first (`items::edits`): the right strip's
+    /// diffs card.
+    pub fn edits(&self, n: usize) -> Vec<super::items::FileEdit> {
+        super::items::edits(&self.items, n).0
+    }
+
+    /// Fetches the long inputs among the last `n` changes, so [`Self::edits`] can show them.
+    pub fn fetch_edits(&mut self, n: usize, cx: &mut Context<Self>) {
+        for hash in super::items::edits(&self.items, n).1 {
+            self.fetch_blob(hash, cx);
+        }
+    }
+
     /// Back from a subagent to the main thread; false when that is what was showing.
     pub fn back(&mut self, cx: &mut Context<Self>) -> bool {
         if self.view.is_none() {
