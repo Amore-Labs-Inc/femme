@@ -308,10 +308,9 @@ fn prompt_modes_while_a_turn_runs() {
     r.d.prompt("one", PromptHow::Queue, &mut r.out).unwrap();
     r.feed(&marker("f3", "one"));
     r.wrote();
-    assert_eq!(
-        r.d.prompt("s", PromptHow::Steer, &mut r.out),
-        Err(Error::Unsupported("steering a running agy turn"))
-    );
+    // a steer cannot join the running turn: it waits for its end, like a queued prompt
+    r.d.prompt("s", PromptHow::Steer, &mut r.out).unwrap();
+    assert!(r.wrote().is_empty());
     r.d.prompt("q1", PromptHow::Queue, &mut r.out).unwrap();
     r.d.prompt("i1", PromptHow::InterruptThenSend, &mut r.out)
         .unwrap();
@@ -322,12 +321,12 @@ fn prompt_modes_while_a_turn_runs() {
     r.d.prompt("i2", PromptHow::InterruptThenSend, &mut r.out)
         .unwrap();
     let held: Vec<String> = r.d.held_prompts().into_iter().map(|h| h.text).collect();
-    assert_eq!(held, ["i1", "i2", "q1"]);
+    assert_eq!(held, ["i1", "i2", "s", "q1"]);
     r.d.interrupt(&mut r.out).unwrap();
     assert_eq!(methods(&r.wrote()), ["session/cancel", "session/cancel"]);
     assert_eq!(
         r.d.held_prompts().len(),
-        3,
+        4,
         "an interrupt keeps the held prompts"
     );
     let (_, ev) = r.feed(&end("f3", "cancelled"));

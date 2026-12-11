@@ -203,10 +203,11 @@ fn the_fake_opencode_drives_every_path_the_daemon_uses() {
     });
     r.prompt("after");
     assert_eq!(r.driver.held_prompts().len(), 1);
-    assert!(r
-        .driver
+    // a message for the running turn waits for its end, behind the one already held
+    r.driver
         .prompt("steer", PromptHow::Steer, &mut r.out)
-        .is_err());
+        .unwrap();
+    assert_eq!(r.driver.held_prompts().len(), 2);
     r.driver.interrupt(&mut r.out).unwrap();
     r.flush();
     let ev = r.turn("cancel");
@@ -221,6 +222,8 @@ fn the_fake_opencode_drives_every_path_the_daemon_uses() {
     )));
     let ev = r.turn("after");
     assert_eq!(texts(&ev, ItemKind::AssistantMessage), ["echo: after"]);
+    let ev = r.turn("steer");
+    assert_eq!(texts(&ev, ItemKind::AssistantMessage), ["echo: steer"]);
 
     r.driver.set_permission_mode("plan", &mut r.out).unwrap();
     r.flush();

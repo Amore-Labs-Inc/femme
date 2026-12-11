@@ -128,8 +128,6 @@ pub trait Flavor: std::fmt::Debug + Default + Send + 'static {
     const EXITED: &'static str;
     /// The `Error::State` of a mode switch before the session is ready.
     const NOT_STARTED: &'static str;
-    /// The `Error::Unsupported` of a `Steer` while a turn runs.
-    const NO_STEER: &'static str;
     /// The model, mode and effort are session config options (`session/set_config_option`),
     /// not `session/set_model` / `session/set_mode`.
     const CONFIG: bool;
@@ -824,8 +822,10 @@ impl<F: Flavor> Driver for AcpDriver<F> {
             return Ok(());
         }
         match how {
-            PromptHow::Steer => return Err(Error::Unsupported(F::NO_STEER)),
-            PromptHow::Queue => common::hold(&mut self.queue, h),
+            // An ACP agent takes no second prompt while one runs (opencode says it can and then
+            // refuses it): a message meant for the running turn waits for its end instead of
+            // being thrown back at the person who typed it.
+            PromptHow::Steer | PromptHow::Queue => common::hold(&mut self.queue, h),
             PromptHow::InterruptThenSend => {
                 common::hold(&mut self.queue, h);
                 self.send_cancel(out);

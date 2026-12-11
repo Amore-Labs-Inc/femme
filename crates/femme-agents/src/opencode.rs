@@ -34,7 +34,6 @@ impl Flavor for Opencode {
     const NAME: &'static str = "opencode";
     const EXITED: &'static str = "opencode has exited";
     const NOT_STARTED: &'static str = "the opencode session has not started";
-    const NO_STEER: &'static str = "steering a running opencode turn";
     const CONFIG: bool = true;
 
     /// `opencode acp`; the model and effort go through `session/set_config_option`.

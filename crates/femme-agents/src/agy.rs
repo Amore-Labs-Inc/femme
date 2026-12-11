@@ -32,7 +32,6 @@ impl Flavor for Agy {
     const NAME: &'static str = "agy";
     const EXITED: &'static str = "agy has exited";
     const NOT_STARTED: &'static str = "the agy session has not started";
-    const NO_STEER: &'static str = "steering a running agy turn";
     const CONFIG: bool = false;
 
     /// `agy acp --dangerously-skip-permissions`; the model goes through `session/set_model`.
