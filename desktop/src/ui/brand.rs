@@ -31,6 +31,20 @@ pub enum Brand {
     Inkling,
     /// Subquadratic's SubQ models (`subq-savant-1.4`).
     SubQ,
+    /// xAI's Grok.
+    Xai,
+    /// MiniMax (`MiniMax-M4`).
+    MiniMax,
+    /// Moonshot AI's Kimi.
+    Kimi,
+    /// Z.ai (Zhipu): the GLM models.
+    Zai,
+    /// Alibaba's Qwen.
+    Qwen,
+    /// Amazon (`ergo-1.0`, Nova).
+    Amazon,
+    /// Sionic AI.
+    Sionic,
     /// A terminal: no model.
     Shell,
     /// A model of a maker this table does not know.
@@ -39,13 +53,20 @@ pub enum Brand {
 
 impl Brand {
     /// Every brand, in the order the style sheet shows them.
-    pub const ALL: [Brand; 8] = [
+    pub const ALL: [Brand; 15] = [
         Brand::Claude,
         Brand::DeepSeek,
         Brand::OpenAi,
         Brand::Gemini,
         Brand::Inkling,
         Brand::SubQ,
+        Brand::Xai,
+        Brand::MiniMax,
+        Brand::Kimi,
+        Brand::Zai,
+        Brand::Qwen,
+        Brand::Amazon,
+        Brand::Sionic,
         Brand::Shell,
         Brand::Other,
     ];
@@ -53,11 +74,24 @@ impl Brand {
     /// The brand of a session: read from the model's name (`claude-opus-5-5`, `Fable 5.1`,
     /// `opengateway/deepseek/deepseek-v4.1-flash-ultrafast`, `gpt-5.2-codex`, `gemini-3-pro`,
     /// `inkling/inkling-2-mini-sq-10`), else what the agent runs when it has not named one yet.
+    ///
+    /// A maker before the model (`opengateway/sionic-ai/qwen3-tts-1.7b` is Sionic's) decides
+    /// first; then words in the name. Short words (`glm`, `grok`, `ergo`) must start a word of
+    /// the name, so they do not match inside another one.
     pub fn of(agent: Agent, model: Option<&str>) -> Brand {
         let m = model.unwrap_or_default().to_ascii_lowercase();
         let has = |words: &[&str]| words.iter().any(|w| m.contains(w));
+        let words = || m.split(|c: char| !c.is_ascii_alphanumeric());
+        let starts = |heads: &[&str]| words().any(|t| heads.iter().any(|h| t.starts_with(h)));
+        let segments: Vec<&str> = m.split('/').collect();
+        let maker = segments[..segments.len() - 1]
+            .iter()
+            .rev()
+            .find_map(|s| Brand::of_maker(s));
         if agent == Agent::Shell {
             Brand::Shell
+        } else if let Some(b) = maker {
+            b
         } else if has(&["deepseek"]) {
             Brand::DeepSeek
         } else if has(&["claude", "fable", "opus", "sonnet", "haiku", "mythos"]) {
@@ -70,6 +104,20 @@ impl Brand {
             Brand::Inkling
         } else if has(&["subq", "savant", "subquadratic"]) {
             Brand::SubQ
+        } else if has(&["minimax"]) {
+            Brand::MiniMax
+        } else if has(&["kimi", "moonshot"]) {
+            Brand::Kimi
+        } else if has(&["qwen", "qwq"]) {
+            Brand::Qwen
+        } else if has(&["zhipu", "chatglm"]) || starts(&["glm"]) {
+            Brand::Zai
+        } else if starts(&["grok", "xai"]) {
+            Brand::Xai
+        } else if has(&["sionic"]) {
+            Brand::Sionic
+        } else if has(&["amazon"]) || words().any(|t| t == "ergo") {
+            Brand::Amazon
         } else {
             match agent {
                 Agent::Claude => Brand::Claude,
@@ -78,6 +126,26 @@ impl Brand {
                 Agent::Pi | Agent::Opencode | Agent::Shell => Brand::Other,
             }
         }
+    }
+
+    /// The brand a gateway's maker segment names (`x-ai` in `opengateway/x-ai/grok-4.7`).
+    fn of_maker(maker: &str) -> Option<Brand> {
+        Some(match maker {
+            "anthropic" => Brand::Claude,
+            "openai" => Brand::OpenAi,
+            "google" => Brand::Gemini,
+            "deepseek" | "deepseek-ai" => Brand::DeepSeek,
+            "inkling" => Brand::Inkling,
+            "subq" => Brand::SubQ,
+            "x-ai" | "xai" => Brand::Xai,
+            "minimax" | "minimaxai" => Brand::MiniMax,
+            "moonshotai" | "moonshot" => Brand::Kimi,
+            "z-ai" | "zai" | "zai-org" | "zhipu" | "zhipuai" => Brand::Zai,
+            "qwen" | "alibaba" => Brand::Qwen,
+            "amazon" => Brand::Amazon,
+            "sionic-ai" | "sionic" => Brand::Sionic,
+            _ => return None,
+        })
     }
 
     /// The brand in words, for a tooltip and the style sheet.
@@ -89,6 +157,13 @@ impl Brand {
             Brand::Gemini => "gemini",
             Brand::Inkling => "inkling",
             Brand::SubQ => "subq",
+            Brand::Xai => "xai",
+            Brand::MiniMax => "minimax",
+            Brand::Kimi => "kimi",
+            Brand::Zai => "z.ai",
+            Brand::Qwen => "qwen",
+            Brand::Amazon => "amazon",
+            Brand::Sionic => "sionic",
             Brand::Shell => "shell",
             Brand::Other => "model",
         }
@@ -110,6 +185,13 @@ impl Brand {
             ),
             Brand::Inkling => solid(0xFFFFFF),
             Brand::SubQ => solid(0xF4F1EC),
+            Brand::Xai => solid(0x000000),
+            Brand::MiniMax => solid(0xE73562),
+            Brand::Kimi => solid(0x000000),
+            Brand::Zai => solid(0x2D2D2D),
+            Brand::Qwen => solid(0x6950EF),
+            Brand::Amazon => solid(0x232F3E),
+            Brand::Sionic => solid(0x00304B),
             Brand::Shell => solid(0x1B1B1F),
             Brand::Other => solid(0x6F6F78),
         }
@@ -132,7 +214,13 @@ impl Brand {
             Brand::Gemini => mark!("gemini.svg"),
             Brand::Inkling => mark!("inkling.svg"),
             Brand::SubQ => mark!("subq.svg"),
-            Brand::Shell | Brand::Other => return None,
+            Brand::Xai => mark!("grok.svg"),
+            Brand::MiniMax => mark!("minimax.svg"),
+            Brand::Kimi => mark!("kimi.svg"),
+            Brand::Zai => mark!("zai.svg"),
+            Brand::Qwen => mark!("qwen.svg"),
+            Brand::Sionic => mark!("sionic.svg"),
+            Brand::Amazon | Brand::Shell | Brand::Other => return None,
         })
     }
 
@@ -140,6 +228,7 @@ impl Brand {
     fn letter(self) -> &'static str {
         match self {
             Brand::Shell => ">",
+            Brand::Amazon => "a",
             _ => "?",
         }
     }
@@ -214,6 +303,37 @@ mod tests {
         assert_eq!(Brand::of(Agent::Opencode, None), Brand::Other);
         assert_eq!(of(Agent::Opencode, "subq/subq-savant-1.4"), Brand::SubQ);
         assert_eq!(of(Agent::Pi, "somebody/new-model"), Brand::Other);
+        // OpenGateway's `maker/model` ids: the maker decides.
+        let gw = |model: &str| of(Agent::Pi, &format!("opengateway/{model}"));
+        assert_eq!(gw("anthropic/claude-opus-5-5"), Brand::Claude);
+        assert_eq!(gw("openai/o3"), Brand::OpenAi);
+        assert_eq!(gw("google/gemini-4-neon"), Brand::Gemini);
+        assert_eq!(gw("x-ai/grok-4.7"), Brand::Xai);
+        assert_eq!(gw("minimax/MiniMax-M4"), Brand::MiniMax);
+        assert_eq!(gw("moonshotai/kimi-k3"), Brand::Kimi);
+        assert_eq!(gw("z-ai/glm-5.4"), Brand::Zai);
+        assert_eq!(gw("z-ai/glm-5.3-flash-ultrafast"), Brand::Zai);
+        assert_eq!(gw("qwen/qwen3.8-max"), Brand::Qwen);
+        assert_eq!(gw("amazon/ergo-1.0-ultrafast"), Brand::Amazon);
+        assert_eq!(gw("sionic-ai/jev-omni"), Brand::Sionic);
+        assert_eq!(gw("sionic-ai/sensenova"), Brand::Sionic);
+        // Sionic serves a Qwen model: still Sionic's.
+        assert_eq!(gw("sionic-ai/qwen3-tts-1.7b"), Brand::Sionic);
+        assert_eq!(
+            gw("deepseek/deepseek-v4.1-flash-ultrafast"),
+            Brand::DeepSeek
+        );
+        // Without a maker, the name alone.
+        assert_eq!(of(Agent::Opencode, "grok-4.7"), Brand::Xai);
+        assert_eq!(of(Agent::Opencode, "glm-5.4"), Brand::Zai);
+        assert_eq!(of(Agent::Opencode, "kimi-k3"), Brand::Kimi);
+        assert_eq!(of(Agent::Opencode, "MiniMax-M4"), Brand::MiniMax);
+        assert_eq!(of(Agent::Opencode, "qwen3.8-max"), Brand::Qwen);
+        // Short words do not match inside other words.
+        assert_eq!(of(Agent::Pi, "someone/hexglmx-1"), Brand::Other);
+        assert_eq!(of(Agent::Pi, "someone/agrokx"), Brand::Other);
+        assert_eq!(of(Agent::Pi, "someone/max-xl"), Brand::Other);
+        assert_eq!(of(Agent::Pi, "someone/ergonomic-7b"), Brand::Other);
         // A terminal has no model, whatever the row says.
         assert_eq!(of(Agent::Shell, "claude-opus-5-5"), Brand::Shell);
     }
