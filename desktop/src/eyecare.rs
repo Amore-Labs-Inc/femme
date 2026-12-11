@@ -9,5 +9,6 @@
 //!
 //! The choices are kept between runs by [`prefs`].
 
+pub mod blink;
 pub mod prefs;
 pub mod warmth;
