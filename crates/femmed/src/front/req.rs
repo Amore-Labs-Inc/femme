@@ -81,6 +81,7 @@ pub(crate) fn mutates(req: &Req) -> bool {
             | Req::McpReconnect { .. }
             | Req::Conversations { .. }
             | Req::PiConversations { .. }
+            | Req::GatewayModels
     )
 }
 
@@ -188,6 +189,10 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
         },
         Req::Conversations { limit } => conversations(d, limit, false).await,
         Req::PiConversations { limit } => conversations(d, limit, true).await,
+        Req::GatewayModels => match crate::gateway::models(&d.cfg.home).await {
+            Ok(models) => Ok(Resp::GatewayModels(models)),
+            Err(e) => Err(err(ErrCode::Internal, e)),
+        },
         Req::Background { sid, tool_use_id } => {
             done(d.background(sid, tool_use_id.as_deref()).await)
         }

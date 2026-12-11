@@ -374,6 +374,10 @@ pub enum Req {
     McpRestart {
         sid: Sid,
     },
+    /// The chat models OpenGateway serves now, each with whether the key on the daemon's machine
+    /// may call it: what the `+` menu's `opengateway…` lists. Answered with `Resp::GatewayModels`;
+    /// a pi `SessionCreate` on `opengateway/<id>` starts a chat on a usable one.
+    GatewayModels,
 }
 
 /// Where a phone's pushes are delivered.
@@ -545,6 +549,18 @@ pub enum Resp {
         url: Option<String>,
         command: Option<String>,
     },
+    /// The answer to `GatewayModels`: the usable ones first.
+    GatewayModels(Vec<GatewayModel>),
+}
+
+/// One chat model of OpenGateway's catalogue, as `Resp::GatewayModels` lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GatewayModel {
+    /// `maker/model`, as the gateway names it (`z-ai/glm-5.3-flash-ultrafast`).
+    pub id: String,
+    /// The key on the daemon's machine may call it. The catalogue is public; a key's plan covers
+    /// some of it.
+    pub usable: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

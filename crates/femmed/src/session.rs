@@ -255,7 +255,7 @@ fn interrupted(s: &mut Session) {
 
 /// `name` as an absolute path: itself when it has a slash, else the first match on `path`.
 /// OpenGateway's Anthropic-compatible endpoint (https://opengateway.ai/docs/coding-agents/claude-code).
-const GATEWAY: &str = "https://apis.opengateway.ai";
+pub(crate) const GATEWAY: &str = "https://apis.opengateway.ai";
 
 /// What a Claude process needs on top of its usual environment when its `model` names its maker
 /// (`deepseek/deepseek-v4.1-flash-ultrafast`): the gateway as its API, the key from

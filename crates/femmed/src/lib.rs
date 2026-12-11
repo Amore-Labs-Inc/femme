@@ -19,6 +19,7 @@ pub mod core;
 pub mod core_fake;
 pub mod daemon;
 pub mod front;
+mod gateway;
 mod headless;
 pub mod holder_client;
 pub mod hub;
