@@ -128,7 +128,8 @@ Keep it current: when your module's public API changes, edit your section in the
   [notifications.md](notifications.md)) is one line, `🔔 push · <message>`, with
   `sent to your phone` or `not sent: <reason>`.
 - **Side questions (`/btw`)**: the `?` button under the board's in the right strip opens a card;
-  picking `/btw` in the `/` menu, or Enter on `/btw` alone, opens the same card. It lists the
+  picking `/btw` in the `/` menu, or Enter on `/btw` alone, opens the same card, and so does
+  `/btw <question>` sent from the composer (the question is asked as typed). It lists the
   session's earlier questions and answers (the `btw-<id>` and `btw-<id>-a` items, newest first; a
   question whose fork still runs reads `asking…`). They sit on their own thread (`parent: "btw"`),
   so the transcript never draws them as messages of the conversation and prompt history/Enter
@@ -138,6 +139,13 @@ Keep it current: when your module's public API changes, edit your section in the
   excludes it). The answer is a fork of the conversation (`claude -p --resume --fork-session
   --tools=`); a fork that succeeds with no text in its result is asked once more, and one that
   still gives nothing is shown as `/btw failed: <the CLI's reason>`, never as an empty reply. Esc, the button, or a click outside closes it.
+- **Latest diffs**: the `±` button under btw's opens a card of the same kind (560 px wide, Esc, the
+  button or a click outside closes it) with the session's last 5 changes to files, newest first:
+  the file, then its lines, removed in red and added in green with 2 lines of context, at most 60
+  lines a change (`… N more lines`). It reads the `Edit`, `MultiEdit`, `Write`, `NotebookEdit` and
+  `apply_patch` calls of the transcript (`transcript::items::edits`; a subagent's count, a failed
+  call does not), fetching the input of a long one (a blob) when the card opens. It is what the
+  agent said it changed, not `git diff`: a change made by hand or by a shell command is not in it.
 - **Chat ↔ terminal**: the desktop has no button or shortcut for handing a Claude chat to its own TUI
   (it had `open in terminal` and mod+shift+t; both are gone). The daemon still answers
   `Req::Takeover { sid, to }`.

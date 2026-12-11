@@ -53,6 +53,8 @@ unicode-width = "0.2"
 # The accounts overlay reads the web app's JSON (cswap's list, the API keys) through the daemon;
 # the transcript's item bodies are JSON too, and its assistant text is markdown (no HTML renderer).
 serde_json = "1"
+# Line diffs for the right strip's "latest diffs" card. Already in the graph (2.7.0), so nothing new builds.
+similar = "2.7"
 pulldown-cmark = { version = "0.13", default-features = false }
 
 [profile.release]

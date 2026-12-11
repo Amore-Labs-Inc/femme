@@ -392,11 +392,13 @@ pub enum Glyph {
     Board,
     /// `?` the btw button under the board: a side question about the session.
     Btw,
+    /// `±` the diffs button under btw: the session's latest file edits.
+    Diff,
 }
 
 impl Glyph {
     /// Every glyph, in the order the style sheet shows them.
-    pub const ALL: [Glyph; 12] = [
+    pub const ALL: [Glyph; 13] = [
         Glyph::Right,
         Glyph::Down,
         Glyph::Back,
@@ -409,6 +411,7 @@ impl Glyph {
         Glyph::Files,
         Glyph::Board,
         Glyph::Btw,
+        Glyph::Diff,
     ];
 
     /// The glyph's name, for tooltips and the style sheet.
@@ -426,6 +429,7 @@ impl Glyph {
             Glyph::Files => "files",
             Glyph::Board => "board",
             Glyph::Btw => "btw",
+            Glyph::Diff => "diffs",
         }
     }
 
@@ -445,6 +449,7 @@ impl Glyph {
             Glyph::Files => ("≡", FONT_MONO, true, 20., -0.5),
             Glyph::Board => ("◈", FONT_MONO, true, 20., 0.),
             Glyph::Btw => ("?", FONT_MONO, true, 20., -0.5),
+            Glyph::Diff => ("±", FONT_MONO, true, 20., -0.5),
         };
         GlyphSpec {
             text,

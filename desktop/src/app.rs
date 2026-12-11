@@ -61,6 +61,7 @@ use crate::transcript::{select, Transcript};
 use crate::ui::{self, ruled, DotGrid};
 
 pub(crate) mod btw;
+mod diffs;
 mod right;
 
 use right::CLOSE_AFTER;
@@ -341,6 +342,8 @@ pub struct FemmeApp {
     picker: Entity<Picker>,
     /// The btw button and its card, under the board's button in the right strip.
     btw: Entity<btw::Btw>,
+    /// The diffs button and its card, under btw's: the session's latest file changes.
+    diffs: Entity<diffs::Diffs>,
     /// The drawing board: a layer over the whole window, empty while it is closed.
     board: Entity<Board>,
     /// A picture opened over the whole window (a click on a transcript thumbnail).
@@ -395,6 +398,7 @@ impl FemmeApp {
         let picker = cx.new(|cx| Picker::new(net.clone(), cx));
         let btw = cx.new(|cx| btw::Btw::new(net.clone(), transcript.clone(), cx));
         composer.update(cx, |c, cx| c.set_btw(btw.clone(), cx));
+        let diffs = cx.new(|cx| diffs::Diffs::new(transcript.clone(), cx));
         composer.update(cx, |c, _| c.set_transcript(transcript.clone()));
         let board = cx.new(Board::new);
         let lightbox = crate::lightbox::Lightbox::install(cx);
@@ -495,6 +499,7 @@ impl FemmeApp {
             prs,
             picker,
             btw,
+            diffs,
             board,
             lightbox,
             panes,
