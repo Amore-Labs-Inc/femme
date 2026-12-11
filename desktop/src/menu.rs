@@ -1,5 +1,5 @@
 //! The `femme` button at the top left and the dropdown it opens: version, check for updates,
-//! pull requests, accounts, dark mode, reconnect, quit. The shell mounts it (see
+//! pull requests, accounts, dark mode, blink reminder, screen warmth, reconnect, quit. The shell mounts it (see
 //! docs/desktop-ui.md) and handles [`MenuEvent::PullRequests`], [`MenuEvent::Accounts`],
 //! [`MenuEvent::Reconnect`] and [`MenuEvent::Quit`].
 //!
@@ -13,6 +13,10 @@
 //! - "Dark mode" is a switch: it flips the theme ([`theme::set_dark`], which redraws every window and
 //!   keeps the choice for the next run) and the menu stays open, pinned, so the row shows the new
 //!   state; the shell has nothing to do.
+//! - "Blink reminder" and "Screen warmth" are switches too, kept open the same way, but the shell
+//!   owns what they turn ([`crate::eyecare`]): the menu emits [`MenuEvent::ToggleBlink`] or
+//!   [`MenuEvent::ToggleWarmth`] and shows what [`FemmeMenu::set_eyecare`] last told it, with a red
+//!   dot and the reason in the tooltip when the feature is in trouble.
 //! - "Check for updates" asks the daemon which commit the box runs, compares it with this build's
 //!   ([`COMMIT`], stamped by `build.rs`) and shows the [`Verdict`] in a row under the item for
 //!   [`RESULT_FOR`]; the comparison itself is pure ([`judge`], [`compare`]) and tested. Behind, it
@@ -28,8 +32,10 @@ use gpui::{
     canvas, deferred, div, point, px, relative, AnyWindowHandle, Bounds, BoxShadow, Context, Div,
     Entity, EventEmitter, FutureExt as _, HoverListenerMode, InteractiveElement as _, IntoElement,
     KeystrokeEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Render, Rgba,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    Window,
 };
+use gpui_component::tooltip::Tooltip;
 
 use crate::motion;
 use crate::net::{Link, Net};
@@ -79,6 +85,10 @@ pub enum MenuEvent {
     /// A check for updates started. The menu runs it and shows the answer itself: the shell has
     /// nothing to do.
     CheckUpdates,
+    /// Turn the blink reminder on or off. The menu stays open to show the new state.
+    ToggleBlink,
+    /// Turn the screen warmth on or off. The menu stays open to show the new state.
+    ToggleWarmth,
     /// Drop the connection and connect again.
     Reconnect,
     /// Close the app.
@@ -202,16 +212,20 @@ enum Item {
     PullRequests,
     Accounts,
     DarkMode,
+    Blink,
+    Warmth,
     Reconnect,
     Quit,
 }
 
 impl Item {
-    const ALL: [Item; 6] = [
+    const ALL: [Item; 8] = [
         Item::Check,
         Item::PullRequests,
         Item::Accounts,
         Item::DarkMode,
+        Item::Blink,
+        Item::Warmth,
         Item::Reconnect,
         Item::Quit,
     ];
@@ -222,6 +236,8 @@ impl Item {
             Item::PullRequests => "Pull requests",
             Item::Accounts => "Accounts",
             Item::DarkMode => "Dark mode",
+            Item::Blink => "Blink reminder",
+            Item::Warmth => "Screen warmth",
             Item::Reconnect => "Reconnect",
             Item::Quit => "Quit",
         }
@@ -233,6 +249,8 @@ impl Item {
             Item::PullRequests => "menu-pull-requests",
             Item::Accounts => "menu-accounts",
             Item::DarkMode => "menu-dark-mode",
+            Item::Blink => "menu-blink",
+            Item::Warmth => "menu-warmth",
             Item::Reconnect => "menu-reconnect",
             Item::Quit => "menu-quit",
         }
@@ -252,6 +270,23 @@ impl Item {
         Item::ALL[next]
     }
 }
+
+/// What an eye care row shows: its switch, and why the feature cannot work, while it cannot.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Toggle {
+    /// The switch is on.
+    pub on: bool,
+    /// The feature is in trouble: a red dot, and these words in the tooltip.
+    pub trouble: Option<String>,
+}
+
+/// The tooltip of the "Blink reminder" row when nothing is wrong.
+const BLINK_TIP: &str = "Watches your blinks with the webcam and sends a small winged heart when \
+    your eyes stay open 10 s. The camera is on only while FEMME is the active window; nothing \
+    leaves this machine.";
+/// The tooltip of the "Screen warmth" row when nothing is wrong.
+const WARMTH_TIP: &str = "Warms the screen's colours with the clock: none by day, 2700 K from \
+    20:30 to 06:00 (hyprsunset).";
 
 /// The row under "Check for updates".
 #[derive(Debug)]
@@ -332,6 +367,8 @@ pub struct FemmeMenu {
     fading: Option<Task<()>>,
     /// A Claude account's sign-in has ended (or is about to): a red dot on "Accounts".
     accounts_alert: bool,
+    /// The eye care rows: (blink reminder, screen warmth).
+    eyecare: (Toggle, Toggle),
     _keys: Subscription,
 }
 
@@ -360,6 +397,7 @@ impl FemmeMenu {
             asking: None,
             fading: None,
             accounts_alert: false,
+            eyecare: Default::default(),
             _keys: keys,
         }
     }
@@ -368,6 +406,14 @@ impl FemmeMenu {
     pub fn set_accounts_alert(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.accounts_alert != on {
             self.accounts_alert = on;
+            cx.notify();
+        }
+    }
+
+    /// What the "Blink reminder" and "Screen warmth" rows show.
+    pub fn set_eyecare(&mut self, blink: Toggle, warmth: Toggle, cx: &mut Context<Self>) {
+        if self.eyecare != (blink.clone(), warmth.clone()) {
+            self.eyecare = (blink, warmth);
             cx.notify();
         }
     }
@@ -459,6 +505,16 @@ impl FemmeMenu {
                 // The row shows the new state: stay open, as for the check.
                 self.open(cx);
                 theme::set_dark(!theme::is_dark(), cx);
+                return;
+            }
+            Item::Blink | Item::Warmth => {
+                // The row shows the new state: stay open, as for dark mode.
+                self.open(cx);
+                cx.emit(if item == Item::Blink {
+                    MenuEvent::ToggleBlink
+                } else {
+                    MenuEvent::ToggleWarmth
+                });
                 return;
             }
             Item::PullRequests => MenuEvent::PullRequests,
@@ -614,8 +670,8 @@ impl FemmeMenu {
             )
     }
 
-    /// One row of the dropdown.
-    fn row(&self, item: Item, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// The box of a row: lit under the pointer or the arrows, and a click does what `item` says.
+    fn row_box(&self, item: Item, cx: &mut Context<Self>) -> Stateful<Div> {
         div()
             .id(item.id())
             .flex()
@@ -636,6 +692,14 @@ impl FemmeMenu {
                 }
             }))
             .on_click(cx.listener(move |t, _, _, cx| t.activate(item, cx)))
+    }
+
+    /// One row of the dropdown.
+    fn row(&self, item: Item, cx: &mut Context<Self>) -> Stateful<Div> {
+        if matches!(item, Item::Blink | Item::Warmth) {
+            return self.eyecare_row(item, cx);
+        }
+        self.row_box(item, cx)
             .child(item.label())
             .when(item == Item::Accounts && self.accounts_alert, |row| {
                 row.gap(px(8.)).child(dot(bad()))
@@ -643,6 +707,27 @@ impl FemmeMenu {
             .when(item == Item::DarkMode, |row| {
                 row.justify_between().child(switch(theme::is_dark()))
             })
+    }
+
+    /// The row of an eye care switch: its label, a red dot while the feature is in trouble, the
+    /// switch at the right, and a tooltip that says what it does or what is wrong.
+    fn eyecare_row(&self, item: Item, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (toggle, tip) = match item {
+            Item::Blink => (&self.eyecare.0, BLINK_TIP),
+            _ => (&self.eyecare.1, WARMTH_TIP),
+        };
+        let tip: SharedString = toggle.trouble.clone().map_or(tip.into(), Into::into);
+        let label = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(item.label())
+            .when(toggle.trouble.is_some(), |d| d.child(dot(bad())));
+        self.row_box(item, cx)
+            .justify_between()
+            .child(label)
+            .child(switch(toggle.on))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
     }
 
     /// The row under "Check for updates": a marker and the words, wrapping.
@@ -720,6 +805,8 @@ impl FemmeMenu {
         .child(self.row(Item::PullRequests, cx))
         .child(self.row(Item::Accounts, cx))
         .child(self.row(Item::DarkMode, cx))
+        .child(self.row(Item::Blink, cx))
+        .child(self.row(Item::Warmth, cx))
         .child(self.row(Item::Reconnect, cx))
         .child(rule())
         .child(self.row(Item::Quit, cx))
@@ -910,25 +997,41 @@ mod tests {
         assert_eq!(Item::step(Some(Check), true), PullRequests);
         assert_eq!(Item::step(Some(PullRequests), true), Accounts);
         assert_eq!(Item::step(Some(Accounts), true), DarkMode);
-        assert_eq!(Item::step(Some(DarkMode), true), Reconnect);
+        assert_eq!(Item::step(Some(DarkMode), true), Blink);
+        assert_eq!(Item::step(Some(Blink), true), Warmth);
+        assert_eq!(Item::step(Some(Warmth), true), Reconnect);
         assert_eq!(Item::step(Some(Quit), true), Check);
         assert_eq!(Item::step(Some(Check), false), Quit);
-        assert_eq!(Item::step(Some(Reconnect), false), DarkMode);
+        assert_eq!(Item::step(Some(Reconnect), false), Warmth);
+        assert_eq!(Item::step(Some(Warmth), false), Blink);
+        assert_eq!(Item::step(Some(Blink), false), DarkMode);
         assert_eq!(Item::step(Some(DarkMode), false), Accounts);
         assert_eq!(Item::step(Some(Accounts), false), PullRequests);
     }
 
     #[test]
-    fn dark_mode_sits_between_accounts_and_reconnect() {
+    fn dark_mode_sits_between_accounts_and_the_eye_care_switches() {
         let at = |i| Item::ALL.iter().position(|x| *x == i).unwrap();
         assert_eq!(at(Item::DarkMode), at(Item::Accounts) + 1);
-        assert_eq!(at(Item::DarkMode) + 1, at(Item::Reconnect));
+        assert_eq!(at(Item::DarkMode) + 1, at(Item::Blink));
         assert_eq!(Item::DarkMode.label(), "Dark mode");
         // Every row has its own label and element id.
         let labels: std::collections::HashSet<_> = Item::ALL.iter().map(|i| i.label()).collect();
         let ids: std::collections::HashSet<_> = Item::ALL.iter().map(|i| i.id()).collect();
         assert_eq!(labels.len(), Item::ALL.len());
         assert_eq!(ids.len(), Item::ALL.len());
+    }
+
+    #[test]
+    fn the_eye_care_switches_follow_dark_mode() {
+        let at = |i| Item::ALL.iter().position(|x| *x == i).unwrap();
+        assert_eq!(at(Item::Blink), at(Item::DarkMode) + 1);
+        assert_eq!(at(Item::Warmth), at(Item::Blink) + 1);
+        assert_eq!(at(Item::Warmth) + 1, at(Item::Reconnect));
+        assert_eq!(Item::Blink.label(), "Blink reminder");
+        assert_eq!(Item::Warmth.label(), "Screen warmth");
+        // The blink row's words promise what the camera does and does not do.
+        assert!(BLINK_TIP.contains("active window") && BLINK_TIP.contains("nothing leaves"));
     }
 
     #[test]

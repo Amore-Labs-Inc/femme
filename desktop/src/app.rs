@@ -43,6 +43,7 @@ use crate::bench::{Bench, BenchConfig, PaneStats};
 use crate::board::{Board, BoardEvent};
 use crate::composer::Composer;
 use crate::connect::Connect;
+use crate::eyecare::EyeCare;
 use crate::files::FilesPanel;
 use crate::frame::{
     next_stop, short_error, with_note, Centre, Right, Shown, Stop, DIAGRAM_NEEDS_AGENT,
@@ -349,6 +350,8 @@ pub struct FemmeApp {
     board: Entity<Board>,
     /// A picture opened over the whole window (a click on a transcript thumbnail).
     lightbox: Entity<crate::lightbox::Lightbox>,
+    /// The blink reminder (its heart is a layer over everything) and the screen warmth.
+    eyecare: EyeCare,
     /// The chats open beside the selected one (`app/split.rs`).
     splits: Vec<split::Split>,
     /// The benchmark's synthetic terminals; empty otherwise.
@@ -481,6 +484,8 @@ impl FemmeApp {
                 }
             }));
         }
+        let (eyecare, eye_subs) = EyeCare::new(&menu, window, cx);
+        subs.extend(eye_subs);
         let shown = net.as_ref().map_or_else(Shown::no_daemon, |n| {
             let net = n.read(cx);
             Shown::of(&net.model, note_of(net))
@@ -505,6 +510,7 @@ impl FemmeApp {
             diffs,
             board,
             lightbox,
+            eyecare,
             splits: Vec::new(),
             panes,
             shown,
@@ -668,6 +674,8 @@ impl FemmeApp {
                     net.read(cx).reconnect();
                 }
             }
+            MenuEvent::ToggleBlink => self.eyecare.toggle_blink(cx),
+            MenuEvent::ToggleWarmth => self.eyecare.toggle_warmth(cx),
             MenuEvent::Quit => cx.quit(),
             // The menu says what the timer will do by itself.
             MenuEvent::CheckUpdates => {}
@@ -801,7 +809,7 @@ impl FemmeApp {
         cx.notify();
     }
 
-    /// The top bar: the `femme` menu, then the link's status.
+    /// The top bar: the `femme` menu, the link's status, and the camera's eye while it is on.
     fn top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (status, tip): (String, String) = match &self.net {
             Some(net) => status_of(net.read(cx)),
@@ -837,6 +845,7 @@ impl FemmeApp {
                 .min_w_0()
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
         )
+        .children(self.eyecare.indicator(cx))
     }
 
     /// A paper card in the middle of the centre: why there is no session to show.
@@ -1064,6 +1073,8 @@ impl Render for FemmeApp {
             // empty while the board is closed).
             .child(self.board.clone())
             .child(self.lightbox.clone())
+            // The blink reminder's heart flies over everything, and takes no input.
+            .child(self.eyecare.heart.clone())
             .into_any_element()
     }
 }
