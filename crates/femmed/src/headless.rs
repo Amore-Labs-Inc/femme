@@ -546,6 +546,10 @@ struct Actor {
     titled: bool,
     /// Which message each turn answers, for the router's turn log ([`crate::router::turns`]).
     asked: crate::router::turns::Asked,
+    /// The agent's last message of the turn that runs, and whether the turn that just ended
+    /// closed by asking the user something ([`crate::router::asks`]): its push says so.
+    said: Option<String>,
+    waits: bool,
 }
 
 /// The transcript on disk of a session with a `/goal` (or a `Monitor`), read from where the goal
@@ -623,6 +627,8 @@ impl Actor {
             pushes: HashMap::new(),
             titled: false,
             asked: Default::default(),
+            said: None,
+            waits: false,
         }
     }
 
@@ -1388,6 +1394,11 @@ impl Actor {
                 ItemKind::UserMessage => self
                     .asked
                     .echoed(body["text"].as_str().unwrap_or(&item.preview)),
+                // a long one's body is a blob: the question, if any, is at its end, not in the
+                // preview, so nothing is read
+                ItemKind::AssistantMessage => {
+                    self.said = body["text"].as_str().map(str::to_owned);
+                }
                 ItemKind::TurnEnd => {
                     let request = self.asked.ended();
                     let wrote = body["usage"]["output"].as_u64().is_some_and(|out| out > 0);
@@ -1514,6 +1525,15 @@ impl Actor {
         }
         if live_line {
             self.log_turns(d, &f.puts);
+        }
+        if f.turn_started {
+            self.waits = false;
+        }
+        if ended {
+            self.waits = match self.said.take() {
+                Some(said) => crate::router::asks::asks(&d.cfg, &said).await,
+                None => false,
+            };
         }
         if f.turn_ended {
             let _ = self.machine.step(Ev::TurnEnded { now: self.ms() });
@@ -1754,7 +1774,8 @@ impl Actor {
                     Some(q) => format!("{}: {q}", label(&after)),
                     None => label(&after),
                 };
-                d.notifier.attention(self.sid, &who, after.attention);
+                d.notifier
+                    .attention_asks(self.sid, &who, after.attention, self.waits);
             }
             Ok(_) => {}
             Err(e) => tracing::warn!(sid = %self.sid, %e, "session row not updated"),

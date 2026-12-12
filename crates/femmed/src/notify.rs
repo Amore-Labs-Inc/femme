@@ -35,6 +35,16 @@ pub fn decide(prev: Attention, next: Attention) -> Option<(&'static str, u8)> {
     }
 }
 
+/// [`decide`] for a turn whose last words ask the user something (`asks`): its `finished` is said
+/// as `asks you`, at the priority of `needs you`, since the chat waits for an answer all the
+/// same. Pure.
+pub fn decide_asks(prev: Attention, next: Attention, asks: bool) -> Option<(&'static str, u8)> {
+    match decide(prev, next) {
+        Some(("finished", _)) if asks => Some(("asks you", 5)),
+        said => said,
+    }
+}
+
 /// The deep link a phone's push opens: the session's chat in the FEMME app.
 pub fn session_link(sid: Sid) -> String {
     format!("femme://session/{sid}")
@@ -136,12 +146,26 @@ impl Notifier {
     /// Call on every session attention change; `label` names the session in the push
     /// (its label, name or handle).
     pub fn attention(&self, sid: Sid, label: &str, next: Attention) {
+        self.attention_asks(sid, label, next, false);
+    }
+
+    /// [`Notifier::attention`] for a turn whose last words ask the user something (`asks`, see
+    /// `crate::router::asks`): its `finished` is said as `asks you`, at the priority of
+    /// `needs you`, since the chat waits for an answer all the same.
+    pub fn attention_asks(&self, sid: Sid, label: &str, next: Attention, asks: bool) {
         let hour = chrono::Local::now().hour() as u8;
-        self.attention_at(sid, label, next, hour);
+        self.attention_at(sid, label, next, hour, asks);
     }
 
     /// [`Notifier::attention`] at local hour `hour`.
-    pub(crate) fn attention_at(&self, sid: Sid, label: &str, next: Attention, hour: u8) {
+    pub(crate) fn attention_at(
+        &self,
+        sid: Sid,
+        label: &str,
+        next: Attention,
+        hour: u8,
+        asks: bool,
+    ) {
         let msg = {
             let mut g = self.last.lock().unwrap();
             let now = Instant::now();
@@ -149,7 +173,7 @@ impl Notifier {
                 .get(&sid)
                 .copied()
                 .unwrap_or((Attention::None, now - DEBOUNCE));
-            let d = decide(prev, next);
+            let d = decide_asks(prev, next, asks);
             g.insert(sid, (next, if d.is_some() { now } else { at }));
             match d {
                 Some(m) if now.duration_since(at) >= DEBOUNCE || prev == Attention::None => Some(m),
@@ -293,6 +317,20 @@ pub(crate) mod tests {
             Some(("finished", 3))
         );
         assert_eq!(decide(Attention::Blocked, Attention::Blocked), None);
+        // a turn that closed with a question to the user waits like a blocked one
+        assert_eq!(
+            decide_asks(Attention::None, Attention::Done, true),
+            Some(("asks you", 5))
+        );
+        assert_eq!(
+            decide_asks(Attention::None, Attention::Done, false),
+            Some(("finished", 3))
+        );
+        assert_eq!(
+            decide_asks(Attention::None, Attention::Blocked, true),
+            Some(("needs you", 5))
+        );
+        assert_eq!(decide_asks(Attention::Done, Attention::Done, true), None);
         assert_eq!(decide(Attention::Done, Attention::None), None);
     }
 
@@ -482,7 +520,7 @@ pub(crate) mod tests {
                 ..reg("apns", rules(true, true))
             },
         ]);
-        n.attention_at(sid, "fix-ci", Attention::Blocked, 23);
+        n.attention_at(sid, "fix-ci", Attention::Blocked, 23, false);
         let got = drain(&rx);
         let mut topics: Vec<&str> = got.keys().map(String::as_str).collect();
         topics.sort();
@@ -502,11 +540,11 @@ pub(crate) mod tests {
         );
 
         // the same session again within 10 s: debounced for everyone
-        n.attention_at(sid, "fix-ci", Attention::Done, 12);
+        n.attention_at(sid, "fix-ci", Attention::Done, 12, false);
         assert!(drain(&rx).is_empty());
 
         // another session finishing at noon
-        n.attention_at(other, "docs", Attention::Done, 12);
+        n.attention_at(other, "docs", Attention::Done, 12, false);
         let got = drain(&rx);
         let mut topics: Vec<&str> = got.keys().map(String::as_str).collect();
         topics.sort();
