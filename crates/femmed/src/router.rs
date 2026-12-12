@@ -17,12 +17,19 @@
 //! - One spawn in five (`explore`) runs one effort step lower than the pick and is marked, so the
 //!   log can say whether less would also have done.
 //!
-//! `<state>/router.json` (all optional): `{"spawn": "on" | "log" | "off", "explore": 0.2,
-//! "sure": 0.6, "endpoint": "...", "model": "..."}`. `log` asks and writes down but changes
-//! nothing.
+//! The second piece is the user's own message ([`hint`]): the draft is read the same way and a
+//! faster setting is suggested for it, never applied. What became of each turn, and how the user
+//! rated it, is kept too ([`turns`]); the apps reach both through [`api`].
+//!
+//! `<state>/router.json` (all optional): `{"spawn": "on" | "log" | "off", "hint": true,
+//! "explore": 0.2, "sure": 0.6, "endpoint": "...", "model": "..."}`. `log` asks and writes down
+//! but changes nothing.
 
+pub(crate) mod api;
+pub(crate) mod hint;
 pub(crate) mod jev;
 pub(crate) mod speed;
+pub(crate) mod turns;
 
 use std::io::Write as _;
 use std::path::Path;
@@ -121,6 +128,8 @@ pub enum Mode {
 #[serde(default)]
 pub struct Settings {
     pub spawn: Mode,
+    /// Whether a draft is read and a setting suggested for it ([`hint`]).
+    pub hint: bool,
     /// The share of routed spawns that run one effort step lower than the pick.
     pub explore: f64,
     /// The least probability of the chosen kind at which the small model is trusted with it.
@@ -134,6 +143,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             spawn: Mode::On,
+            hint: true,
             explore: 0.2,
             sure: 0.6,
             timeout_ms: 1500,
@@ -202,7 +212,7 @@ impl Spawn {
 
 /// The questions about a brief. Two, in one request: more questions cost no more time. The
 /// effort's options are the model's words for [`Effort`]'s.
-fn questions() -> Value {
+fn questions(what: &str) -> Value {
     let criteria: serde_json::Map<String, Value> = KINDS
         .iter()
         .map(|(kind, what)| (name(kind), Value::String((*what).to_owned())))
@@ -210,7 +220,7 @@ fn questions() -> Value {
     json!({
         "kind": {
             "type": "choice",
-            "instructions": "What kind of work does this brief ask a coding sub-agent to do?",
+            "instructions": format!("What kind of work does this {what} ask a coding agent to do?"),
             "criteria": criteria,
         },
         // On 882 of the user's own past briefs this answer followed what the run then took: 3 min
@@ -218,11 +228,11 @@ fn questions() -> Value {
         // yes to 98% of them.
         "effort": {
             "type": "choice",
-            "instructions": "The least thinking effort that reliably handles this brief.",
+            "instructions": format!("The least thinking effort that reliably handles this {what}."),
             "criteria": {
                 "max": "Novel design, a subtle root cause, or a change where one wrong step breaks a lot.",
                 "high": "A change across several files, or a review that has to catch real bugs.",
-                "medium": "Well-specified work: the brief says what to do and where.",
+                "medium": "Well-specified work: it says what to do and where.",
                 "low": "Mechanical: find, list, fetch, copy or run something and report it.",
             },
         },
@@ -374,10 +384,11 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// One line more in the log. A line that cannot be written is lost: the spawn matters more.
-fn log(cfg: &Config, mut row: Value) {
+/// One line more in one of the router's logs (`file`, in the state dir), stamped with the time.
+/// A line that cannot be written is lost: what is being logged matters more.
+pub(crate) fn append(cfg: &Config, file: &str, mut row: Value) {
     row["ts"] = json!(now_ms());
-    let path = cfg.state_path(LOG);
+    let path = cfg.state_path(file);
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -410,6 +421,7 @@ pub async fn hook(event: &str, cfg: &Config, text: &str) -> Option<String> {
             done(cfg, &hook);
             None
         }
+        "hint" => hint::cli(cfg, &s, &hook).await,
         _ => None,
     }
 }
@@ -423,7 +435,7 @@ async fn spawn_hook(cfg: &Config, s: &Settings, hook: &Value) -> Option<String> 
         &s.model,
         &key,
         &spawn.state(),
-        questions(),
+        questions("brief"),
         Duration::from_millis(s.timeout_ms),
     )
     .await;
@@ -447,12 +459,12 @@ async fn spawn_hook(cfg: &Config, s: &Settings, hook: &Value) -> Option<String> 
         Ok(Some(read)) => read,
         Ok(None) => {
             row["error"] = json!("an answer that is not a reading");
-            log(cfg, row);
+            append(cfg, LOG, row);
             return None;
         }
         Err(e) => {
             row["error"] = json!(e);
-            log(cfg, row);
+            append(cfg, LOG, row);
             return None;
         }
     };
@@ -461,7 +473,7 @@ async fn spawn_hook(cfg: &Config, s: &Settings, hook: &Value) -> Option<String> 
     row["p"] = json!(read.p);
     row["effort"] = json!(read.effort);
     row["pick"] = json!(d);
-    log(cfg, row);
+    append(cfg, LOG, row);
     (s.spawn == Mode::On && d.changes()).then(|| rewrite(hook, &d).to_string())
 }
 
@@ -471,8 +483,9 @@ fn launched(cfg: &Config, hook: &Value) {
         return;
     }
     let r = &hook["tool_response"];
-    log(
+    append(
         cfg,
+        LOG,
         json!({
             "ev": "launched",
             "id": hook["tool_use_id"],
@@ -494,8 +507,9 @@ fn done(cfg: &Config, hook: &Value) {
         .and_then(|p| std::fs::read_to_string(Path::new(p)).ok())
         .map(|text| Totals::of(&text))
         .unwrap_or_default();
-    log(
+    append(
         cfg,
+        LOG,
         json!({
             "ev": "done",
             "agent": agent,
@@ -653,7 +667,7 @@ mod tests {
 
     #[test]
     fn every_kind_is_offered_to_the_model_under_the_name_it_answers_with() {
-        let q = questions();
+        let q = questions("brief");
         let offered = q["kind"]["criteria"].as_object().unwrap();
         assert_eq!(offered.len(), KINDS.len());
         for (kind, _) in KINDS {

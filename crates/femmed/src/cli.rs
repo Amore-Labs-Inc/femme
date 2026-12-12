@@ -201,7 +201,9 @@ pub enum Command {
     /// about to start, prints the model and effort it should run on. Never fails.
     Route {
         /// `spawn` (before an `Agent` call), `launched` (after it) or `done` (the subagent ended).
-        #[arg(value_parser = ["spawn", "launched", "done"])]
+        /// `hint` is not a hook: it reads `{"text": "<a draft>", "model": ..., "effort": ...}`
+        /// and prints how the router reads the draft and what it would suggest.
+        #[arg(value_parser = ["spawn", "launched", "done", "hint"])]
         event: String,
     },
     /// What the router did with the subagents it saw, and how fast each setting ran.
@@ -597,7 +599,9 @@ pub async fn run(cli: Cli) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Command::Speed { days } => finish("speed", crate::router::speed::print(&Config::load(), days)),
+        Command::Speed { days } => {
+            finish("speed", crate::router::speed::print(&Config::load(), days))
+        }
     }
 }
 
