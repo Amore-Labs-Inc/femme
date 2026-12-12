@@ -544,9 +544,18 @@ struct Actor {
     /// A title was asked for this chat ([`title`]); once per process.
     // ponytail: a fork that failed is asked again after the next restart, not before
     titled: bool,
-    /// What the running turn was asked and when (unix ms), for the router's turn log
-    /// ([`crate::router::turns`]).
-    request: Option<(String, i64)>,
+    /// What the running turn was asked, for the router's turn log ([`crate::router::turns`]).
+    request: Option<Request>,
+}
+
+/// What a turn was asked, and what the chat ran on at that moment: an `/effort` sent right after
+/// the message (to switch back once the turn ends) is on the row long before the turn is over.
+struct Request {
+    text: String,
+    /// Unix ms.
+    at: i64,
+    model: Option<String>,
+    effort: Option<String>,
 }
 
 /// The transcript on disk of a session with a `/goal` (or a `Monitor`), read from where the goal
@@ -867,7 +876,12 @@ impl Actor {
         if !text.trim_start().starts_with('/')
             && (self.request.is_none() || row.status != SessionStatus::Working)
         {
-            self.request = Some((text.to_owned(), now_ms()));
+            self.request = Some(Request {
+                text: text.to_owned(),
+                at: now_ms(),
+                model: row.model.clone(),
+                effort: row.effort.clone(),
+            });
         }
         let effort = effort_switch(text);
         let goal = goal_switch(text);
@@ -1387,15 +1401,16 @@ impl Actor {
             return;
         }
         let request = self.request.take();
+        let asked = request.as_ref();
         crate::router::turns::ended(
             &d.cfg,
             &crate::router::turns::Ended {
                 sid: self.sid,
                 turn: &end.item_id,
-                model: s.model.as_deref(),
-                effort: s.effort.as_deref(),
+                model: asked.map_or(s.model.as_deref(), |r| r.model.as_deref()),
+                effort: asked.map_or(s.effort.as_deref(), |r| r.effort.as_deref()),
                 end: end.body.as_deref(),
-                asked: request.as_ref().map(|(text, at)| (text.as_str(), *at)),
+                asked: asked.map(|r| (r.text.as_str(), r.at)),
                 now: now_ms(),
             },
         );
