@@ -296,7 +296,8 @@ const WARMTH_TIP: &str = "Warms the screen's colours with the clock: none by day
 
 /// The tooltip of the "Dictation" row when nothing is wrong.
 const DICTATION_TIP: &str = "Loads a speech model on this computer's graphics card (about 4 GB). \
-    Then F8 in the message box starts recording and F8 again writes what you said; Esc drops it. \
+    Then hold Ctrl+Alt in the message box and speak: letting go writes what you said, Esc drops \
+    it. \
     English only; nothing leaves this computer.";
 
 /// The row under "Check for updates".

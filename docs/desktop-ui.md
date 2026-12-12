@@ -189,11 +189,13 @@ Keep it current: when your module's public API changes, edit your section in the
   `Req::Takeover { sid, to }`.
 - **Dictation**: the menu's "Dictation" switch loads a speech model on this computer (Odesa-1
   Mini, English only, about 3.9 GB of graphics memory; 0.7 s for a 6 s clip on an RTX 4050) and
-  unloads it again; the choice is kept in `$XDG_STATE_HOME/femme/dictation`. While it is on, F8 in
-  a message box records the microphone (`pw-record`), F8 again writes what was said at the caret,
-  Esc drops the recording. Meanwhile the box has a neon border and a strip over the input: a small
-  moving sound wave (drawn from the clock, not the microphone's level), `dictating 0:04` and the
-  keys; then `writing what you said…` with the wave flat until the text is in. The model is not part of FEMME: a
+  unloads it again; the choice is kept in `$XDG_STATE_HOME/femme/dictation`. While it is on, holding
+  Ctrl+Alt (and nothing else) in a message box records the microphone (`pw-record`), and letting
+  go writes what was said at the caret. Esc, or any other key, drops the recording, and so does
+  letting go within 0.3 s. Meanwhile the box has a neon border and a small moving sound wave over
+  the input (drawn from the clock, not the microphone's level), which lies flat while the text is
+  being written. The Fn key cannot be used: the laptop's keyboard does not report it to Linux.
+  The model is not part of FEMME: a
   Python venv at `~/odesa/.venv` and the weights at `~/odesa/model` (`FEMME_DICTATION_DIR`),
   served by `desktop/src/dictation/server.py` on `127.0.0.1:8177`. `FEMME_DICTATION_BITS=8` loads
   it in 8 bits: 2.3 GB, four times slower. Nothing leaves the computer.

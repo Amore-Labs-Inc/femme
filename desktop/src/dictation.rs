@@ -1,7 +1,7 @@
 //! Dictation: speak into the message box. The "Dictation" switch of the menu loads a speech model
 //! on this computer ([`SERVER`], Odesa-1 Mini, English only) and unloads it again; while it is
-//! loaded, F8 in a composer records the microphone (`pw-record`) and F8 again writes what was
-//! said at the caret. Nothing leaves the computer.
+//! loaded, holding Ctrl+Alt in a composer records the microphone (`pw-record`) and letting go
+//! writes what was said at the caret. Nothing leaves the computer.
 //!
 //! The model is not part of FEMME: it is expected in `~/odesa` (`FEMME_DICTATION_DIR`), a Python
 //! venv at `.venv` and the weights at `model`. `FEMME_DICTATION_BITS=8` loads it in 8 bits:
@@ -19,8 +19,6 @@ const SERVER: &str = include_str!("dictation/server.py");
 const PORT: u16 = 8177;
 /// How long the model may take to load before the switch says it is in trouble.
 const LOAD_FOR: Duration = Duration::from_secs(180);
-/// The key that starts and ends a recording, said in notices.
-pub const KEY: &str = "F8";
 
 /// A child process, killed when dropped.
 struct Proc(Child);
@@ -39,7 +37,7 @@ pub enum State {
     Off,
     /// The model is loading.
     Loading,
-    /// F8 records.
+    /// Ctrl+Alt records.
     Ready,
     /// The microphone is being recorded.
     Recording,
@@ -89,7 +87,7 @@ impl Dictation {
         self.trouble.as_deref()
     }
 
-    /// What F8 would do now.
+    /// What Ctrl+Alt would do now.
     pub fn state(&self) -> State {
         match (self.on, self.ready, self.rec.is_some()) {
             (false, _, _) => State::Off,

@@ -29,9 +29,9 @@ use femme_proto::{OpId, Sid};
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, App, AppContext as _, ClipboardEntry,
     ClipboardItem, Context, Div, Entity, ExternalPaths, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, Keystroke, KeystrokeEvent, ParentElement as _,
-    PathPromptOptions, Render, Rgba, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window,
+    InteractiveElement as _, IntoElement, Keystroke, KeystrokeEvent, ModifiersChangedEvent,
+    ParentElement as _, PathPromptOptions, Render, Rgba, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
 };
 use gpui_component::input::{Escape, InputEvent, Textarea, TextareaState};
 use gpui_component::tooltip::Tooltip;
@@ -46,6 +46,8 @@ use crate::theme::{
 };
 use crate::ui::{button, button_dark, row, ruled};
 
+/// Ctrl+Alt held for less than this was not meant as dictation: nothing is written.
+const TAP: std::time::Duration = std::time::Duration::from_millis(300);
 /// The input is this many lines tall when empty...
 const MIN_ROWS: usize = 2;
 /// ...grows with the text up to this many, then scrolls.
@@ -95,6 +97,8 @@ pub struct Composer {
     /// The session being dictated into, since when, and whether the recording has ended and its
     /// text is being written: the strip over the input ([`dictation_strip`]).
     dictating: Option<(Sid, Instant, bool)>,
+    /// Ctrl+Alt were held, with nothing else, at the last change of the modifiers.
+    chord: bool,
     /// The daemon's slash commands (`Req::Commands`), names without the `/`; empty until it answers.
     commands: Vec<String>,
     /// When `Req::Commands` was last sent on this connection (`None`: not yet).
@@ -237,6 +241,7 @@ impl Composer {
             transcript: None,
             dictation: None,
             dictating: None,
+            chord: false,
             commands: Vec::new(),
             asked: None,
             link_up: false,
@@ -383,7 +388,7 @@ impl Composer {
         }
         let k = &ev.keystroke;
         let m = &k.modifiers;
-        if self.dictation_key(k, window, cx) {
+        if self.dictation_key(k, cx) {
             cx.stop_propagation();
             return;
         }
@@ -398,63 +403,76 @@ impl Composer {
         }
     }
 
-    /// F8 while dictation is on: starts recording the microphone, and the next one writes what was
-    /// said at the caret. Esc drops a recording. Whether the key was taken.
-    fn dictation_key(
-        &mut self,
-        k: &Keystroke,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        use crate::dictation::State;
-        let (Some(d), Some(sid)) = (self.dictation.clone(), self.session) else {
-            return false;
-        };
-        let state = d.read(cx).state();
-        if k.modifiers.modified() {
+    /// A key went down while the message box is dictated into: the recording is dropped. Esc is
+    /// the way to say so; any other key means Ctrl+Alt was the start of a shortcut, not speech.
+    /// Whether the key was Esc (taken).
+    fn dictation_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) -> bool {
+        if !matches!(self.dictating, Some((_, _, false))) {
             return false;
         }
-        if k.key == "escape" && state == State::Recording {
+        if let Some(d) = self.dictation.clone() {
+            d.update(cx, |d, cx| d.cancel(cx));
+        }
+        self.dictating = None;
+        cx.notify();
+        k.key == "escape" && !k.modifiers.modified()
+    }
+
+    /// Ctrl+Alt, held with nothing else, while dictation is on: the microphone is recorded for as
+    /// long as they are held, and what was said is written at the caret when they are let go.
+    fn on_modifiers(
+        &mut self,
+        ev: &ModifiersChangedEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::dictation::State;
+        let m = ev.modifiers;
+        let held = m.control && m.alt && !(m.shift || m.platform || m.function);
+        if held == std::mem::replace(&mut self.chord, held) {
+            return;
+        }
+        let (Some(d), Some(sid)) = (self.dictation.clone(), self.session) else {
+            return;
+        };
+        let state = d.read(cx).state();
+        if held {
+            match state {
+                State::Off | State::Recording => {}
+                State::Loading => {
+                    let line = "dictation: the speech model is still loading";
+                    self.notice(sid, line.into(), cx);
+                }
+                State::Ready => match d.update(cx, |d, cx| d.record(cx)) {
+                    Ok(()) => {
+                        self.dictating = Some((sid, Instant::now(), false));
+                        self.drafts.entry(sid).notice = None;
+                        cx.notify();
+                    }
+                    Err(why) => self.notice(sid, format!("dictation: {why}"), cx),
+                },
+            }
+            return;
+        }
+        // let go: write it, in the session the recording began in
+        let Some((sid, since, false)) = self.dictating else {
+            return;
+        };
+        if since.elapsed() < TAP {
             d.update(cx, |d, cx| d.cancel(cx));
             self.dictating = None;
             cx.notify();
-            return true;
+            return;
         }
-        if k.key != "f8" || state == State::Off {
-            return false;
-        }
-        match state {
-            State::Loading => {
-                self.notice(
-                    sid,
-                    "dictation: the speech model is still loading".into(),
-                    cx,
-                );
-            }
-            State::Recording => {
-                let said = d.update(cx, |d, cx| d.finish(cx));
-                // the strip stays on the session the recording began in
-                let into = self.dictating.map_or(sid, |(sid, _, _)| sid);
-                self.dictating = Some((into, Instant::now(), true));
-                let sid = into;
-                cx.notify();
-                cx.spawn_in(window, async move |this, cx| {
-                    let said = said.await;
-                    this.update_in(cx, |this, window, cx| this.heard(sid, said, window, cx))
-                        .ok();
-                })
-                .detach();
-            }
-            _ => match d.update(cx, |d, cx| d.record(cx)) {
-                Ok(()) => {
-                    self.dictating = Some((sid, Instant::now(), false));
-                    self.drafts.entry(sid).notice = None;
-                    cx.notify();
-                }
-                Err(why) => self.notice(sid, format!("dictation: {why}"), cx),
-            },
-        }
-        true
+        let said = d.update(cx, |d, cx| d.finish(cx));
+        self.dictating = Some((sid, Instant::now(), true));
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let said = said.await;
+            this.update_in(cx, |this, window, cx| this.heard(sid, said, window, cx))
+                .ok();
+        })
+        .detach();
     }
 
     /// What the speech model heard goes in at the caret of the session it was said in.
@@ -1535,6 +1553,7 @@ impl Render for Composer {
             .id("composer")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_escape))
+            .on_modifiers_changed(cx.listener(Self::on_modifiers))
             .w_full()
             .flex_none()
             .child(card)
@@ -1542,14 +1561,14 @@ impl Render for Composer {
     }
 }
 
-/// While the message box is dictated into: a strip over the input with a small sound wave in
-/// neon, the words and the time, and the keys that end it. `writing`: the recording is over and
-/// the speech model is turning it into text, so the wave lies flat.
+/// While the message box is dictated into: a small sound wave in neon over the input, and
+/// nothing else. `writing`: the recording is over and the speech model is turning it into text,
+/// so the wave lies almost flat.
 fn dictation_strip(since: Instant, writing: bool, window: &mut Window) -> Div {
     /// The bars of the wave.
-    const BARS: usize = 16;
+    const BARS: usize = 24;
     /// The tallest a bar gets, in px.
-    const TALL: f32 = 20.;
+    const TALL: f32 = 22.;
     let t = since.elapsed().as_secs_f32();
     window.request_animation_frame();
     // ponytail: the wave is drawn from the clock, not from the microphone's level; read the level
@@ -1566,41 +1585,10 @@ fn dictation_strip(since: Instant, writing: bool, window: &mut Window) -> Div {
             .h(px(3. + (TALL - 3.) * level.clamp(0., 1.)))
             .bg(neon())
     });
-    let words = if writing {
-        "writing what you said…".to_owned()
-    } else {
-        let secs = since.elapsed().as_secs();
-        format!("dictating {}:{:02}", secs / 60, secs % 60)
-    };
     div()
         .flex()
         .items_center()
-        .gap(px(10.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(2.))
-                .h(px(TALL))
-                .children(bars),
-        )
-        .child(
-            div()
-                .font_family(FONT_PIXEL)
-                .text_size(px(20.))
-                .text_color(neon())
-                .child(words),
-        )
-        .when(!writing, |d| {
-            d.child(div().flex_1()).child(
-                div()
-                    .font_family(FONT_MONO)
-                    .text_size(META_SIZE)
-                    .text_color(muted())
-                    .child(format!(
-                        "{} writes it · Esc drops it",
-                        crate::dictation::KEY
-                    )),
-            )
-        })
+        .gap(px(2.))
+        .h(px(TALL))
+        .children(bars)
 }
