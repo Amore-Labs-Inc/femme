@@ -21,6 +21,7 @@
 //! nothing.
 
 pub(crate) mod jev;
+pub(crate) mod speed;
 
 use std::io::Write as _;
 use std::path::Path;

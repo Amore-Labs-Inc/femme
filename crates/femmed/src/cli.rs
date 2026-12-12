@@ -197,6 +197,19 @@ pub enum Command {
         #[arg(long, default_value_t = 30)]
         days: u64,
     },
+    /// The router's side of a Claude Code hook: reads the hook's JSON on stdin and, for a subagent
+    /// about to start, prints the model and effort it should run on. Never fails.
+    Route {
+        /// `spawn` (before an `Agent` call), `launched` (after it) or `done` (the subagent ended).
+        #[arg(value_parser = ["spawn", "launched", "done"])]
+        event: String,
+    },
+    /// What the router did with the subagents it saw, and how fast each setting ran.
+    Speed {
+        /// How many days back the table goes.
+        #[arg(long, default_value_t = 30)]
+        days: u64,
+    },
 }
 
 /// What `femmed devices` does.
@@ -571,6 +584,20 @@ pub async fn run(cli: Cli) -> ExitCode {
             crate::front::admin::revoke(&Config::load(), &device),
         ),
         Command::Usage { days } => finish("usage", crate::usage::print(&Config::load(), days)),
+        Command::Route { event } => {
+            let mut text = Vec::new();
+            if !io::stdin().is_terminal() {
+                // On timeout `text` keeps what was read, as in `hook`.
+                let _ = tokio::time::timeout(STDIN_WAIT, tokio::io::stdin().read_to_end(&mut text))
+                    .await;
+            }
+            let text = String::from_utf8_lossy(&text);
+            if let Some(answer) = crate::router::hook(&event, &Config::load(), &text).await {
+                println!("{answer}");
+            }
+            ExitCode::SUCCESS
+        }
+        Command::Speed { days } => finish("speed", crate::router::speed::print(&Config::load(), days)),
     }
 }
 
