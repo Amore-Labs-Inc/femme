@@ -241,7 +241,8 @@ pub enum Req {
     /// What the daemon is: its version and the commit the box was deployed from.
     ServerInfo,
     /// The `/` commands a Claude session takes (from the last `claude` that started, plus
-    /// FEMME's own `btw`). Answered with `Resp::Commands`.
+    /// FEMME's own `btw`, `fork` and `mcp`), whatever other agents' chats run. Answered with
+    /// `Resp::Commands`. Any other agent's list: `AgentCommands`.
     Commands,
     /// The session's next permission mode, the way Shift+Tab steps through them in Claude.
     CyclePermission {
@@ -378,6 +379,12 @@ pub enum Req {
     /// may call it: what the `+` menu's `opengateway…` lists. Answered with `Resp::GatewayModels`;
     /// a pi `SessionCreate` on `opengateway/<id>` starts a chat on a usable one.
     GatewayModels,
+    /// The `/` commands a session of `agent` takes, for the composer's menu in a chat of that
+    /// agent: `Commands`' list for Claude, and for any other agent the names its last session
+    /// that started sent (none when it has sent none). Answered with `Resp::Commands`.
+    AgentCommands {
+        agent: Agent,
+    },
 }
 
 /// Where a phone's pushes are delivered.
@@ -519,7 +526,7 @@ pub enum Resp {
         /// `<state>/deployed`: the commit the box runs, when the file is there.
         deployed: Option<String>,
     },
-    /// The answer to `Commands`: names without the leading `/`.
+    /// The answer to `Commands` and `AgentCommands`: names without the leading `/`.
     Commands {
         names: Vec<String>,
     },

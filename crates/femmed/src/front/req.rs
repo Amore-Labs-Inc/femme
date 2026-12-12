@@ -72,6 +72,7 @@ pub(crate) fn mutates(req: &Req) -> bool {
             | Req::Caps
             | Req::ServerInfo
             | Req::Commands
+            | Req::AgentCommands { .. }
             | Req::Prs
             | Req::PrVideo { .. }
             | Req::PrAutoFix { on: None }
@@ -280,6 +281,9 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
         } => done(d.show(sid, &name, blob, &caption).await),
         Req::Commands => Ok(Resp::Commands {
             names: crate::headless::commands(d),
+        }),
+        Req::AgentCommands { agent } => Ok(Resp::Commands {
+            names: crate::headless::agent_commands(d, agent),
         }),
         Req::BoardApi { method, path, body } => {
             super::board::call(&d.cfg, &method, &path, body).await
