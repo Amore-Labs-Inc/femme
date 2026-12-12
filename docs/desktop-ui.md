@@ -330,6 +330,30 @@ Keep it current: when your module's public API changes, edit your section in the
   the task's output, read again every 2 s (`Req::TaskOutput`, Claude's `get_task_output`: the
   last 8 KiB); a second click closes it. Only the `✕` stops the task (`Req::TaskStop`, Claude's
   `stop_task`): the chip and the panel go and the task's end row lands in the transcript.
+- **Rating a turn** (`transcript/rating.rs`, for the daemon's router): the fold line of the latest
+  finished turn (`worked for 3m · 12 tools`) ends in three small words, `good` `fine` `bad`,
+  muted until hovered, the picked one lit (`bad` in red). They are the only controls on the line
+  (each stops its click, so the fold does not open); a pick is optional, shows at once and is sent
+  with `BoardApi POST /api/router/rate` `{"sid","turn","rating"}` (`turn`: the item id of the
+  turn's `TurnEnd`); picking another word sends again. Older fold lines show only the word they got,
+  not clickable; a turn still going and a turn with no work (no fold line) have none, nor do a
+  subagent's threads. When a chat is shown, `GET /api/router/ratings?sid=` (`{"ratings":{"<turn>":
+  "good"}}`) brings back what was rated. A daemon without these paths answers an error: nothing is
+  shown and nothing is said.
+- **Suggestion line** (`composer/suggest.rs`): 600 ms after the last edit, a draft of at least 12
+  characters (trimmed) that is not a `/` command, in a Claude chat, is sent with `BoardApi POST
+  /api/router/hint` `{"sid","text"}`. An answer `{"id","effort","model","line"}` shows as one muted
+  line under the input, where the red notice goes: a `tab` key and the daemon's `line`. It shows only
+  while the input holds exactly the text asked about; any edit, a send or another chat drops it,
+  and a 204, an error or an unreadable body is no line. Plain Tab (the `/` menu closed; the menu's
+  Tab still completes) takes it, and Tab again gives it back; taken, the line turns accent-coloured
+  with `✓ this message runs at <effort> · <line>`. Nothing else takes it (not Enter, not a click),
+  and a suggestion not taken changes nothing. Sending with it taken in an idle chat whose effort
+  differs: `/effort <suggested>`, the message, `/effort <the chat's own>` (all `Queue`, each sent
+  after the previous one's answer; with the chat's effort unknown, no switch back), then
+  `POST /api/router/took` `{"id"}`. A message that steers a running turn cannot change its effort:
+  the suggestion just goes. The answer's `model` is not used: switching model mid-chat re-reads the
+  whole conversation, and a chat is created by the `+` menu before anything can be typed into it.
 - **Selecting text**: all of the transcript's text is selectable, like text on a web page: a drag
   selects across paragraphs, list items and rows, in reading order (pink, the colour of the
   composer's selection), a double click selects a word, a triple click the paragraph (the text
