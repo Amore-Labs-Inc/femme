@@ -16,6 +16,8 @@ SHUT_UNDER = 0.09
 MEMORY = 3.0  # seconds
 LEVEL = 0.7
 ENOUGH = 15
+LIFTED = 0.15
+SETTLE = 1.0  # seconds
 # track.rs
 LOST_AFTER = 1.0
 BLIND_AFTER = 0.12
@@ -32,27 +34,47 @@ def looks(openness, closed_under=CLOSED_UNDER, open_over=OPEN_OVER, memory=MEMOR
     as a slower camera would give them; `track` must be told the same.
     """
     f32 = np.float32
-    closed_under, open_over, shut_under = f32(closed_under), f32(open_over), f32(SHUT_UNDER)
+    closed_under, open_over, shut_under, lifted_over = f32(closed_under), f32(open_over), f32(SHUT_UNDER), f32(LIFTED)
     out = np.zeros(len(openness), np.int8)
-    recent = []  # (time, openness) of the last `memory` seconds
+    recent = []  # (time, openness) of the last `memory` seconds the eyes were open
+    lifted = []  # the readings since closed eyes last read too open to be shut
     closed = False
     openness = np.asarray(openness, f32)
     for i in range(first, len(openness), every):
         value = openness[i]
         if not np.isfinite(value):
-            closed = False
+            closed, lifted = False, []
             continue
         t = i / FPS
-        while recent and t - recent[0][0] > memory:
-            recent.pop(0)
-        recent.append((t, value))
         if len(recent) < ENOUGH:
+            recent.append((t, value))
+            closed = False
             out[i] = OPEN
             continue
         usual = sorted(v for _, v in recent)[int((len(recent) - 1) * level)]
         share = value / max(usual, f32(1e-3))
-        closed = bool(share < (open_over if closed else closed_under) or value < shut_under)
-        out[i] = CLOSED if closed else OPEN
+        shut = value < shut_under
+        if not closed:
+            closed = bool(share < closed_under or shut)
+            lifted = []
+        elif share >= open_over and not shut:
+            closed = False
+        elif not shut and (share >= closed_under or value >= lifted_over):
+            lifted.append((t, value))
+            if t - lifted[0][0] >= SETTLE:
+                # The gaze has dropped and stayed: this is how these eyes read now.
+                recent, lifted, closed = lifted, [], False
+                out[i] = OPEN
+                continue
+        else:
+            lifted = []
+        if closed:
+            out[i] = CLOSED  # not remembered: the level is of these eyes open
+            continue
+        recent.append((t, value))
+        while len(recent) > ENOUGH and t - recent[0][0] > memory:
+            recent.pop(0)
+        out[i] = OPEN
     return out
 
 
@@ -152,8 +174,12 @@ if __name__ == "__main__":
     assert track(looks(series, every=5), every=5, blind_after=float("inf"))[1] != []
     # A glance down (two thirds of the level) is no blink.
     assert track(looks(np.array([0.30] * 30 + [0.20] * 30 + [0.30] * 30)))[0] == []
-    # Eyes kept shut stay shut, though after two seconds their level is the shut reading itself.
-    assert track(looks(np.array([0.30] * 30 + [0.06] * 300 + [0.30] * 30)))[0] == [(30, 329)]
+    # Eyes kept shut stay shut for as long as they are, also when they read over SHUT_UNDER: the
+    # level does not follow them.
+    assert track(looks(np.array([0.30] * 30 + [0.11] * 900 + [0.30] * 30)))[0] == [(30, 929)]
+    # A gaze that drops and stays (too open to be shut) is closed for a second, then the new level.
+    (first, last), = track(looks(np.array([0.30] * 30 + [0.17] * 90 + [0.30] * 30)))[0]
+    assert first == 30 and 59 <= last <= 61, (first, last)
     assert match([(31, 33)], [(30, 34), (200, 205)]) == (1, 1, 0)
     # Labels with one complete blink on frames 31 to 33: a heart is called for ten seconds after it.
     labels = np.full(365, -1)
