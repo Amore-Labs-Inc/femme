@@ -1074,7 +1074,6 @@ mod tests {
     use femme_client::Link as Transport;
     use femme_proto::state::Mode;
     use femme_proto::Id;
-    use gpui::AppContext as _;
 
     fn session(n: u128, created: i64) -> Session {
         Session {
