@@ -352,6 +352,8 @@ pub struct FemmeApp {
     lightbox: Entity<crate::lightbox::Lightbox>,
     /// The blink reminder (its heart is a layer over everything) and the screen warmth.
     eyecare: EyeCare,
+    /// The dictation switch of the menu, and the speech model it loads.
+    dictation: Entity<crate::dictation::Dictation>,
     /// The chats open beside the selected one (`app/split.rs`).
     splits: Vec<split::Split>,
     /// The benchmark's synthetic terminals; empty otherwise.
@@ -486,6 +488,20 @@ impl FemmeApp {
         }
         let (eyecare, eye_subs) = EyeCare::new(&menu, window, cx);
         subs.extend(eye_subs);
+        let dictation = cx.new(crate::dictation::Dictation::new);
+        composer.update(cx, |c, _| c.set_dictation(dictation.clone()));
+        let dictation_row = {
+            let menu = menu.clone();
+            move |d: &Entity<crate::dictation::Dictation>, cx: &mut App| {
+                let row = crate::menu::Toggle {
+                    on: d.read(cx).is_on(),
+                    trouble: d.read(cx).trouble().map(str::to_owned),
+                };
+                menu.update(cx, |m, cx| m.set_dictation(row, cx));
+            }
+        };
+        dictation_row(&dictation, cx);
+        subs.push(cx.observe(&dictation, move |_, d, cx| dictation_row(&d, cx)));
         let shown = net.as_ref().map_or_else(Shown::no_daemon, |n| {
             let net = n.read(cx);
             Shown::of(&net.model, note_of(net))
@@ -511,6 +527,7 @@ impl FemmeApp {
             board,
             lightbox,
             eyecare,
+            dictation,
             splits: Vec::new(),
             panes,
             shown,
@@ -684,6 +701,9 @@ impl FemmeApp {
             }
             MenuEvent::ToggleBlink => self.eyecare.toggle_blink(cx),
             MenuEvent::ToggleWarmth => self.eyecare.toggle_warmth(cx),
+            MenuEvent::ToggleDictation => {
+                self.dictation.update(cx, |d, cx| d.set_on(!d.is_on(), cx));
+            }
             MenuEvent::Quit => cx.quit(),
             // The menu says what the timer will do by itself.
             MenuEvent::CheckUpdates => {}

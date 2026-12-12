@@ -89,6 +89,8 @@ pub enum MenuEvent {
     ToggleBlink,
     /// Turn the screen warmth on or off. The menu stays open to show the new state.
     ToggleWarmth,
+    /// Turn dictation on or off. The menu stays open to show the new state.
+    ToggleDictation,
     /// Drop the connection and connect again.
     Reconnect,
     /// Close the app.
@@ -214,18 +216,20 @@ enum Item {
     DarkMode,
     Blink,
     Warmth,
+    Dictation,
     Reconnect,
     Quit,
 }
 
 impl Item {
-    const ALL: [Item; 8] = [
+    const ALL: [Item; 9] = [
         Item::Check,
         Item::PullRequests,
         Item::Accounts,
         Item::DarkMode,
         Item::Blink,
         Item::Warmth,
+        Item::Dictation,
         Item::Reconnect,
         Item::Quit,
     ];
@@ -238,6 +242,7 @@ impl Item {
             Item::DarkMode => "Dark mode",
             Item::Blink => "Eye care",
             Item::Warmth => "Screen warmth",
+            Item::Dictation => "Dictation",
             Item::Reconnect => "Reconnect",
             Item::Quit => "Quit",
         }
@@ -251,6 +256,7 @@ impl Item {
             Item::DarkMode => "menu-dark-mode",
             Item::Blink => "menu-blink",
             Item::Warmth => "menu-warmth",
+            Item::Dictation => "menu-dictation",
             Item::Reconnect => "menu-reconnect",
             Item::Quit => "menu-quit",
         }
@@ -287,6 +293,11 @@ const BLINK_TIP: &str = "While FEMME is the active window the webcam watches you
 /// The tooltip of the "Screen warmth" row when nothing is wrong.
 const WARMTH_TIP: &str = "Warms the screen's colours with the clock: none by day, 2700 K from \
     20:30 to 06:00 (hyprsunset).";
+
+/// The tooltip of the "Dictation" row when nothing is wrong.
+const DICTATION_TIP: &str = "Loads a speech model on this computer's graphics card (about 4 GB). \
+    Then F8 in the message box starts recording and F8 again writes what you said; Esc drops it. \
+    English only; nothing leaves this computer.";
 
 /// The row under "Check for updates".
 #[derive(Debug)]
@@ -369,6 +380,8 @@ pub struct FemmeMenu {
     accounts_alert: bool,
     /// The eye care rows: (eye care, screen warmth).
     eyecare: (Toggle, Toggle),
+    /// The "Dictation" row.
+    dictation: Toggle,
     _keys: Subscription,
 }
 
@@ -398,6 +411,7 @@ impl FemmeMenu {
             fading: None,
             accounts_alert: false,
             eyecare: Default::default(),
+            dictation: Toggle::default(),
             _keys: keys,
         }
     }
@@ -406,6 +420,14 @@ impl FemmeMenu {
     pub fn set_accounts_alert(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.accounts_alert != on {
             self.accounts_alert = on;
+            cx.notify();
+        }
+    }
+
+    /// What the "Dictation" row shows.
+    pub fn set_dictation(&mut self, dictation: Toggle, cx: &mut Context<Self>) {
+        if self.dictation != dictation {
+            self.dictation = dictation;
             cx.notify();
         }
     }
@@ -507,13 +529,13 @@ impl FemmeMenu {
                 theme::set_dark(!theme::is_dark(), cx);
                 return;
             }
-            Item::Blink | Item::Warmth => {
+            Item::Blink | Item::Warmth | Item::Dictation => {
                 // The row shows the new state: stay open, as for dark mode.
                 self.open(cx);
-                cx.emit(if item == Item::Blink {
-                    MenuEvent::ToggleBlink
-                } else {
-                    MenuEvent::ToggleWarmth
+                cx.emit(match item {
+                    Item::Blink => MenuEvent::ToggleBlink,
+                    Item::Warmth => MenuEvent::ToggleWarmth,
+                    _ => MenuEvent::ToggleDictation,
                 });
                 return;
             }
@@ -696,7 +718,7 @@ impl FemmeMenu {
 
     /// One row of the dropdown.
     fn row(&self, item: Item, cx: &mut Context<Self>) -> Stateful<Div> {
-        if matches!(item, Item::Blink | Item::Warmth) {
+        if matches!(item, Item::Blink | Item::Warmth | Item::Dictation) {
             return self.eyecare_row(item, cx);
         }
         self.row_box(item, cx)
@@ -714,7 +736,8 @@ impl FemmeMenu {
     fn eyecare_row(&self, item: Item, cx: &mut Context<Self>) -> Stateful<Div> {
         let (toggle, tip) = match item {
             Item::Blink => (&self.eyecare.0, BLINK_TIP),
-            _ => (&self.eyecare.1, WARMTH_TIP),
+            Item::Warmth => (&self.eyecare.1, WARMTH_TIP),
+            _ => (&self.dictation, DICTATION_TIP),
         };
         let tip: SharedString = toggle.trouble.clone().map_or(tip.into(), Into::into);
         let label = div()
@@ -807,6 +830,7 @@ impl FemmeMenu {
         .child(self.row(Item::DarkMode, cx))
         .child(self.row(Item::Blink, cx))
         .child(self.row(Item::Warmth, cx))
+        .child(self.row(Item::Dictation, cx))
         .child(self.row(Item::Reconnect, cx))
         .child(rule())
         .child(self.row(Item::Quit, cx))
@@ -999,10 +1023,12 @@ mod tests {
         assert_eq!(Item::step(Some(Accounts), true), DarkMode);
         assert_eq!(Item::step(Some(DarkMode), true), Blink);
         assert_eq!(Item::step(Some(Blink), true), Warmth);
-        assert_eq!(Item::step(Some(Warmth), true), Reconnect);
+        assert_eq!(Item::step(Some(Warmth), true), Dictation);
+        assert_eq!(Item::step(Some(Dictation), true), Reconnect);
         assert_eq!(Item::step(Some(Quit), true), Check);
         assert_eq!(Item::step(Some(Check), false), Quit);
-        assert_eq!(Item::step(Some(Reconnect), false), Warmth);
+        assert_eq!(Item::step(Some(Reconnect), false), Dictation);
+        assert_eq!(Item::step(Some(Dictation), false), Warmth);
         assert_eq!(Item::step(Some(Warmth), false), Blink);
         assert_eq!(Item::step(Some(Blink), false), DarkMode);
         assert_eq!(Item::step(Some(DarkMode), false), Accounts);
@@ -1027,7 +1053,8 @@ mod tests {
         let at = |i| Item::ALL.iter().position(|x| *x == i).unwrap();
         assert_eq!(at(Item::Blink), at(Item::DarkMode) + 1);
         assert_eq!(at(Item::Warmth), at(Item::Blink) + 1);
-        assert_eq!(at(Item::Warmth) + 1, at(Item::Reconnect));
+        assert_eq!(at(Item::Warmth) + 1, at(Item::Dictation));
+        assert_eq!(at(Item::Dictation) + 1, at(Item::Reconnect));
         assert_eq!(Item::Blink.label(), "Eye care");
         assert_eq!(Item::Warmth.label(), "Screen warmth");
         // The blink row's words promise what the camera does and does not do.

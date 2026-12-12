@@ -52,6 +52,7 @@ impl FemmeApp {
             return;
         }
         let net = self.net.clone();
+        let dictation = self.dictation.clone();
         let transcript = cx.new(|cx| {
             let mut t = Transcript::new(net.clone(), cx);
             t.set_session(Some(sid), cx);
@@ -60,6 +61,7 @@ impl FemmeApp {
         let composer = cx.new(|cx| {
             let mut c = Composer::new(net, cx);
             c.set_transcript(transcript.clone());
+            c.set_dictation(dictation.clone());
             c.set_session(Some(sid), cx);
             c
         });

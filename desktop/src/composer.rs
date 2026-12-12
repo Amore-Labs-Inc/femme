@@ -90,6 +90,8 @@ pub struct Composer {
     btw: Option<Entity<crate::app::btw::Btw>>,
     /// The transcript above: `/mcp` opens its panel of the chat's MCP servers.
     transcript: Option<Entity<crate::transcript::Transcript>>,
+    /// The dictation switch: while it is on, F8 here records and writes what was said.
+    dictation: Option<Entity<crate::dictation::Dictation>>,
     /// The daemon's slash commands (`Req::Commands`), names without the `/`; empty until it answers.
     commands: Vec<String>,
     /// When `Req::Commands` was last sent on this connection (`None`: not yet).
@@ -230,6 +232,7 @@ impl Composer {
             ctx: cx.new(crate::ui::ctx::Menu::new),
             btw: None,
             transcript: None,
+            dictation: None,
             commands: Vec::new(),
             asked: None,
             link_up: false,
@@ -376,6 +379,10 @@ impl Composer {
         }
         let k = &ev.keystroke;
         let m = &k.modifiers;
+        if self.dictation_key(k, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if k.key == "tab" && m.shift && !(m.control || m.alt || m.platform || m.function) {
             if self.cycle_permission(cx) {
                 cx.stop_propagation();
@@ -385,6 +392,82 @@ impl Composer {
         if !self.menu_key(k, window, cx) {
             self.history_key(k, window, cx);
         }
+    }
+
+    /// F8 while dictation is on: starts recording the microphone, and the next one writes what was
+    /// said at the caret. Esc drops a recording. Whether the key was taken.
+    fn dictation_key(
+        &mut self,
+        k: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::dictation::{State, KEY};
+        let (Some(d), Some(sid)) = (self.dictation.clone(), self.session) else {
+            return false;
+        };
+        let state = d.read(cx).state();
+        if k.modifiers.modified() {
+            return false;
+        }
+        if k.key == "escape" && state == State::Recording {
+            d.update(cx, |d, cx| d.cancel(cx));
+            self.drafts.entry(sid).notice = None;
+            cx.notify();
+            return true;
+        }
+        if k.key != "f8" || state == State::Off {
+            return false;
+        }
+        match state {
+            State::Loading => {
+                self.notice(
+                    sid,
+                    "dictation: the speech model is still loading".into(),
+                    cx,
+                );
+            }
+            State::Recording => {
+                let said = d.update(cx, |d, cx| d.finish(cx));
+                self.notice(sid, "dictation: writing what you said…".into(), cx);
+                cx.spawn_in(window, async move |this, cx| {
+                    let said = said.await;
+                    this.update_in(cx, |this, window, cx| this.heard(sid, said, window, cx))
+                        .ok();
+                })
+                .detach();
+            }
+            _ => match d.update(cx, |d, cx| d.record(cx)) {
+                Ok(()) => {
+                    let line = format!("● recording: {KEY} writes it, Esc drops it");
+                    self.notice(sid, line, cx);
+                }
+                Err(why) => self.notice(sid, format!("dictation: {why}"), cx),
+            },
+        }
+        true
+    }
+
+    /// What the speech model heard goes in at the caret of the session it was said in.
+    fn heard(
+        &mut self,
+        sid: Sid,
+        said: Result<String, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = match said {
+            Ok(text) => text,
+            Err(why) => return self.notice(sid, format!("dictation: {why}"), cx),
+        };
+        self.drafts.entry(sid).notice = None;
+        if let Some(input) = self.input.clone().filter(|_| self.session == Some(sid)) {
+            if !text.is_empty() {
+                input.update(cx, |i, cx| i.insert(format!("{text} "), window, cx));
+                self.input_empty = false;
+            }
+        }
+        cx.notify();
     }
 
     /// Up on the input's first row brings back the previous prompt sent in the session, again for
@@ -582,6 +665,10 @@ impl Composer {
     }
 
     /// Gives the composer the transcript the shell mounts above it: `/mcp` opens its panel.
+    pub(crate) fn set_dictation(&mut self, dictation: Entity<crate::dictation::Dictation>) {
+        self.dictation = Some(dictation);
+    }
+
     pub(crate) fn set_transcript(&mut self, transcript: Entity<crate::transcript::Transcript>) {
         self.transcript = Some(transcript);
     }
