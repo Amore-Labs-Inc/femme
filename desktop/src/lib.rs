@@ -12,6 +12,7 @@ pub mod board;
 pub mod composer;
 pub mod connect;
 pub mod display;
+pub mod dictation;
 pub mod eyecare;
 pub mod files;
 pub mod frame;
