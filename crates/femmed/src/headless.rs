@@ -53,9 +53,9 @@ use crate::takeover::{Act, Ev, Phase, Takeover};
 pub(crate) mod backfill;
 pub(crate) mod btw;
 pub(crate) mod convs;
-pub(crate) mod pi_convs;
 pub(crate) mod fork;
 pub(crate) mod mcp;
+pub(crate) mod pi_convs;
 pub(crate) mod title;
 pub(crate) mod upgrade;
 
@@ -511,6 +511,8 @@ struct Actor {
     failed: bool,
     /// The agent was stopped to start again on another provider's model.
     switching: bool,
+    /// The CLI's own compaction was refused and the daemon is running it on Haiku.
+    recompact: Option<Recompact>,
     /// The agent was stopped to start again and read its MCP servers anew (`Req::McpRestart`).
     reconnecting: bool,
     /// The agent was stopped to start again on a newly installed Claude Code: the version it ran
@@ -605,6 +607,7 @@ impl Actor {
             tui_from: None,
             failed: false,
             switching: false,
+            recompact: None,
             reconnecting: false,
             upgrading: None,
             upgraded_to: None,
@@ -803,6 +806,17 @@ impl Actor {
     ) -> Result<(), CoreError> {
         self.ready()?;
         let row = d.session(self.sid)?;
+        // between the steps of a compaction on Haiku the CLI is idle for a moment: a message sent
+        // now would run on Haiku, so it waits for the steps to end
+        if self.recompact.is_some() && model_switch(text).is_none() {
+            self.resend.push(HeldPrompt {
+                text: text.to_owned(),
+                how,
+                queued_at_ms: u64::try_from(now_ms()).unwrap_or(0),
+                id: id.map(str::to_owned),
+            });
+            return Ok(());
+        }
         // `/model deepseek` and back: the CLI cannot change provider, the daemon restarts it
         if let Some(m) = model_switch(text) {
             // Not a queued prompt: a `/` command waits for the running turn to end, so the pick
@@ -1382,7 +1396,9 @@ impl Actor {
             Src::Line(at) => format!("d{at}"),
             Src::Exit => format!("x{}", Id::new()),
         };
+        let blocked = live_line && events.contains(&AgentEvent::CompactBlocked);
         let mut f = fold(&mut self.fold, self.sid, &base, events, now_ms());
+        let ended = live_line && f.turn_ended;
         // a replayed clear would wipe what the new conversation has written since
         if !live_line {
             f.puts.retain(|p| !matches!(p, Put::Clear));
@@ -1433,7 +1449,8 @@ impl Actor {
         }
         let row = RowFx {
             agent_sid: f.agent_sid,
-            model: f.model,
+            // Haiku is on for the compaction alone: the row keeps the chat's model
+            model: f.model.filter(|_| self.recompact.is_none()),
             state: if live_line { f.state } else { None },
             ready: live_line && std::mem::take(&mut self.starting),
             driver: self.driver.status(),
@@ -1475,6 +1492,95 @@ impl Actor {
             if let Some(reply) = self.taking.take() {
                 let _ = reply.send(Ok(Some(text)));
             }
+        }
+        if blocked {
+            self.recompact_start(d).await;
+        } else if ended {
+            self.recompact_step(d).await;
+        }
+    }
+
+    /// The CLI's own compaction was refused by our hook ([`femme_agents::AgentEvent::CompactBlocked`]):
+    /// stop the turn, so the steps of [`Actor::recompact_step`] can run. The CLI fixes a turn's
+    /// model when the turn starts, so the switch to Haiku cannot be made inside the turn.
+    async fn recompact_start(&mut self, d: &Daemon) {
+        let Ok(row) = d.session(self.sid) else { return };
+        if self.recompact.is_some()
+            || self.agent != Agent::Claude
+            || is_gateway(row.model.as_deref())
+        {
+            return;
+        }
+        if let Err(e) = self.driver.interrupt(&mut self.out) {
+            // the hook lets the CLI's next try through
+            tracing::warn!(sid = %self.sid, %e, "a turn to compact on Haiku was not stopped");
+            return;
+        }
+        self.flush().await;
+        self.recompact = Some(Recompact {
+            step: Step::Stopping,
+            model: model_id(self.sid, row.model),
+            effort: known_effort(row.effort),
+        });
+    }
+
+    /// A turn ended while a compaction on Haiku runs: the next step. Each step is a turn of its
+    /// own (a `/` command), so the model and effort it runs on are the ones set before it.
+    async fn recompact_step(&mut self, d: &Daemon) {
+        let Some(mut r) = self.recompact.take() else {
+            return;
+        };
+        let out = &mut self.out;
+        let (next, sent) = match r.step {
+            Step::Stopping => (
+                Some(Step::Effort),
+                self.driver
+                    .set_model(COMPACT_MODEL, out)
+                    .and_then(|()| self.driver.prompt("/effort xhigh", PromptHow::Queue, out)),
+            ),
+            Step::Effort => (
+                Some(Step::Compacting),
+                self.driver.prompt("/compact", PromptHow::Queue, out),
+            ),
+            Step::Compacting => {
+                let back = match &r.model {
+                    Some(m) => self.driver.set_model(m, out),
+                    None => Ok(()),
+                };
+                match &r.effort {
+                    Some(e) => (
+                        Some(Step::Restoring),
+                        back.and_then(|()| {
+                            self.driver
+                                .prompt(&format!("/effort {e}"), PromptHow::Queue, out)
+                        }),
+                    ),
+                    None => (None, back),
+                }
+            }
+            Step::Restoring => (None, Ok(())),
+        };
+        if let Err(e) = &sent {
+            tracing::warn!(sid = %self.sid, %e, step = ?r.step, "a step of the compaction on Haiku was not sent");
+        }
+        // the work the refused compaction interrupted goes on, then what was sent meanwhile
+        let done = next.is_none() || sent.is_err();
+        if done {
+            if let Err(e) = self.driver.prompt(RESUME, PromptHow::Queue, &mut self.out) {
+                tracing::warn!(sid = %self.sid, %e, "the turn was not resumed after its compaction");
+            }
+        } else if let Some(step) = next {
+            r.step = step;
+            self.recompact = Some(r);
+        }
+        self.flush().await;
+        self.update(d, None, |s| {
+            s.status = SessionStatus::Working;
+            s.attention = Attention::None;
+        });
+        self.commit(d, Vec::new()).await;
+        if done {
+            self.send_held(d).await;
         }
     }
 
@@ -1662,6 +1768,13 @@ impl Actor {
             extra_env.extend(gateway_env(&d.cfg.home, s.model.as_deref())?);
         }
         extra_env.extend(artifact_env(self.agent, s.model.as_deref()));
+        // Haiku is not on the gateway
+        if self.agent == Agent::Claude && !is_gateway(s.model.as_deref()) {
+            extra_env.push((
+                femme_agents::claude::HAIKU_COMPACT_ENV.to_owned(),
+                "1".to_owned(),
+            ));
+        }
         // A fork with no turn of its own has no transcript to resume: it is forked (again) from
         // the original, under the id its row carries. Once it has one, or after a `/clear` gave
         // it another conversation, it resumes like any session.
@@ -1764,6 +1877,8 @@ impl Actor {
             return;
         }
         self.live = false;
+        // the next process starts on the row's model and effort
+        self.recompact = None;
         // The holder announces the exit once the agent's pipes are empty, but our spool stream is
         // another connection: take what it still carries.
         if let Some(hi) = self
@@ -2072,6 +2187,32 @@ pub(crate) fn artifact_env(agent: Agent, model: Option<&str>) -> Vec<(String, St
 }
 
 /// A model of OpenGateway's (`deepseek/...`): another provider than Anthropic's.
+/// The model a Claude chat is compacted on: it writes a summary about twice as fast as the others.
+const COMPACT_MODEL: &str = "haiku";
+
+/// What the chat is told once it is compacted: the turn the compaction stopped goes on.
+const RESUME: &str = "Continue from where you left off.";
+
+/// A Claude chat being compacted on Haiku, and what it goes back to.
+struct Recompact {
+    step: Step,
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+/// What the CLI is doing for [`Recompact`]; the next one starts when its turn ends.
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    /// The turn whose compaction was refused is being interrupted.
+    Stopping,
+    /// On Haiku, `/effort xhigh`.
+    Effort,
+    /// `/compact`.
+    Compacting,
+    /// Back on the chat's model, `/effort <the chat's>`.
+    Restoring,
+}
+
 pub(crate) fn is_gateway(model: Option<&str>) -> bool {
     model.is_some_and(|m| m.contains('/'))
 }
@@ -4471,6 +4612,59 @@ mod tests {
         let held: Vec<_> = rig.a.driver.held_prompts();
         assert_eq!(held.len(), 1, "{held:?}");
         assert_eq!(held[0].text, "/effort high");
+    }
+
+    /// The CLI's own compaction was refused: the turn is stopped, Haiku compacts at xhigh, the
+    /// chat goes back to its own model, the turn is resumed, and a message sent meanwhile waits.
+    #[tokio::test]
+    async fn a_refused_compaction_runs_on_haiku_and_the_turn_goes_on_after_it() {
+        let mut rig = Rig::new(Mode::Headless).await;
+        rig.row();
+        rig.a.spawn_process(&rig.d, None).await.unwrap();
+        rig.a.live = true;
+        let written = |rig: &Rig| {
+            let b: Vec<u8> = rig
+                .fake
+                .asked()
+                .into_iter()
+                .filter_map(|r| match r {
+                    HolderReq::AgentWrite(b) => Some(b),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            String::from_utf8(b).unwrap()
+        };
+        let held = |rig: &Rig| -> Vec<String> {
+            let h = rig.a.driver.held_prompts();
+            h.into_iter().map(|h| h.text).collect()
+        };
+        // as `recompact_start` leaves it (this driver has not started: it would not interrupt)
+        rig.a.recompact = Some(Recompact {
+            step: Step::Stopping,
+            model: None,
+            effort: None,
+        });
+
+        rig.a.recompact_step(&rig.d).await;
+        assert!(
+            written(&rig).contains(r#""model":"haiku","subtype":"set_model""#),
+            "{}",
+            written(&rig)
+        );
+        assert_eq!(held(&rig), ["/effort xhigh"]);
+        // sent between two steps: it must not run on Haiku
+        let how = PromptHow::Queue;
+        rig.a.prompt(&rig.d, "hello", how, None).await.unwrap();
+        rig.a.recompact_step(&rig.d).await;
+        assert_eq!(held(&rig), ["/effort xhigh", "/compact"]);
+        // the row has no effort to go back to: the turn goes on at once, then the message
+        rig.a.recompact_step(&rig.d).await;
+        assert!(rig.a.recompact.is_none());
+        assert_eq!(held(&rig), ["/effort xhigh", "/compact", RESUME, "hello"]);
+        // a turn that ends with no compaction running sends nothing
+        rig.a.recompact_step(&rig.d).await;
+        assert_eq!(held(&rig).len(), 4);
     }
 
     /// A rig whose chat may be restarted for a new Claude Code at once (no quiet time asked): its
