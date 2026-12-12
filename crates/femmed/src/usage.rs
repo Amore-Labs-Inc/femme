@@ -12,8 +12,11 @@
 //! agent's `femmed show` or `spawn`, the SSH fallback), so a person's uses and the agents' are
 //! told apart.
 //!
-//! What only a client knows (a switch in its menu, a panel opened) is not here: the daemon never
-//! hears of it.
+//! What only a client knows (a switch in its menu, a panel opened) the client reports itself: a
+//! `BoardApi` POST to [`REPORT_PATH`] with the feature's name as the body ([`reported`]). It
+//! travels as a request every daemon already knows, so an app newer than its daemon is refused
+//! the path and nothing more (a request the daemon could not decode would end the connection).
+//! The front answers it itself; the board never hears of it.
 
 // ponytail: an append-only file that is never trimmed, about 40 bytes a use: a few MB a year.
 // Start a new file by year if it ever matters.
@@ -31,6 +34,10 @@ use crate::config::Config;
 pub(crate) const FILE: &str = "usage.tsv";
 /// `who` for a call made on the daemon's own machine.
 pub(crate) const BOX: &str = "box";
+/// Where a client reports a use of its own: `Req::BoardApi`, POST, the name as the body.
+pub(crate) const REPORT_PATH: &str = "/api/usage";
+/// The most characters of a reported name that are written.
+const NAME_MAX: usize = 60;
 /// The days of the table's short column.
 const RECENT_DAYS: i64 = 7;
 const DAY: i64 = 86_400;
@@ -48,11 +55,33 @@ fn slash(text: &str) -> Option<String> {
     ok.then(|| format!("/{}", word.to_ascii_lowercase()))
 }
 
+/// Whether a `BoardApi` call is a client's report of a use.
+pub(crate) fn is_report(method: &str, path: &str) -> bool {
+    method.eq_ignore_ascii_case("POST") && path == REPORT_PATH
+}
+
+/// A reported name as it is written: one line, single spaces, at most [`NAME_MAX`] characters.
+/// `None` when nothing is left of it.
+pub(crate) fn reported(body: &str) -> Option<String> {
+    let plain: String = body
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let words: Vec<&str> = plain.split_whitespace().collect();
+    let name: String = words.join(" ").chars().take(NAME_MAX).collect();
+    let name = name.trim_end().to_string();
+    (!name.is_empty()).then_some(name)
+}
+
 /// The features `req` is a use of: none for what a client asks by itself. Every request is named
 /// here, so a new one has to say what it is.
 pub(crate) fn features(req: &Req) -> Vec<String> {
     let one = |name: &str| vec![name.to_string()];
     match req {
+        // A client's own report: the name is the client's.
+        Req::BoardApi { method, path, body } if is_report(method, path) => {
+            reported(body).into_iter().collect()
+        }
         // Asked by the client itself, or read again and again while a panel is open.
         Req::Subscribe { .. }
         | Req::Unsubscribe { .. }
@@ -364,6 +393,38 @@ mod tests {
         };
         assert_eq!(features(&piece(0)), ["files: write"]);
         assert_eq!(features(&piece(1_000_000)), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn a_client_reports_a_use_of_its_own_by_name() {
+        let report = |method: &str, path: &str, body: &str| {
+            features(&Req::BoardApi {
+                method: method.into(),
+                path: path.into(),
+                body: body.into(),
+            })
+        };
+        assert_eq!(
+            report("POST", REPORT_PATH, "dark mode: on"),
+            ["dark mode: on"]
+        );
+        assert_eq!(
+            report("post", REPORT_PATH, "  eye\tcare:\n on \r\n"),
+            ["eye care: on"]
+        );
+        // One line of sixty characters at most, and never an empty one.
+        assert_eq!(
+            report("POST", REPORT_PATH, &"x".repeat(200)),
+            ["x".repeat(60)]
+        );
+        assert_eq!(report("POST", REPORT_PATH, " \n "), [] as [&str; 0]);
+        // Only that path and only POST: the rest is the board's.
+        assert_eq!(report("GET", REPORT_PATH, "dark mode: on"), [] as [&str; 0]);
+        assert_eq!(
+            report("POST", "/api/usage/x", "dark mode: on"),
+            ["accounts: change"]
+        );
+        assert!(is_report("POST", "/api/usage") && !is_report("DELETE", "/api/usage"));
     }
 
     #[test]

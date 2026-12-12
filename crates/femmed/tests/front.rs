@@ -2473,6 +2473,41 @@ async fn a_prompt_names_its_uploads_to_the_agent_and_a_missing_one_is_refused() 
     .await;
 }
 
+/// The usage log over the wire: what a device does on purpose is written under its name, a
+/// client's own report with it, and what a client asks by itself is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn uses_are_written_under_the_devices_name_and_a_client_reports_its_own() {
+    let rig = rig().await;
+    let dev = rig.enroll("laptop");
+    let mut c = rig.desktop(&dev, Cursors::default()).await;
+    let report = |body: &str| Req::BoardApi {
+        method: "POST".into(),
+        path: "/api/usage".into(),
+        body: body.into(),
+    };
+    let status = |status| {
+        Ok(Resp::BoardApi {
+            status,
+            body: String::new(),
+        })
+    };
+    // No board is asked: there is no owner token here, and the answer comes all the same.
+    assert_eq!(c.call(report("dark mode: on")).await, status(204));
+    assert_eq!(c.call(report("  ")).await, status(400));
+    // A request made on purpose, and one a client makes by itself.
+    c.call(Req::Conversations { limit: 1 }).await.unwrap();
+    c.call(Req::ServerInfo).await.unwrap();
+    let log = std::fs::read_to_string(rig.b.dir.path().join("state/usage.tsv")).unwrap();
+    let uses: Vec<&str> = log
+        .lines()
+        .map(|l| l.split_once('\t').expect("a time").1)
+        .collect();
+    assert_eq!(
+        uses,
+        ["laptop\tdark mode: on", "laptop\told conversations list"]
+    );
+}
+
 /// `BoardApi` over the wire, against a stub standing in for the board (`FEMME_BOARD_API`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_board_api_call_is_made_with_the_owner_token_and_answered_as_the_board_did() {

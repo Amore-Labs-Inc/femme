@@ -302,6 +302,19 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
         Req::Commands => Ok(Resp::Commands {
             names: crate::headless::commands(d),
         }),
+        // A client's report of a use of its own: `used` above wrote it, and it is answered here.
+        // The board has no such route.
+        Req::BoardApi { method, path, body } if crate::usage::is_report(&method, &path) => {
+            let status = if crate::usage::reported(&body).is_some() {
+                204
+            } else {
+                400
+            };
+            Ok(Resp::BoardApi {
+                status,
+                body: String::new(),
+            })
+        }
         Req::BoardApi { method, path, body } => {
             super::board::call(&d.cfg, &method, &path, body).await
         }

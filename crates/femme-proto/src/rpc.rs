@@ -218,6 +218,12 @@ pub enum Req {
     /// One call of the web app's JSON API (`/api/accounts`, `/api/keys`, …) made by the daemon
     /// on the desktop's behalf, as the owner: the accounts overlay shows what the board shows.
     /// `method` is GET, POST or DELETE; `body` is the JSON to send (empty for none).
+    ///
+    /// One path is the daemon's own and never reaches the web app: `POST /api/usage` with a
+    /// feature's name as the body (plain text, a few words) says the person used something only
+    /// the client knows of, a switch in its menu or a panel it opened, for the daemon's usage log
+    /// (`femmed usage`). Answered with status 204; a daemon older than that refuses the path, so
+    /// a client sends it and ignores the answer.
     BoardApi {
         method: String,
         path: String,
