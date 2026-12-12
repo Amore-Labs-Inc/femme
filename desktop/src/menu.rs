@@ -1,5 +1,5 @@
 //! The `femme` button at the top left and the dropdown it opens: version, check for updates,
-//! pull requests, accounts, dark mode, blink reminder, screen warmth, reconnect, quit. The shell mounts it (see
+//! pull requests, accounts, dark mode, eye care, screen warmth, reconnect, quit. The shell mounts it (see
 //! docs/desktop-ui.md) and handles [`MenuEvent::PullRequests`], [`MenuEvent::Accounts`],
 //! [`MenuEvent::Reconnect`] and [`MenuEvent::Quit`].
 //!
@@ -13,7 +13,7 @@
 //! - "Dark mode" is a switch: it flips the theme ([`theme::set_dark`], which redraws every window and
 //!   keeps the choice for the next run) and the menu stays open, pinned, so the row shows the new
 //!   state; the shell has nothing to do.
-//! - "Blink reminder" and "Screen warmth" are switches too, kept open the same way, but the shell
+//! - "Eye care" and "Screen warmth" are switches too, kept open the same way, but the shell
 //!   owns what they turn ([`crate::eyecare`]): the menu emits [`MenuEvent::ToggleBlink`] or
 //!   [`MenuEvent::ToggleWarmth`] and shows what [`FemmeMenu::set_eyecare`] last told it, with a red
 //!   dot and the reason in the tooltip when the feature is in trouble.
@@ -85,7 +85,7 @@ pub enum MenuEvent {
     /// A check for updates started. The menu runs it and shows the answer itself: the shell has
     /// nothing to do.
     CheckUpdates,
-    /// Turn the blink reminder on or off. The menu stays open to show the new state.
+    /// Turn eye care on or off. The menu stays open to show the new state.
     ToggleBlink,
     /// Turn the screen warmth on or off. The menu stays open to show the new state.
     ToggleWarmth,
@@ -236,7 +236,7 @@ impl Item {
             Item::PullRequests => "Pull requests",
             Item::Accounts => "Accounts",
             Item::DarkMode => "Dark mode",
-            Item::Blink => "Blink reminder",
+            Item::Blink => "Eye care",
             Item::Warmth => "Screen warmth",
             Item::Reconnect => "Reconnect",
             Item::Quit => "Quit",
@@ -280,10 +280,10 @@ pub struct Toggle {
     pub trouble: Option<String>,
 }
 
-/// The tooltip of the "Blink reminder" row when nothing is wrong.
-const BLINK_TIP: &str = "Watches your blinks with the webcam and sends a small winged heart when \
-    your eyes stay open 10 s. The camera is on only while FEMME is the active window; nothing \
-    leaves this machine.";
+/// The tooltip of the "Eye care" row when nothing is wrong.
+const BLINK_TIP: &str = "While FEMME is the active window the webcam watches your blinks and \
+    your time at the screen, to send a rare winged heart for dry eyes, an hourly break and a \
+    blinking exercise; no picture is kept or sent.";
 /// The tooltip of the "Screen warmth" row when nothing is wrong.
 const WARMTH_TIP: &str = "Warms the screen's colours with the clock: none by day, 2700 K from \
     20:30 to 06:00 (hyprsunset).";
@@ -367,7 +367,7 @@ pub struct FemmeMenu {
     fading: Option<Task<()>>,
     /// A Claude account's sign-in has ended (or is about to): a red dot on "Accounts".
     accounts_alert: bool,
-    /// The eye care rows: (blink reminder, screen warmth).
+    /// The eye care rows: (eye care, screen warmth).
     eyecare: (Toggle, Toggle),
     _keys: Subscription,
 }
@@ -410,7 +410,7 @@ impl FemmeMenu {
         }
     }
 
-    /// What the "Blink reminder" and "Screen warmth" rows show.
+    /// What the "Eye care" and "Screen warmth" rows show.
     pub fn set_eyecare(&mut self, blink: Toggle, warmth: Toggle, cx: &mut Context<Self>) {
         if self.eyecare != (blink.clone(), warmth.clone()) {
             self.eyecare = (blink, warmth);
@@ -1028,10 +1028,12 @@ mod tests {
         assert_eq!(at(Item::Blink), at(Item::DarkMode) + 1);
         assert_eq!(at(Item::Warmth), at(Item::Blink) + 1);
         assert_eq!(at(Item::Warmth) + 1, at(Item::Reconnect));
-        assert_eq!(Item::Blink.label(), "Blink reminder");
+        assert_eq!(Item::Blink.label(), "Eye care");
         assert_eq!(Item::Warmth.label(), "Screen warmth");
         // The blink row's words promise what the camera does and does not do.
-        assert!(BLINK_TIP.contains("active window") && BLINK_TIP.contains("nothing leaves"));
+        assert!(
+            BLINK_TIP.contains("active window") && BLINK_TIP.contains("no picture is kept or sent")
+        );
     }
 
     #[test]
