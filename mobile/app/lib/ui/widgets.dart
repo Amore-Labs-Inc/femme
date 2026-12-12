@@ -464,6 +464,7 @@ Future<void> toggleMute(BuildContext context, String sid) async {
   if (push == null) return;
   final mute = !push.isMuted(sid);
   actionHaptic();
+  markUsed(context, 'mute chat: ${onOff(mute)}');
   await push.setMuted(sid, mute);
   if (!context.mounted) return;
   toast(

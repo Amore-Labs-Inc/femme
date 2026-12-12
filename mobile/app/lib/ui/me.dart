@@ -32,20 +32,23 @@ class _MeTabState extends State<MeTab> {
         .catchError((_) => null);
   }
 
-  Future<void> _pairAgain() => Navigator.of(context).push(
-    CupertinoPageRoute<void>(
-      builder: (c) => CupertinoPageScaffold(
-        navigationBar: const CupertinoNavigationBar(
-          middle: Text('Pair with QR'),
-        ),
-        child: SafeArea(
-          child: ListView(
-            children: [PairForm(onPaired: () => Navigator.of(c).pop())],
+  Future<void> _pairAgain() {
+    markUsed(context, 'pair again');
+    return Navigator.of(context).push(
+      CupertinoPageRoute<void>(
+        builder: (c) => CupertinoPageScaffold(
+          navigationBar: const CupertinoNavigationBar(
+            middle: Text('Pair with QR'),
+          ),
+          child: SafeArea(
+            child: ListView(
+              children: [PairForm(onPaired: () => Navigator.of(c).pop())],
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 
   Future<void> _forget() async {
     final prefs = Femme.of(context).prefs;
@@ -55,13 +58,16 @@ class _MeTabState extends State<MeTab> {
       message: 'The phone disconnects. Pair again with a new code from `femmed pair`.',
       action: 'Forget',
     );
-    if (ok) {
+    if (ok && mounted) {
       actionHaptic();
+      // Sent before the link goes.
+      markUsed(context, 'forget box');
       await PairInfo.forget(prefs);
     }
   }
 
   Future<void> _open(String url) async {
+    markUsed(context, 'open the board');
     final u = Uri.tryParse(url);
     if (u != null) await launchUrl(u, mode: LaunchMode.externalApplication);
   }
@@ -149,6 +155,7 @@ class _MeTabState extends State<MeTab> {
                         onValueChanged: (t) {
                           if (t != null) {
                             tapHaptic();
+                            markUsed(context, 'appearance: ${t.name}');
                             f.prefs.setTheme(t);
                           }
                         },
@@ -227,6 +234,7 @@ class _PushSection extends StatelessWidget {
             value: p.on,
             onChanged: (v) {
               tapHaptic();
+              markUsed(context, 'notifications: ${onOff(v)}');
               p.setOn(v);
             },
           ),
@@ -248,29 +256,39 @@ class _PushSection extends StatelessWidget {
             ),
             onTap: () {
               tapHaptic();
+              markUsed(context, 'notifications: copy topic');
               Clipboard.setData(ClipboardData(text: topic));
             },
           ),
           CupertinoListTile(
             title: const Text('Subscribe in ntfy'),
             trailing: const Icon(CupertinoIcons.arrow_up_right),
-            onTap: () => launchUrl(
-              Uri.parse('https://ntfy.sh/$topic'),
-              mode: LaunchMode.externalApplication,
-            ),
+            onTap: () {
+              markUsed(context, 'notifications: open ntfy');
+              launchUrl(
+                Uri.parse('https://ntfy.sh/$topic'),
+                mode: LaunchMode.externalApplication,
+              );
+            },
           ),
           CupertinoListTile(
             title: const Text('When a session needs you'),
             trailing: CupertinoSwitch(
               value: rules.blocked,
-              onChanged: (v) => p.setRules(rules.copyWith(blocked: v)),
+              onChanged: (v) {
+                markUsed(context, 'notify when needed: ${onOff(v)}');
+                p.setRules(rules.copyWith(blocked: v));
+              },
             ),
           ),
           CupertinoListTile(
             title: const Text('When a session finishes'),
             trailing: CupertinoSwitch(
               value: rules.done,
-              onChanged: (v) => p.setRules(rules.copyWith(done: v)),
+              onChanged: (v) {
+                markUsed(context, 'notify when done: ${onOff(v)}');
+                p.setRules(rules.copyWith(done: v));
+              },
             ),
           ),
           CupertinoListTile(
@@ -280,18 +298,24 @@ class _PushSection extends StatelessWidget {
             ),
             trailing: CupertinoSwitch(
               value: rules.claude,
-              onChanged: (v) => p.setRules(rules.copyWith(claude: v)),
+              onChanged: (v) {
+                markUsed(context, 'notify on claude message: ${onOff(v)}');
+                p.setRules(rules.copyWith(claude: v));
+              },
             ),
           ),
           CupertinoListTile(
             title: const Text('Quiet from 23:00 to 07:00'),
             trailing: CupertinoSwitch(
               value: rules.quiet != null,
-              onChanged: (v) => p.setRules(
-                v
-                    ? rules.copyWith(quiet: (23, 7))
-                    : rules.copyWith(clearQuiet: true),
-              ),
+              onChanged: (v) {
+                markUsed(context, 'quiet hours: ${onOff(v)}');
+                p.setRules(
+                  v
+                      ? rules.copyWith(quiet: (23, 7))
+                      : rules.copyWith(clearQuiet: true),
+                );
+              },
             ),
           ),
           CupertinoListTile(
@@ -299,6 +323,7 @@ class _PushSection extends StatelessWidget {
             subtitle: const Text('the old one stops getting pushes'),
             onTap: () {
               actionHaptic();
+              markUsed(context, 'notifications: new topic');
               p.rotate();
             },
           ),

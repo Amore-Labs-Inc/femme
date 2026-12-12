@@ -229,7 +229,10 @@ class _ShellState extends State<Shell> {
   void _onTabTap(int i) {
     final again = i == _shownTab;
     _shownTab = i;
-    if (!again) return;
+    if (!again) {
+      markUsed(context, 'tab: ${const ['now', 'chats', 'box', 'me'][i]}');
+      return;
+    }
     final nav = _navs[i].currentState;
     if (nav != null && nav.canPop()) {
       nav.popUntil((r) => r.isFirst);

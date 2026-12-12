@@ -5,6 +5,7 @@ import '../state/box_watch.dart';
 import '../state/prefs.dart';
 import '../state/push.dart';
 import '../state/store.dart';
+import '../state/usage.dart';
 
 /// Hands the store, the link and the prefs down the tree; widgets that call [Femme.of] rebuild
 /// when any of them changes.
@@ -32,3 +33,14 @@ class Femme extends InheritedNotifier<Listenable> {
   static Femme of(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<Femme>()!;
 }
+
+/// Tells the box [feature] was used ([used]); nothing when [context] is gone or has no [Femme]
+/// above it. Does not make [context] depend on [Femme], so it can run in callbacks and `initState`.
+void markUsed(BuildContext context, String feature) {
+  if (!context.mounted) return;
+  final f = context.getInheritedWidgetOfExactType<Femme>();
+  if (f != null) used(f.link, feature);
+}
+
+/// `on` / `off`, for a switch's feature name.
+String onOff(bool on) => on ? 'on' : 'off';
