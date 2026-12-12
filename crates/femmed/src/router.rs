@@ -24,11 +24,12 @@
 //! Once the user has rated enough turns, [`learn`] moves a kind's effort one step by what the
 //! ratings say (`femmed learn`, and once a day in the daemon).
 //!
-//! `<state>/router.json` (all optional): `{"spawn": "on" | "log" | "off", "hint": true,
+//! `<state>/router.json` (all optional): `{"spawn": "on" | "log" | "off", "hint": true, "asks": true,
 //! "explore": 0.2, "sure": 0.6, "endpoint": "...", "model": "..."}`. `log` asks and writes down
 //! but changes nothing.
 
 pub(crate) mod api;
+pub(crate) mod asks;
 pub(crate) mod hint;
 pub(crate) mod jev;
 pub(crate) mod learn;
@@ -147,6 +148,8 @@ pub struct Settings {
     pub spawn: Mode,
     /// Whether a draft is read and a setting suggested for it ([`hint`]).
     pub hint: bool,
+    /// Whether a turn's last words are read for a question to the user ([`asks`]).
+    pub asks: bool,
     /// The share of routed spawns that run one effort step lower than the pick.
     pub explore: f64,
     /// The least probability of the chosen kind at which the small model is trusted with it.
@@ -161,6 +164,7 @@ impl Default for Settings {
         Settings {
             spawn: Mode::On,
             hint: true,
+            asks: true,
             explore: 0.2,
             sure: 0.6,
             timeout_ms: 1500,
@@ -439,6 +443,7 @@ pub async fn hook(event: &str, cfg: &Config, text: &str) -> Option<String> {
             None
         }
         "hint" => hint::cli(cfg, &s, &hook).await,
+        "asks" => asks::cli(cfg, &s, &hook).await,
         _ => None,
     }
 }

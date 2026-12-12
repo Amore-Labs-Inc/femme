@@ -202,8 +202,9 @@ pub enum Command {
     Route {
         /// `spawn` (before an `Agent` call), `launched` (after it) or `done` (the subagent ended).
         /// `hint` is not a hook: it reads `{"text": "<a draft>", "model": ..., "effort": ...}`
-        /// and prints how the router reads the draft and what it would suggest.
-        #[arg(value_parser = ["spawn", "launched", "done", "hint"])]
+        /// and prints how the router reads the draft and what it would suggest; `asks` reads
+        /// `{"text": "<an answer>"}` and prints how likely it ends by asking the user.
+        #[arg(value_parser = ["spawn", "launched", "done", "hint", "asks"])]
         event: String,
     },
     /// What the router did with the subagents it saw, and how fast each setting ran.
