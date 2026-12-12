@@ -21,6 +21,7 @@ use super::live::Transcript;
 use super::md_view;
 use super::outbox::Sent;
 use super::question::QuestionBody;
+use super::rating::{self, Rating};
 use super::select::{self, Join, Sel, Selectable, TAIL};
 use super::thumb;
 use super::turns::{self, Key, ToolLine};
@@ -858,6 +859,15 @@ impl Transcript {
         };
         let (label, failed) = (info.label(), info.failed > 0);
         let open = self.open.contains(&seq);
+        // only the main thread's turns are rated: a subagent's are the daemon's own business
+        let show = match self.view {
+            None => rating::show(
+                seq,
+                rating::latest_finished(&self.layout.folds),
+                self.rating_of(seq),
+            ),
+            Some(_) => rating::Show::Nothing,
+        };
         column(
             div()
                 .id(("fold", seq))
@@ -869,8 +879,45 @@ impl Transcript {
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle(seq, cx)))
                 .child(chevron(open))
                 .child(small(label).when(failed, |d| d.text_color(bad())))
-                .child(div().flex_1().h(px(1.)).bg(Rgba { a: 0.16, ..ink() })),
+                .child(div().flex_1().h(px(1.)).bg(Rgba { a: 0.16, ..ink() }))
+                .child(self.rating_words(seq, show, cx)),
         )
+    }
+
+    /// The right end of a finished turn's fold line: the three words to rate it by (`good`,
+    /// `fine`, `bad`), each a control of its own whose click does not open the fold; or, on an
+    /// older turn, only the word it was given.
+    fn rating_words(&self, seq: u64, show: rating::Show, cx: &mut Context<Self>) -> Div {
+        let lit = |r: Rating| match r {
+            Rating::Bad => bad(),
+            Rating::Good | Rating::Fine => accent_text(),
+        };
+        let word = |r: Rating| {
+            div()
+                .flex_none()
+                .px(px(4.))
+                .font_family(FONT_MONO)
+                .text_size(px(12.))
+                .child(r.word())
+        };
+        let row = div().flex().flex_none().items_center().gap(px(2.));
+        match show {
+            rating::Show::Nothing => row,
+            rating::Show::Picked(r) => row.child(word(r).text_color(lit(r))),
+            rating::Show::Pick(picked) => row.children(Rating::ALL.map(|r| {
+                let on = picked == Some(r);
+                word(r)
+                    .id(SharedString::from(format!("rate-{seq}-{}", r.word())))
+                    .cursor_pointer()
+                    .text_color(if on { lit(r) } else { muted() })
+                    .when(on, |d| d.font_weight(gpui::FontWeight::BOLD))
+                    .hover(|s| s.text_color(neon()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.rate(seq, r, cx);
+                    }))
+            })),
+        }
     }
 
     /// One tool call with its answer (or a result whose call is not held).

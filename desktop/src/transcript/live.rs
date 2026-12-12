@@ -99,6 +99,8 @@ pub struct Transcript {
     pub(super) layout: Layout,
     /// The `seq`s the user opened: thinking, tool rows, fold lines.
     pub(super) open: HashSet<u64>,
+    /// The user's words on finished turns, by the item id of their `TurnEnd` ([`super::rating`]).
+    pub(super) ratings: HashMap<String, super::rating::Rating>,
     pub(super) list: ListState,
     focus: FocusHandle,
     /// The session whose scope should be subscribed; the task [`hold`] follows it.
@@ -206,6 +208,7 @@ impl Transcript {
             mcp: super::mcp::Mcp::default(),
             layout: Layout::default(),
             open: HashSet::new(),
+            ratings: HashMap::new(),
             list,
             focus: cx.focus_handle(),
             want,
@@ -250,6 +253,7 @@ impl Transcript {
         self.mcp_reset();
         self.layout = Layout::default();
         self.open.clear();
+        self.ratings.clear();
         self.asks.clear();
         self.docs.clear();
         self.fresh.clear();
@@ -269,6 +273,7 @@ impl Transcript {
             .as_ref()
             .and_then(|n| Some((n.read(cx).model.box_of(sid?), sid?)));
         self.want.send_replace(at);
+        self.load_ratings(cx);
         cx.notify();
     }
 
@@ -306,7 +311,7 @@ impl Transcript {
     /// Brings the list up to the items: the rows are worked out again, the list is told which
     /// were added, removed or changed.
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
-        let next = turns::layout(&self.items, self.view.as_deref(), &self.open);
+        let next = turns::layout(&self.items, self.view.as_deref(), &self.open, &self.ratings);
         let plan = splice::plan(&self.layout.rows, &next.rows);
         if let Some((old, count)) = plan.splice {
             self.list.splice(old, count);

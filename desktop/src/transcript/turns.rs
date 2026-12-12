@@ -9,6 +9,7 @@ use femme_proto::state::{ItemKind, ItemStatus};
 
 use super::body::{Parsed, Stop, PUSH_SENT, PUSH_TOOL};
 use super::items::{Entry, Items};
+use super::rating::Rating;
 
 /// What a list row stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -291,8 +292,14 @@ pub fn tool_line(items: &Items, call: &Entry) -> ToolLine {
 }
 
 /// The rows for one thread of `items` (see [`Items::view`]). `open` holds the `seq`s the user
-/// opened: a thinking row, a tool row, a fold line.
-pub fn layout(items: &Items, view: Option<&str>, open: &HashSet<u64>) -> Layout {
+/// opened: a thinking row, a tool row, a fold line. `ratings` are the user's words on finished
+/// turns, by the item id of their `TurnEnd` ([`super::rating`]): a fold line shows them.
+pub fn layout(
+    items: &Items,
+    view: Option<&str>,
+    open: &HashSet<u64>,
+    ratings: &HashMap<String, Rating>,
+) -> Layout {
     let entries: Vec<&Entry> = items.view(view).collect();
     let n = entries.len();
 
@@ -451,6 +458,15 @@ pub fn layout(items: &Items, view: Option<&str>, open: &HashSet<u64>) -> Layout 
         }
     };
 
+    // The latest finished turn's line offers the ratings: which one that is changes its look.
+    let latest = super::rating::latest_finished(&folds);
+    let rating = |seq: u64| {
+        let r = items
+            .get(seq)
+            .and_then(|e| ratings.get(&e.item.item_id).copied());
+        Rating::code(r)
+    };
+
     let mut rows = Vec::with_capacity(n + 1);
     if items.older().is_some() {
         rows.push(Row {
@@ -471,6 +487,8 @@ pub fn layout(items: &Items, view: Option<&str>, open: &HashSet<u64>) -> Layout 
                     info.thoughts as u64,
                     info.duration_ms.unwrap_or(u64::MAX),
                     u64::from(opened),
+                    u64::from(latest == Some(seq)),
+                    rating(seq),
                 ]),
             });
             if opened {
@@ -602,14 +620,17 @@ mod tests {
             json!({"text":"fable 5.2 → opus 4.8 · safeguards flagged this message (cyber)","warning":true}),
         );
         b.say("answer");
-        assert_eq!(layout(&b.items, None, &none()).rows.len(), 4);
+        assert_eq!(
+            layout(&b.items, None, &none(), &HashMap::new()).rows.len(),
+            4
+        );
         b.items.apply_rows(&[ProtoRow::Tombstone {
             entity: femme_proto::state::Entity::Item,
             id: format!("{SID}/partial"),
             rev: 9,
         }]);
         assert_eq!(
-            keys(&layout(&b.items, None, &none())),
+            keys(&layout(&b.items, None, &none(), &HashMap::new())),
             [Key::Item(1), Key::Item(3), Key::Item(4)]
         );
     }
@@ -620,7 +641,7 @@ mod tests {
         b.user("u");
         b.call("t1");
         b.result("t1", false);
-        let l = layout(&b.items, None, &none());
+        let l = layout(&b.items, None, &none(), &HashMap::new());
         assert_eq!(
             keys(&l),
             [Key::Item(1), Key::Tool(2)],
@@ -636,7 +657,7 @@ mod tests {
         b.call("t2");
         b.result("t2", false);
         b.result("t1", false);
-        let l = layout(&b.items, None, &HashSet::from([RUN | 1]));
+        let l = layout(&b.items, None, &HashSet::from([RUN | 1]), &HashMap::new());
         assert_eq!(keys(&l), [Key::Fold(RUN | 1), Key::Tool(1), Key::Tool(2)]);
     }
 
@@ -644,7 +665,10 @@ mod tests {
     fn a_result_without_its_call_is_a_row_of_its_own() {
         let mut b = Build::new();
         b.result("gone", false);
-        assert_eq!(keys(&layout(&b.items, None, &none())), [Key::Item(1)]);
+        assert_eq!(
+            keys(&layout(&b.items, None, &none(), &HashMap::new())),
+            [Key::Item(1)]
+        );
     }
 
     #[test]
@@ -659,7 +683,7 @@ mod tests {
         b.result("t2", true);
         b.say("final");
         b.end("e", json!("EndTurn"), Some(192_000));
-        let l = layout(&b.items, None, &none());
+        let l = layout(&b.items, None, &none(), &HashMap::new());
         // user, fold (standing for thinking, both tools), then the messages in order; the normal
         // end has no row.
         assert_eq!(
@@ -681,6 +705,33 @@ mod tests {
     }
 
     #[test]
+    fn a_rating_or_a_newer_turn_redraws_the_fold_line() {
+        let mut b = Build::new();
+        b.user("u");
+        b.think("th");
+        b.say("final");
+        b.end("e", json!("EndTurn"), None);
+        let ver = |l: &Layout, key: Key| l.rows.iter().find(|r| r.key == key).unwrap().ver;
+        let plain = layout(&b.items, None, &none(), &HashMap::new());
+        let rated = HashMap::from([("e".to_owned(), Rating::Good)]);
+        let good = layout(&b.items, None, &none(), &rated);
+        let bad = layout(
+            &b.items,
+            None,
+            &none(),
+            &HashMap::from([("e".to_owned(), Rating::Bad)]),
+        );
+        assert_ne!(ver(&plain, Key::Fold(4)), ver(&good, Key::Fold(4)));
+        assert_ne!(ver(&good, Key::Fold(4)), ver(&bad, Key::Fold(4)));
+        // a later turn ends: the first is no longer the latest, its line changes
+        b.user("u2");
+        b.think("th2");
+        b.end("e2", json!("EndTurn"), None);
+        let later = layout(&b.items, None, &none(), &rated);
+        assert_ne!(ver(&good, Key::Fold(4)), ver(&later, Key::Fold(4)));
+    }
+
+    #[test]
     fn opening_a_fold_lists_its_work_under_it() {
         let mut b = Build::new();
         b.user("u");
@@ -689,8 +740,8 @@ mod tests {
         b.result("t1", false);
         b.say("final");
         b.end("e", json!("EndTurn"), None);
-        let closed = layout(&b.items, None, &none());
-        let open = layout(&b.items, None, &HashSet::from([6]));
+        let closed = layout(&b.items, None, &none(), &HashMap::new());
+        let open = layout(&b.items, None, &HashSet::from([6]), &HashMap::new());
         assert_eq!(keys(&closed), [Key::Item(1), Key::Fold(6), Key::Item(5)]);
         assert_eq!(
             keys(&open),
@@ -721,7 +772,7 @@ mod tests {
         b.user("u2");
         b.think("th");
         b.call("t2");
-        let l = layout(&b.items, None, &none());
+        let l = layout(&b.items, None, &none(), &HashMap::new());
         assert_eq!(
             keys(&l),
             [
@@ -747,7 +798,7 @@ mod tests {
             b.say(&format!("a{t}"));
             b.end(&format!("e{t}"), json!("EndTurn"), Some(1_000));
         }
-        let l = layout(&b.items, None, &none());
+        let l = layout(&b.items, None, &none(), &HashMap::new());
         assert_eq!(
             keys(&l),
             [
@@ -769,7 +820,7 @@ mod tests {
         b.user("u");
         b.say("a");
         b.end("e", json!("EndTurn"), Some(2_000));
-        let l = layout(&b.items, None, &none());
+        let l = layout(&b.items, None, &none(), &HashMap::new());
         assert_eq!(keys(&l), [Key::Item(1), Key::Item(2)]);
         assert!(l.folds.is_empty());
     }
@@ -782,7 +833,7 @@ mod tests {
         b.end("e", json!("Interrupted"), Some(2_000));
         b.user("u2");
         b.end("e2", json!({"Error": "boom"}), None);
-        let l = layout(&b.items, None, &none());
+        let l = layout(&b.items, None, &none(), &HashMap::new());
         assert_eq!(
             keys(&l),
             [
@@ -810,7 +861,7 @@ mod tests {
         b.call("t1");
         b.say("a");
         b.end("e", json!("EndTurn"), None);
-        let l = layout(&b.items, None, &none());
+        let l = layout(&b.items, None, &none(), &HashMap::new());
         assert_eq!(keys(&l), [Key::Tool(1), Key::Fold(5), Key::Item(4)]);
         assert_eq!(l.folds[&5].tools, 1);
     }
@@ -834,10 +885,13 @@ mod tests {
             ts: 0,
         })]);
         assert_eq!(
-            keys(&layout(&items, None, &none())),
+            keys(&layout(&items, None, &none(), &HashMap::new())),
             [Key::More, Key::Item(50)]
         );
-        assert_eq!(keys(&layout(&b.items, None, &none())), [Key::Item(1)]);
+        assert_eq!(
+            keys(&layout(&b.items, None, &none(), &HashMap::new())),
+            [Key::Item(1)]
+        );
     }
 
     #[test]
@@ -852,7 +906,7 @@ mod tests {
         b.call("t3");
         b.result("t3", false);
         b.call("t4");
-        let l = layout(&b.items, None, &none());
+        let l = layout(&b.items, None, &none(), &HashMap::new());
         assert_eq!(
             keys(&l),
             [
@@ -877,20 +931,20 @@ mod tests {
         let mut b = Build::new();
         b.user("u");
         b.call("t1");
-        let before = layout(&b.items, None, &none());
+        let before = layout(&b.items, None, &none(), &HashMap::new());
         assert_eq!(
             before,
-            layout(&b.items, None, &none()),
+            layout(&b.items, None, &none(), &HashMap::new()),
             "same input, same rows"
         );
         // The result of the call arrives: its row changed, the others did not.
         b.result("t1", false);
-        let after = layout(&b.items, None, &none());
+        let after = layout(&b.items, None, &none(), &HashMap::new());
         assert_eq!(keys(&before), keys(&after));
         assert_eq!(before.rows[0], after.rows[0]);
         assert_ne!(before.rows[1].ver, after.rows[1].ver);
         // Opening a row changes its version, and only its.
-        let opened = layout(&b.items, None, &HashSet::from([2]));
+        let opened = layout(&b.items, None, &HashSet::from([2]), &HashMap::new());
         assert_ne!(after.rows[1].ver, opened.rows[1].ver);
         assert_eq!(after.rows[0], opened.rows[0]);
     }

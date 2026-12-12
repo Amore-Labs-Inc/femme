@@ -12,6 +12,7 @@ pub mod mcp;
 pub mod md_view;
 pub mod outbox;
 pub mod question;
+pub mod rating;
 pub mod select;
 pub mod splice;
 pub mod thumb;
