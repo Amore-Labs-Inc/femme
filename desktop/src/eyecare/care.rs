@@ -5,9 +5,13 @@
 //! below is tested without waiting an hour.
 //!
 //! Three nudges, each now and then:
-//! - A blink heart when the eyes run dry again and again ([`Dose`]); between those the top bar's
-//!   eye is quietly marked dry from an [`Event::Dry`] until the next blink ([`Care::dry`]). It
-//!   says nothing and asks nothing.
+//! - A blink heart at every dry moment: it is sent at an [`Event::Dry`] and stays until the next
+//!   blink pops it, or until the dry moment ends with no blink seen (nobody in view, eyes at
+//!   rest, the camera off), when it floats off. The top bar's eye is marked dry for the same
+//!   time ([`Care::dry`]). It says nothing and asks nothing. Every dry moment, not only repeated
+//!   ones, is the owner's choice (2026-12-12): people reading blink about 4.5 times a minute
+//!   (Bentivoglio et al., Mov Disord 1997, doi:10.1002/mds.870120629), so it can come a few
+//!   times a minute then; `FEMME_BLINK_SECONDS` moves the limit.
 //! - Once an hour at the screen ([`Breaks`]): a heart of its own colour with a card
 //!   ([`break_card`]) that says what it is and has two buttons, at a calm moment (or
 //!   [`CALM_WITHIN`] after it became due). Taken up or left unanswered for [`ANSWER_WITHIN`], it
@@ -22,14 +26,14 @@
 //!
 //! The buttons' answers come back through [`Care::answer`].
 //!
-//! Two clocks: the real one (an [`Instant`]: the dose, the animations' lengths, the exercise's
+//! Two clocks: the real one (an [`Instant`]: the animations' lengths, the exercise's
 //! [`SLOW_WAIT`]) and the care clock, a wall time that runs `speed` times as fast as the real one
 //! (`FEMME_EYECARE_SPEED`, for demos; 1 otherwise): [`Breaks`] and every wait of minutes or hours.
 //! A card's own waits ([`ANSWER_WITHIN`], [`SLOW_WAIT`]) are real time: reading takes what it takes.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use femme_blink::{Breaks, Dose, Event, EXERCISES_A_DAY, SLOW_BLINK, SLOW_BLINKS};
+use femme_blink::{Breaks, Event, EXERCISES_A_DAY, SLOW_BLINK, SLOW_BLINKS};
 
 /// The real time a card waits for an answer before its heart floats off.
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(30);
@@ -116,7 +120,7 @@ pub fn exercise_card(left: u32) -> Card {
 /// What the heart should do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Say {
-    /// Send a blink heart.
+    /// Send a blink heart: the eyes ran dry.
     Heart,
     /// The person blinked: a blink heart on screen pops.
     Blinked,
@@ -128,7 +132,8 @@ pub enum Say {
     Pop,
     /// The invitation's heart pops: the exercise is done.
     Done,
-    /// The invitation's heart floats off.
+    /// The heart on screen floats off: an invitation's, or a blink heart's when its dry moment
+    /// ended with no blink seen.
     Leave,
 }
 
@@ -152,7 +157,6 @@ pub struct Care {
     speed: f64,
     /// The machine's time zone, seconds east of UTC (the local day of an exercise).
     utc_offset: i64,
-    dose: Dose,
     breaks: Breaks,
     watching: bool,
     face: bool,
@@ -199,7 +203,6 @@ impl Care {
                 1.
             },
             utc_offset,
-            dose: Dose::new(),
             breaks: Breaks::new(wall),
             watching: false,
             face: false,
@@ -228,9 +231,16 @@ impl Care {
                 .mul_f64(self.speed)
     }
 
-    /// The eyes ran dry and have not blinked since: the top bar's eye is marked.
+    /// The eyes ran dry and have not blinked since: the top bar's eye is marked, and the blink
+    /// heart is up unless an invitation was.
     pub fn dry(&self) -> bool {
         self.dry
+    }
+
+    /// The dry moment ends with no blink seen: its heart floats off. Not while an invitation is
+    /// up: that heart is not this one's to send away.
+    fn undry(&mut self) -> Option<Say> {
+        (std::mem::take(&mut self.dry) && self.up.is_none()).then_some(Say::Leave)
     }
 
     /// An invitation is on screen (its clock wants a look every second).
@@ -284,7 +294,7 @@ impl Care {
             Event::Face(face) => {
                 self.face = *face;
                 if !face {
-                    self.dry = false;
+                    out.extend(self.undry());
                 }
             }
             Event::Blink(shut) => {
@@ -314,16 +324,17 @@ impl Care {
                 }
             }
             Event::Dry => {
-                self.dry = true;
-                if self.dose.dry(now) && self.up.is_none() {
+                // A stare says it again at every further limit: its heart is already up.
+                if !self.dry && self.up.is_none() {
                     out.push(Say::Heart);
                 }
+                self.dry = true;
             }
             Event::Rest(resting) => {
                 self.breaks.eyes(t, *resting);
                 self.resting = *resting;
                 if *resting {
-                    self.dry = false;
+                    out.extend(self.undry());
                     if matches!(self.up, Some(Up::Break { .. })) {
                         self.up = None;
                         out.push(Say::Leave);
@@ -351,7 +362,7 @@ impl Care {
         self.watching = false;
         self.face = false;
         self.resting = false;
-        self.dry = false;
+        let dry = std::mem::take(&mut self.dry);
         self.follow_seen(t);
         match self.up.take() {
             Some(Up::Offer { .. } | Up::Exercise { .. }) => {
@@ -359,6 +370,7 @@ impl Care {
                 vec![Say::Leave]
             }
             Some(Up::Break { .. }) => vec![Say::Leave],
+            None if dry => vec![Say::Leave],
             None => Vec::new(),
         }
     }
@@ -590,42 +602,41 @@ mod tests {
     }
 
     #[test]
-    fn the_third_dry_moment_sends_a_heart_and_each_one_marks_the_eye() {
+    fn every_dry_moment_sends_one_heart_and_a_blink_ends_it() {
         let mut t = T::new();
         t.face();
-        assert_eq!(t.at(10).ev(Event::Dry), []);
+        assert_eq!(t.at(10).ev(Event::Dry), [Say::Heart]);
         assert!(t.care.dry());
-        t.at(12).ev(Event::Blink(Duration::from_millis(200)));
-        assert!(!t.care.dry(), "a blink ends the mark");
-        assert_eq!(t.at(22).ev(Event::Dry), []);
-        assert_eq!(t.at(32).ev(Event::Dry), [Say::Heart]);
-        // Then quiet for two minutes, while the mark still follows every dry moment.
-        assert_eq!(t.at(42).ev(Event::Dry), []);
-        assert!(t.care.dry());
+        // A stare says dry again at every further limit: its heart is already up.
+        assert_eq!(t.at(20).ev(Event::Dry), []);
         assert_eq!(
-            t.at(43).ev(Event::Blink(Duration::from_millis(200))),
+            t.at(21).ev(Event::Blink(Duration::from_millis(200))),
             [Say::Blinked]
         );
+        assert!(!t.care.dry(), "a blink ends the mark");
+        // The next dry moment sends the next heart, however soon.
+        assert_eq!(t.at(31).ev(Event::Dry), [Say::Heart]);
     }
 
     #[test]
-    fn the_dry_mark_ends_when_the_face_goes_or_the_eyes_rest_or_the_camera_stops() {
+    fn a_dry_moment_that_ends_with_no_blink_seen_sends_its_heart_away() {
         let mut t = T::new();
-        t.face();
         for end in [
             Event::Face(false),
             Event::Rest(true),
             Event::Stopped("gone".into()),
         ] {
             t.face();
-            t.ev(Event::Dry);
-            assert!(t.care.dry());
-            t.ev(end.clone());
+            assert_eq!(t.ev(Event::Dry), [Say::Heart], "before {end:?}");
+            assert_eq!(t.ev(end.clone()), [Say::Leave], "{end:?}");
             assert!(!t.care.dry(), "{end:?}");
+            // Not dry: nothing to send away.
+            t.face();
+            assert_eq!(t.ev(end.clone()), [], "{end:?} with no heart");
         }
         t.face();
         t.ev(Event::Dry);
-        t.care.unwatched(t.now);
+        assert_eq!(t.care.unwatched(t.now), [Say::Leave]);
         assert!(!t.care.dry());
     }
 
@@ -704,6 +715,9 @@ mod tests {
             assert_eq!(t.at(60 * MIN + s).ev(Event::Dry), [], "dry {s}");
         }
         assert!(t.care.dry(), "the eye is still marked");
+        // The dry moment ends: the invitation's heart is not the one to send away.
+        assert_eq!(t.at(60 * MIN + 14).ev(Event::Face(false)), []);
+        assert!(t.care.busy() && !t.care.dry());
     }
 
     /// A machine that has watched a face for twenty minutes, at 08:20.
@@ -883,7 +897,7 @@ mod tests {
     }
 
     #[test]
-    fn the_speed_runs_the_care_clock_but_not_the_dose_or_a_cards_wait() {
+    fn the_speed_runs_the_care_clock_but_not_a_cards_wait() {
         let mut t = T::with(120., Vec::new());
         t.face();
         // An hour of the care clock in thirty seconds.

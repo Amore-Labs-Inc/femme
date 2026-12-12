@@ -1,7 +1,8 @@
 //! The winged heart: eye care's one messenger. It rises from the bottom of the window to hover
 //! in the right part of it, away from the text being read ([`HOVER_X`]). As a blink heart
-//! ([`Heart::send`]) it is pink, says nothing, and leaves the moment the person blinks (it pops),
-//! or gives up after [`GIVE_UP`] and floats away. As an invitation ([`Heart::invite`]) it has a
+//! ([`Heart::send`]) it is pink, says nothing, and stays until the person blinks (it pops) or
+//! its dry moment ends with no blink seen ([`Heart::leave`]: it floats away); [`GIVE_UP`] is
+//! only a guard. As an invitation ([`Heart::invite`]) it has a
 //! colour of its own for each kind ([`colour`]) and a small card under it ([`Card`]): a title on
 //! that colour, a sentence or two, and one or two buttons. A press of a button is emitted as an
 //! [`Answer`]; the heart stays until it is told to pop or to leave.
@@ -14,8 +15,7 @@
 //!
 //! Where it is at a moment is a pure function of the time since it was sent ([`pose`]); motion
 //! stretches with `FEMME_MOTION_SCALE`. With motion off (scale 0, low power, reduce motion) it
-//! neither flies nor flaps: it appears at the hover point and goes on a blink or after
-//! [`GIVE_UP`].
+//! neither flies nor flaps: it appears at the hover point and goes when a moving one would.
 
 use std::f32::consts::TAU;
 use std::time::{Duration, Instant};
@@ -114,8 +114,10 @@ const FLAP: f32 = 0.09;
 const POP: f32 = 0.25;
 /// How big it grows as it pops.
 const POP_GROW: f32 = 1.6;
-/// With no blink for this long it gives up.
-pub const GIVE_UP: Duration = Duration::from_secs(8);
+/// A blink heart nobody has ended for this long gives up. A guard, not part of the rule: a blink
+/// or the end of the dry moment ends it long before, unless the watcher has stopped seeing blinks
+/// (a room gone dark).
+pub const GIVE_UP: Duration = Duration::from_secs(60);
 /// Giving up, it keeps rising this far while it fades over [`LEAVE`].
 const LEAVE_RISE: f32 = 90.;
 /// How long it takes to fade when it gives up.
@@ -203,8 +205,8 @@ fn flying(t: f32, w: f32, h: f32) -> Pose {
     }
 }
 
-/// Where a blink heart is `t` seconds (of motion time) after it was sent, in a `w` by `h` window;
-/// `popped` is when a blink came, if one did. `None`: it is gone.
+/// Where a blink heart nobody sends away is `t` seconds (of motion time) after it was sent, in a
+/// `w` by `h` window; `popped` is when a blink came, if one did. `None`: it is gone.
 pub fn pose(t: f32, popped: Option<f32>, w: f32, h: f32) -> Option<Pose> {
     pose_until(t, popped, Some(GIVE_UP.as_secs_f32()), w, h)
 }
@@ -262,8 +264,25 @@ struct Flight {
     scale: f32,
     /// An invitation's card; `None` for a blink heart.
     card: Option<Card>,
-    /// When an invitation was told to leave.
+    /// When it was told to leave.
     leave: Option<Instant>,
+}
+
+impl Flight {
+    /// The motion time at `at`.
+    fn motion(&self, at: Instant) -> f32 {
+        at.duration_since(self.sent).as_secs_f32() / self.scale
+    }
+
+    /// When it floats off, in motion time: when it was told to, and a blink heart at [`GIVE_UP`]
+    /// at the latest. `None`: it hovers on.
+    fn leaves(&self) -> Option<f32> {
+        let (told, guard) = (self.leave.map(|at| self.motion(at)), GIVE_UP.as_secs_f32());
+        match self.card {
+            Some(_) => told,
+            None => Some(told.map_or(guard, |at| at.min(guard))),
+        }
+    }
 }
 
 /// The heart's layer.
@@ -289,19 +308,8 @@ impl Heart {
             if f.still {
                 return f.card.is_some() || f.sent.elapsed() < GIVE_UP;
             }
-            let motion = |at: Instant| at.duration_since(f.sent).as_secs_f32() / f.scale;
-            let leave = match &f.card {
-                Some(_) => f.leave.map(motion),
-                None => Some(GIVE_UP.as_secs_f32()),
-            };
-            pose_until(
-                motion(Instant::now()),
-                f.popped.map(motion),
-                leave,
-                1000.,
-                1000.,
-            )
-            .is_some()
+            let popped = f.popped.map(|at| f.motion(at));
+            pose_until(f.motion(Instant::now()), popped, f.leaves(), 1000., 1000.).is_some()
         })
     }
 
@@ -355,13 +363,12 @@ impl Heart {
         }
     }
 
-    /// An invitation floats off now (with motion off, it goes).
+    /// The heart on screen floats off now (with motion off, it goes).
     pub fn leave(&mut self, cx: &mut Context<Self>) {
-        let Some(f) = self.flight.as_mut().filter(|f| f.card.is_some()) else {
-            return;
-        };
+        let Some(f) = &mut self.flight else { return };
         if f.still {
             self.flight = None;
+            self.timer = None;
         } else if f.leave.is_none() && f.popped.is_none() {
             f.leave = Some(Instant::now());
         }
@@ -400,19 +407,17 @@ impl Render for Heart {
         let still = f.still;
         let view = window.viewport_size();
         let (w, h) = (f32::from(view.width), f32::from(view.height));
-        let motion = |at: Instant| at.duration_since(f.sent).as_secs_f32() / f.scale;
         let now = match (f.still, &f.card) {
             // A still invitation stays until it is told to go, which drops the flight.
             (true, Some(_)) => still_pose(0., false, w, h),
             (true, None) => still_pose(f.sent.elapsed().as_secs_f32(), f.popped.is_some(), w, h),
-            (false, Some(_)) => pose_until(
-                motion(Instant::now()),
-                f.popped.map(motion),
-                f.leave.map(motion),
+            (false, _) => pose_until(
+                f.motion(Instant::now()),
+                f.popped.map(|at| f.motion(at)),
+                f.leaves(),
                 w,
                 h,
             ),
-            (false, None) => pose(motion(Instant::now()), f.popped.map(motion), w, h),
         };
         let card = f.card.clone();
         let Some(p) = now else {
@@ -595,23 +600,46 @@ mod tests {
     }
 
     #[test]
-    fn with_no_blink_it_gives_up_after_eight_seconds() {
-        assert_eq!(pose(7.99, None, W, H).unwrap().alpha, 1.);
-        let leaving = pose(8.3, None, W, H).unwrap();
+    fn with_nothing_to_end_it_it_gives_up_at_the_guard() {
+        let g = GIVE_UP.as_secs_f32();
+        assert!(g >= 30., "a guard, far past any dry moment");
+        assert_eq!(pose(g - 0.01, None, W, H).unwrap().alpha, 1.);
+        let leaving = pose(g + 0.3, None, W, H).unwrap();
         assert!((leaving.alpha - 0.5).abs() < 0.01);
         assert!(
-            leaving.y < pose(8., None, W, H).unwrap().y,
+            leaving.y < pose(g, None, W, H).unwrap().y,
             "it keeps rising"
         );
-        assert_eq!(pose(8.6, None, W, H), None);
+        assert_eq!(pose(g + 0.61, None, W, H), None);
+    }
+
+    #[test]
+    fn a_blink_heart_leaves_when_told_or_at_the_guard_and_an_invitation_only_when_told() {
+        let sent = Instant::now();
+        let mut f = Flight {
+            sent,
+            popped: None,
+            still: false,
+            scale: 1.,
+            card: None,
+            leave: None,
+        };
+        assert_eq!(f.leaves(), Some(GIVE_UP.as_secs_f32()));
+        f.leave = Some(sent + Duration::from_secs(5));
+        assert_eq!(f.leaves(), Some(5.));
+        f.card = Some(crate::eyecare::care::break_card());
+        assert_eq!(f.leaves(), Some(5.));
+        f.leave = None;
+        assert_eq!(f.leaves(), None);
     }
 
     #[test]
     fn with_motion_off_it_just_appears_and_goes() {
         let p = still_pose(0., false, W, H).unwrap();
         assert_eq!((p.x, p.y, p.frame, p.scale), (W * 0.78, H * 0.38, 0, 1.));
-        assert_eq!(still_pose(7.9, false, W, H), Some(p));
-        assert_eq!(still_pose(8., false, W, H), None);
+        let g = GIVE_UP.as_secs_f32();
+        assert_eq!(still_pose(g - 0.1, false, W, H), Some(p));
+        assert_eq!(still_pose(g, false, W, H), None);
         assert_eq!(still_pose(1., true, W, H), None);
     }
 
