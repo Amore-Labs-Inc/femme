@@ -187,6 +187,14 @@ Keep it current: when your module's public API changes, edit your section in the
 - **Chat ↔ terminal**: the desktop has no button or shortcut for handing a Claude chat to its own TUI
   (it had `open in terminal` and mod+shift+t; both are gone). The daemon still answers
   `Req::Takeover { sid, to }`.
+- **Dictation**: the menu's "Dictation" switch loads a speech model on this computer (Odesa-1
+  Mini, English only, about 3.9 GB of graphics memory; 0.7 s for a 6 s clip on an RTX 4050) and
+  unloads it again; the choice is kept in `$XDG_STATE_HOME/femme/dictation`. While it is on, F8 in
+  a message box records the microphone (`pw-record`), F8 again writes what was said at the caret,
+  Esc drops the recording; the line under the box says which. The model is not part of FEMME: a
+  Python venv at `~/odesa/.venv` and the weights at `~/odesa/model` (`FEMME_DICTATION_DIR`),
+  served by `desktop/src/dictation/server.py` on `127.0.0.1:8177`. `FEMME_DICTATION_BITS=8` loads
+  it in 8 bits: 2.3 GB, four times slower. Nothing leaves the computer.
 - **Compaction runs on Haiku**: a Claude chat's compaction, automatic or a typed `/compact`
   (same steps, started by the daemon, nothing to resume), is written by Haiku at xhigh,
   about ten times faster to finish than the chat's own model on a long conversation. Claude Code
