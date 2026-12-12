@@ -128,6 +128,9 @@ pub struct Composer {
     /// The rest after the last edit, then the router asked about the draft: replaced (dropped,
     /// so cancelled) on each edit.
     pause: Option<Task<()>>,
+    /// Per chat, whether it follows the router without asking: a suggestion arrives already
+    /// taken. Read from [`disk`] when the chat is first shown; off by default.
+    auto: HashMap<Sid, bool>,
     _subs: Vec<Subscription>,
 }
 
@@ -276,6 +279,7 @@ impl Composer {
             last_sent: HashMap::new(),
             suggestion: None,
             pause: None,
+            auto: HashMap::new(),
             _subs: subs,
         }
     }
@@ -295,6 +299,12 @@ impl Composer {
         self.session = sid;
         self.suggestion = None;
         self.pause = None;
+        if let Some(sid) = sid {
+            let dir = self.disk.clone();
+            self.auto
+                .entry(sid)
+                .or_insert_with(|| dir.is_some_and(|d| disk::auto(&d, sid)));
+        }
         self.browse.end();
         self.reload = true;
         self.menu_off = false;
@@ -454,6 +464,68 @@ impl Composer {
         true
     }
 
+    /// Whether `sid` follows the router without asking.
+    fn is_auto(&self, sid: Sid) -> bool {
+        self.auto.get(&sid).copied().unwrap_or(false)
+    }
+
+    /// The suggestion line's `auto` control: the chat shown follows the router without asking, or
+    /// stops. Kept on disk with the drafts; the suggestion on show is left as it is.
+    fn toggle_auto(&mut self, cx: &mut Context<Self>) {
+        let Some(sid) = self.session else { return };
+        let on = !self.is_auto(sid);
+        self.auto.insert(sid, on);
+        if let Some(dir) = &self.disk {
+            if let Err(e) = disk::set_auto(dir, sid, on) {
+                eprintln!("femme-desktop: router auto of {sid} not saved: {e}");
+            }
+        }
+        crate::usage::switched(on, "router auto: on", "router auto: off", cx);
+        cx.notify();
+    }
+
+    /// The line under the input with the router's suggestion: offered, a `tab` key and the
+    /// daemon's words in the muted meta style; taken, a `✓` and what the message runs at, in the
+    /// accent colour. At its right end the chat's `auto` switch, the line's only control.
+    fn suggestion_line(&self, accepted: bool, hint: &suggest::Hint, cx: &mut Context<Self>) -> Div {
+        let auto = self.session.is_some_and(|sid| self.is_auto(sid));
+        let line = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .font_family(FONT_MONO)
+            .text_size(META_SIZE);
+        let line = if accepted {
+            line.text_color(accent_text())
+                .child(div().flex_none().child("✓"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(suggest::accepted_line(hint)),
+                )
+        } else {
+            line.text_color(muted())
+                .child(div().flex_none().px(px(4.)).bg(panel()).child("tab"))
+                .child(div().flex_1().min_w_0().truncate().child(hint.line.clone()))
+        };
+        line.child(
+            div()
+                .id("c-router-auto")
+                .flex_none()
+                .px(px(4.))
+                .cursor_pointer()
+                .text_color(if auto { accent_text() } else { muted() })
+                .hover(|s| s.text_color(neon()))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_auto(cx);
+                }))
+                .child(if auto { "auto on" } else { "auto off" }),
+        )
+    }
+
     /// Once typing has rested ([`suggest::PAUSE`]): asks the router about the draft, when it is a
     /// message worth asking about in a Claude chat. Gives the session and text asked about, and the
     /// answer to come.
@@ -503,7 +575,7 @@ impl Composer {
                         sid,
                         text,
                         hint,
-                        accepted: false,
+                        accepted: suggest::arrives_taken(this.is_auto(sid)),
                     });
                     cx.notify();
                 }
@@ -1540,31 +1612,6 @@ fn board(
     })
 }
 
-/// The line under the input with the router's suggestion: offered, a `tab` key and the daemon's
-/// words in the muted meta style; taken, a `✓` and what the message runs at, in the accent colour.
-fn suggestion_line(accepted: bool, hint: &suggest::Hint) -> Div {
-    let line = div()
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .font_family(FONT_MONO)
-        .text_size(META_SIZE);
-    if accepted {
-        line.text_color(accent_text())
-            .child(div().flex_none().child("✓"))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(suggest::accepted_line(hint)),
-            )
-    } else {
-        line.text_color(muted())
-            .child(div().flex_none().px(px(4.)).bg(panel()).child("tab"))
-            .child(div().min_w_0().truncate().child(hint.line.clone()))
-    }
-}
-
 /// The card's colour while files are dragged over it: paper with a fifth of neon pink in it.
 /// Opaque on purpose, a see-through fill lets the desk's dots show and goes muddy.
 fn drop_fill() -> Rgba {
@@ -1639,7 +1686,8 @@ impl Render for Composer {
         let suggestion = self
             .shown_suggestion(cx)
             .filter(|_| takes)
-            .map(|s| suggestion_line(s.accepted, &s.hint));
+            .map(|s| (s.accepted, s.hint.clone()))
+            .map(|(accepted, hint)| self.suggestion_line(accepted, &hint, cx));
         let sending = draft.is_some_and(|d| d.sending);
         let can_send = takes && !sending && (!self.input_empty || !chips.is_empty());
 

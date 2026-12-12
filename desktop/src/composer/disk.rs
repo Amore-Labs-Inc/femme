@@ -2,7 +2,8 @@
 //! (else `~/.local/state/femme/drafts/`), written whole on every change and removed once the text
 //! is gone, so a quit or a crash loses nothing and a sent prompt leaves no file behind. The
 //! attachments of a draft are kept beside it, in `drafts/<sid>.files/`, one file each: the
-//! composer attaches them again (a new upload) when the session is next shown.
+//! composer attaches them again (a new upload) when the session is next shown. A chat that follows
+//! the router's suggestions without asking has an empty `drafts/<sid>.auto` beside them.
 
 use std::ffi::OsString;
 use std::io;
@@ -111,6 +112,29 @@ pub fn load_files(dir: &Path, sid: Sid) -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
+/// The marker of a chat that follows the router without asking.
+fn auto_file(dir: &Path, sid: Sid) -> PathBuf {
+    dir.join(format!("{sid}.auto"))
+}
+
+/// Whether `sid` follows the router's suggestions without asking (off when nothing says so).
+pub fn auto(dir: &Path, sid: Sid) -> bool {
+    auto_file(dir, sid).exists()
+}
+
+/// Keeps whether `sid` follows the router without asking: the marker is there exactly while on.
+pub fn set_auto(dir: &Path, sid: Sid, on: bool) -> io::Result<()> {
+    let path = auto_file(dir, sid);
+    if on {
+        std::fs::create_dir_all(dir)?;
+        return std::fs::write(path, "");
+    }
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        r => r,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,6 +185,22 @@ mod tests {
         save_files(&dir, sid, &[]).unwrap();
         assert!(!files_dir(&dir, sid).exists());
         save_files(&dir, sid, &[]).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_auto_switch_is_kept_per_chat() {
+        let dir = scratch("auto");
+        let (sid, other) = (femme_proto::Id(7), femme_proto::Id(8));
+        assert!(!auto(&dir, sid), "off by default, even with no directory");
+        set_auto(&dir, sid, true).unwrap();
+        assert!(auto(&dir, sid));
+        assert!(!auto(&dir, other));
+        // the draft's own text is not touched by it
+        assert_eq!(load(&dir, sid), None);
+        set_auto(&dir, sid, false).unwrap();
+        assert!(!auto(&dir, sid));
+        set_auto(&dir, sid, false).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

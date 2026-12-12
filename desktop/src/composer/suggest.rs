@@ -1,6 +1,7 @@
 //! The suggestion line under the input: after a pause in typing, the daemon's router names the
 //! fastest setting it expects to be good enough for the draft ("medium should do: about 20 s, high
-//! takes about 50 s"). Tab takes it for that one message; nothing applies by itself. Pure, so the
+//! takes about 50 s"). Tab takes it for that one message; nothing applies by itself, except in a
+//! chat switched to `auto`, where it arrives taken (Tab still gives it back). Pure, so the
 //! view in `composer.rs` only times, draws and sends.
 //!
 //! The daemon's side, through `Req::BoardApi`: `POST /api/router/hint` with `{"sid","text"}`
@@ -98,6 +99,12 @@ pub fn plan(effort: Option<&str>, current: Option<&str>) -> Plan {
     }
 }
 
+/// Whether a suggestion that just arrived shows already taken: in a chat that follows the router
+/// without asking (`auto`), yes; Tab still gives it back for that one message.
+pub fn arrives_taken(auto: bool) -> bool {
+    auto
+}
+
 /// The line once the suggestion is taken: what the next message runs at, then the daemon's line.
 pub fn accepted_line(hint: &Hint) -> String {
     match &hint.effort {
@@ -183,6 +190,12 @@ mod tests {
         );
         assert_eq!(plan(Some("high"), Some("high")), Plan::default());
         assert_eq!(plan(None, Some("high")), Plan::default());
+    }
+
+    #[test]
+    fn auto_chats_get_it_taken() {
+        assert!(arrives_taken(true));
+        assert!(!arrives_taken(false));
     }
 
     #[test]
