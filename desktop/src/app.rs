@@ -1081,7 +1081,7 @@ impl Render for FemmeApp {
             // empty while the board is closed).
             .child(self.board.clone())
             .child(self.lightbox.clone())
-            // The blink reminder's heart flies over everything, and takes no input.
+            // Eye care's heart flies over everything; only its card's buttons take input.
             .child(self.eyecare.heart.clone())
             .into_any_element()
     }

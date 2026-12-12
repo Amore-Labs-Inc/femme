@@ -1,12 +1,16 @@
 //! The winged heart: eye care's one messenger. It rises from the bottom of the window to hover
 //! in the right part of it, away from the text being read ([`HOVER_X`]). As a blink heart
-//! ([`Heart::send`]) it leaves the moment the person blinks (it pops), or gives up after
-//! [`GIVE_UP`] and floats away. As an invitation ([`Heart::invite`]) it carries a short caption
-//! under it on a paper plate, and stays until it is told to pop or to leave.
+//! ([`Heart::send`]) it is pink, says nothing, and leaves the moment the person blinks (it pops),
+//! or gives up after [`GIVE_UP`] and floats away. As an invitation ([`Heart::invite`]) it has a
+//! colour of its own for each kind ([`colour`]) and a small card under it ([`Card`]): a title on
+//! that colour, a sentence or two, and one or two buttons. A press of a button is emitted as an
+//! [`Answer`]; the heart stays until it is told to pop or to leave.
 //!
 //! It is a layer as big as the window, mounted last in the shell's root so it paints over
-//! everything, and it never takes input: no hitbox, no listeners, so clicks, drags and text
-//! selection under it work as if it were not there. It asks for frames only while it is on screen.
+//! everything. Only a card takes input (its buttons; a click on the card itself does nothing and
+//! does not reach what is under it). The heart and the rest of the layer have no hitbox and no
+//! listeners, so clicks, drags and text selection under them work as if they were not there. It
+//! asks for frames only while it is on screen.
 //!
 //! Where it is at a moment is a pure function of the time since it was sent ([`pose`]); motion
 //! stretches with `FEMME_MOTION_SCALE`. With motion off (scale 0, low power, reduce motion) it
@@ -17,15 +21,16 @@ use std::f32::consts::TAU;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    canvas, div, point, px, relative, Context, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Task, Window,
+    canvas, div, point, px, relative, Context, EventEmitter, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Rgba, StatefulInteractiveElement as _, Styled as _, Task, Window,
 };
 
+use super::care::{Card, Kind};
 use super::sprite;
-use crate::theme::{accent, ink, paper, rgb8, FONT_UI};
-use crate::ui::ruled;
+use crate::theme::{self, accent, ink, paper, pause, pr, rgb8, text_on, FONT_PIXEL, FONT_UI};
+use crate::ui::{self, ruled};
 
-/// Wings up. `#` the outline, `p` the heart (the theme's pink), `w` its highlight, `o` the feathers,
+/// Wings up. `#` the outline, `p` the heart ([`colour`]), `w` its highlight, `o` the feathers,
 /// `g` the shade between them.
 pub const WINGS_UP: [&str; 11] = [
     "..##.........##...##.........##..",
@@ -89,12 +94,14 @@ const START_ABOVE_BOTTOM: f32 = 80.;
 const HOVER_AT: f32 = 0.38;
 /// Where it hovers across: this fraction of the window's width (its centre), right of the text.
 pub const HOVER_X: f32 = 0.78;
-/// What is kept between it (or its caption) and the window's edges, px.
+/// What is kept between it (or its card) and the window's edges, px.
 const MARGIN: f32 = 12.;
-/// The caption's widest, px; it wraps inside.
-pub const CAPTION_W: f32 = 300.;
-/// The gap between the heart and its caption, px.
-const CAPTION_GAP: f32 = 6.;
+/// The card's widest, px; its words wrap inside.
+pub const CARD_W: f32 = 300.;
+/// The gap between the hovering heart and its card, px.
+const CARD_GAP: f32 = 6.;
+/// How tall a card's buttons are, px.
+const BUTTON_H: f32 = 26.;
 /// How long the rise takes.
 const RISE: f32 = 0.9;
 /// The sideways sway while it rises: amplitude (px) and period (s).
@@ -139,13 +146,36 @@ pub fn hover_x(w: f32) -> f32 {
     (w * HOVER_X).clamp(half, w - half)
 }
 
-/// The caption's box under a heart centred on `x`, in a window `w` wide: its left edge and width.
-/// Centred on the heart, as wide as [`CAPTION_W`] at most, and inside the window's margins.
-pub fn caption_box(x: f32, w: f32) -> (f32, f32) {
-    let width = CAPTION_W.min(w - 2. * MARGIN).max(0.);
+/// The card's box under a heart centred on `x`, in a window `w` wide: its left edge and width.
+/// Centred on the heart, as wide as [`CARD_W`] at most, and inside the window's margins.
+pub fn card_box(x: f32, w: f32) -> (f32, f32) {
+    let width = CARD_W.min(w - 2. * MARGIN).max(0.);
     let left = (x - width / 2.).clamp(MARGIN.min(w / 2.), (w - MARGIN - width).max(0.));
     (left, width)
 }
+
+/// Where a card's top edge is in a window `h` tall: under the hovering heart at the lowest point
+/// of its bob. The card does not rise, sway or bob with the heart: buttons that move are hard to
+/// press.
+pub fn card_top(h: f32) -> f32 {
+    h * HOVER_AT + sprite::dims(FRAMES[0]).1 as f32 * CELL / 2. + BOB.0 + CARD_GAP
+}
+
+/// The heart's colour: the theme's pink for a blink heart (`None`), teal for the hourly rest,
+/// yellow for the blinking exercise, so each is told apart before a word is read. All three are
+/// fills with a dark outline, never text.
+pub fn colour(kind: Option<Kind>) -> Rgba {
+    match kind {
+        None => accent(),
+        Some(Kind::Break) => pr(),
+        Some(Kind::Exercise) => pause(),
+    }
+}
+
+/// A button of the card was pressed: `true` takes the invitation up, `false` turns it down (or
+/// stops it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Answer(pub bool);
 
 fn ease_out(t: f32) -> f32 {
     1. - (1. - t.clamp(0., 1.)).powi(3)
@@ -230,8 +260,8 @@ struct Flight {
     still: bool,
     /// Seconds of real time per second of motion (`FEMME_MOTION_SCALE`).
     scale: f32,
-    /// An invitation's words; `None` for a blink heart.
-    caption: Option<SharedString>,
+    /// An invitation's card; `None` for a blink heart.
+    card: Option<Card>,
     /// When an invitation was told to leave.
     leave: Option<Instant>,
 }
@@ -244,6 +274,8 @@ pub struct Heart {
     timer: Option<Task<()>>,
 }
 
+impl EventEmitter<Answer> for Heart {}
+
 impl Heart {
     /// An empty layer.
     pub fn new() -> Self {
@@ -255,10 +287,10 @@ impl Heart {
     pub fn is_flying(&self) -> bool {
         self.flight.as_ref().is_some_and(|f| {
             if f.still {
-                return f.caption.is_some() || f.sent.elapsed() < GIVE_UP;
+                return f.card.is_some() || f.sent.elapsed() < GIVE_UP;
             }
             let motion = |at: Instant| at.duration_since(f.sent).as_secs_f32() / f.scale;
-            let leave = match &f.caption {
+            let leave = match &f.card {
                 Some(_) => f.leave.map(motion),
                 None => Some(GIVE_UP.as_secs_f32()),
             };
@@ -274,14 +306,14 @@ impl Heart {
     }
 
     /// A new flight from now.
-    fn start(caption: Option<SharedString>, cx: &Context<Self>) -> Flight {
+    fn start(card: Option<Card>, cx: &Context<Self>) -> Flight {
         let scale = crate::motion::scaled(Duration::from_secs(1)).as_secs_f32();
         Flight {
             sent: Instant::now(),
             popped: None,
             still: scale <= 0. || crate::power::low() || cx.reduce_motion(),
             scale,
-            caption,
+            card,
             leave: None,
         }
     }
@@ -307,25 +339,25 @@ impl Heart {
         cx.notify();
     }
 
-    /// Sends a heart with `caption` under it, which hovers until [`Heart::pop`] or
+    /// Sends a heart with `card` under it, which hovers until [`Heart::pop`] or
     /// [`Heart::leave`]. It takes the place of a heart on screen.
-    pub fn invite(&mut self, caption: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub fn invite(&mut self, card: Card, cx: &mut Context<Self>) {
         self.timer = None;
-        self.flight = Some(Heart::start(Some(caption.into()), cx));
+        self.flight = Some(Heart::start(Some(card), cx));
         cx.notify();
     }
 
-    /// The words under an invitation change.
-    pub fn set_caption(&mut self, caption: impl Into<SharedString>, cx: &mut Context<Self>) {
-        if let Some(f) = self.flight.as_mut().filter(|f| f.caption.is_some()) {
-            f.caption = Some(caption.into());
+    /// The card under an invitation changes.
+    pub fn set_card(&mut self, card: Card, cx: &mut Context<Self>) {
+        if let Some(f) = self.flight.as_mut().filter(|f| f.card.is_some()) {
+            f.card = Some(card);
             cx.notify();
         }
     }
 
     /// An invitation floats off now (with motion off, it goes).
     pub fn leave(&mut self, cx: &mut Context<Self>) {
-        let Some(f) = self.flight.as_mut().filter(|f| f.caption.is_some()) else {
+        let Some(f) = self.flight.as_mut().filter(|f| f.card.is_some()) else {
             return;
         };
         if f.still {
@@ -339,7 +371,7 @@ impl Heart {
     /// The person blinked: a blink heart on screen pops (or, with motion off, goes). An
     /// invitation is not a blink heart: it stays.
     pub fn blinked(&mut self, cx: &mut Context<Self>) {
-        if self.flight.as_ref().is_some_and(|f| f.caption.is_none()) {
+        if self.flight.as_ref().is_some_and(|f| f.card.is_none()) {
             self.pop(cx);
         }
     }
@@ -361,7 +393,7 @@ impl Heart {
 }
 
 impl Render for Heart {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(f) = &self.flight else {
             return div();
         };
@@ -369,7 +401,7 @@ impl Render for Heart {
         let view = window.viewport_size();
         let (w, h) = (f32::from(view.width), f32::from(view.height));
         let motion = |at: Instant| at.duration_since(f.sent).as_secs_f32() / f.scale;
-        let now = match (f.still, &f.caption) {
+        let now = match (f.still, &f.card) {
             // A still invitation stays until it is told to go, which drops the flight.
             (true, Some(_)) => still_pose(0., false, w, h),
             (true, None) => still_pose(f.sent.elapsed().as_secs_f32(), f.popped.is_some(), w, h),
@@ -382,7 +414,7 @@ impl Render for Heart {
             ),
             (false, None) => pose(motion(Instant::now()), f.popped.map(motion), w, h),
         };
-        let caption = f.caption.clone();
+        let card = f.card.clone();
         let Some(p) = now else {
             self.flight = None;
             self.timer = None;
@@ -391,39 +423,77 @@ impl Render for Heart {
         if !still {
             window.request_animation_frame();
         }
-        let (outline, pink, white) = (rgb8(OUTLINE), accent(), rgb8(0xFFFFFF));
+        let body = colour(card.as_ref().map(|c| c.kind));
+        let (outline, white) = (rgb8(OUTLINE), rgb8(0xFFFFFF));
         let (feather, shade) = (rgb8(FEATHER), rgb8(SHADE));
         let rows = FRAMES[p.frame];
         let (cw, ch) = sprite::dims(rows);
         let cell = CELL * p.scale;
         let origin = point(p.x - cw as f32 * cell / 2., p.y - ch as f32 * cell / 2.);
-        // The caption stays where the heart's hover puts it, under the unscaled heart, and fades
-        // with it.
-        let plate = caption.map(|text| {
-            let (left, width) = caption_box(p.x, w);
-            let top = p.y + ch as f32 * CELL / 2. + CAPTION_GAP;
+        // The card waits under the hover point from the start (the heart flies up to it) and
+        // fades with the heart. A press while it fades finds nothing to answer.
+        let plate = card.map(|c| {
+            let (left, width) = card_box(hover_x(w), w);
+            let buttons = div()
+                .flex()
+                .justify_end()
+                .gap(px(8.))
+                .child(
+                    ui::button("eye-care-no", c.no)
+                        .h(px(BUTTON_H))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Answer(false)))),
+                )
+                .children(c.yes.map(|yes| {
+                    ui::button_dark("eye-care-yes", yes)
+                        .h(px(BUTTON_H))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Answer(true))))
+                }));
             div()
                 .absolute()
                 .left(px(left))
-                .top(px(top))
+                .top(px(card_top(h)))
                 .w(px(width))
-                .flex()
-                .justify_center()
                 .opacity(p.alpha)
                 .child(
                     ruled(div())
+                        .id("eye-care-card")
+                        .occlude()
+                        .flex()
+                        .flex_col()
                         .bg(paper())
-                        .text_color(ink())
-                        .font_family(FONT_UI)
-                        .text_size(px(13.))
-                        .line_height(relative(1.3))
-                        .px(px(8.))
-                        .py(px(3.))
-                        .child(text),
+                        .shadow(theme::shadow())
+                        .child(
+                            div()
+                                .px(px(8.))
+                                .py(px(2.))
+                                .bg(body)
+                                .text_color(text_on(body))
+                                .font_family(FONT_PIXEL)
+                                .text_size(px(20.))
+                                .line_height(relative(1.))
+                                .child(c.title),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.))
+                                // Room right and below for the buttons' own shadows.
+                                .pl(px(10.))
+                                .pr(px(12.))
+                                .pt(px(6.))
+                                .pb(px(10.))
+                                .text_color(ink())
+                                .font_family(FONT_UI)
+                                .text_size(px(13.))
+                                .line_height(relative(1.35))
+                                .child(c.words)
+                                .child(buttons),
+                        ),
                 )
         });
-        // Plain boxes, text and a canvas: none has a hitbox, so the pointer goes straight through,
-        // and the text under them can still be selected.
+        // The layer itself and the canvas have no hitbox, so the pointer goes straight through
+        // them, and the text under them can still be selected; only the card takes it.
         div()
             .absolute()
             .top_0()
@@ -441,7 +511,7 @@ impl Render for Heart {
                             p.alpha,
                             |c| match c {
                                 b'#' => Some(outline),
-                                b'p' => Some(pink),
+                                b'p' => Some(body),
                                 b'w' => Some(white),
                                 b'o' => Some(feather),
                                 b'g' => Some(shade),
@@ -558,7 +628,7 @@ mod tests {
     }
 
     #[test]
-    fn it_and_its_caption_stay_inside_the_window_at_any_width() {
+    fn it_and_its_card_stay_inside_the_window_at_any_width() {
         let half = sprite::dims(FRAMES[0]).0 as f32 * CELL / 2.;
         for w in [200., 320., 420., 640., 900., 1400., 2560.] {
             for i in 0..200 {
@@ -569,19 +639,24 @@ mod tests {
                     "w {w}, t {t}: x {}",
                     p.x
                 );
-                let (left, width) = caption_box(p.x, w);
+                let (left, width) = card_box(p.x, w);
                 assert!(
                     left >= 0. && left + width <= w + 0.001,
                     "w {w}: {left} + {width}"
                 );
             }
-            // The caption is centred under the heart when there is room.
+            // The card is centred under the heart when there is room, and below its lowest bob.
             let x = hover_x(w);
-            let (left, width) = caption_box(x, w);
+            let (left, width) = card_box(x, w);
             if w >= 900. {
                 assert!((left + width / 2. - x).abs() < 0.01 || left + width + MARGIN >= w - 0.01);
-                assert_eq!(width, CAPTION_W);
+                assert_eq!(width, CARD_W);
             }
+            let lowest = (0..200)
+                .filter_map(|i| pose_until(1. + i as f32 / 20., None, None, w, H))
+                .map(|p| p.y + sprite::dims(FRAMES[0]).1 as f32 * CELL / 2.)
+                .fold(0f32, f32::max);
+            assert!(card_top(H) >= lowest + CARD_GAP - 0.01, "w {w}: {lowest}");
         }
         // Right of the middle, where the text is not.
         assert!(hover_x(1400.) > 1000.);

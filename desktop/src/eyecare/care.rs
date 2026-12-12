@@ -4,29 +4,39 @@
 //! answers with what the heart should do ([`Say`]). No gpui and no clock of its own, so every rule
 //! below is tested without waiting an hour.
 //!
-//! Three nudges, each now and then, none needing a click:
+//! Three nudges, each now and then:
 //! - A blink heart when the eyes run dry again and again ([`Dose`]); between those the top bar's
-//!   eye is quietly marked dry from an [`Event::Dry`] until the next blink ([`Care::dry`]).
-//! - Once an hour at the screen ([`Breaks`]): the heart hovers with [`BREAK_CAPTION`] for
-//!   [`BREAK_FOR`], at a calm moment (or [`CALM_WITHIN`] after it became due), then not again for
-//!   [`BREAK_AGAIN`].
+//!   eye is quietly marked dry from an [`Event::Dry`] until the next blink ([`Care::dry`]). It
+//!   says nothing and asks nothing.
+//! - Once an hour at the screen ([`Breaks`]): a heart of its own colour with a card
+//!   ([`break_card`]) that says what it is and has two buttons, at a calm moment (or
+//!   [`CALM_WITHIN`] after it became due). Taken up or left unanswered for [`ANSWER_WITHIN`], it
+//!   is not shown again for [`BREAK_AGAIN`]; turned down, not for [`BREAK_DECLINED`].
 //! - A blinking exercise of [`SLOW_BLINKS`] slow blinks, [`EXERCISES_A_DAY`] a day, at least
 //!   [`EXERCISE_GAP`] apart, never in the first [`FACE_FIRST`] of watching a face, never next to
-//!   the break. Each slow blink counts one down; with none for [`SLOW_WAIT`] it floats off and is
-//!   offered again no sooner than [`RE_OFFER`], and later still each time it is left undone again.
+//!   the break. It is offered on a card ([`exercise_offer`]) and begins at `start` (or at the
+//!   first slow blink); then each slow blink counts one down ([`exercise_card`]). Turned down,
+//!   stopped, unanswered for [`ANSWER_WITHIN`] or with no slow blink for [`SLOW_WAIT`], it floats
+//!   off and is offered again no sooner than [`RE_OFFER`], and later still each time it is left
+//!   undone again.
+//!
+//! The buttons' answers come back through [`Care::answer`].
 //!
 //! Two clocks: the real one (an [`Instant`]: the dose, the animations' lengths, the exercise's
 //! [`SLOW_WAIT`]) and the care clock, a wall time that runs `speed` times as fast as the real one
 //! (`FEMME_EYECARE_SPEED`, for demos; 1 otherwise): [`Breaks`] and every wait of minutes or hours.
+//! A card's own waits ([`ANSWER_WITHIN`], [`SLOW_WAIT`]) are real time: reading takes what it takes.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use femme_blink::{Breaks, Dose, Event, EXERCISES_A_DAY, SLOW_BLINK, SLOW_BLINKS};
 
-/// The real time the break's heart hovers.
-pub const BREAK_FOR: Duration = Duration::from_secs(12);
+/// The real time a card waits for an answer before its heart floats off.
+pub const ANSWER_WITHIN: Duration = Duration::from_secs(30);
 /// After the break was shown, it is not shown again for this long (care clock).
 pub const BREAK_AGAIN: Duration = Duration::from_secs(20 * 60);
+/// After the break was turned down (`not now`), it is not shown again for this long (care clock).
+pub const BREAK_DECLINED: Duration = Duration::from_secs(60 * 60);
 /// A due invitation waits this long for a calm moment, then shows anyway (care clock).
 pub const CALM_WITHIN: Duration = Duration::from_secs(10 * 60);
 /// Finished exercises are at least this far apart (care clock).
@@ -38,20 +48,68 @@ pub const AFTER_BREAK: Duration = Duration::from_secs(5 * 60);
 /// An exercise left undone is offered again no sooner than this (care clock); twice, four and at
 /// most eight times as long when it is left undone again and again.
 pub const RE_OFFER: Duration = Duration::from_secs(60 * 60);
-/// The real time the exercise waits for a slow blink, at the offer and between two of them.
+/// The real time a begun exercise waits for a slow blink, at its start and between two of them.
 pub const SLOW_WAIT: Duration = Duration::from_secs(20);
 /// Finished exercises older than this are forgotten (care clock).
 const KEEP_DONE: Duration = Duration::from_secs(2 * 24 * 60 * 60);
 
-/// The break's caption.
-pub const BREAK_CAPTION: &str = "an hour at the screen · take five away from it";
+/// Which invitation a heart brings: it sets the heart's colour, so the two are told apart at a
+/// glance (and from the pink blink heart, which brings none).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// An hour at the screen: rest the eyes.
+    Break,
+    /// The blinking exercise.
+    Exercise,
+}
 
-/// The exercise's caption with `left` slow blinks to go.
-pub fn exercise_caption(left: u32) -> String {
-    if left == SLOW_BLINKS {
-        format!("{SLOW_BLINKS} slow blinks · close, squeeze, open")
-    } else {
-        format!("{left} to go · close, squeeze, open")
+/// The card under an invitation's heart: what it is, in plain words, and its buttons.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Card {
+    /// Which invitation.
+    pub kind: Kind,
+    /// Its name, a few words.
+    pub title: &'static str,
+    /// What is asked and why, a sentence or two.
+    pub words: String,
+    /// The button that takes it up ([`Care::answer`] with `true`); `None` once it was.
+    pub yes: Option<&'static str>,
+    /// The button that turns it down or stops it ([`Care::answer`] with `false`).
+    pub no: &'static str,
+}
+
+/// The break's card.
+pub fn break_card() -> Card {
+    Card {
+        kind: Kind::Break,
+        title: "rest your eyes",
+        words: "An hour at the screen without a rest. Take five minutes away from it.".into(),
+        yes: Some("ok"),
+        no: "not now",
+    }
+}
+
+/// The card that offers the exercise.
+pub fn exercise_offer() -> Card {
+    Card {
+        kind: Kind::Exercise,
+        title: "blinking exercise",
+        words: format!(
+            "{SLOW_BLINKS} slow blinks to wet your eyes: close, squeeze, open. The camera counts them."
+        ),
+        yes: Some("start"),
+        no: "not now",
+    }
+}
+
+/// The card of a begun exercise with `left` slow blinks to go.
+pub fn exercise_card(left: u32) -> Card {
+    Card {
+        kind: Kind::Exercise,
+        title: "blinking exercise",
+        words: format!("{left} to go · close, squeeze, open"),
+        yes: None,
+        no: "stop",
     }
 }
 
@@ -62,22 +120,27 @@ pub enum Say {
     Heart,
     /// The person blinked: a blink heart on screen pops.
     Blinked,
-    /// Show the captioned heart with these words.
-    Invite(String),
-    /// The captioned heart's words change.
-    Caption(String),
-    /// The captioned heart pops: the exercise is done.
+    /// Show an invitation: a heart of the card's kind with the card under it.
+    Invite(Card),
+    /// The invitation's card changes.
+    Caption(Card),
+    /// The invitation's heart pops: the break was taken up.
+    Pop,
+    /// The invitation's heart pops: the exercise is done.
     Done,
-    /// The captioned heart floats off.
+    /// The invitation's heart floats off.
     Leave,
 }
 
-/// The captioned heart on screen.
+/// The invitation on screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Up {
     /// The hourly break, shown at this real time.
     Break { since: Instant },
-    /// The exercise with `left` slow blinks to go; the last slow blink (or the offer) was at `since`.
+    /// The exercise, offered at this real time and not begun.
+    Offer { since: Instant },
+    /// The begun exercise with `left` slow blinks to go; the last slow blink (or its start) was
+    /// at `since`.
     Exercise { left: u32, since: Instant },
 }
 
@@ -170,7 +233,7 @@ impl Care {
         self.dry
     }
 
-    /// A captioned heart is on screen (its clock wants a look every second).
+    /// An invitation is on screen (its clock wants a look every second).
     pub fn busy(&self) -> bool {
         self.up.is_some()
     }
@@ -227,6 +290,13 @@ impl Care {
             Event::Blink(shut) => {
                 self.dry = false;
                 out.push(Say::Blinked);
+                // A slow blink at the offer is a yes without a click.
+                if *shut >= SLOW_BLINK && matches!(self.up, Some(Up::Offer { .. })) {
+                    self.up = Some(Up::Exercise {
+                        left: SLOW_BLINKS,
+                        since: now,
+                    });
+                }
                 if let Some(Up::Exercise { left, since }) = &mut self.up {
                     if *shut >= SLOW_BLINK {
                         *left -= 1;
@@ -238,7 +308,7 @@ impl Care {
                             self.prune(t);
                             out.push(Say::Done);
                         } else {
-                            out.push(Say::Caption(exercise_caption(*left)));
+                            out.push(Say::Caption(exercise_card(*left)));
                         }
                     }
                 }
@@ -284,12 +354,42 @@ impl Care {
         self.dry = false;
         self.follow_seen(t);
         match self.up.take() {
-            Some(Up::Exercise { .. }) => {
+            Some(Up::Offer { .. } | Up::Exercise { .. }) => {
                 self.put_off(t);
                 vec![Say::Leave]
             }
             Some(Up::Break { .. }) => vec![Say::Leave],
             None => Vec::new(),
+        }
+    }
+
+    /// A button of the card on screen was pressed at `now`: `yes` takes the invitation up, else
+    /// it is turned down (or, once begun, stopped). With no invitation up it says nothing.
+    pub fn answer(&mut self, now: Instant, yes: bool) -> Vec<Say> {
+        let t = self.clock(now);
+        match (self.up, yes) {
+            (Some(Up::Break { .. }), true) => {
+                self.up = None;
+                vec![Say::Pop]
+            }
+            (Some(Up::Break { .. }), false) => {
+                self.up = None;
+                self.break_quiet = Some(t + BREAK_DECLINED);
+                vec![Say::Leave]
+            }
+            (Some(Up::Offer { .. }), true) => {
+                self.up = Some(Up::Exercise {
+                    left: SLOW_BLINKS,
+                    since: now,
+                });
+                vec![Say::Caption(exercise_card(SLOW_BLINKS))]
+            }
+            (Some(Up::Offer { .. } | Up::Exercise { .. }), false) => {
+                self.up = None;
+                self.put_off(t);
+                vec![Say::Leave]
+            }
+            (Some(Up::Exercise { .. }), true) | (None, _) => Vec::new(),
         }
     }
 
@@ -325,8 +425,13 @@ impl Care {
     pub fn tick(&mut self, now: Instant, heart_busy: bool) -> Vec<Say> {
         let t = self.clock(now);
         match self.up {
-            Some(Up::Break { since }) if now.saturating_duration_since(since) >= BREAK_FOR => {
+            Some(Up::Break { since }) if now.saturating_duration_since(since) >= ANSWER_WITHIN => {
                 self.up = None;
+                return vec![Say::Leave];
+            }
+            Some(Up::Offer { since }) if now.saturating_duration_since(since) >= ANSWER_WITHIN => {
+                self.up = None;
+                self.put_off(t);
                 return vec![Say::Leave];
             }
             Some(Up::Exercise { since, .. })
@@ -361,15 +466,12 @@ impl Care {
             let after = t + AFTER_BREAK;
             self.exercise_wait = Some(self.exercise_wait.map_or(after, |w| w.max(after)));
             self.exercise_due = None;
-            return vec![Say::Invite(BREAK_CAPTION.into())];
+            return vec![Say::Invite(break_card())];
         }
         if self.exercise_due.is_some_and(ripe) {
-            self.up = Some(Up::Exercise {
-                left: SLOW_BLINKS,
-                since: now,
-            });
+            self.up = Some(Up::Offer { since: now });
             self.exercise_due = None;
-            return vec![Say::Invite(exercise_caption(SLOW_BLINKS))];
+            return vec![Say::Invite(exercise_offer())];
         }
         Vec::new()
     }
@@ -454,11 +556,37 @@ mod tests {
     }
 
     fn invite_break() -> Vec<Say> {
-        vec![Say::Invite(BREAK_CAPTION.into())]
+        vec![Say::Invite(break_card())]
     }
 
     fn invite_exercise() -> Vec<Say> {
-        vec![Say::Invite(exercise_caption(SLOW_BLINKS))]
+        vec![Say::Invite(exercise_offer())]
+    }
+
+    impl T {
+        fn answer(&mut self, yes: bool) -> Vec<Say> {
+            self.care.answer(self.now, yes)
+        }
+    }
+
+    #[test]
+    fn the_cards_say_what_they_are_and_only_an_offer_can_be_taken_up() {
+        let (rest, offer, going) = (break_card(), exercise_offer(), exercise_card(12));
+        assert_eq!(
+            (rest.kind, rest.yes, rest.no),
+            (Kind::Break, Some("ok"), "not now")
+        );
+        assert_eq!(
+            (offer.kind, offer.yes, offer.no),
+            (Kind::Exercise, Some("start"), "not now")
+        );
+        assert!(offer.words.starts_with("15 slow blinks"), "{}", offer.words);
+        assert_eq!(
+            (going.kind, going.yes, going.no),
+            (Kind::Exercise, None, "stop")
+        );
+        assert_eq!(going.words, "12 to go · close, squeeze, open");
+        assert_eq!(offer.title, going.title);
     }
 
     #[test]
@@ -512,12 +640,31 @@ mod tests {
         // The agent starts working: the break shows at once.
         assert_eq!(t.at(64 * MIN).calm(true), invite_break());
         assert!(t.care.busy());
-        // It hovers twelve seconds, then floats off.
-        assert_eq!(t.at(64 * MIN + 11).tick(), []);
-        assert_eq!(t.at(64 * MIN + 12).tick(), [Say::Leave]);
+        // Unanswered, it waits thirty seconds, then floats off.
+        assert_eq!(t.at(64 * MIN + 29).tick(), []);
+        assert_eq!(t.at(64 * MIN + 30).tick(), [Say::Leave]);
         // Still at the screen, still calm: nothing for twenty minutes, then the same again.
-        assert_eq!(t.ticks(64 * MIN + 20, 84 * MIN - 10), None);
+        assert_eq!(t.ticks(64 * MIN + 40, 84 * MIN - 10), None);
         assert_eq!(t.at(84 * MIN).tick(), invite_break());
+    }
+
+    #[test]
+    fn ok_pops_the_break_and_not_now_keeps_it_away_for_an_hour() {
+        let mut t = T::no_exercise();
+        t.face();
+        t.at(60 * MIN).tick();
+        assert_eq!(t.at(60 * MIN).calm(true), invite_break());
+        assert_eq!(t.at(60 * MIN + 4).answer(true), [Say::Pop]);
+        assert!(!t.care.busy());
+        assert_eq!(t.answer(true), [], "nothing is up to answer");
+        // Said ok and stayed: asked again twenty minutes after it was shown.
+        assert_eq!(t.ticks(60 * MIN + 10, 80 * MIN - 10), None);
+        assert_eq!(t.at(80 * MIN).tick(), invite_break());
+        // Not now: an hour of quiet from the answer.
+        assert_eq!(t.at(80 * MIN + 5).answer(false), [Say::Leave]);
+        assert!(!t.care.busy());
+        assert_eq!(t.ticks(80 * MIN + 10, 140 * MIN), None);
+        assert_eq!(t.at(140 * MIN + 10).tick(), invite_break());
     }
 
     #[test]
@@ -599,6 +746,33 @@ mod tests {
     }
 
     #[test]
+    fn start_begins_the_exercise_and_stop_or_not_now_puts_it_off() {
+        let mut t = warmed_up();
+        t.at(20 * MIN).calm(true);
+        // The offer waits for an answer longer than a begun exercise waits for a blink.
+        assert_eq!(t.at(20 * MIN + 25).tick(), []);
+        assert_eq!(
+            t.at(20 * MIN + 26).answer(true),
+            [Say::Caption(exercise_card(SLOW_BLINKS))]
+        );
+        assert_eq!(t.answer(true), [], "begun: there is no yes left");
+        assert_eq!(
+            t.at(20 * MIN + 30).ev(Event::Blink(SLOW_BLINK)),
+            [Say::Blinked, Say::Caption(exercise_card(SLOW_BLINKS - 1))]
+        );
+        // Stop: it floats off and is offered again an hour later at the earliest.
+        assert_eq!(t.at(20 * MIN + 40).answer(false), [Say::Leave]);
+        assert!(!t.care.busy());
+        assert_eq!(t.care.exercise_wait, Some(t.care.clock(t.now) + RE_OFFER));
+        assert_eq!(t.care.done(), [] as [u64; 0]);
+        // Not now at the offer does the same.
+        let mut t = warmed_up();
+        t.at(20 * MIN).calm(true);
+        assert_eq!(t.at(20 * MIN + 3).answer(false), [Say::Leave]);
+        assert_eq!(t.care.exercise_wait, Some(t.care.clock(t.now) + RE_OFFER));
+    }
+
+    #[test]
     fn slow_blinks_count_it_down_and_quick_ones_do_nothing() {
         let mut t = warmed_up();
         t.at(20 * MIN).calm(true);
@@ -607,15 +781,15 @@ mod tests {
             t.at(s + 1).ev(Event::Blink(Duration::from_millis(250))),
             [Say::Blinked]
         );
+        // The first slow blink at the offer begins it without a click.
         for left in (1..SLOW_BLINKS).rev() {
             s += 15;
             assert_eq!(
                 t.at(s).ev(Event::Blink(Duration::from_millis(1500))),
-                [Say::Blinked, Say::Caption(exercise_caption(left))]
+                [Say::Blinked, Say::Caption(exercise_card(left))]
             );
             assert_eq!(t.at(s + 10).tick(), []);
         }
-        assert_eq!(exercise_caption(12), "12 to go · close, squeeze, open");
         // Its eyes shut a second: rest, as far as the watcher knows, but it stays.
         assert_eq!(t.at(s + 16).ev(Event::Rest(true)), []);
         t.at(s + 17).ev(Event::Rest(false));
@@ -628,15 +802,15 @@ mod tests {
     }
 
     #[test]
-    fn with_no_slow_blink_for_twenty_seconds_it_leaves_and_comes_back_an_hour_later() {
+    fn an_offer_left_unanswered_or_an_exercise_abandoned_leaves_and_comes_back_an_hour_later() {
         let mut t = warmed_up();
         t.at(20 * MIN).calm(true);
-        assert_eq!(t.at(20 * MIN + 19).tick(), []);
-        assert_eq!(t.at(20 * MIN + 20).tick(), [Say::Leave]);
+        assert_eq!(t.at(20 * MIN + 29).tick(), []);
+        assert_eq!(t.at(20 * MIN + 30).tick(), [Say::Leave]);
         assert_eq!(t.care.done(), [] as [u64; 0]);
         let back = t.care.clock(t.now) + RE_OFFER;
         assert_eq!(t.care.exercise_wait, Some(back));
-        assert_eq!(t.ticks(20 * MIN + 30, 60 * MIN - 10), None);
+        assert_eq!(t.ticks(20 * MIN + 40, 60 * MIN - 10), None);
         assert!(!t.care.exercise_ready(back - Duration::from_secs(1)));
         // Begun, then abandoned: twenty seconds after the last slow blink.
         let mut t = warmed_up();
@@ -650,7 +824,7 @@ mod tests {
     fn an_exercise_left_undone_again_and_again_is_offered_less_and_less_often() {
         let mut t = warmed_up();
         t.at(20 * MIN).calm(true);
-        t.at(20 * MIN + 20).tick();
+        t.at(20 * MIN + 30).tick();
         let now = t.care.clock(t.now);
         assert_eq!(t.care.exercise_wait, Some(now + RE_OFFER));
         // Left again: two hours, four, eight, and never longer.
@@ -673,14 +847,14 @@ mod tests {
         let mut t = T::new();
         t.face();
         // The exercise is due from 08:20, shows by its ten-minute limit at 08:30, and is left
-        // undone: it may come back at 09:30:20.
+        // unanswered: it may come back at 09:30:30.
         assert_eq!(t.ticks(0, 40 * MIN), Some((30 * MIN, invite_exercise())));
-        t.at(30 * MIN + 20).tick();
+        assert_eq!(t.at(30 * MIN + 30).tick(), [Say::Leave]);
         // An hour later both are due: the break shows, the exercise waits.
         t.at(60 * MIN).tick();
-        assert_eq!(t.at(90 * MIN + 20).calm(true), invite_break());
-        assert_eq!(t.at(90 * MIN + 40).tick(), [Say::Leave]);
-        assert_eq!(t.ticks(90 * MIN + 50, 95 * MIN + 10), None);
+        assert_eq!(t.at(90 * MIN + 30).calm(true), invite_break());
+        assert_eq!(t.at(90 * MIN + 60).tick(), [Say::Leave]);
+        assert_eq!(t.ticks(90 * MIN + 70, 95 * MIN + 20), None);
         assert_eq!(t.at(95 * MIN + 30).tick(), invite_exercise());
     }
 
@@ -709,7 +883,7 @@ mod tests {
     }
 
     #[test]
-    fn the_speed_runs_the_care_clock_but_not_the_dose_or_the_slow_wait() {
+    fn the_speed_runs_the_care_clock_but_not_the_dose_or_a_cards_wait() {
         let mut t = T::with(120., Vec::new());
         t.face();
         // An hour of the care clock in thirty seconds.
@@ -720,11 +894,11 @@ mod tests {
             "20 min of face in 10 s, 10 min more in 5"
         );
         assert_eq!(at, 20);
-        assert_eq!(t.at(39).tick(), []);
+        assert_eq!(t.at(49).tick(), []);
         assert_eq!(
-            t.at(40).tick(),
+            t.at(50).tick(),
             [Say::Leave],
-            "the slow wait is twenty real seconds"
+            "the card waits thirty real seconds for an answer"
         );
     }
 

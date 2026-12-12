@@ -1,5 +1,6 @@
 //! The eye care switch: owns the camera watch (`femme-blink`) and the deciding ([`Care`]), and
-//! drives the winged heart ([`Heart`]) with what the deciding says. The deciding lives as long as
+//! drives the winged heart ([`Heart`]) with what the deciding says; a press of a button on the
+//! heart's card ([`Answer`]) goes back to the deciding. The deciding lives as long as
 //! the app, so the count of time at the screen survives the camera being released and started
 //! again; a slow clock ([`LOOK_EVERY`]) asks it what is due while the switch is on.
 //!
@@ -16,11 +17,11 @@
 use std::time::{Duration, Instant, SystemTime};
 
 use femme_blink::{Event, Options, Watch};
-use gpui::{Context, Entity, Task};
+use gpui::{Context, Entity, Subscription, Task};
 use tokio::sync::mpsc;
 
 use super::care::{Care, Say};
-use super::heart::Heart;
+use super::heart::{Answer, Heart};
 use super::prefs;
 
 // ponytail: watches only while FEMME is the active window; add an "everywhere" mode if asked
@@ -33,7 +34,7 @@ pub const RETRY: Duration = Duration::from_secs(30);
 pub const CLOSED_FOR: Duration = Duration::from_millis(150);
 /// How often the care clock is looked at while the switch is on and nothing is up.
 pub const LOOK_EVERY: Duration = Duration::from_secs(10);
-/// How often while a captioned heart is up (it has seconds-long waits of its own).
+/// How often while an invitation is up (it has seconds-long waits of its own).
 const LOOK_UP: Duration = Duration::from_secs(1);
 
 /// `FEMME_EYECARE_SPEED`, when it is a number from 1 to 100000; else 1.
@@ -87,6 +88,8 @@ pub struct Blink {
     heart: Entity<Heart>,
     /// The care clock's look, while the switch is on.
     clock: Option<Task<()>>,
+    /// The card's buttons.
+    _answers: Subscription,
 }
 
 impl Blink {
@@ -99,6 +102,10 @@ impl Blink {
             .map_or(0, |d| d.as_secs() as i64);
         let offset = crate::accounts::clock::local_offset(unix);
         let speed = speed();
+        let answers = cx.subscribe(&heart, |t, _, answer: &Answer, cx| {
+            let says = t.care.answer(Instant::now(), answer.0);
+            t.apply(says, cx);
+        });
         let mut this = Blink {
             on: false,
             active,
@@ -112,6 +119,7 @@ impl Blink {
             keep: speed == 1.,
             heart,
             clock: None,
+            _answers: answers,
         };
         this.set_on(on, cx);
         this
@@ -165,9 +173,9 @@ impl Blink {
                 match say {
                     Say::Heart => h.send(cx),
                     Say::Blinked => h.blinked(cx),
-                    Say::Invite(words) => h.invite(words, cx),
-                    Say::Caption(words) => h.set_caption(words, cx),
-                    Say::Done => h.pop(cx),
+                    Say::Invite(card) => h.invite(card, cx),
+                    Say::Caption(card) => h.set_card(card, cx),
+                    Say::Pop | Say::Done => h.pop(cx),
                     Say::Leave => h.leave(cx),
                 }
             }
@@ -175,7 +183,7 @@ impl Blink {
     }
 
     /// Looks at the care clock now and again while the switch is on: every [`LOOK_EVERY`], or
-    /// every [`LOOK_UP`] while a captioned heart is up.
+    /// every [`LOOK_UP`] while an invitation is up.
     fn run_clock(&mut self, cx: &mut Context<Self>) {
         self.clock = Some(cx.spawn(async move |this, cx| loop {
             let Ok(every) =

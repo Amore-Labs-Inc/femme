@@ -2,11 +2,13 @@
 //!
 //! - Eye care ([`blink`]): while FEMME is the active window the webcam is watched
 //!   (`femme-blink`), and a few nudges come now and then, each at a good moment ([`care`]): a small
-//!   winged heart ([`heart`]) when the eyes run dry again and again, which leaves the moment the
-//!   person blinks; the same heart with a caption once an hour at the screen (take five away from
-//!   it) and for a blinking exercise of slow blinks, three times a day, preferably while the agent
-//!   on show is working and the person waits. Nothing needs a click. A pixel eye at the right end
-//!   of the top bar says the camera is on, and turns pink while the eyes have run dry.
+//!   pink winged heart ([`heart`]) when the eyes run dry again and again, which leaves the moment
+//!   the person blinks; a teal one once an hour at the screen (take five away from it) and a
+//!   yellow one for a blinking exercise of slow blinks, three times a day, preferably while the
+//!   agent on show is working and the person waits. Those two bring a small card that says what
+//!   they are, with a button to take it up and one to turn it down; unanswered, they leave by
+//!   themselves. A pixel eye at the right end of the top bar says the camera is on, and turns
+//!   pink while the eyes have run dry.
 //! - Screen warmth ([`warmth`]): the whole screen's colour temperature follows the clock, white by
 //!   day and warm in the evening.
 //!
