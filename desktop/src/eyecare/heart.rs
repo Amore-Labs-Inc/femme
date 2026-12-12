@@ -1,6 +1,8 @@
-//! The winged heart: the blink reminder's nudge. It rises from the bottom of the window, hovers,
-//! and leaves the moment the person blinks (it pops), or gives up after [`GIVE_UP`] and floats
-//! away.
+//! The winged heart: eye care's one messenger. It rises from the bottom of the window to hover
+//! in the right part of it, away from the text being read ([`HOVER_X`]). As a blink heart
+//! ([`Heart::send`]) it leaves the moment the person blinks (it pops), or gives up after
+//! [`GIVE_UP`] and floats away. As an invitation ([`Heart::invite`]) it carries a short caption
+//! under it on a paper plate, and stays until it is told to pop or to leave.
 //!
 //! It is a layer as big as the window, mounted last in the shell's root so it paints over
 //! everything, and it never takes input: no hitbox, no listeners, so clicks, drags and text
@@ -15,11 +17,13 @@ use std::f32::consts::TAU;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    canvas, div, point, Context, IntoElement, ParentElement as _, Render, Styled as _, Task, Window,
+    canvas, div, point, px, relative, Context, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Task, Window,
 };
 
 use super::sprite;
-use crate::theme::{accent, rgb8};
+use crate::theme::{accent, ink, paper, rgb8, FONT_UI};
+use crate::ui::ruled;
 
 /// Wings up. `#` the outline, `p` the heart (the theme's pink), `w` its highlight, `o` the feathers,
 /// `g` the shade between them.
@@ -83,6 +87,14 @@ pub const CELL: f32 = 3.;
 const START_ABOVE_BOTTOM: f32 = 80.;
 /// Where it hovers: this fraction of the window's height from the top (its centre).
 const HOVER_AT: f32 = 0.38;
+/// Where it hovers across: this fraction of the window's width (its centre), right of the text.
+pub const HOVER_X: f32 = 0.78;
+/// What is kept between it (or its caption) and the window's edges, px.
+const MARGIN: f32 = 12.;
+/// The caption's widest, px; it wraps inside.
+pub const CAPTION_W: f32 = 300.;
+/// The gap between the heart and its caption, px.
+const CAPTION_GAP: f32 = 6.;
 /// How long the rise takes.
 const RISE: f32 = 0.9;
 /// The sideways sway while it rises: amplitude (px) and period (s).
@@ -117,6 +129,24 @@ pub struct Pose {
     pub frame: usize,
 }
 
+/// The centre line it hovers on in a window `w` wide: [`HOVER_X`] of it, moved in so the heart and
+/// its sway stay inside (the middle when the window is too narrow for that).
+pub fn hover_x(w: f32) -> f32 {
+    let half = sprite::dims(FRAMES[0]).0 as f32 * CELL / 2. + SWAY.0 + MARGIN;
+    if w < 2. * half {
+        return w / 2.;
+    }
+    (w * HOVER_X).clamp(half, w - half)
+}
+
+/// The caption's box under a heart centred on `x`, in a window `w` wide: its left edge and width.
+/// Centred on the heart, as wide as [`CAPTION_W`] at most, and inside the window's margins.
+pub fn caption_box(x: f32, w: f32) -> (f32, f32) {
+    let width = CAPTION_W.min(w - 2. * MARGIN).max(0.);
+    let left = (x - width / 2.).clamp(MARGIN.min(w / 2.), (w - MARGIN - width).max(0.));
+    (left, width)
+}
+
 fn ease_out(t: f32) -> f32 {
     1. - (1. - t.clamp(0., 1.)).powi(3)
 }
@@ -133,7 +163,7 @@ fn flying(t: f32, w: f32, h: f32) -> Pose {
     };
     // The sway swells and dies over the rise, so the hover starts where the rise ended.
     let envelope = (std::f32::consts::PI * (t / RISE).clamp(0., 1.)).sin();
-    let x = w / 2. + SWAY.0 * (TAU * t / SWAY.1).sin() * envelope;
+    let x = hover_x(w) + SWAY.0 * (TAU * t / SWAY.1).sin() * envelope;
     Pose {
         x,
         y,
@@ -143,26 +173,31 @@ fn flying(t: f32, w: f32, h: f32) -> Pose {
     }
 }
 
-/// Where the heart is `t` seconds (of motion time) after it was sent, in a `w` by `h` window;
+/// Where a blink heart is `t` seconds (of motion time) after it was sent, in a `w` by `h` window;
 /// `popped` is when a blink came, if one did. `None`: it is gone.
 pub fn pose(t: f32, popped: Option<f32>, w: f32, h: f32) -> Option<Pose> {
-    let give_up = GIVE_UP.as_secs_f32();
+    pose_until(t, popped, Some(GIVE_UP.as_secs_f32()), w, h)
+}
+
+/// [`pose`] for a heart that leaves at `leave` (motion time), or hovers on while that is `None`.
+pub fn pose_until(t: f32, popped: Option<f32>, leave: Option<f32>, w: f32, h: f32) -> Option<Pose> {
     if let Some(at) = popped.filter(|at| *at <= t) {
         let u = (t - at) / POP;
         if u >= 1. {
             return None;
         }
         // It pops where the blink found it.
-        let there = pose(at, None, w, h)?;
+        let there = pose_until(at, None, leave, w, h)?;
         return Some(Pose {
             scale: 1. + (POP_GROW - 1.) * ease_out(u),
             alpha: (1. - u) * there.alpha,
             ..there
         });
     }
-    if t < give_up {
-        return Some(flying(t, w, h));
-    }
+    let give_up = match leave {
+        Some(at) if t >= at => at,
+        _ => return Some(flying(t, w, h)),
+    };
     let u = (t - give_up) / LEAVE;
     if u >= 1. {
         return None;
@@ -179,7 +214,7 @@ pub fn pose(t: f32, popped: Option<f32>, w: f32, h: f32) -> Option<Pose> {
 /// Where it is with motion off: at the hover point, wings up, until a blink or [`GIVE_UP`].
 pub fn still_pose(t: f32, popped: bool, w: f32, h: f32) -> Option<Pose> {
     (!popped && t < GIVE_UP.as_secs_f32()).then_some(Pose {
-        x: w / 2.,
+        x: hover_x(w),
         y: h * HOVER_AT,
         scale: 1.,
         alpha: 1.,
@@ -195,6 +230,10 @@ struct Flight {
     still: bool,
     /// Seconds of real time per second of motion (`FEMME_MOTION_SCALE`).
     scale: f32,
+    /// An invitation's words; `None` for a blink heart.
+    caption: Option<SharedString>,
+    /// When an invitation was told to leave.
+    leave: Option<Instant>,
 }
 
 /// The heart's layer.
@@ -211,24 +250,50 @@ impl Heart {
         Self::default()
     }
 
-    /// Whether a heart is on screen.
+    /// Whether a heart is on screen. Asked of the clock, not of the last frame, so a window that
+    /// is not drawing does not keep a finished flight alive.
     pub fn is_flying(&self) -> bool {
-        self.flight.is_some()
+        self.flight.as_ref().is_some_and(|f| {
+            if f.still {
+                return f.caption.is_some() || f.sent.elapsed() < GIVE_UP;
+            }
+            let motion = |at: Instant| at.duration_since(f.sent).as_secs_f32() / f.scale;
+            let leave = match &f.caption {
+                Some(_) => f.leave.map(motion),
+                None => Some(GIVE_UP.as_secs_f32()),
+            };
+            pose_until(
+                motion(Instant::now()),
+                f.popped.map(motion),
+                leave,
+                1000.,
+                1000.,
+            )
+            .is_some()
+        })
     }
 
-    /// Sends a heart, unless one is already on screen.
+    /// A new flight from now.
+    fn start(caption: Option<SharedString>, cx: &Context<Self>) -> Flight {
+        let scale = crate::motion::scaled(Duration::from_secs(1)).as_secs_f32();
+        Flight {
+            sent: Instant::now(),
+            popped: None,
+            still: scale <= 0. || crate::power::low() || cx.reduce_motion(),
+            scale,
+            caption,
+            leave: None,
+        }
+    }
+
+    /// Sends a blink heart, unless one is already on screen.
     pub fn send(&mut self, cx: &mut Context<Self>) {
         if self.flight.is_some() {
             return;
         }
-        let scale = crate::motion::scaled(Duration::from_secs(1)).as_secs_f32();
-        let still = scale <= 0. || crate::power::low() || cx.reduce_motion();
-        self.flight = Some(Flight {
-            sent: Instant::now(),
-            popped: None,
-            still,
-            scale,
-        });
+        let flight = Heart::start(None, cx);
+        let still = flight.still;
+        self.flight = Some(flight);
         if still {
             self.timer = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(GIVE_UP).await;
@@ -242,10 +307,47 @@ impl Heart {
         cx.notify();
     }
 
-    /// The person blinked: a heart on screen pops (or, with motion off, goes).
+    /// Sends a heart with `caption` under it, which hovers until [`Heart::pop`] or
+    /// [`Heart::leave`]. It takes the place of a heart on screen.
+    pub fn invite(&mut self, caption: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.timer = None;
+        self.flight = Some(Heart::start(Some(caption.into()), cx));
+        cx.notify();
+    }
+
+    /// The words under an invitation change.
+    pub fn set_caption(&mut self, caption: impl Into<SharedString>, cx: &mut Context<Self>) {
+        if let Some(f) = self.flight.as_mut().filter(|f| f.caption.is_some()) {
+            f.caption = Some(caption.into());
+            cx.notify();
+        }
+    }
+
+    /// An invitation floats off now (with motion off, it goes).
+    pub fn leave(&mut self, cx: &mut Context<Self>) {
+        let Some(f) = self.flight.as_mut().filter(|f| f.caption.is_some()) else {
+            return;
+        };
+        if f.still {
+            self.flight = None;
+        } else if f.leave.is_none() && f.popped.is_none() {
+            f.leave = Some(Instant::now());
+        }
+        cx.notify();
+    }
+
+    /// The person blinked: a blink heart on screen pops (or, with motion off, goes). An
+    /// invitation is not a blink heart: it stays.
     pub fn blinked(&mut self, cx: &mut Context<Self>) {
+        if self.flight.as_ref().is_some_and(|f| f.caption.is_none()) {
+            self.pop(cx);
+        }
+    }
+
+    /// The heart on screen pops (or, with motion off, goes).
+    pub fn pop(&mut self, cx: &mut Context<Self>) {
         let Some(f) = &mut self.flight else { return };
-        if f.popped.is_some() {
+        if f.popped.is_some() || f.leave.is_some() {
             return;
         }
         if f.still {
@@ -267,11 +369,20 @@ impl Render for Heart {
         let view = window.viewport_size();
         let (w, h) = (f32::from(view.width), f32::from(view.height));
         let motion = |at: Instant| at.duration_since(f.sent).as_secs_f32() / f.scale;
-        let now = if f.still {
-            still_pose(f.sent.elapsed().as_secs_f32(), f.popped.is_some(), w, h)
-        } else {
-            pose(motion(Instant::now()), f.popped.map(motion), w, h)
+        let now = match (f.still, &f.caption) {
+            // A still invitation stays until it is told to go, which drops the flight.
+            (true, Some(_)) => still_pose(0., false, w, h),
+            (true, None) => still_pose(f.sent.elapsed().as_secs_f32(), f.popped.is_some(), w, h),
+            (false, Some(_)) => pose_until(
+                motion(Instant::now()),
+                f.popped.map(motion),
+                f.leave.map(motion),
+                w,
+                h,
+            ),
+            (false, None) => pose(motion(Instant::now()), f.popped.map(motion), w, h),
         };
+        let caption = f.caption.clone();
         let Some(p) = now else {
             self.flight = None;
             self.timer = None;
@@ -286,30 +397,62 @@ impl Render for Heart {
         let (cw, ch) = sprite::dims(rows);
         let cell = CELL * p.scale;
         let origin = point(p.x - cw as f32 * cell / 2., p.y - ch as f32 * cell / 2.);
-        // A plain box and a canvas: neither has a hitbox, so the pointer goes straight through.
-        div().absolute().top_0().left_0().size_full().child(
-            canvas(
-                |_, _, _| (),
-                move |_, (), window, _| {
-                    sprite::paint(
-                        rows,
-                        origin,
-                        cell,
-                        p.alpha,
-                        |c| match c {
-                            b'#' => Some(outline),
-                            b'p' => Some(pink),
-                            b'w' => Some(white),
-                            b'o' => Some(feather),
-                            b'g' => Some(shade),
-                            _ => None,
-                        },
-                        window,
-                    )
-                },
+        // The caption stays where the heart's hover puts it, under the unscaled heart, and fades
+        // with it.
+        let plate = caption.map(|text| {
+            let (left, width) = caption_box(p.x, w);
+            let top = p.y + ch as f32 * CELL / 2. + CAPTION_GAP;
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(width))
+                .flex()
+                .justify_center()
+                .opacity(p.alpha)
+                .child(
+                    ruled(div())
+                        .bg(paper())
+                        .text_color(ink())
+                        .font_family(FONT_UI)
+                        .text_size(px(13.))
+                        .line_height(relative(1.3))
+                        .px(px(8.))
+                        .py(px(3.))
+                        .child(text),
+                )
+        });
+        // Plain boxes, text and a canvas: none has a hitbox, so the pointer goes straight through,
+        // and the text under them can still be selected.
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .children(plate)
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, (), window, _| {
+                        sprite::paint(
+                            rows,
+                            origin,
+                            cell,
+                            p.alpha,
+                            |c| match c {
+                                b'#' => Some(outline),
+                                b'p' => Some(pink),
+                                b'w' => Some(white),
+                                b'o' => Some(feather),
+                                b'g' => Some(shade),
+                                _ => None,
+                            },
+                            window,
+                        )
+                    },
+                )
+                .size_full(),
             )
-            .size_full(),
-        )
     }
 }
 
@@ -335,17 +478,20 @@ mod tests {
     #[test]
     fn it_rises_from_the_bottom_to_hover_and_bobs() {
         let first = pose(0., None, W, H).unwrap();
-        assert_eq!((first.x, first.y), (W / 2., H - 80.));
+        assert_eq!((first.x, first.y), (W * 0.78, H - 80.));
         let hover = pose(0.9, None, W, H).unwrap();
         assert!((hover.y - H * 0.38).abs() < 0.01, "{}", hover.y);
-        assert!((hover.x - W / 2.).abs() < 0.01, "no sway left at the hover");
+        assert!(
+            (hover.x - W * 0.78).abs() < 0.01,
+            "no sway left at the hover"
+        );
         // It only rises, never past the hover point, and sways on the way.
         let mut last = first.y;
         let mut swayed = 0f32;
         for i in 1..=90 {
             let p = pose(i as f32 / 100., None, W, H).unwrap();
             assert!(p.y <= last + 0.001 && p.y >= H * 0.38 - 0.01);
-            swayed = swayed.max((p.x - W / 2.).abs());
+            swayed = swayed.max((p.x - W * 0.78).abs());
             last = p.y;
         }
         assert!(swayed > 10. && swayed <= 14.);
@@ -393,9 +539,51 @@ mod tests {
     #[test]
     fn with_motion_off_it_just_appears_and_goes() {
         let p = still_pose(0., false, W, H).unwrap();
-        assert_eq!((p.x, p.y, p.frame, p.scale), (W / 2., H * 0.38, 0, 1.));
+        assert_eq!((p.x, p.y, p.frame, p.scale), (W * 0.78, H * 0.38, 0, 1.));
         assert_eq!(still_pose(7.9, false, W, H), Some(p));
         assert_eq!(still_pose(8., false, W, H), None);
         assert_eq!(still_pose(1., true, W, H), None);
+    }
+
+    #[test]
+    fn an_invitation_hovers_until_it_is_told_to_leave_then_floats_off() {
+        let p = pose_until(60., None, None, W, H).unwrap();
+        assert!((p.y - H * 0.38).abs() <= 3.001 && p.alpha == 1.);
+        let leaving = pose_until(20.3, None, Some(20.), W, H).unwrap();
+        assert!((leaving.alpha - 0.5).abs() < 0.01);
+        assert_eq!(pose_until(20.6, None, Some(20.), W, H), None);
+        // Popped, it grows and fades where it was.
+        let mid = pose_until(30.125, Some(30.), None, W, H).unwrap();
+        assert!(mid.scale > 1.3 && (mid.alpha - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn it_and_its_caption_stay_inside_the_window_at_any_width() {
+        let half = sprite::dims(FRAMES[0]).0 as f32 * CELL / 2.;
+        for w in [200., 320., 420., 640., 900., 1400., 2560.] {
+            for i in 0..200 {
+                let t = i as f32 / 20.;
+                let p = pose_until(t, None, None, w, H).unwrap();
+                assert!(
+                    p.x - half >= 0. && p.x + half <= w,
+                    "w {w}, t {t}: x {}",
+                    p.x
+                );
+                let (left, width) = caption_box(p.x, w);
+                assert!(
+                    left >= 0. && left + width <= w + 0.001,
+                    "w {w}: {left} + {width}"
+                );
+            }
+            // The caption is centred under the heart when there is room.
+            let x = hover_x(w);
+            let (left, width) = caption_box(x, w);
+            if w >= 900. {
+                assert!((left + width / 2. - x).abs() < 0.01 || left + width + MARGIN >= w - 0.01);
+                assert_eq!(width, CAPTION_W);
+            }
+        }
+        // Right of the middle, where the text is not.
+        assert!(hover_x(1400.) > 1000.);
     }
 }
