@@ -836,6 +836,21 @@ impl Actor {
         if !takes || row.attention == Attention::Blocked {
             return Err(CoreError::Busy);
         }
+        // a typed `/compact` runs on Haiku too: at once when nothing runs, else when the turn ends
+        if self.agent == Agent::Claude && !is_gateway(row.model.as_deref()) && is_compact(text) {
+            self.recompact = Some(Recompact {
+                step: Step::Stopping,
+                model: model_id(self.sid, row.model),
+                effort: known_effort(row.effort),
+                command: text.trim().to_owned(),
+                id: id.map(str::to_owned),
+                resume: false,
+            });
+            if self.driver.status() == AgentStatus::Idle {
+                self.recompact_step(d).await;
+            }
+            return Ok(());
+        }
         match id {
             Some(id) => self.driver.prompt_with_id(id, text, how, &mut self.out),
             None => self.driver.prompt(text, how, &mut self.out),
@@ -1521,6 +1536,9 @@ impl Actor {
             step: Step::Stopping,
             model: model_id(self.sid, row.model),
             effort: known_effort(row.effort),
+            command: "/compact".to_owned(),
+            id: None,
+            resume: true,
         });
     }
 
@@ -1540,7 +1558,12 @@ impl Actor {
             ),
             Step::Effort => (
                 Some(Step::Compacting),
-                self.driver.prompt("/compact", PromptHow::Queue, out),
+                match &r.id {
+                    Some(id) => self
+                        .driver
+                        .prompt_with_id(id, &r.command, PromptHow::Queue, out),
+                    None => self.driver.prompt(&r.command, PromptHow::Queue, out),
+                },
             ),
             Step::Compacting => {
                 let back = match &r.model {
@@ -1565,7 +1588,7 @@ impl Actor {
         }
         // the work the refused compaction interrupted goes on, then what was sent meanwhile
         let done = next.is_none() || sent.is_err();
-        if done {
+        if done && r.resume {
             if let Err(e) = self.driver.prompt(RESUME, PromptHow::Queue, &mut self.out) {
                 tracing::warn!(sid = %self.sid, %e, "the turn was not resumed after its compaction");
             }
@@ -2198,6 +2221,18 @@ struct Recompact {
     step: Step,
     model: Option<String>,
     effort: Option<String>,
+    /// What compacts: `/compact`, or the user's own with what the summary should stress.
+    command: String,
+    /// The user's message id of that command, when it is theirs.
+    id: Option<String>,
+    /// The CLI's own compaction stopped a turn: it goes on afterwards.
+    resume: bool,
+}
+
+/// A typed `/compact`, with or without what the summary should stress.
+fn is_compact(text: &str) -> bool {
+    let t = text.trim();
+    t == "/compact" || t.starts_with("/compact ")
 }
 
 /// What the CLI is doing for [`Recompact`]; the next one starts when its turn ends.
@@ -4644,6 +4679,9 @@ mod tests {
             step: Step::Stopping,
             model: None,
             effort: None,
+            command: "/compact".into(),
+            id: None,
+            resume: true,
         });
 
         rig.a.recompact_step(&rig.d).await;
@@ -4665,6 +4703,15 @@ mod tests {
         // a turn that ends with no compaction running sends nothing
         rig.a.recompact_step(&rig.d).await;
         assert_eq!(held(&rig).len(), 4);
+        // a typed one takes the same steps with the user's own words, and resumes nothing
+        let typed = "/compact keep the plan";
+        rig.a.prompt(&rig.d, typed, how, None).await.unwrap();
+        assert!(is_compact(typed) && !is_compact("/compacted") && !is_compact("compact"));
+        for _ in 0..3 {
+            rig.a.recompact_step(&rig.d).await;
+        }
+        assert!(rig.a.recompact.is_none());
+        assert_eq!(held(&rig)[4..], ["/effort xhigh", typed]);
     }
 
     /// A rig whose chat may be restarted for a new Claude Code at once (no quiet time asked): its
