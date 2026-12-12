@@ -250,6 +250,11 @@ impl Care {
         self.dry
     }
 
+    /// The eyes are in view and kept shut: longer than any blink, so they are resting.
+    pub fn shut(&self) -> bool {
+        self.watching && self.face && self.resting
+    }
+
     /// The dry moment ends with no blink seen: its heart floats off. Not while an invitation is
     /// up: that heart is not this one's to send away.
     fn undry(&mut self) -> Option<Say> {
@@ -698,7 +703,11 @@ mod tests {
         let mut t = T::new();
         t.face();
         t.at(10).ev(Event::Rest(true));
+        assert!(t.care.shut());
         assert_eq!(t.ticks(10, 400), None);
+        // And an empty chair is not eyes shut.
+        t.at(400).ev(Event::Face(false));
+        assert!(!t.care.shut());
     }
 
     #[test]

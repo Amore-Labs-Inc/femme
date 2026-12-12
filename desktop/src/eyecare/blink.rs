@@ -180,9 +180,10 @@ impl Blink {
         }
     }
 
-    /// The person blinked less than [`CLOSED_FOR`] ago: the top bar's eye is shut.
+    /// The person blinked less than [`CLOSED_FOR`] ago, or is keeping their eyes shut: the top
+    /// bar's eye is shut.
     pub fn eye_closed(&self) -> bool {
-        self.closed.is_some()
+        self.closed.is_some() || self.care.shut()
     }
 
     /// The eyes ran dry and have not blinked since: the top bar's eye is marked.
