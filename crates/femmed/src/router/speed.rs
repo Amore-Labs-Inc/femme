@@ -4,6 +4,9 @@
 //! `spawn` (the brief's kind and the pick), the `launched` (which agent the call became) and the
 //! `done` (what the agent's transcript adds up to). Runs are grouped by kind, by what they ran on
 //! and by how that came about (`routed`, `explore`, or why the router left the call alone).
+//!
+//! Under it, the user's own turns from `<state>/router/turns.jsonl` ([`super::turns`]): by what
+//! they ran on, how many, how long, how fast, and how many suggestions were shown and taken.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -21,7 +24,57 @@ pub(crate) fn print(cfg: &Config, days: u64) -> anyhow::Result<String> {
         Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
         Err(e) => anyhow::bail!("{}: {e}", file.display()),
     };
-    Ok(report(&log, super::now_ms(), days))
+    let turns = std::fs::read_to_string(cfg.state_path(super::turns::LOG)).unwrap_or_default();
+    let now = super::now_ms();
+    Ok(report(&log, now, days) + &own_turns(&turns, now, days))
+}
+
+/// The user's own turns of the last `days` days, by what they ran on.
+pub(crate) fn own_turns(log: &str, now_ms: u64, days: u64) -> String {
+    let since = now_ms.saturating_sub(days * 86_400_000);
+    // (model, effort) -> (wall times, output tokens)
+    let mut by: BTreeMap<(String, String), (Vec<u64>, u64)> = BTreeMap::new();
+    let (mut shown, mut taken) = (0u64, 0u64);
+    for row in log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|row| row["ts"].as_u64().is_some_and(|ts| ts >= since))
+    {
+        let Some(wall) = row["wall"].as_u64().or(row["ms"].as_u64()) else {
+            continue;
+        };
+        let on = (
+            short(row["model"].as_str().unwrap_or("?")).to_owned(),
+            row["effort"].as_str().unwrap_or("?").to_owned(),
+        );
+        let cell = by.entry(on).or_default();
+        cell.0.push(wall);
+        cell.1 += row["out"].as_u64().unwrap_or(0);
+        shown += u64::from(row["hint"]["effort"].is_string());
+        taken += u64::from(row["hint"]["took"] == true);
+    }
+    if by.is_empty() {
+        return String::new();
+    }
+    let mut out = format!(
+        "\nyour own turns: {shown} sent with a suggestion on show, {taken} with it taken\n{:<10} {:<8} {:>5} {:>8} {:>6}\n",
+        "model", "effort", "turns", "median", "tok/s"
+    );
+    for ((model, effort), (mut walls, tokens)) in by {
+        let ms: u64 = walls.iter().sum();
+        let _ = writeln!(
+            out,
+            "{model:<10} {effort:<8} {:>5} {:>8} {:>6.0}",
+            walls.len(),
+            clock(median(&mut walls)),
+            if ms > 0 {
+                tokens as f64 * 1000.0 / ms as f64
+            } else {
+                0.0
+            },
+        );
+    }
+    out
 }
 
 fn median(v: &mut [u64]) -> u64 {
@@ -225,6 +278,40 @@ mod tests {
             report("", now, 30),
             "no subagent seen by the router in the last 30 days\n"
         );
+    }
+
+    #[test]
+    fn the_users_own_turns_are_grouped_by_what_they_ran_on() {
+        let day = 86_400_000u64;
+        let now = 100 * day;
+        let turn = |model: &str, effort: &str, wall: u64, out: u64, hint: Value| {
+            json!({"ev": "turn", "ts": now - day, "model": model, "effort": effort,
+                   "wall": wall, "out": out, "hint": hint})
+            .to_string()
+        };
+        let log = [
+            turn("claude-opus-5-5", "medium", 20_000, 2000, json!({"read": "medium", "effort": "medium", "took": true})),
+            turn("claude-opus-5-5", "medium", 40_000, 4000, json!({"read": "low", "effort": "medium"})),
+            turn("claude-opus-5-5", "max", 90_000, 9000, json!({"read": "max"})),
+            // before the window
+            json!({"ev": "turn", "ts": now - 40 * day, "model": "claude-opus-5-5", "effort": "max", "wall": 1, "out": 1}).to_string(),
+        ]
+        .join("\n");
+        let text = own_turns(&log, now, 30);
+        assert!(
+            text.contains("2 sent with a suggestion on show, 1 with it taken"),
+            "{text}"
+        );
+        let cells = |start: &str| -> Vec<String> {
+            let row = text.lines().find(|l| l.starts_with(start)).unwrap();
+            row.split_whitespace().map(str::to_owned).collect()
+        };
+        assert_eq!(
+            cells("opus       medium"),
+            ["opus", "medium", "2", "0:40", "100"]
+        );
+        assert_eq!(cells("opus       max"), ["opus", "max", "1", "1:30", "100"]);
+        assert_eq!(own_turns("", now, 30), "");
     }
 
     #[test]
