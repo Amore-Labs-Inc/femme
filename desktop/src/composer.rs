@@ -92,6 +92,9 @@ pub struct Composer {
     transcript: Option<Entity<crate::transcript::Transcript>>,
     /// The dictation switch: while it is on, F8 here records and writes what was said.
     dictation: Option<Entity<crate::dictation::Dictation>>,
+    /// The session being dictated into, since when, and whether the recording has ended and its
+    /// text is being written: the strip over the input ([`dictation_strip`]).
+    dictating: Option<(Sid, Instant, bool)>,
     /// The daemon's slash commands (`Req::Commands`), names without the `/`; empty until it answers.
     commands: Vec<String>,
     /// When `Req::Commands` was last sent on this connection (`None`: not yet).
@@ -233,6 +236,7 @@ impl Composer {
             btw: None,
             transcript: None,
             dictation: None,
+            dictating: None,
             commands: Vec::new(),
             asked: None,
             link_up: false,
@@ -402,7 +406,7 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        use crate::dictation::{State, KEY};
+        use crate::dictation::State;
         let (Some(d), Some(sid)) = (self.dictation.clone(), self.session) else {
             return false;
         };
@@ -412,7 +416,7 @@ impl Composer {
         }
         if k.key == "escape" && state == State::Recording {
             d.update(cx, |d, cx| d.cancel(cx));
-            self.drafts.entry(sid).notice = None;
+            self.dictating = None;
             cx.notify();
             return true;
         }
@@ -429,7 +433,11 @@ impl Composer {
             }
             State::Recording => {
                 let said = d.update(cx, |d, cx| d.finish(cx));
-                self.notice(sid, "dictation: writing what you said…".into(), cx);
+                // the strip stays on the session the recording began in
+                let into = self.dictating.map_or(sid, |(sid, _, _)| sid);
+                self.dictating = Some((into, Instant::now(), true));
+                let sid = into;
+                cx.notify();
                 cx.spawn_in(window, async move |this, cx| {
                     let said = said.await;
                     this.update_in(cx, |this, window, cx| this.heard(sid, said, window, cx))
@@ -439,8 +447,9 @@ impl Composer {
             }
             _ => match d.update(cx, |d, cx| d.record(cx)) {
                 Ok(()) => {
-                    let line = format!("● recording: {KEY} writes it, Esc drops it");
-                    self.notice(sid, line, cx);
+                    self.dictating = Some((sid, Instant::now(), false));
+                    self.drafts.entry(sid).notice = None;
+                    cx.notify();
                 }
                 Err(why) => self.notice(sid, format!("dictation: {why}"), cx),
             },
@@ -456,11 +465,11 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dictating = None;
         let text = match said {
             Ok(text) => text,
             Err(why) => return self.notice(sid, format!("dictation: {why}"), cx),
         };
-        self.drafts.entry(sid).notice = None;
         if let Some(input) = self.input.clone().filter(|_| self.session == Some(sid)) {
             if !text.is_empty() {
                 input.update(cx, |i, cx| i.insert(format!("{text} "), window, cx));
@@ -1468,6 +1477,10 @@ impl Render for Composer {
                     .unwrap_or(false)
             });
 
+        let dictating = self
+            .dictating
+            .filter(|(sid, _, _)| self.session == Some(*sid))
+            .map(|(_, since, writing)| (since, writing));
         let mut card = ruled(
             div()
                 .id("composer-card")
@@ -1488,6 +1501,10 @@ impl Render for Composer {
                         this.add_paths(sid, paths.paths().to_vec(), cx);
                     }
                 }))
+            })
+            .when_some(dictating, |card, (since, writing)| {
+                card.border_color(neon())
+                    .child(dictation_strip(since, writing, window))
             })
             .when(!chips.is_empty(), |card| {
                 card.child(chips::row(chips, &self.previews, cx))
@@ -1523,4 +1540,67 @@ impl Render for Composer {
             .child(card)
             .child(self.ctx.clone())
     }
+}
+
+/// While the message box is dictated into: a strip over the input with a small sound wave in
+/// neon, the words and the time, and the keys that end it. `writing`: the recording is over and
+/// the speech model is turning it into text, so the wave lies flat.
+fn dictation_strip(since: Instant, writing: bool, window: &mut Window) -> Div {
+    /// The bars of the wave.
+    const BARS: usize = 16;
+    /// The tallest a bar gets, in px.
+    const TALL: f32 = 20.;
+    let t = since.elapsed().as_secs_f32();
+    window.request_animation_frame();
+    // ponytail: the wave is drawn from the clock, not from the microphone's level; read the level
+    // from pw-record's file if it should follow the voice.
+    let bars = (0..BARS).map(|i| {
+        let i = i as f32;
+        let level = if writing {
+            0.12 + 0.1 * (t * 9. - i * 0.6).sin().max(0.)
+        } else {
+            (t * 7. + i * 0.9).sin().abs() * (0.55 + 0.45 * (t * 2.3 + i * 0.5).sin())
+        };
+        div()
+            .w(px(4.))
+            .h(px(3. + (TALL - 3.) * level.clamp(0., 1.)))
+            .bg(neon())
+    });
+    let words = if writing {
+        "writing what you said…".to_owned()
+    } else {
+        let secs = since.elapsed().as_secs();
+        format!("dictating {}:{:02}", secs / 60, secs % 60)
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .h(px(TALL))
+                .children(bars),
+        )
+        .child(
+            div()
+                .font_family(FONT_PIXEL)
+                .text_size(px(20.))
+                .text_color(neon())
+                .child(words),
+        )
+        .when(!writing, |d| {
+            d.child(div().flex_1()).child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(META_SIZE)
+                    .text_color(muted())
+                    .child(format!(
+                        "{} writes it · Esc drops it",
+                        crate::dictation::KEY
+                    )),
+            )
+        })
 }
