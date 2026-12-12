@@ -414,12 +414,72 @@ stay light (a picture goes to Claude, a page is white paper). The choice is the 
 in `$XDG_STATE_HOME/femme/theme`, else `~/.local/state/femme/theme` (beside `board.json`), read before
 the first window opens (no file is light) and written on every flip.
 
+Eye care: two opt-in switches in the `femme ▾` menu under `Dark mode`, both off until turned on
+(`eyecare.rs` wires them; the choice is the words `blink` and `warmth` in `$XDG_STATE_HOME/femme/eyecare`,
+beside `theme`, and a missing or broken file is "both off": a camera and a screen tint are never turned
+on for the person). The aim is eyes that feel well after a day at the screen with as few interruptions
+as that takes: every nudge has a study behind its numbers (in the code's notes), none needs a click,
+and each is held for a moment when it costs least.
+
+- `Eye care` (`eyecare/blink.rs`, crate `crates/femme-blink`): while FEMME is the active window, and
+  for 20 s after so an alt-tab does not flap it, ffmpeg reads the webcam (`/dev/video0`, 640x480) and a
+  thread finds the eyes and follows whether they are open. A pixel eye at the right end of the top bar is
+  drawn exactly while the camera is on: grey with no face in view, shut for a moment at every blink.
+  No frame leaves the process and none is stored; only "open" and "closed" survive a frame. Three things
+  come of it:
+  - Blinks. A blink counts when it shuts the eye (half blinks and glances down do not: the tear film's
+    break-up time runs from the last complete blink). 10 s without one (`femme_blink::DRY_AFTER`, the TFOS
+    DEWS II cut-off for a healthy tear film) is a dry moment: the white of the top-bar eye turns pink
+    until the next blink, and nothing else happens. One such gap is ordinary when reading, so the small
+    winged heart (`eyecare/heart.rs`) is kept for the third dry moment within two minutes, and after it
+    none comes for two minutes (`femme_blink::Dose`). The heart rises at the right of the window, off
+    the text, hovers, and pops at the next blink, or floats off after 8 s. It is a layer over the whole
+    window that takes no input: clicks, drags and text selection under it work as if it were not there.
+    A camera that gives fewer than about nine frames a second (a dark room) cannot show every blink:
+    the watcher then says no dry moment rather than a wrong one.
+  - An hour at the screen. `femme_blink::Breaks` counts the time the eyes are on the screen; five
+    minutes away from it (nobody in view, eyes shut, or the camera off) start the count again by
+    themselves. After an hour with no such rest (a five-minute break in every hour is what lessened
+    eyestrain in the field studies, Galinsky et al. 2000 and 2007) the heart comes with a caption
+    (`an hour at the screen · take five away from it`), at the next moment the session on show is
+    working (a prompt was just sent: the cheapest moment to be interrupted), or after ten minutes at
+    the latest. It stays 12 s (it goes at once when the person does), and is not shown again for 20 min.
+  - Slow blinks. Three times a day, at least three hours apart and never in the first twenty minutes
+    of a face in view, the heart asks for `15 slow blinks · close, squeeze, open` (the routine that
+    came out best in Wolffsohn et al. 2025), at a calm moment as above, and counts them down as the
+    camera sees the eyes shut for a second or more (`12 to go · close, squeeze, open`). At none to go
+    it pops; with no slow blink for 20 s it floats off and asks again an hour later at the earliest
+    (two, four, then eight hours when it is left undone again and again).
+    The finished ones are kept, one unix time a line, in `eyecare-exercises` beside `eyecare`.
+  What to show and when is `eyecare/care.rs`: a state machine with no clock or window of its own, told
+  the watcher's events and the time, so every rule above is tested without waiting an hour.
+  A watch that stops by itself (no camera, another app has it, no ffmpeg) puts a red dot on the menu row
+  with the reason in its tooltip, and is tried again every 30 s. `FEMME_BLINK_SECONDS=6` changes the dry
+  limit (for eyes that dry fast), `FEMME_BLINK_SOURCE` names another camera (`/dev/video2`) or a video
+  file to watch in a loop instead (demos, tests), `FEMME_EYECARE_SPEED=120` runs the hour and every
+  other wait of minutes or hours 120 times as fast (and then writes no finished exercise to disk). `cargo run --release -p femme-blink --example watch` prints what
+  the watcher sees, without the app. How the eyes are read, the two bundled models and how well it does
+  on labelled videos: `crates/femme-blink/models/README.md` and `crates/femme-blink/training/README.md`.
+- `Screen warmth` (`eyecare/warmth.rs`, `warmth/hypr.rs`): the whole screen's colour temperature follows
+  the clock through Hyprland's `hyprsunset` (`hyprctl hyprsunset temperature <K>`; the daemon is started
+  when it is not running): 6500 K, no tint, from 07:00 to 19:00, a straight line down to 2700 K at 20:30,
+  2700 K through the night, back up between 06:00 and 07:00. The clock is read once a minute; a jump of
+  more than 150 K (switching on or off, starting in the evening) fades in 100 K steps, and a tint is sent
+  again at every look, so it is back within a minute when hyprsunset restarts or one of its own profiles
+  takes the screen. Switching off or quitting returns the screen to no tint (a SIGTERM, Ctrl-C or SIGHUP
+  quits the app as the menu's Quit does, `lib.rs` `quit_on_signals`; only a crash or SIGKILL leaves the
+  tint, until `hyprctl hyprsunset identity`), and while the switch is off the screen is never touched. The
+  hours are from the research on evening light (keep it low in melanopic terms from 3 h before bed, Brown
+  et al. 2022; the module's notes hold the sources and what is only a comfort choice).
+  `FEMME_WARMTH_NOW=21:15` pretends it is 21:15. Without hyprsunset the row shows a red dot and
+  `needs hyprsunset (Hyprland)`.
+
 ## Modules and owners
 
 | Agent | Branch | Owns (only these files) | Public API (stubs are in place, compile-clean) |
 |---|---|---|---|
 | shell | `ui/shell` | `desktop/src/app.rs`, `main.rs`, `lib.rs` (mod list), deletes `panels.rs` and `bench.rs`'s transcript parts | `FemmeApp` layout, keymap, mounts every module below, focus cycle, integration owner |
-| menu | `ui/menu` | `desktop/src/menu.rs` | `FemmeMenu::new(net, cx)`, emits `MenuEvent::{Accounts, CheckUpdates, Reconnect, Quit}`; renders the wordmark button + dropdown (with a `Dark mode` switch that calls `theme::set_dark` itself and emits nothing); "check for updates" compares `env!("FEMME_COMMIT")` (add `desktop/build.rs` to stamp it) with `Req::ServerInfo.deployed` and says what the timer will do |
+| menu | `ui/menu` | `desktop/src/menu.rs` | `FemmeMenu::new(net, cx)`, emits `MenuEvent::{Accounts, CheckUpdates, Reconnect, Quit, ToggleBlink, ToggleWarmth}`; renders the wordmark button + dropdown (with a `Dark mode` switch that calls `theme::set_dark` itself and emits nothing, and the two eye care switches, which show what `set_eyecare` last told them); "check for updates" compares `env!("FEMME_COMMIT")` (add `desktop/build.rs` to stamp it) with `Req::ServerInfo.deployed` and says what the timer will do |
 | accounts | `ui/accounts` | `desktop/src/accounts.rs` | `AccountsOverlay::new(net, cx)`, `open/close/is_open`; data from `Req::BoardApi{GET /api/accounts, GET /api/keys}`, `Req::Caps`; actions `POST /api/accounts/switch`, `POST/DELETE /api/keys…`, `Req::SetCap` |
 | sidebar | `ui/sidebar` | `desktop/src/sidebar.rs` | `Sidebar::new(net, cx)`, `set_selected(sid, cx)`, emits `OpenSession(Sid)`; lists `Net.model.sessions` that are live, newest first, status dot, title as `net::title` |
 | sessions | `ui/sessions` | `desktop/src/net.rs`, `desktop/src/session.rs` | `Net::current()/set_current()`, `session::open_at_start(net, cx)`; status/attention handling; `Model` fields other agents read stay (`sessions`, `panes`, `link`, `rtt_ms`, `current`) |
@@ -428,6 +488,7 @@ the first window opens (no file is light) and written on every flip.
 | terminal | `ui/terminal` | `desktop/src/terminal/panel.rs`, `terminal/panel/tabs.rs`, `terminal/pane.rs`, `terminal/bridge.rs`, `terminal/input.rs` | `TerminalPanel::new(net, cx)`, `set_session(sid, cx)`, `pane(id)`, `main_pane(sid)` (the session's first terminal: a shell's, or an agent's TUI; the centre draws it), `main_id(sid)`, `set_centre(pane, cx)`, `shown_pane(cx)`, `watch_window(window, cx)`, `Focusable` (focusing the panel hands the keyboard to the tab on show); the panel owns every attached `TerminalPane` (first 8 terminals at once, the rest when their session is current; headless agents' pane 1 is the transcript's, never attached) and draws the right panel's terminal tab: tab per pane except the one the centre draws (a pane is drawn in one place only: `set_centre` says which, the default is the first terminal of a shell or TUI session), `+` (`PaneOpen`, or `SessionCreate` shell when there is no session), `close` (`PaneClose`; `SessionClose` for a shell session's first pane; never an agent's own pane), ctrl-tab / ctrl-shift-tab Dragging with the left button selects text (`terminal/select.rs`): the selection is kept in absolute rows, tinted over the cells, and copied to the clipboard (and the primary selection on Linux) when the button comes up; `ctrl+shift+c` copies it again, a click lets it go. A row that wraps onto the next is copied as one line, so a long URL comes out whole. |
 | files | `ui/files` | `desktop/src/files.rs` | `FilesPanel::new(net, cx)`, `set_session(sid, cwd, cx)`; tree from `Req::FsList{sid, path}` (lazy per directory), click → `Req::FsRead` → `viewer::FileView` in the panel, back button, size guard (ask before > 8 MiB); upload by drop / Ctrl-V → `Req::FsWrite` in pieces of `MAX_FS_WRITE` (read off the UI thread a piece at a time, the first answer's `path` names the line), progress rows in the tree (`files/transfer.rs` `Uploads`, `tree::Kind::Transfer`); `↓` / Ctrl-C → `Req::FsRead` (a folder: `Req::FsZip`) → the XDG download folder, Ctrl-C then the clipboard as `text/uri-list`; a text file's page has `edit` (`files/edit.rs` `Editing`: gpui-component's code editor, highlighting by extension), `save` / Ctrl-S → `Req::FsWrite` with `replace` and `was` = sha256 of the bytes read, a `Conflict` shows `changed on disk · reload / overwrite`, `done` / `discard` leave it, ‹ back refuses to drop unsaved edits; `FEMME_FILES_FIXTURE=<dir>` answers all five from a local folder |
 | viewer | `ui/viewer` | `desktop/src/viewer.rs`, `desktop/Cargo.toml` (deps it adds) | `FileView::new(name, data, cx)`: png/jpg/gif/webp/bmp via gpui `img`, SVG, PDF pages (pure-Rust renderer, no system libs), text/code with syntect, markdown; unknown → hex/size notice |
+| eyecare | (main) | `desktop/src/eyecare.rs`, `eyecare/*`, `crates/femme-blink/**` | `EyeCare::new(menu, window, cx)` (eye care, the screen warmth and the heart's layer of one window, plus the subscriptions that tie them to the menu and the window's activation), `toggle_blink(cx)`, `toggle_warmth(cx)`, `set_waiting(bool, cx)` (the session on show is working: a good moment for a nudge), `indicator(cx)` (the top bar's camera eye, `None` while the camera is off); `femme_blink::Watch::start(Options, on_event)` gives `Event::{Watching, Face, Blink, Dry, Rest, Stopped}` and turns the camera off when dropped; `femme_blink::{Dose, Breaks}` decide which dry moment is worth a heart and when an hour at the screen is owed a rest |
 | theme | `ui/theme` | `desktop/src/theme.rs`, `desktop/src/ui.rs`, `desktop/assets/*` | tokens and helpers; **add or change values, never rename or remove** existing items (every other agent compiles against them); paper work surface, pink desk margin, hover/active states for buttons. The one rename, made with dark mode: a colour token is a function (`ink()`, `paper()`, ...) reading the live palette, and the old `INK`/`PAPER`/... constants are gone |
 | daemon | `ui/daemon` | `crates/femmed/**`, `crates/femme-proto/**` (only to extend), `server/fable-cap.sh`, `server/systemd/femme-cswap.service` | serves the new requests below |
 

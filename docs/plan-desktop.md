@@ -51,6 +51,7 @@ crates/femme-holder     bin. tokio current_thread, pty-process 0.5.4, rustix (SO
 crates/femme-store      rusqlite 0.41 bundled + rusqlite_migration, zstd. writer thread + 4-connection read pool, JSON import, retention
 crates/femme-agents     sans-IO drivers: claude, codex, pi, pty-hooks; serde_json; golden-fixture tests
 crates/femmed           bin. tokio 1.54 multi-thread (4 workers), axum 0.8.9, reqwest 0.12 (rustls), rmcp 3.8, clap 4, tracing + tracing-journald, hdrhistogram 7
+crates/femme-blink      the desktop's eye care: watches a webcam for blinks (ffmpeg child for frames, YuNet + a small eye network on its own ONNX reader), counts dry moments and screen time. NO dependencies
 assets/                 index.html, login.html, logo.svg, openapi.json (moved from board/src, include_str!)
 desktop/                gpui app; depends on femme-proto + femme-transport[client] + femme-term (row cache/prediction only)
 ```
