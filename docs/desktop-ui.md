@@ -354,6 +354,11 @@ Keep it current: when your module's public API changes, edit your section in the
   `POST /api/router/took` `{"id"}`. A message that steers a running turn cannot change its effort:
   the suggestion just goes. The answer's `model` is not used: switching model mid-chat re-reads the
   whole conversation, and a chat is created by the `+` menu before anything can be typed into it.
+  At the line's right end, its only clickable thing, `auto off` / `auto on` (lit when on) switches
+  the chat shown to follow the router without asking: a suggestion then arrives already taken, and
+  Tab still gives it back for that message; it is applied as above (on send, idle chat, switch
+  back after). Per chat, off by default, kept across restarts as an empty `drafts/<sid>.auto`
+  beside the chat's draft (`composer/disk.rs`); each switch is logged as `router auto: on|off`.
 - **Selecting text**: all of the transcript's text is selectable, like text on a web page: a drag
   selects across paragraphs, list items and rows, in reading order (pink, the colour of the
   composer's selection), a double click selects a word, a triple click the paragraph (the text
