@@ -10,7 +10,7 @@
 //! What it may do is narrow on purpose:
 //! - It only lowers. The effort never goes above the chat's own, nor the model above the chat's.
 //! - A brief it calls hard (by kind, or by asking for the most effort) runs as it would have
-//!   without the router. Only a kind it is sure of gets the small model.
+//!   without the router. Only mechanical finding and fetching gets the small model.
 //! - What the parent set itself (a `model` or an `effort` on the call) stays.
 //! - No key, an error or a slow answer: nothing is changed. A hook that fails must not stop a
 //!   spawn.
@@ -114,12 +114,20 @@ const KINDS: [(Kind, &str); 6] = [
     (Kind::Lookup, "Find or list something specific and report it: where a symbol, file, setting or usage is. No judgment beyond finding it."),
 ];
 
-/// The model a kind of brief runs on, before the caps: the fast small one for finding and
-/// fetching, the one that does everything for the rest.
-fn model_for(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Web | Kind::Lookup => "haiku",
-        Kind::Hard | Kind::Implement | Kind::Review | Kind::Read => "opus",
+/// The model a piece of work runs on, before the caps: the small fast one for mechanical finding
+/// and fetching the decision model is sure of, the one that does everything for the rest.
+///
+/// Mechanical only. Three of the user's own web research briefs (read as `medium`) were run again
+/// on Haiku and judged blind against the Opus answers he had got: each covered about half of
+/// what was asked and had a wrong fact its recommendation rested on.
+pub(crate) fn model_for(read: &Reading, sure: f64) -> &'static str {
+    let mechanical = read.effort == Effort::Low
+        && read.p >= sure
+        && matches!(read.kind, Kind::Web | Kind::Lookup);
+    if mechanical {
+        "haiku"
+    } else {
+        "opus"
     }
 }
 
@@ -356,11 +364,7 @@ pub fn decide(spawn: &Spawn, read: &Reading, s: &Settings) -> Decision {
     if read.kind == Kind::Hard || read.effort == Effort::Max {
         return Decision::none("hard");
     }
-    let model = if read.p >= s.sure {
-        model_for(read.kind)
-    } else {
-        "opus"
-    };
+    let model = model_for(read, s.sure);
     // Only ever down: never above what the chat itself runs on.
     let mut effort = spawn
         .parent_effort
@@ -719,7 +723,10 @@ mod tests {
             (Some("haiku"), Some(Effort::Low), "routed")
         );
         // a kind it is not sure of: the effort still, but not the small model
-        let d = decide(&own, &read(Kind::Web, 0.4, Effort::Medium), &steady());
+        let d = decide(&own, &read(Kind::Web, 0.4, Effort::Low), &steady());
+        assert_eq!((d.model, d.effort), (Some("opus"), Some(Effort::Low)));
+        // research is not mechanical: Opus, at the effort it needs
+        let d = decide(&own, &read(Kind::Web, 0.9, Effort::Medium), &steady());
         assert_eq!((d.model, d.effort), (Some("opus"), Some(Effort::Medium)));
         let d = decide(&own, &read(Kind::Implement, 0.9, Effort::High), &steady());
         assert_eq!((d.model, d.effort), (Some("opus"), Some(Effort::High)));

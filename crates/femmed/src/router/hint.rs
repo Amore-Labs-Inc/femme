@@ -102,8 +102,7 @@ pub(crate) fn pick(
         Some(_) => None,
         None => Some(enough),
     };
-    let small = d.new_chat && read.p >= sure && matches!(read.kind, Kind::Web | Kind::Lookup);
-    let model = small.then_some("haiku");
+    let model = Some(super::model_for(read, sure)).filter(|m| d.new_chat && *m == "haiku");
     (effort.is_some() || model.is_some()).then_some((effort, model))
 }
 
@@ -314,11 +313,16 @@ mod tests {
     fn a_chat_not_started_is_offered_the_small_model_for_finding_and_fetching() {
         let new = draft(None, true);
         assert_eq!(
-            pick(&new, &read(Kind::Web, 0.9, Effort::Medium), 0.6),
+            pick(&new, &read(Kind::Web, 0.9, Effort::Low), 0.6),
             Some((Some(Effort::Medium), Some("haiku")))
         );
         assert_eq!(
-            pick(&new, &read(Kind::Web, 0.5, Effort::Medium), 0.6),
+            pick(&new, &read(Kind::Web, 0.9, Effort::Medium), 0.6),
+            Some((Some(Effort::Medium), None)),
+            "research is not mechanical"
+        );
+        assert_eq!(
+            pick(&new, &read(Kind::Web, 0.5, Effort::Low), 0.6),
             Some((Some(Effort::Medium), None)),
             "not sure of the kind: the effort alone"
         );
