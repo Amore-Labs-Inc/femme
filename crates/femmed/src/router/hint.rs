@@ -94,10 +94,13 @@ pub(crate) fn pick(
     if read.kind == Kind::Hard || read.effort == Effort::Max {
         return None;
     }
+    // Never below medium. The model reads half of the user's past messages as low, and a
+    // quarter of those turned into real work; nothing yet says low is enough for them.
+    let enough = read.effort.max(Effort::Medium);
     let effort = match d.effort {
-        Some(own) if read.effort < own => Some(read.effort),
+        Some(own) if enough < own => Some(enough),
         Some(_) => None,
-        None => Some(read.effort),
+        None => Some(enough),
     };
     let small = d.new_chat && read.p >= sure && matches!(read.kind, Kind::Web | Kind::Lookup);
     let model = small.then_some("haiku");
@@ -112,9 +115,12 @@ fn family(model: &str) -> &str {
         .unwrap_or(model)
 }
 
-/// How long past turns took that were read as `read` and ran on `model`: the median wall time in
-/// ms by the effort they ran at, for the efforts with at least [`ENOUGH`] turns.
-pub(crate) fn times(log: &str, model: &str, read: Effort) -> BTreeMap<String, u64> {
+/// The quarter, the middle and the three-quarter mark of how long some turns took, in ms.
+pub(crate) type Spread = (u64, u64, u64);
+
+/// How long past turns took that were read as `read` and ran on `model`, by the effort they ran
+/// at, for the efforts with at least [`ENOUGH`] turns.
+pub(crate) fn times(log: &str, model: &str, read: Effort) -> BTreeMap<String, Spread> {
     let read = name(&read);
     let mut by_effort: BTreeMap<String, Vec<u64>> = BTreeMap::new();
     for row in log
@@ -136,27 +142,39 @@ pub(crate) fn times(log: &str, model: &str, read: Effort) -> BTreeMap<String, u6
         .filter(|(_, walls)| walls.len() >= ENOUGH)
         .map(|(effort, mut walls)| {
             walls.sort_unstable();
-            (effort, walls[walls.len() / 2])
+            let at = |quarter: usize| walls[walls.len() * quarter / 4];
+            (effort, (at(1), at(2), at(3)))
         })
         .collect()
 }
 
-/// `about 20 s`, `about 3 min`.
-fn about(ms: u64) -> String {
+/// `20 s`, `3 min`.
+fn span(ms: u64) -> String {
     let s = (ms + 500) / 1000;
     if s < 90 {
-        format!("about {} s", s.max(1))
+        format!("{} s", s.max(1))
     } else {
-        format!("about {} min", (s + 30) / 60)
+        format!("{} min", (s + 30) / 60)
     }
 }
 
-/// The line the app shows: `medium should do: about 20 s, high takes about 50 s`.
+/// `10 to 45 s`, `40 s to 3 min`: where the middle half of the turns ended.
+fn range((low, _, high): Spread) -> String {
+    let (low, high) = (span(low), span(high));
+    match (low.rsplit_once(' '), high.rsplit_once(' ')) {
+        _ if low == high => low,
+        (Some((a, unit)), Some((_, same))) if unit == same => format!("{a} to {high}"),
+        _ => format!("{low} to {high}"),
+    }
+}
+
+/// The line the app shows: `medium should do: 10 to 45 s, high takes 20 s to 2 min`. No times
+/// when the log has too few such turns, or says the suggested effort was the slower one.
 pub(crate) fn line(
     effort: Option<Effort>,
     model: Option<&str>,
     own: Option<Effort>,
-    times: &BTreeMap<String, u64>,
+    times: &BTreeMap<String, Spread>,
 ) -> String {
     let what = match (model, effort) {
         (Some(m), Some(e)) => format!("{m} at {} should do", name(&e)),
@@ -169,14 +187,14 @@ pub(crate) fn line(
         e.filter(|_| model.is_none())
             .and_then(|e| times.get(&name(&e)).copied())
     };
-    match (time(effort), time(own)) {
-        (Some(new), Some(now)) if new < now => format!(
+    match (time(effort), time(own), own) {
+        (Some(new), Some(now), Some(own)) if new.1 < now.1 => format!(
             "{what}: {}, {} takes {}",
-            about(new),
-            own.map(|e| name(&e)).unwrap_or_default(),
-            about(now)
+            range(new),
+            name(&own),
+            range(now)
         ),
-        (Some(new), None) => format!("{what}: {}", about(new)),
+        (Some(new), None, _) => format!("{what}: {}", range(new)),
         _ => what,
     }
 }
@@ -267,8 +285,13 @@ mod tests {
         let high = draft(Some(Effort::High), false);
         assert_eq!(
             pick(&high, &read(Kind::Lookup, 0.9, Effort::Low), 0.6),
-            Some((Some(Effort::Low), None)),
-            "no model: the chat would read itself again"
+            Some((Some(Effort::Medium), None)),
+            "never below medium, and no model: the chat would read itself again"
+        );
+        let medium = draft(Some(Effort::Medium), false);
+        assert_eq!(
+            pick(&medium, &read(Kind::Lookup, 0.9, Effort::Low), 0.6),
+            None
         );
         assert_eq!(pick(&high, &read(Kind::Read, 0.9, Effort::High), 0.6), None);
         let low = draft(Some(Effort::Low), false);
@@ -306,7 +329,7 @@ mod tests {
     }
 
     #[test]
-    fn the_times_are_medians_of_turns_read_the_same_way_on_the_same_model() {
+    fn the_times_are_of_turns_read_the_same_way_on_the_same_model() {
         let turn = |model: &str, effort: &str, read: &str, wall: u64| {
             json!({"ev": "turn", "model": model, "effort": effort, "wall": wall, "hint": {"read": read}})
                 .to_string()
@@ -335,24 +358,34 @@ mod tests {
         let got = times(&log.join("\n"), "claude-opus-5-5", Effort::Medium);
         assert_eq!(
             got.into_iter().collect::<Vec<_>>(),
-            [("high".to_owned(), 44_000), ("medium".to_owned(), 14_000)]
+            [
+                ("high".to_owned(), (42_000, 44_000, 46_000)),
+                ("medium".to_owned(), (12_000, 14_000, 16_000))
+            ]
         );
     }
 
     #[test]
     fn the_line_says_what_should_do_and_how_long_each_takes_when_known() {
-        let times: BTreeMap<String, u64> =
-            [("medium".to_owned(), 20_400), ("high".to_owned(), 185_000)].into();
+        let times: BTreeMap<String, Spread> = [
+            ("medium".to_owned(), (9_600, 20_400, 45_000)),
+            ("high".to_owned(), (40_000, 95_000, 185_000)),
+        ]
+        .into();
         let (medium, high) = (Some(Effort::Medium), Some(Effort::High));
         assert_eq!(
             line(medium, None, high, &times),
-            "medium should do: about 20 s, high takes about 3 min"
+            "medium should do: 10 to 45 s, high takes 40 s to 3 min"
         );
         assert_eq!(
             line(medium, None, None, &times),
-            "medium should do: about 20 s"
+            "medium should do: 10 to 45 s"
         );
-        assert_eq!(line(Some(Effort::Low), None, high, &times), "low should do");
+        // nothing known of the chat's own effort: the suggested one's time alone
+        assert_eq!(
+            line(medium, None, Some(Effort::Max), &times),
+            "medium should do: 10 to 45 s"
+        );
         assert_eq!(
             line(medium, None, high, &BTreeMap::new()),
             "medium should do"
@@ -362,9 +395,14 @@ mod tests {
             "haiku at medium should do"
         );
         // slower at the lower effort in the log: no times, not a claim that is false
-        let odd: BTreeMap<String, u64> =
-            [("medium".to_owned(), 50_000), ("high".to_owned(), 20_000)].into();
+        let odd: BTreeMap<String, Spread> = [
+            ("medium".to_owned(), (40_000, 50_000, 60_000)),
+            ("high".to_owned(), (10_000, 20_000, 30_000)),
+        ]
+        .into();
         assert_eq!(line(medium, None, high, &odd), "medium should do");
+        assert_eq!(range((120_000, 150_000, 240_000)), "2 to 4 min");
+        assert_eq!(range((5_000, 5_100, 5_200)), "5 s");
     }
 
     #[test]
