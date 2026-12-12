@@ -544,6 +544,9 @@ struct Actor {
     /// A title was asked for this chat ([`title`]); once per process.
     // ponytail: a fork that failed is asked again after the next restart, not before
     titled: bool,
+    /// What the running turn was asked and when (unix ms), for the router's turn log
+    /// ([`crate::router::turns`]).
+    request: Option<(String, i64)>,
 }
 
 /// The transcript on disk of a session with a `/goal` (or a `Monitor`), read from where the goal
@@ -620,6 +623,7 @@ impl Actor {
             monitor: None,
             pushes: HashMap::new(),
             titled: false,
+            request: None,
         }
     }
 
@@ -858,6 +862,13 @@ impl Actor {
         .map_err(driver_err)?;
         self.flush().await;
         self.quiet_since = Instant::now();
+        // What this turn was asked, for the router's log. A `/` command is not a request, and a
+        // message sent into a running turn is not the one that opened it.
+        if !text.trim_start().starts_with('/')
+            && (self.request.is_none() || row.status != SessionStatus::Working)
+        {
+            self.request = Some((text.to_owned(), now_ms()));
+        }
         let effort = effort_switch(text);
         let goal = goal_switch(text);
         match goal.as_ref().map(|g| g.state) {
@@ -1357,6 +1368,39 @@ impl Actor {
         self.commit(d, Vec::new()).await;
     }
 
+    /// Writes the turn that just ended to the router's log: what it ran on, how long it took and
+    /// what was asked. A turn that wrote nothing (a `/effort`, a `/model`) is not one: the request
+    /// stays for the turn that answers it.
+    fn log_turn(&mut self, d: &Daemon, puts: &[Put]) {
+        let end = puts.iter().find_map(|p| match p {
+            Put::Done(item) if item.kind == ItemKind::TurnEnd => Some(item),
+            _ => None,
+        });
+        let wrote = |body: &str| {
+            serde_json::from_str::<Value>(body)
+                .is_ok_and(|b| b["usage"]["output"].as_u64().is_some_and(|out| out > 0))
+        };
+        let (Some(end), Ok(s)) = (end, d.session(self.sid)) else {
+            return;
+        };
+        if !end.body.as_deref().is_some_and(wrote) {
+            return;
+        }
+        let request = self.request.take();
+        crate::router::turns::ended(
+            &d.cfg,
+            &crate::router::turns::Ended {
+                sid: self.sid,
+                turn: &end.item_id,
+                model: s.model.as_deref(),
+                effort: s.effort.as_deref(),
+                end: end.body.as_deref(),
+                asked: request.as_ref().map(|(text, at)| (text.as_str(), *at)),
+                now: now_ms(),
+            },
+        );
+    }
+
     /// Hands the agent the prompts that are waiting for a process (saved before a restart, dropped
     /// by the last process).
     async fn send_held(&mut self, d: &Daemon) {
@@ -1449,6 +1493,9 @@ impl Actor {
         }
         if f.turn_started {
             let _ = self.machine.step(Ev::TurnStarted);
+        }
+        if ended {
+            self.log_turn(d, &f.puts);
         }
         if f.turn_ended {
             let _ = self.machine.step(Ev::TurnEnded { now: self.ms() });
