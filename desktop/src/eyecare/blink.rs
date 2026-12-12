@@ -7,6 +7,10 @@
 //! `FEMME_EYECARE_SPEED=<n>` runs the care clock (the hour at the screen and every wait of minutes
 //! or hours) `n` times as fast, for demos; with it, finished exercises are not written to disk.
 //!
+//! What becomes of the two invitations goes to the usage log ([`crate::usage`]): that one was
+//! offered, which button answered it, and an exercise done, so offers and answers can be
+//! compared. The blink heart is not written: it can come several times a minute.
+//!
 //! The camera is on only while the switch is on and the FEMME window is active, plus [`GRACE`]
 //! after it stops being active so a quick alt-tab does not flap it. A webcam has one user at a time
 //! on Linux: a video call in another app must be able to get it.
@@ -20,7 +24,7 @@ use femme_blink::{Event, Options, Watch};
 use gpui::{Context, Entity, Subscription, Task};
 use tokio::sync::mpsc;
 
-use super::care::{Care, Say};
+use super::care::{Care, Kind, Say};
 use super::heart::{Answer, Heart};
 use super::prefs;
 
@@ -103,6 +107,15 @@ impl Blink {
         let offset = crate::accounts::clock::local_offset(unix);
         let speed = speed();
         let answers = cx.subscribe(&heart, |t, _, answer: &Answer, cx| {
+            let pressed = match (t.care.invited(), answer.0) {
+                (Some(Kind::Break), true) => "eye care: rest, ok",
+                (Some(Kind::Break), false) => "eye care: rest, not now",
+                (Some(Kind::Exercise), true) => "eye care: exercise, start",
+                (Some(Kind::Exercise), false) => "eye care: exercise, not now or stop",
+                // The card was already on its way out.
+                (None, _) => return,
+            };
+            t.used(pressed, cx);
             let says = t.care.answer(Instant::now(), answer.0);
             t.apply(says, cx);
         });
@@ -160,6 +173,13 @@ impl Blink {
         self.apply(says, cx);
     }
 
+    /// Writes `feature` to the usage log, unless the care clock runs fast (a demo is no use).
+    fn used(&self, feature: &'static str, cx: &mut Context<Self>) {
+        if self.keep {
+            crate::usage::used(feature, cx);
+        }
+    }
+
     /// Hands what the deciding said to the heart.
     fn apply(&mut self, says: Vec<Say>, cx: &mut Context<Self>) {
         if says.is_empty() {
@@ -167,6 +187,16 @@ impl Blink {
         }
         if self.keep && says.contains(&Say::Done) {
             prefs::save_exercises(self.care.done());
+        }
+        for say in &says {
+            match say {
+                Say::Invite(card) if card.kind == Kind::Break => {
+                    self.used("eye care: rest offered", cx)
+                }
+                Say::Invite(_) => self.used("eye care: exercise offered", cx),
+                Say::Done => self.used("eye care: exercise done", cx),
+                _ => {}
+            }
         }
         self.heart.update(cx, |h, cx| {
             for say in says {

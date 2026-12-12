@@ -248,6 +248,14 @@ impl Care {
         self.up.is_some()
     }
 
+    /// Which invitation is on screen, if one is.
+    pub fn invited(&self) -> Option<Kind> {
+        self.up.map(|up| match up {
+            Up::Break { .. } => Kind::Break,
+            Up::Offer { .. } | Up::Exercise { .. } => Kind::Exercise,
+        })
+    }
+
     /// The finished exercises, unix seconds of the care clock.
     pub fn done(&self) -> &[u64] {
         &self.done
@@ -665,8 +673,10 @@ mod tests {
         t.face();
         t.at(60 * MIN).tick();
         assert_eq!(t.at(60 * MIN).calm(true), invite_break());
+        assert_eq!(t.care.invited(), Some(Kind::Break));
         assert_eq!(t.at(60 * MIN + 4).answer(true), [Say::Pop]);
         assert!(!t.care.busy());
+        assert_eq!(t.care.invited(), None);
         assert_eq!(t.answer(true), [], "nothing is up to answer");
         // Said ok and stayed: asked again twenty minutes after it was shown.
         assert_eq!(t.ticks(60 * MIN + 10, 80 * MIN - 10), None);
@@ -765,10 +775,12 @@ mod tests {
         t.at(20 * MIN).calm(true);
         // The offer waits for an answer longer than a begun exercise waits for a blink.
         assert_eq!(t.at(20 * MIN + 25).tick(), []);
+        assert_eq!(t.care.invited(), Some(Kind::Exercise));
         assert_eq!(
             t.at(20 * MIN + 26).answer(true),
             [Say::Caption(exercise_card(SLOW_BLINKS))]
         );
+        assert_eq!(t.care.invited(), Some(Kind::Exercise), "begun, still up");
         assert_eq!(t.answer(true), [], "begun: there is no yes left");
         assert_eq!(
             t.at(20 * MIN + 30).ev(Event::Blink(SLOW_BLINK)),
