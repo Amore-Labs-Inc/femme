@@ -14,6 +14,7 @@ mod history;
 mod permission;
 mod slash;
 mod sniff;
+mod suggest;
 mod takeback;
 mod xp;
 
@@ -42,7 +43,8 @@ use self::draft::{
 };
 use crate::net::{ClientEvent, Link, Net};
 use crate::theme::{
-    self, bad, muted, neon, panel, paper, BODY_SIZE, BTN_SIZE, FONT_MONO, FONT_PIXEL, META_SIZE,
+    self, accent_text, bad, muted, neon, panel, paper, BODY_SIZE, BTN_SIZE, FONT_MONO, FONT_PIXEL,
+    META_SIZE,
 };
 use crate::ui::{button, button_dark, row, ruled};
 
@@ -121,7 +123,26 @@ pub struct Composer {
     fresh: HashMap<Sid, takeback::Fresh>,
     /// The last prompt sent in each session, kept so that a take-back restores it as it was.
     last_sent: HashMap<Sid, LastSent>,
+    /// The router's suggestion for the draft on show ([`suggest`]): the line under the input.
+    suggestion: Option<Suggestion>,
+    /// The rest after the last edit, then the router asked about the draft: replaced (dropped,
+    /// so cancelled) on each edit.
+    pause: Option<Task<()>>,
     _subs: Vec<Subscription>,
+}
+
+/// A draft the router was asked about: the session, the text, the answer to come.
+type Asked = (Sid, String, Task<Result<Resp, String>>);
+
+/// What the router suggested for a draft, and whether Tab took it.
+struct Suggestion {
+    /// The session it was asked for.
+    sid: Sid,
+    /// The draft it was asked about: shown only while the input still holds exactly this.
+    text: String,
+    hint: suggest::Hint,
+    /// Tab took it: the message runs at its effort.
+    accepted: bool,
 }
 
 /// A prompt the daemon has: what Esc puts back when it is taken back.
@@ -253,6 +274,8 @@ impl Composer {
             browse: history::Browse::default(),
             fresh: HashMap::new(),
             last_sent: HashMap::new(),
+            suggestion: None,
+            pause: None,
             _subs: subs,
         }
     }
@@ -270,6 +293,8 @@ impl Composer {
             self.drafts.park(old, text);
         }
         self.session = sid;
+        self.suggestion = None;
+        self.pause = None;
         self.browse.end();
         self.reload = true;
         self.menu_off = false;
@@ -399,8 +424,92 @@ impl Composer {
             return;
         }
         if !self.menu_key(k, window, cx) {
+            if k.key == "tab" && !m.modified() && self.toggle_suggestion(cx) {
+                cx.stop_propagation();
+                return;
+            }
             self.history_key(k, window, cx);
         }
+    }
+
+    /// The suggestion the line under the input shows now: the selected session's, while the input
+    /// holds the very text it was asked about.
+    fn shown_suggestion(&self, cx: &App) -> Option<&Suggestion> {
+        let text = self.input.as_ref()?.read(cx).value();
+        self.suggestion
+            .as_ref()
+            .filter(|s| Some(s.sid) == self.session && s.text == text.as_ref())
+    }
+
+    /// Tab with a suggestion on show (and the `/` menu closed): takes it for the next message, or
+    /// gives it back when it was taken. False when none is shown: Tab goes on to the input.
+    fn toggle_suggestion(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.shown_suggestion(cx).is_none() {
+            return false;
+        }
+        if let Some(s) = &mut self.suggestion {
+            s.accepted = !s.accepted;
+        }
+        cx.notify();
+        true
+    }
+
+    /// Once typing has rested ([`suggest::PAUSE`]): asks the router about the draft, when it is a
+    /// message worth asking about in a Claude chat. Gives the session and text asked about, and the
+    /// answer to come.
+    fn ask_hint(&mut self, cx: &mut Context<Self>) -> Option<Asked> {
+        let (net, sid, input) = (self.net.clone()?, self.session?, self.input.clone()?);
+        if self.target(cx) != Target::Agent(Agent::Claude) {
+            return None;
+        }
+        let text = input.read(cx).value().to_string();
+        if !suggest::worth_asking(&text) {
+            return None;
+        }
+        let body = suggest::hint_body(sid, &text);
+        let answer = board(&net, sid, "/api/router/hint", body, cx);
+        Some((sid, text, answer))
+    }
+
+    /// The draft changed: the suggestion on show goes, and the router is asked again once typing
+    /// rests. An empty draft asks nothing.
+    fn suggest_later(&mut self, empty: bool, cx: &mut Context<Self>) {
+        if self.suggestion.take().is_some() {
+            cx.notify();
+        }
+        if empty {
+            self.pause = None;
+            return;
+        }
+        self.pause = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(suggest::PAUSE).await;
+            let Ok(Some((sid, text, answer))) = this.update(cx, |this, cx| this.ask_hint(cx))
+            else {
+                return;
+            };
+            let hint = match answer.await {
+                Ok(Resp::BoardApi { status, body }) => suggest::parse(status, &body),
+                _ => None,
+            };
+            let Some(hint) = hint else { return };
+            this.update(cx, |this, cx| {
+                let still = this.session == Some(sid)
+                    && this
+                        .input
+                        .as_ref()
+                        .is_some_and(|i| i.read(cx).value() == text.as_str());
+                if still {
+                    this.suggestion = Some(Suggestion {
+                        sid,
+                        text,
+                        hint,
+                        accepted: false,
+                    });
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
     }
 
     /// A key went down while the message box is dictated into: the recording is dropped. Esc is
@@ -654,6 +763,7 @@ impl Composer {
                 if let Some(sid) = self.session {
                     self.keep(sid, &input.read(cx).value());
                 }
+                self.suggest_later(empty, cx);
                 let stale = self
                     .session
                     .and_then(|sid| self.drafts.get_mut(sid))
@@ -977,6 +1087,14 @@ impl Composer {
         };
         self.browse.end();
         self.history.entry(sid).or_default().sent(&text);
+        // A suggestion taken with Tab sets the effort for this message only. A message that joins
+        // a running turn cannot change its effort: the suggestion just goes.
+        let took = self
+            .suggestion
+            .take()
+            .filter(|s| s.sid == sid && s.text == text && s.accepted && !working)
+            .map(|s| s.hint);
+        self.pause = None;
         // A typed `/compact` sends no status the CLI would report; mark it so the transcript can
         // show the bar (the first non-working session row clears it).
         if body.trim() == "/compact" {
@@ -1003,17 +1121,16 @@ impl Composer {
                 .outbox
                 .push(sid, shown, body.clone(), files, Instant::now())
         });
-        let answer = request_as(
-            &net,
-            shown,
-            Req::Prompt {
-                sid,
-                text: body.clone(),
-                attachments,
-                how,
-            },
-            cx,
-        );
+        let req = Req::Prompt {
+            sid,
+            text: body.clone(),
+            attachments,
+            how,
+        };
+        let answer = match took {
+            Some(hint) => self.send_suggested(&net, sid, shown, req, hint, cx),
+            None => request_as(&net, shown, req, cx),
+        };
         let pending = Pending {
             sid,
             body,
@@ -1031,6 +1148,57 @@ impl Composer {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Sends `req` (the prompt under `shown`) with the suggestion `hint` taken: `/effort` to its
+    /// effort first, then the prompt, then `/effort` back to the chat's own (all queued), one
+    /// after the other's answer so they reach the agent in that order. The router hears that its
+    /// suggestion was used once the prompt is in. The answer is the prompt's own.
+    fn send_suggested(
+        &mut self,
+        net: &Entity<Net>,
+        sid: Sid,
+        shown: OpId,
+        req: Req,
+        hint: suggest::Hint,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Resp, String>> {
+        let current = net
+            .read(cx)
+            .model
+            .sessions
+            .get(&sid)
+            .and_then(|s| s.effort.clone());
+        let plan = suggest::plan(hint.effort.as_deref(), current.as_deref());
+        let queued = move |text: String| Req::Prompt {
+            sid,
+            text,
+            attachments: Vec::new(),
+            how: PromptHow::Queue,
+        };
+        let first = plan.before.map(|cmd| request(net, queued(cmd), cx));
+        let net = net.clone();
+        cx.spawn(async move |this, cx| {
+            let switched = match first {
+                Some(first) => first.await.is_ok(),
+                None => false,
+            };
+            let sent = this
+                .update(cx, |_, cx| request_as(&net, shown, req, cx))
+                .map_err(|e| e.to_string())?
+                .await;
+            this.update(cx, |_, cx| {
+                if let (true, Some(back)) = (switched, plan.after) {
+                    request(&net, queued(back), cx).detach();
+                }
+                if sent.is_ok() {
+                    let body = suggest::took_body(&hint.id);
+                    board(&net, sid, "/api/router/took", body, cx).detach();
+                }
+            })
+            .ok();
+            sent
+        })
     }
 
     fn prompt_answered(
@@ -1351,6 +1519,52 @@ fn request(net: &Entity<Net>, req: Req, cx: &mut Context<Composer>) -> Task<Resu
     })
 }
 
+/// A `POST` of `body` to the web API at `path` on the daemon that holds `sid` (`Req::BoardApi`).
+/// For the router's paths, which an older daemon does not know: the caller reads a failure as
+/// nothing, and `Net::error` is left alone.
+fn board(
+    net: &Entity<Net>,
+    sid: Sid,
+    path: &str,
+    body: String,
+    cx: &mut Context<Composer>,
+) -> Task<Result<Resp, String>> {
+    let req = Req::BoardApi {
+        method: "POST".into(),
+        path: path.into(),
+        body,
+    };
+    net.update(cx, |n, cx| {
+        let on = n.model.box_of(sid);
+        n.try_run_on(on, req, cx)
+    })
+}
+
+/// The line under the input with the router's suggestion: offered, a `tab` key and the daemon's
+/// words in the muted meta style; taken, a `✓` and what the message runs at, in the accent colour.
+fn suggestion_line(accepted: bool, hint: &suggest::Hint) -> Div {
+    let line = div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .font_family(FONT_MONO)
+        .text_size(META_SIZE);
+    if accepted {
+        line.text_color(accent_text())
+            .child(div().flex_none().child("✓"))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(suggest::accepted_line(hint)),
+            )
+    } else {
+        line.text_color(muted())
+            .child(div().flex_none().px(px(4.)).bg(panel()).child("tab"))
+            .child(div().min_w_0().truncate().child(hint.line.clone()))
+    }
+}
+
 /// The card's colour while files are dragged over it: paper with a fifth of neon pink in it.
 /// Opaque on purpose, a see-through fill lets the desk's dots show and goes muddy.
 fn drop_fill() -> Rgba {
@@ -1422,6 +1636,10 @@ impl Render for Composer {
         let draft = self.session.and_then(|sid| self.drafts.get(sid));
         let chips = draft.map_or(&[][..], |d| &d.chips[..]);
         let notice = draft.and_then(|d| d.notice.clone());
+        let suggestion = self
+            .shown_suggestion(cx)
+            .filter(|_| takes)
+            .map(|s| suggestion_line(s.accepted, &s.hint));
         let sending = draft.is_some_and(|d| d.sending);
         let can_send = takes && !sending && (!self.input_empty || !chips.is_empty());
 
@@ -1545,7 +1763,8 @@ impl Render for Composer {
                         .text_color(bad())
                         .child(line),
                 )
-            });
+            })
+            .when_some(suggestion, |card, line| card.child(line));
 
         // No padding on the root: the shell's gutter is the room round the card, so that its border
         // lines up with the panes above it (the 3px hard shadow falls into that gutter).
