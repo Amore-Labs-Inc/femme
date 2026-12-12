@@ -122,6 +122,20 @@ for under, over in ((0.75, 0.875), (0.7, 0.85), (0.65, 0.8), (0.6, 0.8), (0.55, 
           f" partial {hit_p / max(n_partial, 1) * 100:5.1f}%, other closures {other * 60 * rule.FPS / frames:4.2f} a minute"
           f" | hearts on time {total[0]:2d}, late {total[1]:2d}, never {total[2]:2d} of {total[:3].sum()}; false {total[3]:2d}", flush=True)
 
+# A camera in a dim room gives fewer frames. The same videos with only every n-th frame kept, and the
+# gaps not starting the count again (src/track.rs BLIND_AFTER off), show from where on blinks go unseen.
+print("with fewer frames a second, were the count not started again by the gaps:")
+for every in (1, 2, 3, 4, 5, 6):
+    hit = said = false = 0
+    for first in range(every):
+        for openness, _, ids, complete, partial in V.values():
+            look = rule.looks(openness, every=every, first=first)
+            blinks, dries = rule.track(look, every=every, first=first, blind_after=float("inf"))
+            hit += rule.match(blinks, rule.spans(complete), max(rule.TOLERANCE, every))[0]
+            said += len(dries)
+            false += rule.hearts(complete, len(openness), dries)[3]
+    print(f"  {rule.FPS / every:4.1f}: complete {hit / every / n_complete * 100:5.1f}%, dry said {said / every:5.1f} times, {false / every:4.1f} of them false", flush=True)
+
 # What the person is shown: the hearts the dose (src/dose.rs) makes of those dry moments.
 sent = false = 0
 for openness, _, ids, complete, partial in V.values():

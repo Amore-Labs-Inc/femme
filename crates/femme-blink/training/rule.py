@@ -18,6 +18,7 @@ LEVEL = 0.7
 ENOUGH = 15
 # track.rs
 LOST_AFTER = 1.0
+BLIND_AFTER = 0.12
 DRY_AFTER = 10.0
 # dose.rs
 DRY_TIMES = 3
@@ -27,18 +28,21 @@ QUIET_FOR = 120.0
 AWAY, OPEN, CLOSED = 0, 1, 2
 
 
-def looks(openness, closed_under=CLOSED_UNDER, open_over=OPEN_OVER, memory=MEMORY, level=LEVEL):
+def looks(openness, closed_under=CLOSED_UNDER, open_over=OPEN_OVER, memory=MEMORY, level=LEVEL, every=1, first=0):
     """What each frame shows (AWAY, OPEN or CLOSED) from how open the eyes read (NaN: no face).
 
     In the watcher's own arithmetic (times in 64 bits, openness in 32), so that both say the same of
-    a reading on the edge.
+    a reading on the edge. `every` and `first` keep only each `every`-th frame from frame `first` on,
+    as a slower camera would give them; `track` must be told the same.
     """
     f32 = np.float32
     closed_under, open_over, shut_under = f32(closed_under), f32(open_over), f32(SHUT_UNDER)
     out = np.zeros(len(openness), np.int8)
     recent = []  # (time, openness) of the last `memory` seconds
     closed = False
-    for i, value in enumerate(np.asarray(openness, f32)):
+    openness = np.asarray(openness, f32)
+    for i in range(first, len(openness), every):
+        value = openness[i]
         if not np.isfinite(value):
             closed = False
             continue
@@ -56,14 +60,18 @@ def looks(openness, closed_under=CLOSED_UNDER, open_over=OPEN_OVER, memory=MEMOR
     return out
 
 
-def track(look, limit=DRY_AFTER):
+def track(look, limit=DRY_AFTER, every=1, first=0, blind_after=BLIND_AFTER):
     """The blinks, each as the (first, last) frame of its closure, and the frames of `Dry`."""
     blinks, dries = [], []
     face = closed = False
-    seen = since = 0.0
+    seen = since = last = 0.0
     start = 0
-    for i, now in enumerate(look):
+    for i in range(first, len(look), every):
+        now = look[i]
         t = i / FPS
+        if t - last > blind_after:
+            since = t
+        last = t
         if now == AWAY:
             if face and t - seen >= LOST_AFTER:
                 face = closed = False
@@ -103,12 +111,12 @@ def spans(ids):
     return sorted(tuple(v) for v in out.values())
 
 
-def match(found, labelled):
+def match(found, labelled, tolerance=TOLERANCE):
     """(labelled blinks found, labelled blinks missed, closures no label covers)."""
     used = set()
     hit = 0
     for first, last in labelled:
-        over = [j for j, (a, b) in enumerate(found) if a <= last + TOLERANCE and b >= first - TOLERANCE]
+        over = [j for j, (a, b) in enumerate(found) if a <= last + tolerance and b >= first - tolerance]
         if over:
             hit += 1
             used.update(over)
@@ -153,6 +161,9 @@ if __name__ == "__main__":
     blinks, dries = track(looks(series))
     assert blinks == [(31, 33)], blinks
     assert dries == [34 + 300], dries
+    # Every fifth frame of it (a camera at 6 frames a second): the gaps start the count again, no Dry.
+    assert track(looks(series, every=5), every=5)[1] == []
+    assert track(looks(series, every=5), every=5, blind_after=float("inf"))[1] != []
     # A glance down (two thirds of the level) is no blink.
     assert track(looks(np.array([0.30] * 30 + [0.20] * 30 + [0.30] * 30)))[0] == []
     # Eyes kept shut stay shut, though after two seconds their level is the shut reading itself.

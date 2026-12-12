@@ -10,6 +10,12 @@ use crate::Event;
 const LOST_AFTER: f64 = 1.0;
 /// Eyes shut for this long (seconds) are resting, not blinking: no blink lasts a second.
 const SHUT_AFTER: f64 = 1.0;
+/// Frames further apart than this (seconds) can hide a blink, which is over in a fifth of a
+/// second: a camera in a dim room slows to a few frames a second. After such a gap the count
+/// starts again, so a slow camera makes the watcher quiet, not wrong. The labelled videos thinned
+/// to 10 frames a second still give 98 in 100 complete blinks; at 7.5, one dry moment in ten
+/// would be false (`training/README.md`).
+const BLIND_AFTER: f64 = 0.12;
 
 /// What the eyes do in one frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +34,8 @@ pub(crate) struct Tracker {
     limit: f64,
     face: bool,
     closed: bool,
+    /// When the last frame came, with a face or not.
+    last: f64,
     /// When a face was last seen.
     seen: f64,
     /// When the open stretch began: the last blink's end, the face's arrival, or the last `Dry`.
@@ -44,6 +52,7 @@ impl Tracker {
             limit,
             face: false,
             closed: false,
+            last: 0.,
             seen: 0.,
             open_since: 0.,
             closed_since: 0.,
@@ -53,6 +62,11 @@ impl Tracker {
 
     /// One frame at `t` seconds (any clock that only moves forward).
     pub(crate) fn feed(&mut self, t: f64, look: Look, say: &mut dyn FnMut(Event)) {
+        if t - self.last > BLIND_AFTER {
+            // A blink may have gone unseen.
+            self.open_since = t;
+        }
+        self.last = t;
         if look == Look::Away {
             if self.face && t - self.seen >= LOST_AFTER {
                 self.face = false;
@@ -173,6 +187,37 @@ mod tests {
     fn a_short_gap_keeps_the_count() {
         let said = run(&[(6., Look::Open), (0.5, Look::Away), (5., Look::Open)]);
         assert_eq!(said[2..], [(10, Event::Dry)]);
+    }
+
+    #[test]
+    fn frames_far_apart_start_the_count_again() {
+        // Nine seconds, a stall of a quarter of a second, eleven more: a blink may hide in it.
+        let before = (0..270).map(|f| f64::from(f) / 30.);
+        let after = (0..330).map(|f| 9.2 + f64::from(f) / 30.);
+        let mut tracker = Tracker::new(10.);
+        let mut said = Vec::new();
+        for t in before.chain(after) {
+            tracker.feed(t, Look::Open, &mut |e| said.push((t as u32, e)));
+        }
+        assert_eq!(said[2..], [(19, Event::Dry)]);
+    }
+
+    #[test]
+    fn a_camera_too_slow_to_see_every_blink_says_no_dry_moment() {
+        /// What fifteen seconds of open eyes at `fps` frames a second say after the arrival.
+        fn open_eyes_at(fps: f64) -> Vec<Event> {
+            let mut tracker = Tracker::new(10.);
+            let mut said = Vec::new();
+            for f in 0..(15. * fps) as u32 {
+                tracker.feed(f64::from(f) / fps, Look::Open, &mut |e| said.push(e));
+            }
+            said.split_off(2)
+        }
+        // A webcam in a dark room.
+        assert_eq!(open_eyes_at(5.), []);
+        assert_eq!(open_eyes_at(7.5), []);
+        assert_eq!(open_eyes_at(10.), [Event::Dry]);
+        assert_eq!(open_eyes_at(30.), [Event::Dry]);
     }
 
     #[test]

@@ -84,6 +84,23 @@ The same table for other cuts (closed under, open over, as shares of the eyes' o
 A lower cut takes fewer other closures for blinks and starts to miss real ones; 0.6 keeps a
 margin for people whose shut eyes read higher than these five's.
 
-What these videos do not show: glasses with strong reflections, a dark room, a camera far off to
-the side. The watcher reads no eyes it cannot find (it then says nothing), but it was not measured
-there.
+A camera in a dim room gives fewer frames a second, and a blink is over in a fifth of one. The
+same videos with only every n-th frame kept, the watcher's rule otherwise unchanged:
+
+| Frames a second | Complete blinks found | Dry said | Of them false |
+|---|---|---|---|
+| 30 | 99.5% | 62 | 0 |
+| 15 | 99.0% | 63 | 0 |
+| 10 | 98.0% | 65 | 1 |
+| 7.5 | 94.4% | 70 | 7 |
+| 6 | 88.4% | 80 | 17 |
+| 5 | 80.9% | 90 | 29 |
+
+So frames more than 0.12 s apart start the count again (`BLIND_AFTER` in `src/track.rs`): under
+some nine frames a second the watcher says no dry moment at all. A slow camera makes it quiet,
+not wrong. (Thinning does not blur a blink as a long exposure does, so the real numbers in a dim
+room are somewhat worse than these.)
+
+What these videos do not show: glasses with strong reflections, a room dark enough to blur the
+frames, a camera far off to the side. The watcher reads no eyes it cannot find (it then says
+nothing), but it was not measured there.
