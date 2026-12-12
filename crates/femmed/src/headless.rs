@@ -1406,6 +1406,7 @@ impl Actor {
             &d.cfg,
             &crate::router::turns::Ended {
                 sid: self.sid,
+                agent_sid: s.agent_sid.as_deref(),
                 turn: &end.item_id,
                 model: asked.map_or(s.model.as_deref(), |r| r.model.as_deref()),
                 effort: asked.map_or(s.effort.as_deref(), |r| r.effort.as_deref()),

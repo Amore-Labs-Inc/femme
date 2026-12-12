@@ -35,6 +35,9 @@ pub enum Rating {
 /// A turn of the user's that ended.
 pub(crate) struct Ended<'a> {
     pub sid: Sid,
+    /// The agent's own id of the conversation: what a subagent's line in the spawn log names, so
+    /// a turn's rating reaches the subagents it started.
+    pub agent_sid: Option<&'a str>,
     /// The id of the turn's `TurnEnd` item: what a rating names.
     pub turn: &'a str,
     pub model: Option<&'a str>,
@@ -55,6 +58,7 @@ pub(crate) fn ended(cfg: &Config, e: &Ended) {
     let mut row = json!({
         "ev": "turn",
         "sid": e.sid,
+        "agent": e.agent_sid,
         "turn": e.turn,
         "model": e.model,
         "effort": e.effort,
@@ -136,6 +140,7 @@ mod tests {
             &cfg,
             &Ended {
                 sid,
+                agent_sid: Some("conv-1"),
                 turn: "d7-1",
                 model: Some("claude-opus-5-5"),
                 effort: Some("high"),
