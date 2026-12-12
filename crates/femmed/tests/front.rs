@@ -2508,6 +2508,85 @@ async fn uses_are_written_under_the_devices_name_and_a_client_reports_its_own() 
     );
 }
 
+/// A suggestion taken for one message goes out as `/effort`, the message and `/effort` back, all
+/// before the first of their turns ends: the router's log has the message's turn once, at the
+/// effort it was sent at, and no turn of the two commands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_between_two_effort_commands_is_logged_once_at_the_effort_it_went_out_at() {
+    let rig = rig().await;
+    let dev = rig.enroll("laptop");
+    let mut c = rig.desktop(&dev, Cursors::default()).await;
+    let create = Req::SessionCreate {
+        effort: None,
+        parent: None,
+        cwd: rig.home().display().to_string(),
+        agent: Agent::Claude,
+        mode: Mode::Headless,
+        label: None,
+        name: None,
+        prompt: None,
+        model: None,
+        resume: None,
+        fork: false,
+    };
+    let Ok(Resp::Session(sid)) = c.call(create).await else {
+        panic!("no session")
+    };
+    within("the agent to be idle", async {
+        loop {
+            let s = rig.d.store.read(|c| sessions::get_session(c, sid));
+            if s.unwrap().is_some_and(|s| s.status == SessionStatus::Idle) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    for text in ["/effort medium", "where is it set", "/effort max"] {
+        let prompt = Req::Prompt {
+            sid,
+            text: text.into(),
+            attachments: vec![],
+            how: PromptHow::Queue,
+        };
+        assert_eq!(c.call(prompt).await, Ok(Resp::Ok), "{text}");
+    }
+    let log = rig.b.dir.path().join("state/router/turns.jsonl");
+    let rows = || -> Vec<serde_json::Value> {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    };
+    within("the message's turn in the router's log", async {
+        while rows().is_empty() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    // the last command's turn has had its time too
+    within("the chat to be idle again", async {
+        loop {
+            let s = rig.d.store.read(|c| sessions::get_session(c, sid));
+            if s.unwrap().is_some_and(|s| {
+                s.status == SessionStatus::Idle && s.effort.as_deref() == Some("max")
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let rows = rows();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["text"], "where is it set");
+    assert_eq!(rows[0]["effort"], "medium");
+    assert_eq!(rows[0]["sid"], sid.to_string());
+    assert!(rows[0]["wall"].as_u64().is_some(), "{rows:?}");
+}
+
 /// The router over the wire: a rating is kept and read back, a draft is answered with nothing
 /// when suggestions are off, and of all this only the rating is a use.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
