@@ -2,6 +2,9 @@
 //! `$XDG_STATE_HOME/femme/eyecare` (or `~/.local/state/femme/eyecare`), beside the theme's file.
 //! Both are off unless their word is there: a camera and a screen tint are things a person turns on,
 //! never things an update or a broken file turns on for them.
+//!
+//! Beside it, `eyecare-exercises` keeps when the blinking exercises were finished: one unix time
+//! (seconds) a line. A line that is not a number is skipped; a missing file is none done.
 
 use std::ffi::OsString;
 use std::fs;
@@ -19,6 +22,9 @@ pub struct Prefs {
     /// The screen warmth that follows the clock.
     pub warmth: bool,
 }
+
+/// The name of the file the finished exercises are kept in, beside [`FILE_NAME`].
+const EXERCISES: &str = "eyecare-exercises";
 
 /// Where the switches are kept, from the two environment variables that decide it (the board's
 /// rule: an absolute `XDG_STATE_HOME`, else `HOME`/.local/state). None when neither is usable.
@@ -65,14 +71,46 @@ fn read_from(path: &Path) -> Prefs {
 /// Writes `prefs` to `path`: to a temporary file beside it, then renamed over it, so a crash
 /// leaves the old words and never half of the new ones.
 fn write_to(path: &Path, prefs: Prefs) -> io::Result<()> {
+    write_text(path, &text(prefs))
+}
+
+/// The finished exercises a file's text names.
+fn parse_times(text: &str) -> Vec<u64> {
+    text.split_whitespace()
+        .filter_map(|w| w.parse().ok())
+        .collect()
+}
+
+/// The text written for `times`.
+fn times_text(times: &[u64]) -> String {
+    times.iter().map(|t| format!("{t}\n")).collect()
+}
+
+/// Writes `text` to `path` through a temporary file beside it, renamed over it.
+fn write_text(path: &Path, text: &str) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("tmp");
-    fs::write(&tmp, text(prefs))?;
+    fs::write(&tmp, text)?;
     fs::rename(&tmp, path).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
     })
+}
+
+/// When the blinking exercises were finished, unix seconds; none when the file is missing or
+/// cannot be read.
+pub fn load_exercises() -> Vec<u64> {
+    path()
+        .and_then(|p| fs::read_to_string(p.with_file_name(EXERCISES)).ok())
+        .map_or_else(Vec::new, |t| parse_times(&t))
+}
+
+/// Keeps when the blinking exercises were finished. Best effort, as [`save`].
+pub fn save_exercises(times: &[u64]) {
+    if let Some(path) = path() {
+        let _ = write_text(&path.with_file_name(EXERCISES), &times_text(times));
+    }
 }
 
 /// The saved switches of this process.
@@ -179,6 +217,21 @@ mod tests {
         ] {
             assert_eq!(parse(&text(prefs)), prefs);
         }
+    }
+
+    #[test]
+    fn finished_exercises_are_one_time_a_line_and_junk_is_skipped() {
+        assert_eq!(parse_times(""), [] as [u64; 0]);
+        assert_eq!(
+            parse_times("1800000000\n1800003600\n"),
+            [1800000000, 1800003600]
+        );
+        assert_eq!(parse_times("x\n-5 12.5\n\u{0}\n42"), [42]);
+        assert_eq!(parse_times(&times_text(&[7, 8])), [7, 8]);
+        let dir = TempDir::new();
+        let file = dir.file().with_file_name(EXERCISES);
+        write_text(&file, &times_text(&[9])).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "9\n");
     }
 
     #[test]
