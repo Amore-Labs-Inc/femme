@@ -135,11 +135,3 @@ for every in (1, 2, 3, 4, 5, 6):
             said += len(dries)
             false += rule.hearts(complete, len(openness), dries)[3]
     print(f"  {rule.FPS / every:4.1f}: complete {hit / every / n_complete * 100:5.1f}%, dry said {said / every:5.1f} times, {false / every:4.1f} of them false", flush=True)
-
-# What the person is shown: the hearts the dose (src/dose.rs) makes of those dry moments.
-sent = false = 0
-for openness, _, ids, complete, partial in V.values():
-    shown = rule.dose(rule.track(rule.looks(openness))[1])
-    sent += len(shown)
-    false += rule.hearts(complete, len(openness), shown)[3]
-print(f"after the dose: {sent} hearts in {frames / rule.FPS / 60:.0f} minutes, {false} of them false")

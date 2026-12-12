@@ -65,7 +65,6 @@ every heart), then counts. Next to it, MediaPipe's own reading through the same 
 | ... said 2 to 10 s late | 10 | 9 |
 | ... not said | 19 | 9 |
 | Dry said less than 9 s after a complete blink (a false heart) | 0 of 62 | 1 of 74 |
-| Hearts after the dose (`src/dose.rs`) | 9 in 42 minutes, none false | 10, none false |
 
 So where it errs it errs towards silence: a closure that was no blink starts the count again, and a
 heart comes late or not at all. It did not send one to eyes that had just blinked.

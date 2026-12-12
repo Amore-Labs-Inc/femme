@@ -20,10 +20,6 @@ ENOUGH = 15
 LOST_AFTER = 1.0
 BLIND_AFTER = 0.12
 DRY_AFTER = 10.0
-# dose.rs
-DRY_TIMES = 3
-DRY_WITHIN = 120.0
-QUIET_FOR = 120.0
 
 AWAY, OPEN, CLOSED = 0, 1, 2
 
@@ -90,16 +86,6 @@ def track(look, limit=DRY_AFTER, every=1, first=0, blind_after=BLIND_AFTER):
     return blinks, dries
 
 
-def dose(dries):
-    """The `Dry` frames that send a heart: `src/dose.rs`."""
-    out, recent, quiet = [], [], float("-inf")
-    for frame in dries:
-        t = frame / FPS
-        recent = [at for at in recent if t - at < DRY_WITHIN] + [t]
-        if len(recent) >= DRY_TIMES and t >= quiet:
-            quiet = t + QUIET_FOR
-            out.append(frame)
-    return out
 
 
 def spans(ids):
@@ -175,6 +161,4 @@ if __name__ == "__main__":
     assert label_dries(labels, 365) == [333]
     assert hearts(labels, 365, [334]) == (1, 0, 0, 0) and hearts(labels, 365, []) == (0, 0, 1, 0)
     assert hearts(labels, 365, [200]) == (0, 0, 1, 1), "five seconds after a blink: a false heart"
-    # Someone reading, a dry moment every thirteen seconds: a heart at the third, then every two minutes or so.
-    assert dose([13 * 30 * i for i in range(1, 25)]) == [39 * 30, 169 * 30, 299 * 30]
     print("ok")

@@ -23,15 +23,13 @@
 //! count.
 //!
 //! The crate also holds the rest of what the camera can do for a pair of eyes at a screen, each
-//! with its numbers and the studies they are from: which dry moments are worth a nudge
-//! ([`Dose`]), when an hour at the screen is owed five minutes away ([`Breaks`]), and the slow
-//! blinks of a blinking exercise ([`SLOW_BLINKS`]). The watcher says what it sees; whoever shows
+//! with its numbers and the studies they are from: when an hour at the screen is owed five
+//! minutes away ([`Breaks`]), and the slow blinks of a blinking exercise ([`SLOW_BLINKS`]). The watcher says what it sees; whoever shows
 //! the nudges decides when.
 
 #![warn(missing_docs)]
 
 mod breaks;
-mod dose;
 mod eye;
 mod face;
 mod feed;
@@ -41,7 +39,6 @@ mod track;
 mod vision;
 
 pub use breaks::{Breaks, REST_FOR, SCREEN_FOR};
-pub use dose::{Dose, DRY_TIMES, DRY_WITHIN, QUIET_FOR};
 
 use std::io::Read;
 use std::panic::{catch_unwind, AssertUnwindSafe};
