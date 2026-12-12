@@ -6,7 +6,7 @@
 //! the last one of a turn counts. Both stay on this machine. They are what the times in a
 //! suggestion come from, and what the router learns from.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use femme_proto::ids::Sid;
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,82 @@ pub enum Rating {
     Bad,
 }
 
+/// A message the user sent, and what the chat ran on at that moment: an `/effort` sent right
+/// after it (to switch back once the turn ends) is on the session's row long before the turn is
+/// over.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Request {
+    pub text: String,
+    /// When it was sent (unix ms); unknown for a message only seen echoed.
+    pub at: Option<i64>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+/// Which message each turn answers. The daemon sees a message twice: when it sends it, and when
+/// the agent echoes it as its turn opens. A turn belongs to the first message echoed since the
+/// turn before ended; the ones sent are only looked up for when, and on what, they went out.
+#[derive(Debug, Default)]
+pub(crate) struct Asked {
+    /// The messages sent and not yet answered, oldest first.
+    sent: VecDeque<Request>,
+    /// What opened the turn that runs.
+    opener: Option<String>,
+}
+
+/// The sent messages kept waiting for their turn: more are a chat that never answers.
+const WAITING: usize = 32;
+
+fn is_command(text: &str) -> bool {
+    text.trim_start().starts_with('/')
+}
+
+impl Asked {
+    pub(crate) fn sent(&mut self, request: Request) {
+        if is_command(&request.text) {
+            return;
+        }
+        self.sent.push_back(request);
+        while self.sent.len() > WAITING {
+            self.sent.pop_front();
+        }
+    }
+
+    /// The agent echoed a message of the user's. A message sent into a running turn does not
+    /// become its opener; one after a command does, since not every command ends a turn.
+    pub(crate) fn echoed(&mut self, text: &str) {
+        if self.opener.as_deref().is_none_or(is_command) {
+            self.opener = Some(text.to_owned());
+        }
+    }
+
+    /// A turn ended: the message it answered. `None` for a command's own turn and when nothing
+    /// is known of the message.
+    pub(crate) fn ended(&mut self) -> Option<Request> {
+        let Some(opener) = self.opener.take() else {
+            return self.sent.pop_front();
+        };
+        if is_command(&opener) {
+            return None;
+        }
+        // an echo cut to a preview still names its message
+        let same = |sent: &str| {
+            let (sent, echo) = (sent.trim(), opener.trim());
+            sent == echo || (echo.len() >= 256 && sent.starts_with(echo))
+        };
+        match self.sent.iter().position(|r| same(&r.text)) {
+            // what was sent before it never got a turn of its own
+            Some(at) => self.sent.drain(..=at).next_back(),
+            None => Some(Request {
+                text: opener,
+                at: None,
+                model: None,
+                effort: None,
+            }),
+        }
+    }
+}
+
 /// A turn of the user's that ended.
 pub(crate) struct Ended<'a> {
     pub sid: Sid,
@@ -44,8 +120,10 @@ pub(crate) struct Ended<'a> {
     pub effort: Option<&'a str>,
     /// The `TurnEnd` item's body.
     pub end: Option<&'a str>,
-    /// What the user asked, and when (unix ms).
-    pub asked: Option<(&'a str, i64)>,
+    /// What the user asked.
+    pub text: Option<&'a str>,
+    /// When it was sent (unix ms).
+    pub asked_at: Option<i64>,
     /// Unix ms.
     pub now: i64,
 }
@@ -66,8 +144,10 @@ pub(crate) fn ended(cfg: &Config, e: &Ended) {
         "out": end["usage"]["output"],
         "stop": end["stop"],
     });
-    if let Some((text, at)) = e.asked {
+    if let Some(at) = e.asked_at {
         row["wall"] = json!((e.now - at).max(0));
+    }
+    if let Some(text) = e.text {
         row["text"] = json!(text.chars().take(TEXT_MAX).collect::<String>());
         if let Some(read) = hint::read_of(text) {
             row["hint"] = read;
@@ -127,6 +207,56 @@ mod tests {
         );
     }
 
+    fn request(text: &str, at: i64, effort: &str) -> Request {
+        Request {
+            text: text.to_owned(),
+            at: Some(at),
+            model: Some("claude-opus-5-5".to_owned()),
+            effort: Some(effort.to_owned()),
+        }
+    }
+
+    #[test]
+    fn a_turn_answers_the_message_that_opened_it_not_the_last_one_sent() {
+        // a suggestion taken: `/effort medium`, the message, `/effort max`, all sent before the
+        // first of the three turns ends
+        let mut asked = Asked::default();
+        asked.sent(request("/effort medium", 1, "max"));
+        asked.sent(request("where is it set", 2, "medium"));
+        asked.sent(request("/effort max", 3, "medium"));
+        asked.echoed("/effort medium");
+        assert_eq!(asked.ended(), None, "the command's own turn");
+        asked.echoed("where is it set");
+        assert_eq!(asked.ended(), Some(request("where is it set", 2, "medium")));
+        asked.echoed("/effort max");
+        assert_eq!(asked.ended(), None);
+        // an agent whose commands end no turn: the message after one still opens its turn
+        asked.sent(request("and now this", 4, "max"));
+        asked.echoed("/effort high");
+        asked.echoed("and now this");
+        assert_eq!(asked.ended(), Some(request("and now this", 4, "max")));
+    }
+
+    #[test]
+    fn a_message_sent_into_a_running_turn_does_not_take_it_over() {
+        let mut asked = Asked::default();
+        asked.sent(request("fix the test", 1, "high"));
+        asked.echoed("fix the test");
+        asked.sent(request("also the docs", 2, "high"));
+        asked.echoed("also the docs");
+        assert_eq!(asked.ended(), Some(request("fix the test", 1, "high")));
+        // no echo of its own left: the oldest one still waiting
+        assert_eq!(asked.ended(), Some(request("also the docs", 2, "high")));
+        assert_eq!(asked.ended(), None);
+        // a message the daemon never sent itself (held over a restart) is known by its echo
+        asked.echoed("from before");
+        let got = asked.ended().unwrap();
+        assert_eq!(
+            (got.text.as_str(), got.at, got.effort),
+            ("from before", None, None)
+        );
+    }
+
     #[test]
     fn a_turn_is_written_with_what_it_ran_on_and_what_was_asked() {
         let dir = std::env::temp_dir().join(format!("femme-turns-{}", std::process::id()));
@@ -145,7 +275,8 @@ mod tests {
                 model: Some("claude-opus-5-5"),
                 effort: Some("high"),
                 end: Some(&end),
-                asked: Some(("fix the flaky test", 1_000)),
+                text: Some("fix the flaky test"),
+                asked_at: Some(1_000),
                 now: 6_500,
             },
         );

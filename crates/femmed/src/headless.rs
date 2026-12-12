@@ -544,18 +544,8 @@ struct Actor {
     /// A title was asked for this chat ([`title`]); once per process.
     // ponytail: a fork that failed is asked again after the next restart, not before
     titled: bool,
-    /// What the running turn was asked, for the router's turn log ([`crate::router::turns`]).
-    request: Option<Request>,
-}
-
-/// What a turn was asked, and what the chat ran on at that moment: an `/effort` sent right after
-/// the message (to switch back once the turn ends) is on the row long before the turn is over.
-struct Request {
-    text: String,
-    /// Unix ms.
-    at: i64,
-    model: Option<String>,
-    effort: Option<String>,
+    /// Which message each turn answers, for the router's turn log ([`crate::router::turns`]).
+    asked: crate::router::turns::Asked,
 }
 
 /// The transcript on disk of a session with a `/goal` (or a `Monitor`), read from where the goal
@@ -632,7 +622,7 @@ impl Actor {
             monitor: None,
             pushes: HashMap::new(),
             titled: false,
-            request: None,
+            asked: Default::default(),
         }
     }
 
@@ -871,18 +861,13 @@ impl Actor {
         .map_err(driver_err)?;
         self.flush().await;
         self.quiet_since = Instant::now();
-        // What this turn was asked, for the router's log. A `/` command is not a request, and a
-        // message sent into a running turn is not the one that opened it.
-        if !text.trim_start().starts_with('/')
-            && (self.request.is_none() || row.status != SessionStatus::Working)
-        {
-            self.request = Some(Request {
-                text: text.to_owned(),
-                at: now_ms(),
-                model: row.model.clone(),
-                effort: row.effort.clone(),
-            });
-        }
+        // for the router's log: what was asked, when, and what the chat ran on at that moment
+        self.asked.sent(crate::router::turns::Request {
+            text: text.to_owned(),
+            at: Some(now_ms()),
+            model: row.model.clone(),
+            effort: row.effort.clone(),
+        });
         let effort = effort_switch(text);
         let goal = goal_switch(text);
         match goal.as_ref().map(|g| g.state) {
@@ -1382,39 +1367,56 @@ impl Actor {
         self.commit(d, Vec::new()).await;
     }
 
-    /// Writes the turn that just ended to the router's log: what it ran on, how long it took and
-    /// what was asked. A turn that wrote nothing (a `/effort`, a `/model`) is not one: the request
-    /// stays for the turn that answers it.
-    fn log_turn(&mut self, d: &Daemon, puts: &[Put]) {
-        let end = puts.iter().find_map(|p| match p {
-            Put::Done(item) if item.kind == ItemKind::TurnEnd => Some(item),
-            _ => None,
-        });
-        let wrote = |body: &str| {
-            serde_json::from_str::<Value>(body)
-                .is_ok_and(|b| b["usage"]["output"].as_u64().is_some_and(|out| out > 0))
-        };
-        let (Some(end), Ok(s)) = (end, d.session(self.sid)) else {
-            return;
-        };
-        if !end.body.as_deref().is_some_and(wrote) {
-            return;
+    /// Follows the user's messages and the ends of turns among what the agent just reported, and
+    /// writes each turn that ended to the router's log: what it ran on, how long it took and what
+    /// was asked. A turn that wrote nothing is not one.
+    fn log_turns(&mut self, d: &Daemon, puts: &[Put]) {
+        for put in puts {
+            let (Put::Done(item) | Put::Start(item)) = put else {
+                continue;
+            };
+            if item.parent.is_some() || item.status != ItemStatus::Completed {
+                continue;
+            }
+            let body: Value = item
+                .body
+                .as_deref()
+                .and_then(|b| serde_json::from_str(b).ok())
+                .unwrap_or(Value::Null);
+            match item.kind {
+                // a long message's body is a blob: its preview still names it
+                ItemKind::UserMessage => self
+                    .asked
+                    .echoed(body["text"].as_str().unwrap_or(&item.preview)),
+                ItemKind::TurnEnd => {
+                    let request = self.asked.ended();
+                    let wrote = body["usage"]["output"].as_u64().is_some_and(|out| out > 0);
+                    let (true, Some(request), Ok(s)) = (wrote, request, d.session(self.sid)) else {
+                        continue;
+                    };
+                    // on what it ran: as the message went out, else as the row says now
+                    let (model, effort) = match request.at {
+                        Some(_) => (request.model.as_deref(), request.effort.as_deref()),
+                        None => (s.model.as_deref(), s.effort.as_deref()),
+                    };
+                    crate::router::turns::ended(
+                        &d.cfg,
+                        &crate::router::turns::Ended {
+                            sid: self.sid,
+                            agent_sid: s.agent_sid.as_deref(),
+                            turn: &item.item_id,
+                            model,
+                            effort,
+                            end: item.body.as_deref(),
+                            text: Some(&request.text),
+                            asked_at: request.at,
+                            now: now_ms(),
+                        },
+                    );
+                }
+                _ => {}
+            }
         }
-        let request = self.request.take();
-        let asked = request.as_ref();
-        crate::router::turns::ended(
-            &d.cfg,
-            &crate::router::turns::Ended {
-                sid: self.sid,
-                agent_sid: s.agent_sid.as_deref(),
-                turn: &end.item_id,
-                model: asked.map_or(s.model.as_deref(), |r| r.model.as_deref()),
-                effort: asked.map_or(s.effort.as_deref(), |r| r.effort.as_deref()),
-                end: end.body.as_deref(),
-                asked: asked.map(|r| (r.text.as_str(), r.at)),
-                now: now_ms(),
-            },
-        );
     }
 
     /// Hands the agent the prompts that are waiting for a process (saved before a restart, dropped
@@ -1510,8 +1512,8 @@ impl Actor {
         if f.turn_started {
             let _ = self.machine.step(Ev::TurnStarted);
         }
-        if ended {
-            self.log_turn(d, &f.puts);
+        if live_line {
+            self.log_turns(d, &f.puts);
         }
         if f.turn_ended {
             let _ = self.machine.step(Ev::TurnEnded { now: self.ms() });
