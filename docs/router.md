@@ -46,6 +46,9 @@ tab  medium should do: 5 to 73 s, max takes 15 s to 3 min
 Tab takes it (Tab again gives it back). A message sent with it taken goes out as `/effort
 medium`, the message, then `/effort max` again, so the choice holds for that one message.
 
+`auto off` at the end of the line is a switch for that chat (desktop). With `auto on` every
+suggestion arrives already taken, and Tab gives one back. The switch is kept across restarts.
+
 ## Ratings and learning
 
 `good`, `fine`, `bad` on the latest finished turn's fold line; older lines show the word they
