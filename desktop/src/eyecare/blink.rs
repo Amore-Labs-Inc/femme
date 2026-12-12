@@ -15,6 +15,11 @@
 //! after it stops being active so a quick alt-tab does not flap it. A webcam has one user at a time
 //! on Linux: a video call in another app must be able to get it.
 //!
+//! It also goes off by itself when nobody is there: with no face in view for
+//! [`AWAY_AFTER`](super::care::AWAY_AFTER) the camera is let go ([`State::Away`]) and comes back at
+//! the next sign of the person, a key or a move of the pointer in the window ([`Blink::stir`]) or
+//! the window becoming active again. The switch itself stays on: nobody has to turn it back.
+//!
 //! When the watch stops by itself (another app has the camera, no camera at all) the switch is in
 //! [`State::Trouble`] and tries again every [`RETRY`] while it is on and the window active.
 
@@ -64,6 +69,9 @@ pub enum State {
     },
     /// The window has not been active for [`GRACE`]: the camera is released until it is again.
     Resting,
+    /// Nobody was in view for [`AWAY_AFTER`](super::care::AWAY_AFTER): the camera is released
+    /// until the person does something in the window.
+    Away,
     /// The watch stopped by itself; the words say why.
     Trouble(String),
 }
@@ -156,6 +164,22 @@ impl Blink {
         }
     }
 
+    /// The camera was let go because nobody was in view.
+    pub fn is_away(&self) -> bool {
+        self.state == State::Away
+    }
+
+    /// A sign of the person (a key, the pointer moved in the window): when the camera was let go
+    /// because nobody was in view, it is taken again.
+    // ponytail: a face the camera cannot find (a dark room, a covered lens) is let go again
+    // after two minutes and taken again at the next key: the camera is then on about as much
+    // as it was before this existed, never more. Back off if that flapping is ever seen.
+    pub fn stir(&mut self, cx: &mut Context<Self>) {
+        if self.on && self.active && self.is_away() {
+            self.start(cx);
+        }
+    }
+
     /// The person blinked less than [`CLOSED_FOR`] ago: the top bar's eye is shut.
     pub fn eye_closed(&self) -> bool {
         self.closed.is_some()
@@ -188,6 +212,12 @@ impl Blink {
         if self.keep && says.contains(&Say::Done) {
             prefs::save_exercises(self.care.done());
         }
+        if says.contains(&Say::Away) {
+            // Letting the camera go tells the deciding, which takes any heart away.
+            self.release(State::Away, cx);
+            cx.notify();
+            return;
+        }
         for say in &says {
             match say {
                 Say::Invite(card) if card.kind == Kind::Break => {
@@ -206,6 +236,8 @@ impl Blink {
                     Say::Invite(card) => h.invite(card, cx),
                     Say::Caption(card) => h.set_card(card, cx),
                     Say::Pop | Say::Done => h.pop(cx),
+                    // Taken before the heart is asked anything.
+                    Say::Away => {}
                     Say::Leave => h.leave(cx),
                 }
             }
@@ -265,7 +297,7 @@ impl Blink {
         if active {
             self.rest = None;
             match self.state {
-                State::Resting => self.start(cx),
+                State::Resting | State::Away => self.start(cx),
                 State::Trouble(_) if self.retry.is_none() => self.arm_retry(cx),
                 _ => {}
             }

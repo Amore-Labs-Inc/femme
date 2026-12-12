@@ -8,7 +8,8 @@
 //!   agent on show is working and the person waits. Those two bring a small card that says what
 //!   they are, with a button to take it up and one to turn it down; unanswered, they leave by
 //!   themselves. A pixel eye at the right end of the top bar says the camera is on, and turns
-//!   pink while the eyes have run dry.
+//!   pink while the eyes have run dry. With nobody in view for two minutes the camera goes off
+//!   by itself, and comes back when the person touches the keyboard or the pointer in the window.
 //! - Screen warmth ([`warmth`]): the whole screen's colour temperature follows the clock, white by
 //!   day and warm in the evening.
 //!
@@ -111,6 +112,15 @@ impl EyeCare {
     /// waits, a calm moment for an invitation. The shell says it whenever the daemon's state moves.
     pub fn set_waiting(&self, waiting: bool, cx: &mut App) {
         self.blink.update(cx, |b, cx| b.set_waiting(waiting, cx));
+    }
+
+    /// The person did something in the window (a key, the pointer moved): somebody is there. Eye
+    /// care that let the camera go because nobody was in view takes it again. Cheap enough for
+    /// every move of the pointer: it only looks unless that is so.
+    pub fn stir(&self, cx: &mut App) {
+        if self.blink.read(cx).is_away() {
+            self.blink.update(cx, |b, cx| b.stir(cx));
+        }
     }
 
     /// The top bar's camera eye, while the camera is on.

@@ -1073,6 +1073,9 @@ impl Render for FemmeApp {
             .id("femme")
             .key_context(context)
             .track_focus(&self.focus)
+            // Signs of the person, for eye care: it lets the camera go when nobody is in view.
+            .on_mouse_move(cx.listener(|t, _, _, cx| t.eyecare.stir(cx)))
+            .capture_key_down(cx.listener(|t, _, _, cx| t.eyecare.stir(cx)))
             .on_any_mouse_down(cx.listener(|t, _, window, cx| t.chrome_click(window, cx)))
             .on_action(cx.listener(|t, _: &ToggleSidebar, _, cx| t.toggle_sidebar(cx)))
             // Ctrl+B of Claude's TUI: every task the turn waits for goes to the background

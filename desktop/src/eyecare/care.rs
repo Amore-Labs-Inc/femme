@@ -26,6 +26,10 @@
 //!
 //! The buttons' answers come back through [`Care::answer`].
 //!
+//! And one thing it says about the camera itself: with nobody in view for [`AWAY_AFTER`] it says
+//! [`Say::Away`], and the switch lets the camera go until the person is back (a camera is not
+//! left watching an empty chair).
+//!
 //! Two clocks: the real one (an [`Instant`]: the animations' lengths, the exercise's
 //! [`SLOW_WAIT`]) and the care clock, a wall time that runs `speed` times as fast as the real one
 //! (`FEMME_EYECARE_SPEED`, for demos; 1 otherwise): [`Breaks`] and every wait of minutes or hours.
@@ -35,6 +39,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use femme_blink::{Breaks, Event, EXERCISES_A_DAY, SLOW_BLINK, SLOW_BLINKS};
 
+/// With nobody in view for this long (real time) the camera is let go: the person has left. Long
+/// enough for a look at the phone or a reach under the desk, short enough that a camera does not
+/// watch an empty room. A choice, not from a study.
+pub const AWAY_AFTER: Duration = Duration::from_secs(2 * 60);
 /// The real time a card waits for an answer before its heart floats off.
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(30);
 /// After the break was shown, it is not shown again for this long (care clock).
@@ -135,6 +143,8 @@ pub enum Say {
     /// The heart on screen floats off: an invitation's, or a blink heart's when its dry moment
     /// ended with no blink seen.
     Leave,
+    /// Nobody has been in view for [`AWAY_AFTER`]: let the camera go until the person is back.
+    Away,
 }
 
 /// The invitation on screen.
@@ -161,6 +171,8 @@ pub struct Care {
     watching: bool,
     face: bool,
     resting: bool,
+    /// Since when the camera has watched with nobody in view.
+    faceless: Option<Instant>,
     dry: bool,
     calm: bool,
     /// Care-clock time a face was in view, before `seen_since`.
@@ -207,6 +219,7 @@ impl Care {
             watching: false,
             face: false,
             resting: false,
+            faceless: None,
             dry: false,
             calm: false,
             seen: Duration::ZERO,
@@ -351,6 +364,11 @@ impl Care {
             }
             Event::Stopped(_) => return self.unwatched(now),
         }
+        self.faceless = match (self.watching && !self.face, self.faceless) {
+            (true, None) => Some(now),
+            (true, since) => since,
+            (false, _) => None,
+        };
         self.follow_seen(t);
         out
     }
@@ -370,6 +388,7 @@ impl Care {
         self.watching = false;
         self.face = false;
         self.resting = false;
+        self.faceless = None;
         let dry = std::mem::take(&mut self.dry);
         self.follow_seen(t);
         match self.up.take() {
@@ -444,6 +463,11 @@ impl Care {
     /// is on screen (an invitation waits until it is gone).
     pub fn tick(&mut self, now: Instant, heart_busy: bool) -> Vec<Say> {
         let t = self.clock(now);
+        // Before anything else: whatever is up, nobody is there to see it.
+        let gone = |since| now.saturating_duration_since(since) >= AWAY_AFTER;
+        if self.faceless.is_some_and(gone) {
+            return vec![Say::Away];
+        }
         match self.up {
             Some(Up::Break { since }) if now.saturating_duration_since(since) >= ANSWER_WITHIN => {
                 self.up = None;
@@ -646,6 +670,35 @@ mod tests {
         t.ev(Event::Dry);
         assert_eq!(t.care.unwatched(t.now), [Say::Leave]);
         assert!(!t.care.dry());
+    }
+
+    #[test]
+    fn nobody_in_view_for_two_minutes_lets_the_camera_go() {
+        let mut t = T::new();
+        // The camera comes on to an empty chair.
+        t.ev(Event::Watching);
+        assert_eq!(t.ticks(0, 110), None);
+        assert_eq!(t.at(120).tick(), [Say::Away]);
+        // The switch lets the camera go: nothing more to say while it is off.
+        t.care.unwatched(t.now);
+        assert_eq!(t.ticks(130, 600), None);
+        // Back. A face that goes and returns within two minutes starts the count again.
+        t.at(600).face();
+        t.at(700).ev(Event::Face(false));
+        assert_eq!(t.ticks(700, 810), None);
+        t.at(815).ev(Event::Face(true));
+        t.at(900).ev(Event::Face(false));
+        assert_eq!(
+            t.ticks(900, 1010),
+            None,
+            "counted from when the face last went"
+        );
+        assert_eq!(t.at(1020).tick(), [Say::Away]);
+        // Eyes shut are not an empty chair.
+        let mut t = T::new();
+        t.face();
+        t.at(10).ev(Event::Rest(true));
+        assert_eq!(t.ticks(10, 400), None);
     }
 
     #[test]
