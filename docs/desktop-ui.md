@@ -472,7 +472,10 @@ teal for the hourly rest, yellow for the blinking exercise (`heart::colour`).
 - `Eye care` (`eyecare/blink.rs`, crate `crates/femme-blink`): while FEMME is the active window, and
   for 20 s after so an alt-tab does not flap it, ffmpeg reads the webcam (`/dev/video0`, 640x480) and a
   thread finds the eyes and follows whether they are open. A pixel eye at the right end of the top bar is
-  drawn exactly while the camera is on: grey with no face in view, shut for a moment at every blink.
+  drawn exactly while the camera is on: grey with no face in view, shut for a moment at every blink and
+  for as long as the eyes are kept shut. Eyes shut for a second or more are resting, not blinking, for
+  however long: no heart comes, and the time counts as away from the screen (how open these eyes read is
+  learnt only while they are open, so a long rest does not come to look like open eyes).
   No frame leaves the process and none is stored; only "open" and "closed" survive a frame. With nobody
   in view for two minutes (`care::AWAY_AFTER`) the camera goes off by itself, and with it the top-bar
   eye: a camera is not left watching an empty chair. It comes back at the next sign of the person, a key
