@@ -396,6 +396,9 @@ pub enum AgentEvent {
         /// Tokens before compaction, when reported.
         pre_tokens: Option<u64>,
     },
+    /// The agent's own compaction was refused (Claude: our `PreCompact` hook) and the turn goes on
+    /// uncompacted: the daemon compacts it on a faster model.
+    CompactBlocked,
     /// The conversation was cleared (`/clear`): a new one begins, under a new session id (a
     /// `Started` follows), and nothing said before is in the agent's context any more.
     Cleared,

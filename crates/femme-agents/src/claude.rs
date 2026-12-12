@@ -305,6 +305,9 @@ pub struct ClaudeDriver {
     /// The CLI's `compacting` status seen and not yet ended by a `compact_boundary`: one Event
     /// item per compaction, so the transcript can say it is compacting.
     compacting: bool,
+    /// That compaction was seen to go on to the next model request with no `compact_boundary`
+    /// (our `PreCompact` hook refused it): said once, as [`AgentEvent::CompactBlocked`].
+    blocked: bool,
     /// `control_request` subtypes we refused, each said once as an Event item.
     refused: BTreeSet<String>,
     /// The ids of the items the turn that runs (or ran last) made: what a take-back retracts.
@@ -395,6 +398,7 @@ impl ClaudeDriver {
             waits_ours: false,
             waits_logged: false,
             compacting: false,
+            blocked: false,
             refused: BTreeSet::new(),
             turn_items: BTreeSet::new(),
             take: None,
@@ -810,6 +814,11 @@ impl ClaudeDriver {
                 if status == "compacting" {
                     self.compacting(offset, v, ev);
                 }
+                // a compaction that ran ends in its boundary before the next request goes out
+                if status == "requesting" && self.compacting && !self.blocked {
+                    self.blocked = true;
+                    ev.push(AgentEvent::CompactBlocked);
+                }
                 self.permission_mode(v, ev);
             }
             "task_started" => self.task_set(
@@ -867,6 +876,7 @@ impl ClaudeDriver {
             }
             "compact_boundary" => {
                 self.compacting = false;
+                self.blocked = false;
                 ev.push(event_item(item_id(v, offset), "Conversation compacted"));
                 // the stream says `compact_metadata`, the transcript on disk `compactMetadata`
                 ev.push(AgentEvent::Compacted {
@@ -1005,6 +1015,7 @@ impl ClaudeDriver {
         self.waits = false;
         self.waits_ours = false;
         self.compacting = false;
+        self.blocked = false;
         let model = v["model"].as_str().map(str::to_owned);
         let mut started = false;
         if let Some(ver) = v["claude_code_version"].as_str() {
@@ -2282,8 +2293,9 @@ impl Driver for ClaudeDriver {
             (None, Some(id)) => cmd.push(format!("--resume={id}")),
             (None, None) => cmd.push(format!("--session-id={}", self.planned)),
         }
-        if let Some(p) = &l.hooks_path {
-            cmd.push(format!("--settings={p}"));
+        match &l.hooks_path {
+            Some(p) => cmd.push(format!("--settings={p}")),
+            None => cmd.push(format!("--settings={}", compact_hook())),
         }
         let mut env = vec![
             (
@@ -3260,6 +3272,22 @@ fn parse_answer(s: &str, labels: &[String], multi: bool) -> Answer {
     }
 }
 
+/// The environment variable that turns [`compact_hook`] on for a chat (`1`).
+pub const HAIKU_COMPACT_ENV: &str = "FEMME_HAIKU_COMPACT";
+
+/// Settings (`--settings`) with a `PreCompact` hook that refuses the CLI's own compaction, so the
+/// daemon can run it on a faster model ([`AgentEvent::CompactBlocked`]). The CLI fixes a turn's
+/// model when the turn starts, so a model switch from inside the hook comes too late (2.1.345).
+///
+/// It refuses only an automatic compaction, only where [`HAIKU_COMPACT_ENV`] is `1`, and only
+/// once in ten minutes per CLI process: if the daemon did not compact, the CLI's next try runs.
+fn compact_hook() -> String {
+    let sh = format!(
+        r#"[ "${HAIKU_COMPACT_ENV}" = 1 ] || exit 0; grep -q '"trigger":"auto"' || exit 0; f="${{TMPDIR:-/tmp}}/femme-compact-$PPID"; [ -n "$(find "$f" -mmin -10 2>/dev/null)" ] && exit 0; touch "$f"; echo "FEMME compacts this chat on Haiku" >&2; exit 2"#
+    );
+    json!({"hooks":{"PreCompact":[{"hooks":[{"type":"command","command":sh}]}]}}).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3767,9 +3795,7 @@ mod tests {
     #[test]
     fn a_compacting_status_is_one_event_item_until_the_boundary() {
         let mut f = Feed::new();
-        let status = |uuid: &str| {
-            json!({"type":"system","subtype":"status","status":"compacting","session_id":"s","uuid":uuid})
-        };
+        let status = |uuid: &str| json!({"type":"system","subtype":"status","status":"compacting","session_id":"s","uuid":uuid});
         let ev = f.line(status("c1"));
         assert!(
             ev.contains(&event_item("c1".into(), "Compacting the conversation…")),
@@ -3788,6 +3814,64 @@ mod tests {
         f.line(json!({"type":"system","subtype":"compact_boundary","session_id":"s","uuid":"c3"}));
         let ev = f.line(status("c4"));
         assert!(ev.contains(&event_item("c4".into(), "Compacting the conversation…")));
+    }
+
+    #[test]
+    fn a_compaction_that_goes_on_to_a_request_with_no_boundary_was_refused() {
+        let status = |st: &str, uuid: &str| json!({"type":"system","subtype":"status","status":st,"session_id":"s","uuid":uuid});
+        let mut f = Feed::new();
+        f.line(status("compacting", "c1"));
+        assert!(f
+            .line(status("requesting", "c2"))
+            .contains(&AgentEvent::CompactBlocked));
+        assert!(
+            !f.line(status("requesting", "c3"))
+                .contains(&AgentEvent::CompactBlocked),
+            "said once"
+        );
+        // one that ran: the boundary comes before the next request
+        f.line(json!({"type":"system","subtype":"compact_boundary","session_id":"s","uuid":"c4"}));
+        f.line(status("compacting", "c5"));
+        f.line(json!({"type":"system","subtype":"compact_boundary","session_id":"s","uuid":"c6"}));
+        assert!(!f
+            .line(status("requesting", "c7"))
+            .contains(&AgentEvent::CompactBlocked));
+    }
+
+    #[test]
+    fn the_compact_hook_refuses_only_an_automatic_compaction_of_a_chat_that_asked() {
+        let v: Value = serde_json::from_str(&compact_hook()).unwrap();
+        let sh = v["hooks"]["PreCompact"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        let run = |on: &str, payload: &str| {
+            use std::io::Write;
+            // a folder of its own each run: the hook leaves a stamp there
+            let dir = std::env::temp_dir().join(format!(
+                "femme-hook-{}-{on}{}",
+                std::process::id(),
+                payload.len()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let _ = std::fs::remove_dir_all(&dir).and(std::fs::create_dir_all(&dir));
+            let mut c = std::process::Command::new("sh")
+                .args(["-c", sh])
+                .env(HAIKU_COMPACT_ENV, on)
+                .env("TMPDIR", &dir)
+                .stdin(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            c.stdin
+                .take()
+                .unwrap()
+                .write_all(payload.as_bytes())
+                .unwrap();
+            c.wait().unwrap().code()
+        };
+        assert_eq!(run("1", r#"{"trigger":"auto"}"#), Some(2));
+        assert_eq!(run("1", r#"{"trigger":"manual"}"#), Some(0));
+        assert_eq!(run("", r#"{"trigger":"auto"}"#), Some(0));
     }
 
     #[test]

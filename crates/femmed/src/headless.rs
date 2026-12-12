@@ -2750,6 +2750,8 @@ fn fold(st: &mut FoldState, sid: Sid, base: &str, events: Vec<AgentEvent>, now: 
                 f.compacted += 1;
                 f.ctx_used = Some(0);
             }
+            // the actor acts on it ([`Actor::recompact_start`])
+            AgentEvent::CompactBlocked => {}
             AgentEvent::Goal(g) => f.goal = Some(g),
             AgentEvent::BackgroundTasks(t) => {
                 f.bg_tasks = Some(t.into_iter().map(|t| BgTask { since: now, ..t }).collect());

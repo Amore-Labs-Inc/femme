@@ -154,6 +154,7 @@ fn kinds(ev: &[AgentEvent]) -> Vec<String> {
             AgentEvent::RateLimit { kind, .. } => format!("rl:{kind}"),
             AgentEvent::Context { .. } => "context".into(),
             AgentEvent::Compacted { .. } => "compacted".into(),
+            AgentEvent::CompactBlocked => "compact blocked".into(),
             AgentEvent::Cleared => "cleared".into(),
             AgentEvent::Exited { .. } => "exited".into(),
             AgentEvent::Goal(g) => format!("goal:{:?}", g.state),
@@ -610,7 +611,8 @@ fn spawn_line_matches_the_capture() {
         let sp = ClaudeDriver::new().spawn(&l);
         let strip = |v: &[String]| {
             v.iter()
-                .filter(|a| !a.starts_with("--session-id="))
+                // the captures predate the `PreCompact` hook the driver passes (`--settings=`)
+                .filter(|a| !a.starts_with("--session-id=") && !a.starts_with("--settings="))
                 .cloned()
                 .collect::<Vec<_>>()
         };
