@@ -449,8 +449,11 @@ teal for the hourly rest, yellow for the blinking exercise (`heart::colour`).
   for 20 s after so an alt-tab does not flap it, ffmpeg reads the webcam (`/dev/video0`, 640x480) and a
   thread finds the eyes and follows whether they are open. A pixel eye at the right end of the top bar is
   drawn exactly while the camera is on: grey with no face in view, shut for a moment at every blink.
-  No frame leaves the process and none is stored; only "open" and "closed" survive a frame. Three things
-  come of it:
+  No frame leaves the process and none is stored; only "open" and "closed" survive a frame. With nobody
+  in view for two minutes (`care::AWAY_AFTER`) the camera goes off by itself, and with it the top-bar
+  eye: a camera is not left watching an empty chair. It comes back at the next sign of the person, a key
+  or a move of the pointer in the window, or the window becoming active again (`EyeCare::stir`); the
+  switch itself stays on. Three things come of the watching:
   - Blinks. A blink counts when it shuts the eye (half blinks and glances down do not: the tear film's
     break-up time runs from the last complete blink). 10 s without one (`femme_blink::DRY_AFTER`, the TFOS
     DEWS II cut-off for a healthy tear film) is a dry moment: the white of the top-bar eye turns pink
