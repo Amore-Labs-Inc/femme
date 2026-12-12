@@ -18,6 +18,7 @@ import 'theme.dart';
 /// Shows the sheet for [sid] as an iOS sheet (card stack, grabber, swipe down to close); it
 /// follows the session live until closed.
 Future<void> showSessionInfo(BuildContext context, String sid) {
+  markUsed(context, 'session info');
   // The route is pushed by hand: Flutter 3.47's `showCupertinoSheet` drops `showDragHandle`
   // unless nested navigation is on, so the grabber never showed.
   return Navigator.of(context, rootNavigator: true).push(
@@ -394,6 +395,7 @@ class _Row extends StatelessWidget {
           ? null
           : () {
               HapticFeedback.selectionClick();
+              markUsed(context, 'session info: copy');
               Clipboard.setData(ClipboardData(text: toCopy));
               toast(context, 'copied');
             },

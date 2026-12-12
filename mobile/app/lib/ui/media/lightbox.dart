@@ -12,6 +12,7 @@ import 'package:video_player/video_player.dart';
 
 import '../theme.dart';
 import 'actions.dart';
+import '../femme.dart';
 
 /// Opens [bytes] (named [name]) full screen; a video when [video]. Dark whatever the theme.
 Future<void> showLightbox(
@@ -165,6 +166,7 @@ class _LightboxState extends State<_Lightbox>
 
   Future<void> _share() async {
     HapticFeedback.lightImpact();
+    markUsed(context, 'media: share');
     Rect? origin;
     final box = _shareKey.currentContext?.findRenderObject();
     if (box is RenderBox && box.hasSize) {

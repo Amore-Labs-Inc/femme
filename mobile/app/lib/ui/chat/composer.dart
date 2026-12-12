@@ -215,6 +215,7 @@ class _ComposerState extends State<Composer> {
   Future<void> _history() async {
     final items = Femme.of(context).store.items(widget.sid);
     final h = promptHistory(items);
+    markUsed(context, 'earlier prompts');
     if (h.isEmpty) return toast(context, 'no earlier prompts');
     final pick = await showCupertinoModalPopup<String>(
       context: context,

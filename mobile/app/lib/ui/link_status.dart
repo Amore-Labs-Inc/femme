@@ -9,6 +9,7 @@ import 'widgets.dart';
 /// else the link sheet (full status, the last failed request, Reconnect).
 Future<void> openLinkStatus(BuildContext context) async {
   tapHaptic();
+  markUsed(context, 'link status');
   final f = Femme.of(context);
   if (f.link.state.value.notEnrolled) return pushPairAgain(context);
   final pair = await showCupertinoModalPopup<bool>(
@@ -64,6 +65,7 @@ class LinkStatusSheet extends StatelessWidget {
         CupertinoActionSheetAction(
           onPressed: () {
             actionHaptic();
+            markUsed(context, 'reconnect');
             link.reconnect();
             Navigator.of(context).pop();
           },

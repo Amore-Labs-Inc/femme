@@ -64,6 +64,7 @@ Future<void> messageMenu(
     actions: [
       CupertinoActionSheetAction(
         onPressed: () {
+          markUsed(context, 'copy message');
           Clipboard.setData(ClipboardData(text: text));
           Navigator.pop(ctx);
           HapticFeedback.selectionClick();

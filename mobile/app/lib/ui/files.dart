@@ -22,6 +22,7 @@ class _FilesScreenState extends State<FilesScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (_tree == null) markUsed(context, 'files screen');
     _tree ??= FilesTree(requester: Femme.of(context).link, sid: widget.sid);
   }
 

@@ -22,6 +22,7 @@ import '../media/sniff.dart';
 import '../theme.dart';
 import 'attached.dart';
 import 'look.dart';
+import '../femme.dart';
 
 /// `MAX_BLOB_PUT`. It goes as a JSON array (~4x), so a full-size file briefly costs a few hundred MB.
 const maxFileBytes = 64 * 1024 * 1024;
@@ -252,6 +253,9 @@ Future<List<String>> pickInto(BuildContext context, DraftFiles into) async {
       ),
     ),
   );
+  if (source != null && context.mounted) {
+    markUsed(context, 'attach from: $source');
+  }
   final notes = <String>[];
   try {
     final picked = <(String, Uint8List)>[];
@@ -342,6 +346,8 @@ Future<void> chipMenu(
     ),
   );
   if (!context.mounted) return;
+  if (pick == 'preview') markUsed(context, 'media viewer');
+  if (pick == 'copy') markUsed(context, 'media: copy image');
   switch (pick) {
     case 'preview':
       await showLightbox(

@@ -6,6 +6,7 @@ import '../../state/files.dart';
 import '../theme.dart';
 import 'share.dart';
 import 'viewer.dart';
+import '../femme.dart';
 
 /// The session folder, one folder at a time: a breadcrumb, the folder's rows, pull to refresh.
 /// Each folder is its own page, so back (the bar's `‹`, the iOS edge swipe, Android's back)
@@ -83,6 +84,7 @@ class _FilesBrowserState extends State<FilesBrowser> {
     if (path == null) return;
     if (e.dir) return _go(path);
     HapticFeedback.selectionClick();
+    markUsed(context, 'files: view file');
     Navigator.of(context).push(
       CupertinoPageRoute<void>(
         builder: (_) =>
@@ -112,6 +114,7 @@ class _FilesBrowserState extends State<FilesBrowser> {
             CupertinoActionSheetAction(
               onPressed: () {
                 Navigator.pop(c);
+                markUsed(context, 'files: share');
                 shareFile(rowContext, widget.tree, path, e.len);
               },
               child: const Text('Share'),
@@ -119,6 +122,7 @@ class _FilesBrowserState extends State<FilesBrowser> {
           CupertinoActionSheetAction(
             onPressed: () {
               Navigator.pop(c);
+              markUsed(context, 'files: copy path');
               copyPath(widget.cwd, path);
             },
             child: const Text('Copy path'),

@@ -271,6 +271,7 @@ class _PrDetailScreenState extends State<PrDetailScreen> with Polling {
                     subtitle: Text(pr.url, overflow: TextOverflow.ellipsis),
                     onTap: () {
                       tapHaptic();
+                      markUsed(context, 'pr: open on github');
                       launchUrl(
                         Uri.parse(pr.url),
                         mode: LaunchMode.externalApplication,

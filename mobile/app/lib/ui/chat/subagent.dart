@@ -14,6 +14,7 @@ import 'look.dart';
 import 'media.dart';
 import 'transcript.dart';
 import 'turns.dart';
+import '../femme.dart';
 
 class SubagentScreen extends StatelessWidget {
   const SubagentScreen({
@@ -61,6 +62,7 @@ void openSubagent(
     builder: (_) =>
         SubagentScreen(sid: c.sid, callId: callId, title: title, controller: c),
   );
+  markUsed(context, 'subagent view');
   final nav = Navigator.of(context);
   replace ? nav.pushReplacement(route) : nav.push(route);
 }

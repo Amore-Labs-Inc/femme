@@ -16,6 +16,7 @@ import 'rows.dart' show RetryLine;
 import 'subagent.dart';
 import 'tool_summary.dart';
 import 'turns.dart';
+import '../femme.dart';
 
 class ToolRow extends StatelessWidget {
   const ToolRow(this.entry, {super.key});
@@ -226,6 +227,7 @@ class CodeBlock extends StatelessWidget {
   @override
   Widget build(BuildContext context) => GestureDetector(
     onLongPress: () {
+      markUsed(context, 'copy code block');
       Clipboard.setData(ClipboardData(text: text));
       HapticFeedback.selectionClick();
       toast(context, 'copied');

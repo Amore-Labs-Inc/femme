@@ -175,6 +175,7 @@ class _ChatsTabState extends State<ChatsTab> {
               controller: _search,
               placeholder: 'Search chats and folders',
               onChanged: (_) => setState(() {}),
+              onTap: () => markUsed(context, 'chats search'),
             ),
           ),
         ),

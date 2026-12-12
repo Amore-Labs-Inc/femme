@@ -12,6 +12,7 @@ import '../media/poster.dart';
 import '../theme.dart';
 import 'attached.dart';
 import 'look.dart';
+import '../femme.dart';
 
 /// Gives rows the [ChatController]; they rebuild when it changes.
 class ChatScope extends InheritedNotifier<ChatController> {
@@ -27,6 +28,7 @@ class ChatScope extends InheritedNotifier<ChatController> {
 
 /// Opens a file from the box in the lightbox (fetched with `FsRead` if not cached).
 Future<void> openAttached(BuildContext context, String path) async {
+  markUsed(context, 'media viewer');
   final c = ChatScope.of(context);
   try {
     final bytes = await c.readFile(path);
@@ -80,6 +82,7 @@ Future<void> attachedMenu(BuildContext context, String path) async {
   );
   if (pick == null || !context.mounted) return;
   if (pick == 'Open') return openAttached(context, path);
+  markUsed(context, 'media: ${pick.toLowerCase()}');
   final c = ChatScope.of(context);
   final Uint8List bytes;
   try {

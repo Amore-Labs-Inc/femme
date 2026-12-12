@@ -144,6 +144,7 @@ class _TerminalScreenBodyState extends State<TerminalScreenBody> {
   @override
   void initState() {
     super.initState();
+    markUsed(context, 'terminal screen');
     _focus.addListener(_syncFocus);
     _life = AppLifecycleListener(
       onStateChange: (st) {
@@ -194,7 +195,14 @@ class _TerminalScreenBodyState extends State<TerminalScreenBody> {
 
   void _send(TermKey k) => _view?.key(k.code, mods: k.mods);
 
+  /// The extra-keys row was used on this screen (counted once a screen).
+  bool _extraUsed = false;
+
   Future<void> _extra(ExtraKey k) async {
+    if (!_extraUsed) {
+      _extraUsed = true;
+      markUsed(context, 'terminal: extra keys');
+    }
     switch (k) {
       case ExtraKey(:final mod?):
         setState(() => _mods.tap(mod));
@@ -381,8 +389,10 @@ class _TerminalScreenBodyState extends State<TerminalScreenBody> {
                                     )
                                   : _focus.requestFocus();
                             },
-                            onCopied: (n) =>
-                                _flash('copied $n line${n == 1 ? '' : 's'}'),
+                            onCopied: (n) {
+                              markUsed(context, 'terminal: copy');
+                              _flash('copied $n line${n == 1 ? '' : 's'}');
+                            },
                             mods: _mods,
                             onModsUsed: () => setState(() {}),
                           ),

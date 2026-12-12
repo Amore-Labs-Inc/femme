@@ -13,6 +13,7 @@ import 'media.dart';
 import 'pdf.dart';
 import 'share.dart';
 import 'text_view.dart';
+import '../femme.dart';
 
 /// A text file ready to draw: its lines and, for code, their highlighted runs.
 typedef TextDoc = ({List<String> lines, List<List<Run>>? runs});
@@ -180,6 +181,7 @@ class _FileViewerPageState extends State<FileViewerPage> {
                     ? null
                     : () {
                         HapticFeedback.selectionClick();
+                        markUsed(bctx, 'files: share');
                         shareBytes(bctx, _name, bytes);
                       },
                 child: const Icon(CupertinoIcons.share, semanticLabel: 'share'),
