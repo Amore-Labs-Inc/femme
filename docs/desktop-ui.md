@@ -428,8 +428,10 @@ Eye care: two opt-in switches in the `femme ▾` menu under `Dark mode`, both of
 (`eyecare.rs` wires them; the choice is the words `blink` and `warmth` in `$XDG_STATE_HOME/femme/eyecare`,
 beside `theme`, and a missing or broken file is "both off": a camera and a screen tint are never turned
 on for the person). The aim is eyes that feel well after a day at the screen with as few interruptions
-as that takes: every nudge has a study behind its numbers (in the code's notes), none needs a click,
-and each is held for a moment when it costs least.
+as that takes: every nudge has a study behind its numbers (in the code's notes), none has to be
+answered (the two with a card have buttons, and leave by themselves when they are not pressed), and
+each is held for a moment when it costs least. Each has a heart of its own colour: pink for a blink,
+teal for the hourly rest, yellow for the blinking exercise (`heart::colour`).
 
 - `Eye care` (`eyecare/blink.rs`, crate `crates/femme-blink`): while FEMME is the active window, and
   for 20 s after so an alt-tab does not flap it, ffmpeg reads the webcam (`/dev/video0`, 640x480) and a
@@ -442,27 +444,38 @@ and each is held for a moment when it costs least.
     DEWS II cut-off for a healthy tear film) is a dry moment: the white of the top-bar eye turns pink
     until the next blink, and nothing else happens. One such gap is ordinary when reading, so the small
     winged heart (`eyecare/heart.rs`) is kept for the third dry moment within two minutes, and after it
-    none comes for two minutes (`femme_blink::Dose`). The heart rises at the right of the window, off
-    the text, hovers, and pops at the next blink, or floats off after 8 s. It is a layer over the whole
-    window that takes no input: clicks, drags and text selection under it work as if it were not there.
+    none comes for two minutes (`femme_blink::Dose`). The pink heart rises at the right of the window,
+    off the text, hovers, and pops at the next blink, or floats off after 8 s. It says nothing and has
+    no card. Its layer covers the whole window and the heart takes no input: clicks, drags and text
+    selection under it work as if it were not there.
     A camera that gives fewer than about nine frames a second (a dark room) cannot show every blink:
     the watcher then says no dry moment rather than a wrong one.
   - An hour at the screen. `femme_blink::Breaks` counts the time the eyes are on the screen; five
     minutes away from it (nobody in view, eyes shut, or the camera off) start the count again by
     themselves. After an hour with no such rest (a five-minute break in every hour is what lessened
-    eyestrain in the field studies, Galinsky et al. 2000 and 2007) the heart comes with a caption
-    (`an hour at the screen · take five away from it`), at the next moment the session on show is
+    eyestrain in the field studies, Galinsky et al. 2000 and 2007) a teal heart comes with a card
+    under it: `rest your eyes`, `An hour at the screen without a rest. Take five minutes away from
+    it.`, and the buttons `not now` and `ok`. It comes at the next moment the session on show is
     working (a prompt was just sent: the cheapest moment to be interrupted), or after ten minutes at
-    the latest. It stays 12 s (it goes at once when the person does), and is not shown again for 20 min.
+    the latest. `ok` pops it, and it asks again 20 min after it was shown if no rest was taken;
+    `not now` sends it off for an hour; unanswered it floats off after 30 s (at once when the person
+    leaves) and is not shown again for 20 min.
   - Slow blinks. Three times a day, at least three hours apart and never in the first twenty minutes
-    of a face in view, the heart asks for `15 slow blinks · close, squeeze, open` (the routine that
-    came out best in Wolffsohn et al. 2025), at a calm moment as above, and counts them down as the
-    camera sees the eyes shut for a second or more (`12 to go · close, squeeze, open`). At none to go
-    it pops; with no slow blink for 20 s it floats off and asks again an hour later at the earliest
-    (two, four, then eight hours when it is left undone again and again).
+    of a face in view, a yellow heart offers the `blinking exercise` on its card: `15 slow blinks to
+    wet your eyes: close, squeeze, open. The camera counts them.` (the routine that came out best in
+    Wolffsohn et al. 2025), with the buttons `not now` and `start`, at a calm moment as above.
+    `start`, or simply a first slow blink, begins it: the card counts down as the camera sees the
+    eyes shut for a second or more (`12 to go · close, squeeze, open`) and its one button is `stop`.
+    At none to go it pops. `not now`, `stop`, an offer unanswered for 30 s or a begun exercise with
+    no slow blink for 20 s send it off, and it asks again an hour later at the earliest (two, four,
+    then eight hours when it is left undone again and again).
     The finished ones are kept, one unix time a line, in `eyecare-exercises` beside `eyecare`.
+  A card (`care::Card`) sits still under the hover point and is the only part of the heart's layer
+  that takes the pointer: its buttons act, a click on the card itself does nothing, and nothing else
+  on screen is covered. A press is `heart::Answer`, which `eyecare/blink.rs` hands to `Care::answer`.
   What to show and when is `eyecare/care.rs`: a state machine with no clock or window of its own, told
-  the watcher's events and the time, so every rule above is tested without waiting an hour.
+  the watcher's events, the buttons' answers and the time, so every rule above is tested without
+  waiting an hour.
   A watch that stops by itself (no camera, another app has it, no ffmpeg) puts a red dot on the menu row
   with the reason in its tooltip, and is tried again every 30 s. `FEMME_BLINK_SECONDS=6` changes the dry
   limit (for eyes that dry fast), `FEMME_BLINK_SOURCE` names another camera (`/dev/video2`) or a video
