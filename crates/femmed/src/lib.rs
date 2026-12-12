@@ -34,6 +34,7 @@ pub mod takeover;
 #[cfg(test)]
 mod testutil;
 mod uploads;
+mod usage;
 pub mod worker;
 
 use std::future::Future;

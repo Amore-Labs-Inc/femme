@@ -190,6 +190,13 @@ pub enum Command {
         #[command(subcommand)]
         cmd: Option<DevicesCmd>,
     },
+    /// How much each feature was used, and from which device: messages, `/` commands, model
+    /// switches, terminals, pull request actions and the rest, most used first.
+    Usage {
+        /// How many days back the table goes.
+        #[arg(long, default_value_t = 30)]
+        days: u64,
+    },
 }
 
 /// What `femmed devices` does.
@@ -563,6 +570,7 @@ pub async fn run(cli: Cli) -> ExitCode {
             "devices",
             crate::front::admin::revoke(&Config::load(), &device),
         ),
+        Command::Usage { days } => finish("usage", crate::usage::print(&Config::load(), days)),
     }
 }
 

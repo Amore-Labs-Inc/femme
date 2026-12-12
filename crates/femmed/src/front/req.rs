@@ -10,7 +10,7 @@ use femme_proto::rpc::{
 };
 use femme_proto::state::{Agent, Mode};
 use femme_proto::{OpId, Sid};
-use femme_store::{items, sessions};
+use femme_store::{auth, items, sessions};
 
 use super::{Ctx, BODY_MAX};
 use crate::core::{Core, CoreError, CreateSession, PaneRef};
@@ -103,8 +103,29 @@ fn done(r: Result<(), CoreError>) -> Result<Resp, WireErr> {
     r.map(|()| Resp::Ok).map_err(wire)
 }
 
+/// Writes what `req` is a use of to the usage log ([`crate::usage`]), under the name of the
+/// connection's device. Here and not where the request arrives: a retried op is answered from
+/// the `ops` table and is one use, not two.
+fn used(ctx: &Ctx, req: &Req) {
+    let features = crate::usage::features(req);
+    if features.is_empty() {
+        return;
+    }
+    let who = if ctx.device == super::SSH {
+        crate::usage::BOX.to_string()
+    } else {
+        let devices = ctx.daemon.store.read(auth::list_devices).ok();
+        devices
+            .and_then(|all| all.into_iter().find(|d| d.id == ctx.device))
+            .map_or_else(|| "unknown".to_string(), |d| d.name)
+    };
+    let file = ctx.daemon.cfg.state_path(crate::usage::FILE);
+    crate::usage::mark(&file, femme_store::now_ms(), &who, &features);
+}
+
 /// Runs `req`; `op` is its op id, which a prompt's stored message keeps so the desktop knows it.
 pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, WireErr> {
+    used(ctx, &req);
     let d = &ctx.daemon;
     match req {
         Req::Subscribe { scope, after } => d
