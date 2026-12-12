@@ -1,22 +1,24 @@
-//! From "what the eyes do in this frame" to events: when a face comes and goes, when a blink ends,
-//! and when the eyes have been open for the limit.
+//! From "what this frame shows" to events: when a face comes and goes, when a blink ends, when
+//! the eyes have been open for the limit, and when they are off the screen altogether.
+
+use std::time::Duration;
 
 use crate::Event;
 
 /// A face that has not been seen for this long (seconds) is gone. Shorter gaps (a hand over the
 /// face, one missed detection) keep the count running.
 const LOST_AFTER: f64 = 1.0;
+/// Eyes shut for this long (seconds) are resting, not blinking: no blink lasts a second.
+const SHUT_AFTER: f64 = 1.0;
 
-/// What one frame shows.
+/// What the eyes do in one frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// Until the reading of the eyes lands (next commit) only the tests make the last two.
-#[allow(dead_code)]
 pub(crate) enum Look {
     /// No face, or no eyes to read.
     Away,
     /// Eyes open.
     Open,
-    /// Eyes closed: in a blink, or shut, or lowered to the keyboard.
+    /// Eyes closed: in a blink, or shut.
     Closed,
 }
 
@@ -30,6 +32,10 @@ pub(crate) struct Tracker {
     seen: f64,
     /// When the open stretch began: the last blink's end, the face's arrival, or the last `Dry`.
     open_since: f64,
+    /// When the eyes closed, while they are.
+    closed_since: f64,
+    /// What was last said about the eyes being off the screen; nothing before the first frame.
+    resting: Option<bool>,
 }
 
 impl Tracker {
@@ -40,6 +46,8 @@ impl Tracker {
             closed: false,
             seen: 0.,
             open_since: 0.,
+            closed_since: 0.,
+            resting: None,
         }
     }
 
@@ -51,6 +59,7 @@ impl Tracker {
                 self.closed = false;
                 say(Event::Face(false));
             }
+            self.rest(!self.face, say);
             return;
         }
         self.seen = t;
@@ -61,18 +70,32 @@ impl Tracker {
             say(Event::Face(true));
         }
         match (self.closed, look) {
-            (false, Look::Closed) => self.closed = true,
+            (false, Look::Closed) => {
+                self.closed = true;
+                self.closed_since = t;
+            }
             (true, Look::Open) => {
                 self.closed = false;
                 self.open_since = t;
-                say(Event::Blink);
+                let shut = Duration::from_secs_f64((t - self.closed_since).max(0.));
+                say(Event::Blink(shut));
             }
             _ => {}
         }
+        self.rest(self.closed && t - self.closed_since >= SHUT_AFTER, say);
         // Closed eyes are not drying: the count only runs while they are open.
         if !self.closed && t - self.open_since >= self.limit {
             self.open_since = t;
             say(Event::Dry);
+        }
+    }
+
+    /// Says so when the eyes go off the screen (nobody there, or shut) and when they are back.
+    /// The first frame always says which it is.
+    fn rest(&mut self, off: bool, say: &mut dyn FnMut(Event)) {
+        if self.resting != Some(off) {
+            self.resting = Some(off);
+            say(Event::Rest(off));
         }
     }
 }
@@ -96,43 +119,51 @@ mod tests {
         out
     }
 
+    /// What every run with a face from the first frame begins with.
+    const ARRIVES: [(u32, Event); 2] = [(0, Event::Face(true)), (0, Event::Rest(false))];
+
     #[test]
     fn open_eyes_are_dry_at_the_limit_and_again_after_each_further_limit() {
-        assert_eq!(
-            run(&[(25., Look::Open)]),
-            [(0, Event::Face(true)), (10, Event::Dry), (20, Event::Dry)]
-        );
+        let said = run(&[(25., Look::Open)]);
+        assert_eq!(said[..2], ARRIVES);
+        assert_eq!(said[2..], [(10, Event::Dry), (20, Event::Dry)]);
     }
 
     #[test]
     fn a_blink_starts_the_count_again() {
-        assert_eq!(
-            run(&[(7., Look::Open), (0.2, Look::Closed), (12., Look::Open)]),
-            [(0, Event::Face(true)), (7, Event::Blink), (17, Event::Dry)]
-        );
+        let said = run(&[(7., Look::Open), (0.2, Look::Closed), (12., Look::Open)]);
+        assert_eq!(said[2], (7, Event::Blink(Duration::from_millis(200))));
+        assert_eq!(said[3..], [(17, Event::Dry)]);
     }
 
     #[test]
-    fn closed_eyes_never_count_as_dry() {
+    fn shut_eyes_never_count_as_dry_and_are_a_rest_after_a_second() {
+        let said = run(&[(2., Look::Open), (30., Look::Closed), (3., Look::Open)]);
         assert_eq!(
-            run(&[(2., Look::Open), (30., Look::Closed), (3., Look::Open)]),
-            [(0, Event::Face(true)), (32, Event::Blink)]
-        );
-    }
-
-    #[test]
-    fn a_face_that_leaves_takes_its_count_with_it() {
-        assert_eq!(
-            run(&[
-                (8., Look::Open),
-                (3., Look::Away),
-                (9., Look::Open),
-                (2., Look::Open)
-            ]),
+            said[2..],
             [
-                (0, Event::Face(true)),
+                (3, Event::Rest(true)),
+                (32, Event::Blink(Duration::from_secs(30))),
+                (32, Event::Rest(false))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_face_that_leaves_is_a_rest_and_takes_its_count_with_it() {
+        let said = run(&[
+            (8., Look::Open),
+            (3., Look::Away),
+            (9., Look::Open),
+            (2., Look::Open),
+        ]);
+        assert_eq!(
+            said[2..],
+            [
                 (8, Event::Face(false)),
+                (8, Event::Rest(true)),
                 (11, Event::Face(true)),
+                (11, Event::Rest(false)),
                 (21, Event::Dry)
             ]
         );
@@ -140,9 +171,19 @@ mod tests {
 
     #[test]
     fn a_short_gap_keeps_the_count() {
+        let said = run(&[(6., Look::Open), (0.5, Look::Away), (5., Look::Open)]);
+        assert_eq!(said[2..], [(10, Event::Dry)]);
+    }
+
+    #[test]
+    fn an_empty_chair_is_a_rest_from_the_first_frame() {
         assert_eq!(
-            run(&[(6., Look::Open), (0.5, Look::Away), (5., Look::Open)]),
-            [(0, Event::Face(true)), (10, Event::Dry)]
+            run(&[(5., Look::Away), (1., Look::Open)]),
+            [
+                (0, Event::Rest(true)),
+                (5, Event::Face(true)),
+                (5, Event::Rest(false))
+            ]
         );
     }
 }

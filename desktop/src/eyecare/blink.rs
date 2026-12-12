@@ -214,7 +214,7 @@ impl Blink {
                     *f = face;
                 }
             }
-            Event::Blink => {
+            Event::Blink(_) => {
                 cx.emit(BlinkEvent::Blinked);
                 self.closed = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(CLOSED_FOR).await;
@@ -226,6 +226,7 @@ impl Blink {
                 }));
             }
             Event::Dry => cx.emit(BlinkEvent::Dry),
+            Event::Rest(_) => {}
             Event::Stopped(why) => {
                 // The watch's thread is done and the camera released: the pump ends by itself
                 // when the channel closes.

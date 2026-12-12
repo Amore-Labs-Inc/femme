@@ -14,12 +14,34 @@
 //! doi:10.1002/mds.870120629), and people with dry eye cannot hold their eyes open much past 12 s
 //! (Inomata et al., Sci Rep 2018, doi:10.1038/s41598-018-31814-7). So a reminder that fires on gaps
 //! over 10 s catches exactly the gaps that outlast a normal tear film, and stays quiet otherwise.
+//!
+//! What counts as a blink: one that shuts the eye. Break-up time is by definition counted from the
+//! last complete blink (Dry Eye Workshop 2007, Ocul Surf 5:108-152,
+//! doi:10.1016/S1542-0124(12)70083-6), and a blink that stops halfway leaves the lower part of the
+//! eye's surface exposed (McMonnies, Cont Lens Anterior Eye 2007, doi:10.1016/j.clae.2006.12.002).
+//! So a half blink, or a glance down at the keys that only lowers the lid, does not restart the
+//! count.
+//!
+//! The crate also holds the rest of what the camera can do for a pair of eyes at a screen, each
+//! with its numbers and the studies they are from: which dry moments are worth a nudge
+//! ([`Dose`]), when an hour at the screen is owed five minutes away ([`Breaks`]), and the slow
+//! blinks of a blinking exercise ([`SLOW_BLINKS`]). The watcher says what it sees; whoever shows
+//! the nudges decides when.
 
 #![warn(missing_docs)]
 
+mod breaks;
+mod dose;
+mod eye;
+mod face;
 mod feed;
+mod nn;
+mod onnx;
 mod track;
 mod vision;
+
+pub use breaks::{Breaks, REST_FOR, SCREEN_FOR};
+pub use dose::{Dose, DRY_TIMES, DRY_WITHIN, QUIET_FOR};
 
 use std::io::Read;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -31,6 +53,18 @@ use std::time::{Duration, Instant};
 
 /// How long the eyes may stay open before [`Event::Dry`]: see the crate's notes for the research.
 pub const DRY_AFTER: Duration = Duration::from_secs(10);
+
+/// A blinking exercise is this many slow blinks (close, squeeze, open), and [`EXERCISES_A_DAY`]
+/// of them a day: the routine that came out best when the numbers were tried against each other
+/// (Wolffsohn et al., "Optimisation of blinking exercises for dry eye disease", Cont Lens
+/// Anterior Eye 2025, doi:10.1016/j.clae.2025.102453). It lessened symptoms and the share of
+/// incomplete blinks; two weeks after people stopped, both were back, so it is a habit to keep.
+pub const SLOW_BLINKS: u32 = 15;
+/// How many blinking exercises a day.
+pub const EXERCISES_A_DAY: usize = 3;
+/// Eyes shut for at least this long ([`Event::Blink`] says how long) are a slow blink of the
+/// exercise: closing and squeezing take seconds, a blink a few tenths of one.
+pub const SLOW_BLINK: Duration = Duration::from_secs(1);
 
 /// The camera that is watched unless `FEMME_BLINK_SOURCE` names another.
 const CAMERA: &str = "/dev/video0";
@@ -88,10 +122,14 @@ pub enum Event {
     /// A face with eyes came into view (`true`) or has gone (`false`). Nothing is counted while
     /// there is none.
     Face(bool),
-    /// The eyes closed and opened again.
-    Blink,
+    /// The eyes closed and opened again; they were shut for this long (a blink: a few tenths of
+    /// a second; a deliberate slow one: seconds).
+    Blink(Duration),
     /// The eyes have been open for the limit with no blink. Said again after every further limit.
     Dry,
+    /// The eyes are off the screen (`true`: nobody is there, or they have been shut for a second)
+    /// or back on it (`false`). Said for the first frame, and whenever it changes.
+    Rest(bool),
     /// The watch ended by itself and the camera is released; the text says why, in words for the
     /// person ("another app is using the camera").
     Stopped(String),
@@ -140,6 +178,36 @@ impl Drop for Watch {
             let _ = child.kill();
         }
     }
+}
+
+/// Reads a video file once, as fast as it decodes, and reports every frame of it as a watch would
+/// have seen it: its time in the video (seconds), how open the eyes read (the eye aspect ratio,
+/// `None` with no face), and what the watch would have said at that frame. For measuring the
+/// watcher against labelled videos; nothing is paced and no camera is involved.
+pub fn scan(
+    path: &std::path::Path,
+    limit: Duration,
+    mut on_frame: impl FnMut(f64, Option<f32>, &[Event]),
+) {
+    let source = Source::File(path.to_owned());
+    let (mut process, mut out) = match feed::open(&source, false) {
+        Ok(started) => started,
+        Err(e) => return on_frame(0., None, &[Event::Stopped(feed::why_not_started(&e))]),
+    };
+    let mut frame = vec![0u8; feed::FRAME];
+    let mut eyes = vision::Eyes::new();
+    let mut tracker = track::Tracker::new(limit.as_secs_f64());
+    let mut said = Vec::new();
+    let mut frames = 0u64;
+    while feed::next(&mut out, &mut frame) {
+        let t = frames as f64 / feed::FILE_FPS;
+        let openness = eyes.openness(&frame, t);
+        said.clear();
+        tracker.feed(t, eyes.look(t, openness), &mut |e| said.push(e));
+        on_frame(t, openness, &said);
+        frames += 1;
+    }
+    let _ = process.wait();
 }
 
 /// The lock, also after a panic that held it: the process handle is still good.
@@ -193,7 +261,7 @@ fn run(
             Source::Camera(_) => started.elapsed().as_secs_f64(),
             Source::File(_) => frames as f64 / feed::FILE_FPS,
         };
-        tracker.feed(t, eyes.see(&frame), say);
+        tracker.feed(t, eyes.see(&frame, t), say);
         frames += 1;
     }
     end(child);
