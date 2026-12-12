@@ -578,6 +578,14 @@ impl FemmeApp {
             }
         }
         self.prune_splits(cx);
+        // The agent on show is in a turn: the person waits, a calm moment for eye care.
+        let working = self.net.as_ref().is_some_and(|n| {
+            n.read(cx)
+                .model
+                .current_session()
+                .is_some_and(|s| s.status == femme_proto::state::SessionStatus::Working)
+        });
+        self.eyecare.set_waiting(working, cx);
         if new_session {
             self.land_focus(window, cx);
         } else if self.want_focus {

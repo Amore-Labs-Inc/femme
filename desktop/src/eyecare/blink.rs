@@ -1,5 +1,10 @@
-//! The blink reminder's switch: owns the camera watch (`femme-blink`) and says when to send a
-//! heart ([`BlinkEvent::Dry`]) and when the person blinked ([`BlinkEvent::Blinked`]).
+//! The eye care switch: owns the camera watch (`femme-blink`) and the deciding ([`Care`]), and
+//! drives the winged heart ([`Heart`]) with what the deciding says. The deciding lives as long as
+//! the app, so the count of time at the screen survives the camera being released and started
+//! again; a slow clock ([`LOOK_EVERY`]) asks it what is due while the switch is on.
+//!
+//! `FEMME_EYECARE_SPEED=<n>` runs the care clock (the hour at the screen and every wait of minutes
+//! or hours) `n` times as fast, for demos; with it, finished exercises are not written to disk.
 //!
 //! The camera is on only while the switch is on and the FEMME window is active, plus [`GRACE`]
 //! after it stops being active so a quick alt-tab does not flap it. A webcam has one user at a time
@@ -8,11 +13,15 @@
 //! When the watch stops by itself (another app has the camera, no camera at all) the switch is in
 //! [`State::Trouble`] and tries again every [`RETRY`] while it is on and the window active.
 
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use femme_blink::{Event, Options, Watch};
-use gpui::{Context, EventEmitter, Task};
+use gpui::{Context, Entity, Task};
 use tokio::sync::mpsc;
+
+use super::care::{Care, Say};
+use super::heart::Heart;
+use super::prefs;
 
 // ponytail: watches only while FEMME is the active window; add an "everywhere" mode if asked
 
@@ -22,6 +31,19 @@ pub const GRACE: Duration = Duration::from_secs(20);
 pub const RETRY: Duration = Duration::from_secs(30);
 /// How long the top bar's eye shows its closed frame after a blink.
 pub const CLOSED_FOR: Duration = Duration::from_millis(150);
+/// How often the care clock is looked at while the switch is on and nothing is up.
+pub const LOOK_EVERY: Duration = Duration::from_secs(10);
+/// How often while a captioned heart is up (it has seconds-long waits of its own).
+const LOOK_UP: Duration = Duration::from_secs(1);
+
+/// `FEMME_EYECARE_SPEED`, when it is a number from 1 to 100000; else 1.
+fn speed() -> f64 {
+    std::env::var("FEMME_EYECARE_SPEED")
+        .ok()
+        .and_then(|s| s.trim().parse::<f64>().ok())
+        .filter(|s| (1. ..=100_000.).contains(s))
+        .unwrap_or(1.)
+}
 
 /// Where the blink reminder is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,15 +63,6 @@ pub enum State {
     Trouble(String),
 }
 
-/// What the blink reminder tells the shell.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BlinkEvent {
-    /// The eyes have been open too long: send a heart.
-    Dry,
-    /// The eyes closed and opened again.
-    Blinked,
-}
-
 /// The blink reminder.
 pub struct Blink {
     on: bool,
@@ -66,13 +79,26 @@ pub struct Blink {
     retry: Option<Task<()>>,
     /// The eye shows its closed frame while this runs.
     closed: Option<Task<()>>,
+    /// What to show and when.
+    care: Care,
+    /// Finished exercises are written to disk (the care clock runs at the real speed).
+    keep: bool,
+    /// The heart it sends.
+    heart: Entity<Heart>,
+    /// The care clock's look, while the switch is on.
+    clock: Option<Task<()>>,
 }
-
-impl EventEmitter<BlinkEvent> for Blink {}
 
 impl Blink {
     /// The switch, on when `on` (the saved choice); `active` says whether the window is active now.
-    pub fn new(on: bool, active: bool, cx: &mut Context<Self>) -> Self {
+    /// It sends `heart`.
+    pub fn new(on: bool, active: bool, heart: Entity<Heart>, cx: &mut Context<Self>) -> Self {
+        let wall = SystemTime::now();
+        let unix = wall
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let offset = crate::accounts::clock::local_offset(unix);
+        let speed = speed();
         let mut this = Blink {
             on: false,
             active,
@@ -82,6 +108,10 @@ impl Blink {
             rest: None,
             retry: None,
             closed: None,
+            care: Care::new(Instant::now(), wall, speed, offset, prefs::load_exercises()),
+            keep: speed == 1.,
+            heart,
+            clock: None,
         };
         this.set_on(on, cx);
         this
@@ -110,6 +140,61 @@ impl Blink {
         self.closed.is_some()
     }
 
+    /// The eyes ran dry and have not blinked since: the top bar's eye is marked.
+    pub fn eye_dry(&self) -> bool {
+        self.care.dry()
+    }
+
+    /// The agent of the session on show is working (`true`): a calm moment for an invitation.
+    pub fn set_waiting(&mut self, waiting: bool, cx: &mut Context<Self>) {
+        let busy = self.heart.read(cx).is_flying();
+        let says = self.care.set_calm(Instant::now(), waiting, busy);
+        self.apply(says, cx);
+    }
+
+    /// Hands what the deciding said to the heart.
+    fn apply(&mut self, says: Vec<Say>, cx: &mut Context<Self>) {
+        if says.is_empty() {
+            return;
+        }
+        if self.keep && says.contains(&Say::Done) {
+            prefs::save_exercises(self.care.done());
+        }
+        self.heart.update(cx, |h, cx| {
+            for say in says {
+                match say {
+                    Say::Heart => h.send(cx),
+                    Say::Blinked => h.blinked(cx),
+                    Say::Invite(words) => h.invite(words, cx),
+                    Say::Caption(words) => h.set_caption(words, cx),
+                    Say::Done => h.pop(cx),
+                    Say::Leave => h.leave(cx),
+                }
+            }
+        });
+    }
+
+    /// Looks at the care clock now and again while the switch is on: every [`LOOK_EVERY`], or
+    /// every [`LOOK_UP`] while a captioned heart is up.
+    fn run_clock(&mut self, cx: &mut Context<Self>) {
+        self.clock = Some(cx.spawn(async move |this, cx| loop {
+            let Ok(every) =
+                this.update(cx, |t, _| if t.care.busy() { LOOK_UP } else { LOOK_EVERY })
+            else {
+                break;
+            };
+            cx.background_executor().timer(every).await;
+            let looked = this.update(cx, |t, cx| {
+                let busy = t.heart.read(cx).is_flying();
+                let says = t.care.tick(Instant::now(), busy);
+                t.apply(says, cx);
+            });
+            if looked.is_err() {
+                break;
+            }
+        }));
+    }
+
     /// Turns the switch.
     pub fn set_on(&mut self, on: bool, cx: &mut Context<Self>) {
         if on == self.on {
@@ -118,12 +203,14 @@ impl Blink {
         self.on = on;
         if on {
             self.state = State::Resting;
+            self.run_clock(cx);
             if self.active {
                 self.start(cx);
             }
         } else {
-            self.release(State::Off);
+            self.release(State::Off, cx);
             self.retry = None;
+            self.clock = None;
         }
         cx.notify();
     }
@@ -148,7 +235,7 @@ impl Blink {
             self.rest = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(GRACE).await;
                 this.update(cx, |t, cx| {
-                    t.release(State::Resting);
+                    t.release(State::Resting, cx);
                     cx.notify();
                 })
                 .ok();
@@ -180,7 +267,11 @@ impl Blink {
     }
 
     /// Drops the watch (the camera goes off) and moves to `state`.
-    fn release(&mut self, state: State) {
+    fn release(&mut self, state: State, cx: &mut Context<Self>) {
+        if self.watch.is_some() {
+            let says = self.care.unwatched(Instant::now());
+            self.apply(says, cx);
+        }
         self.watch = None;
         self.pump = None;
         self.rest = None;
@@ -207,6 +298,8 @@ impl Blink {
             // The one event that may still come after the watch was dropped.
             return;
         }
+        let says = self.care.event(Instant::now(), &e);
+        self.apply(says, cx);
         match e {
             Event::Watching => self.state = State::Watching { face: false },
             Event::Face(face) => {
@@ -215,7 +308,6 @@ impl Blink {
                 }
             }
             Event::Blink(_) => {
-                cx.emit(BlinkEvent::Blinked);
                 self.closed = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(CLOSED_FOR).await;
                     this.update(cx, |t, cx| {
@@ -225,8 +317,7 @@ impl Blink {
                     .ok();
                 }));
             }
-            Event::Dry => cx.emit(BlinkEvent::Dry),
-            Event::Rest(_) => {}
+            Event::Dry | Event::Rest(_) => {}
             Event::Stopped(why) => {
                 // The watch's thread is done and the camera released: the pump ends by itself
                 // when the channel closes.
