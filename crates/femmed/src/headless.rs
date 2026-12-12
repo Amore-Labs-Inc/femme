@@ -1798,6 +1798,13 @@ impl Actor {
                 "1".to_owned(),
             ));
         }
+        // the router is asked about this chat's subagents (`femmed route`, see `crate::router`)
+        if self.agent == Agent::Claude {
+            extra_env.push((
+                femme_agents::claude::ROUTE_ENV.to_owned(),
+                d.sessions.femmed_bin().to_string_lossy().into_owned(),
+            ));
+        }
         // A fork with no turn of its own has no transcript to resume: it is forked (again) from
         // the original, under the id its row carries. Once it has one, or after a `/clear` gave
         // it another conversation, it resumes like any session.

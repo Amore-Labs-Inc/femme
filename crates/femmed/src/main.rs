@@ -9,7 +9,10 @@ use femmed::cli::Cli;
 fn main() -> ExitCode {
     // `femmed hook` exits 0 whatever happens, a usage error or a panic included: a Claude hook
     // that exits 2 blocks the tool call and feeds its stderr to the model.
-    let hook = std::env::args_os().nth(1).is_some_and(|a| a == "hook");
+    // `femmed route` is a hook too (the router's, before a subagent starts).
+    let hook = std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == "hook" || a == "route");
     if hook {
         std::panic::set_hook(Box::new(|info| {
             let _ = writeln!(

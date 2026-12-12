@@ -213,6 +213,11 @@ impl Sessions {
             .remove(&sid)
     }
 
+    /// The `femmed` the agents' hooks run.
+    pub(crate) fn femmed_bin(&self) -> &std::path::Path {
+        &self.femmed_bin
+    }
+
     /// The hook file the agent's TUI starts with, for the agents that take one as a path.
     pub(crate) fn hooks_path(&self, agent: Agent) -> Option<String> {
         let file = match agent {
