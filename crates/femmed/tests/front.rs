@@ -2508,6 +2508,67 @@ async fn uses_are_written_under_the_devices_name_and_a_client_reports_its_own() 
     );
 }
 
+/// The router over the wire: a rating is kept and read back, a draft is answered with nothing
+/// when suggestions are off, and of all this only the rating is a use.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_is_rated_and_read_back_through_the_routers_paths() {
+    let rig = rig().await;
+    let state = rig.b.dir.path().join("state");
+    // no draft leaves the test: suggestions are off
+    std::fs::write(state.join("router.json"), r#"{"hint": false}"#).unwrap();
+    let dev = rig.enroll("laptop");
+    let mut c = rig.desktop(&dev, Cursors::default()).await;
+    let call = |method: &str, path: &str, body: &str| Req::BoardApi {
+        method: method.into(),
+        path: format!("/api/router/{path}"),
+        body: body.into(),
+    };
+    let answer = |status, body: &str| {
+        Ok(Resp::BoardApi {
+            status,
+            body: body.into(),
+        })
+    };
+    let sid = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    let rate = |turn: &str, rating: &str| {
+        call(
+            "POST",
+            "rate",
+            &format!(r#"{{"sid":"{sid}","turn":"{turn}","rating":"{rating}"}}"#),
+        )
+    };
+    assert_eq!(c.call(rate("d1-1", "good")).await, answer(204, ""));
+    assert_eq!(c.call(rate("d2-1", "bad")).await, answer(204, ""));
+    assert_eq!(c.call(rate("d1-1", "fine")).await, answer(204, ""));
+    assert_eq!(c.call(rate("d1-1", "superb")).await, answer(400, ""));
+    assert_eq!(
+        c.call(call("GET", &format!("ratings?sid={sid}"), "")).await,
+        answer(200, r#"{"ratings":{"d1-1":"fine","d2-1":"bad"}}"#)
+    );
+    let draft = r#"{"sid":null,"text":"where is the accent colour set"}"#;
+    assert_eq!(c.call(call("POST", "hint", draft)).await, answer(204, ""));
+    assert_eq!(
+        c.call(call("POST", "took", r#"{"id":"x"}"#)).await,
+        answer(204, "")
+    );
+    assert_eq!(c.call(call("POST", "nothing", "")).await, answer(404, ""));
+    let log = std::fs::read_to_string(state.join("usage.tsv")).unwrap();
+    let uses: Vec<&str> = log
+        .lines()
+        .map(|l| l.split_once('\t').expect("a time").1)
+        .collect();
+    assert_eq!(
+        uses,
+        [
+            "laptop\trate a turn",
+            "laptop\trate a turn",
+            "laptop\trate a turn",
+            "laptop\trate a turn",
+            "laptop\trouter: suggestion taken"
+        ]
+    );
+}
+
 /// `BoardApi` over the wire, against a stub standing in for the board (`FEMME_BOARD_API`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_board_api_call_is_made_with_the_owner_token_and_answered_as_the_board_did() {
