@@ -440,6 +440,7 @@ impl FemmeApp {
             // The column's width is the sidebar's to say: collapsing it resizes the frame.
             cx.subscribe(&sidebar, |_, _, _: &CollapsedChanged, cx| cx.notify()),
             cx.subscribe(&sidebar, |t, _, _: &AddProject, cx| {
+                crate::usage::used("project picker", cx);
                 t.picker.update(cx, |p, cx| p.open(cx));
                 cx.notify();
             }),
@@ -475,6 +476,7 @@ impl FemmeApp {
             }),
         ];
         if let Some(net) = &net {
+            crate::usage::install(net, cx);
             subs.push(cx.observe_in(net, window, |t, _, window, cx| t.sync(window, cx)));
             subs.push(cx.subscribe(net, |t, net, ev: &ClientEvent, cx| {
                 t.on_client_event(&net, ev, cx)
@@ -688,25 +690,38 @@ impl FemmeApp {
         match ev {
             MenuEvent::PullRequests => {
                 self.prs.update(cx, |p, cx| p.open(cx));
+                crate::usage::used("pull requests card", cx);
                 cx.notify();
             }
             MenuEvent::Accounts => {
                 self.accounts.update(cx, |a, cx| a.open(cx));
+                crate::usage::used("accounts card", cx);
                 cx.notify();
             }
             MenuEvent::Reconnect => {
                 if let Some(net) = &self.net {
                     net.read(cx).reconnect();
                 }
+                crate::usage::used("reconnect", cx);
             }
-            MenuEvent::ToggleBlink => self.eyecare.toggle_blink(cx),
-            MenuEvent::ToggleWarmth => self.eyecare.toggle_warmth(cx),
+            MenuEvent::ToggleBlink => {
+                self.eyecare.toggle_blink(cx);
+                let on = self.eyecare.blink.read(cx).is_on();
+                crate::usage::switched(on, "eye care: on", "eye care: off", cx);
+            }
+            MenuEvent::ToggleWarmth => {
+                self.eyecare.toggle_warmth(cx);
+                let on = self.eyecare.warmth.read(cx).is_on();
+                crate::usage::switched(on, "screen warmth: on", "screen warmth: off", cx);
+            }
             MenuEvent::ToggleDictation => {
-                self.dictation.update(cx, |d, cx| d.set_on(!d.is_on(), cx));
+                let on = !self.dictation.read(cx).is_on();
+                self.dictation.update(cx, |d, cx| d.set_on(on, cx));
+                crate::usage::switched(on, "dictation: on", "dictation: off", cx);
             }
             MenuEvent::Quit => cx.quit(),
             // The menu says what the timer will do by itself.
-            MenuEvent::CheckUpdates => {}
+            MenuEvent::CheckUpdates => crate::usage::used("check for updates", cx),
         }
     }
 
@@ -730,13 +745,17 @@ impl FemmeApp {
     /// mod+shift+d and the strip's button: the board opens (it takes the keyboard), or closes the way
     /// escape does when it is showing (the keyboard goes back to whoever had it).
     fn toggle_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let opening = !self.board.read(cx).is_open();
         self.board.update(cx, |board, cx| {
-            if board.is_open() {
-                board.dismiss(window, cx)
-            } else {
+            if opening {
                 board.open(cx)
+            } else {
+                board.dismiss(window, cx)
             }
         });
+        if opening {
+            crate::usage::used("drawing board", cx);
+        }
         cx.notify();
     }
 
@@ -794,6 +813,7 @@ impl FemmeApp {
 
     /// mod+shift+b: the sessions column collapses to its strip of dots, or expands again.
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        crate::usage::used("sidebar: fold or unfold", cx);
         self.sidebar.update(cx, |s, cx| {
             let collapsed = s.collapsed();
             s.set_collapsed(!collapsed, cx)

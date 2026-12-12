@@ -177,6 +177,7 @@ impl Dictation {
             .spawn()
             .map_err(|e| format!("pw-record: {e}"))?;
         self.rec = Some((Proc(child), wav));
+        crate::usage::used("dictation", cx);
         cx.notify();
         Ok(())
     }

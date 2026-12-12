@@ -528,6 +528,7 @@ impl FemmeMenu {
                 // The row shows the new state: stay open, as for the check.
                 self.open(cx);
                 theme::set_dark(!theme::is_dark(), cx);
+                crate::usage::switched(theme::is_dark(), "dark mode: on", "dark mode: off", cx);
                 return;
             }
             Item::Blink | Item::Warmth | Item::Dictation => {

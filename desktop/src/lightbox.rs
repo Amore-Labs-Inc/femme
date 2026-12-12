@@ -108,6 +108,7 @@ impl Lightbox {
     /// Opens `image`, called `name`, over the window and gives it the keyboard.
     pub fn show(name: &str, image: Arc<Image>, cx: &mut App) {
         if let Some(this) = installed(cx) {
+            crate::usage::used("lightbox: picture", cx);
             this.update(cx, |t, cx| t.set(name, Body::Picture(image), cx));
         }
     }
@@ -115,6 +116,7 @@ impl Lightbox {
     /// Opens the markdown `text` as a rendered document, called `name`.
     pub fn doc(name: &str, text: &str, cx: &mut App) {
         if let Some(this) = installed(cx) {
+            crate::usage::used("lightbox: document", cx);
             this.update(cx, |t, cx| {
                 t.set(name, Body::Doc(markdown::parse(text)), cx)
             });
@@ -125,6 +127,7 @@ impl Lightbox {
     /// and source with line numbers, anything else as a hex dump.
     pub fn file(name: &str, data: Vec<u8>, cx: &mut App) {
         if let Some(this) = installed(cx) {
+            crate::usage::used("lightbox: file", cx);
             let kept = Arc::new(data.clone());
             let view = cx.new(|cx| FileView::new(name.to_owned(), data, cx));
             this.update(cx, |t, cx| t.set(name, Body::File(view, kept), cx));
@@ -136,6 +139,7 @@ impl Lightbox {
         let Some(this) = installed(cx) else {
             return;
         };
+        crate::usage::used("lightbox: video", cx);
         let opened = this.update(cx, |t, cx| {
             t.set(name, Body::Opening, cx);
             t.opened

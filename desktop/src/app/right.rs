@@ -52,6 +52,12 @@ impl FemmeApp {
         self.right.show(tab);
         self.revealed(tab, cx);
         if focus {
+            // A click or a key, not the pointer passing over the strip.
+            let name = match tab {
+                Tab::Terminal => "terminal panel",
+                Tab::Files => "files panel",
+            };
+            crate::usage::used(name, cx);
             self.want_focus = false;
             self.focus_right(window, cx);
         }

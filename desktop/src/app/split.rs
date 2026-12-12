@@ -51,6 +51,7 @@ impl FemmeApp {
         if !may_add(self.shown.sid, &have, sid) {
             return;
         }
+        crate::usage::used("split view", cx);
         let net = self.net.clone();
         let dictation = self.dictation.clone();
         let transcript = cx.new(|cx| {
