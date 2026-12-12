@@ -870,6 +870,18 @@ impl Net {
         })
     }
 
+    /// Tells the box's daemon the person used `feature`, something only this app knows of: a line
+    /// in its usage log ([`crate::usage`]). Nothing waits for the answer and a failure is
+    /// nothing: a daemon too old to know the path refuses it.
+    pub fn used(&mut self, feature: &str, cx: &mut Context<Self>) {
+        let req = Req::BoardApi {
+            method: "POST".into(),
+            path: "/api/usage".into(),
+            body: feature.into(),
+        };
+        self.try_run_on(BoxId::Remote, req, cx).detach();
+    }
+
     /// Runs `req` on the side runtime and gives the answer or the reason it failed, leaving
     /// [`Net::error`] alone: for a caller that has another plan when this one fails.
     pub fn try_run(&mut self, req: Req, cx: &mut Context<Self>) -> Task<Result<Resp, String>> {

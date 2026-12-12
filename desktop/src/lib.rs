@@ -28,6 +28,7 @@ pub mod session;
 pub mod sidebar;
 pub mod terminal;
 pub mod theme;
+pub mod usage;
 pub mod transcript;
 pub mod ui;
 pub mod video;
