@@ -2295,7 +2295,7 @@ impl Driver for ClaudeDriver {
         }
         match &l.hooks_path {
             Some(p) => cmd.push(format!("--settings={p}")),
-            None => cmd.push(format!("--settings={}", compact_hook())),
+            None => cmd.push(format!("--settings={}", launch_settings())),
         }
         let mut env = vec![
             (
@@ -3272,7 +3272,7 @@ fn parse_answer(s: &str, labels: &[String], multi: bool) -> Answer {
     }
 }
 
-/// The environment variable that turns [`compact_hook`] on for a chat (`1`).
+/// The environment variable that turns the compaction hook of [`launch_settings`] on for a chat (`1`).
 pub const HAIKU_COMPACT_ENV: &str = "FEMME_HAIKU_COMPACT";
 
 /// Settings (`--settings`) with a `PreCompact` hook that refuses the CLI's own compaction, so the
@@ -3281,11 +3281,30 @@ pub const HAIKU_COMPACT_ENV: &str = "FEMME_HAIKU_COMPACT";
 ///
 /// It refuses only an automatic compaction, only where [`HAIKU_COMPACT_ENV`] is `1`, and only
 /// once in ten minutes per CLI process: if the daemon did not compact, the CLI's next try runs.
-fn compact_hook() -> String {
+///
+/// And the router's three hooks ([`route_hook`]), which do nothing unless [`ROUTE_ENV`] is set.
+fn launch_settings() -> String {
     let sh = format!(
         r#"[ "${HAIKU_COMPACT_ENV}" = 1 ] || exit 0; grep -q '"trigger":"auto"' || exit 0; f="${{TMPDIR:-/tmp}}/femme-compact-$PPID"; [ -n "$(find "$f" -mmin -10 2>/dev/null)" ] && exit 0; touch "$f"; echo "FEMME compacts this chat on Haiku" >&2; exit 2"#
     );
-    json!({"hooks":{"PreCompact":[{"hooks":[{"type":"command","command":sh}]}]}}).to_string()
+    json!({"hooks":{
+        "PreCompact":[{"hooks":[{"type":"command","command":sh}]}],
+        "PreToolUse":[{"matcher":"Agent","hooks":[route_hook("spawn")]}],
+        "PostToolUse":[{"matcher":"Agent","hooks":[route_hook("launched")]}],
+        "SubagentStop":[{"hooks":[route_hook("done")]}],
+    }})
+    .to_string()
+}
+
+/// The environment variable that names the `femmed` whose router is asked about this chat's
+/// subagents (`femmed route <event>`, the hook's JSON on stdin): which model and effort one runs
+/// on, and what became of it. Unset: the hooks do nothing.
+pub const ROUTE_ENV: &str = "FEMME_ROUTE";
+
+/// One of the router's hooks. It always exits 0: a hook that exits 2 refuses the tool call.
+fn route_hook(event: &str) -> Value {
+    let sh = format!(r#"[ -n "${ROUTE_ENV}" ] || exit 0; "${ROUTE_ENV}" route {event}; exit 0"#);
+    json!({"type":"command","command":sh,"timeout":10})
 }
 
 #[cfg(test)]
@@ -3840,7 +3859,7 @@ mod tests {
 
     #[test]
     fn the_compact_hook_refuses_only_an_automatic_compaction_of_a_chat_that_asked() {
-        let v: Value = serde_json::from_str(&compact_hook()).unwrap();
+        let v: Value = serde_json::from_str(&launch_settings()).unwrap();
         let sh = v["hooks"]["PreCompact"][0]["hooks"][0]["command"]
             .as_str()
             .unwrap();
@@ -3872,6 +3891,52 @@ mod tests {
         assert_eq!(run("1", r#"{"trigger":"auto"}"#), Some(2));
         assert_eq!(run("1", r#"{"trigger":"manual"}"#), Some(0));
         assert_eq!(run("", r#"{"trigger":"auto"}"#), Some(0));
+    }
+
+    #[test]
+    fn the_route_hooks_ask_the_named_femmed_and_never_refuse_the_call() {
+        let v: Value = serde_json::from_str(&launch_settings()).unwrap();
+        assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "Agent");
+        assert_eq!(v["hooks"]["PostToolUse"][0]["matcher"], "Agent");
+        let sh = |event: &str| {
+            v["hooks"][event][0]["hooks"][0]["command"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let dir = std::env::temp_dir().join(format!("femme-route-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // a stand-in that prints what it was run with and fails
+        let bin = dir.join("femmed");
+        std::fs::write(&bin, "#!/bin/sh\necho \"$@\"\nexit 2\n").unwrap();
+        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let run = |event: &str, named: Option<&std::path::Path>| {
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", &sh(event)]).env_remove(ROUTE_ENV);
+            if let Some(bin) = named {
+                c.env(ROUTE_ENV, bin);
+            }
+            let out = c.output().unwrap();
+            (
+                out.status.code(),
+                String::from_utf8_lossy(&out.stdout).trim().to_owned(),
+            )
+        };
+        assert_eq!(
+            run("PreToolUse", Some(&bin)),
+            (Some(0), "route spawn".to_owned())
+        );
+        assert_eq!(
+            run("PostToolUse", Some(&bin)),
+            (Some(0), "route launched".to_owned())
+        );
+        assert_eq!(
+            run("SubagentStop", Some(&bin)),
+            (Some(0), "route done".to_owned())
+        );
+        assert_eq!(run("PreToolUse", None), (Some(0), String::new()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
