@@ -212,6 +212,10 @@ pub enum Command {
         #[arg(long, default_value_t = 30)]
         days: u64,
     },
+    /// What the ratings say about the router's picks: labels the turns that can be labelled,
+    /// moves a kind's effort when enough of them say so, and prints what it found. The daemon
+    /// runs this once a day.
+    Learn,
 }
 
 /// What `femmed devices` does.
@@ -251,6 +255,8 @@ async fn serve_daemon() -> anyhow::Result<()> {
     tokio::spawn(crate::daemon::Daemon::retain_daily(
         std::sync::Arc::downgrade(&daemon),
     ));
+    // the router's ratings are read once a day
+    tokio::spawn(crate::router::learn::daily(cfg.clone()));
     crate::serve_with(daemon, cfg, Some(front.gate())).await
 }
 
@@ -599,6 +605,7 @@ pub async fn run(cli: Cli) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        Command::Learn => finish("learn", crate::router::learn::run(&Config::load()).await),
         Command::Speed { days } => {
             finish("speed", crate::router::speed::print(&Config::load(), days))
         }

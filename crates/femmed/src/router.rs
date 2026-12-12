@@ -21,6 +21,9 @@
 //! faster setting is suggested for it, never applied. What became of each turn, and how the user
 //! rated it, is kept too ([`turns`]); the apps reach both through [`api`].
 //!
+//! Once the user has rated enough turns, [`learn`] moves a kind's effort one step by what the
+//! ratings say (`femmed learn`, and once a day in the daemon).
+//!
 //! `<state>/router.json` (all optional): `{"spawn": "on" | "log" | "off", "hint": true,
 //! "explore": 0.2, "sure": 0.6, "endpoint": "...", "model": "..."}`. `log` asks and writes down
 //! but changes nothing.
@@ -28,6 +31,7 @@
 pub(crate) mod api;
 pub(crate) mod hint;
 pub(crate) mod jev;
+pub(crate) mod learn;
 pub(crate) mod speed;
 pub(crate) mod turns;
 
@@ -61,6 +65,19 @@ pub enum Effort {
 impl Effort {
     pub(crate) fn parse(s: &str) -> Option<Effort> {
         serde_json::from_value(Value::String(s.to_owned())).ok()
+    }
+
+    /// `by` steps up (or, below zero, down) the scale, as far as it goes.
+    fn step(self, by: i8) -> Effort {
+        const SCALE: [Effort; 5] = [
+            Effort::Low,
+            Effort::Medium,
+            Effort::High,
+            Effort::Xhigh,
+            Effort::Max,
+        ];
+        let at = SCALE.iter().position(|e| *e == self).unwrap_or(0) as i8;
+        SCALE[(at + by).clamp(0, 4) as usize]
     }
 
     fn lower(self) -> Option<Effort> {
@@ -468,6 +485,13 @@ async fn spawn_hook(cfg: &Config, s: &Settings, hook: &Value) -> Option<String> 
             return None;
         }
     };
+    // what the ratings said of this kind ([`learn`]); work read as hard is not touched
+    let shift = learn::Learned::load(cfg).shift(read.kind);
+    let mut read = read;
+    if shift != 0 && read.effort != Effort::Max {
+        read.effort = read.effort.step(shift);
+        row["shift"] = json!(shift);
+    }
     let d = decide(&spawn, &read, s);
     row["kind"] = json!(read.kind);
     row["p"] = json!(read.p);
