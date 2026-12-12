@@ -60,10 +60,10 @@ every heart), then counts. Next to it, MediaPipe's own reading through the same 
 |---|---|---|
 | Complete blinks found | 437 of 439 (99.5%) | 436 (99.3%) |
 | Blinks that stop short, counted as well | 27 of 30 | 16 |
-| Other closures (no blink is marked there) | 1.37 a minute | 0.57 |
-| The 82 moments ten seconds after a complete blink: dry said on time (1 s early to 2 s late) | 53 | 64 |
-| ... said 2 to 10 s late | 10 | 9 |
-| ... not said | 19 | 9 |
+| Other closures (no blink is marked there) | 1.27 a minute | 0.57 |
+| The 82 moments ten seconds after a complete blink: dry said on time (1 s early to 2 s late) | 55 | 64 |
+| ... said 2 to 10 s late | 9 | 9 |
+| ... not said | 18 | 9 |
 | Dry said less than 9 s after a complete blink (a false heart) | 0 of 62 | 1 of 74 |
 
 So where it errs it errs towards silence: a closure that was no blink starts the count again, and a
@@ -73,12 +73,12 @@ The same table for other cuts (closed under, open over, as shares of the eyes' o
 
 | Cut | Complete | Stop short | Others a minute | On time | Late | Never | False |
 |---|---|---|---|---|---|---|---|
-| 0.75, 0.875 | 99.5% | 30 | 4.34 | 34 | 11 | 37 | 0 |
-| 0.70, 0.85 | 99.5% | 29 | 2.78 | 44 | 12 | 26 | 0 |
-| 0.65, 0.80 | 99.5% | 28 | 1.91 | 52 | 10 | 20 | 0 |
-| **0.60, 0.80** | 99.5% | 27 | 1.37 | 53 | 10 | 19 | 0 |
-| 0.55, 0.80 | 99.3% | 26 | 0.99 | 57 | 8 | 17 | 0 |
-| 0.50, 0.75 | 98.6% | 20 | 0.73 | 61 | 7 | 14 | 1 |
+| 0.75, 0.875 | 99.5% | 30 | 4.20 | 35 | 10 | 37 | 0 |
+| 0.70, 0.85 | 99.5% | 30 | 2.97 | 46 | 11 | 25 | 0 |
+| 0.65, 0.80 | 99.5% | 28 | 1.98 | 54 | 9 | 19 | 0 |
+| **0.60, 0.80** | 99.5% | 27 | 1.27 | 55 | 9 | 18 | 0 |
+| 0.55, 0.80 | 99.3% | 26 | 0.85 | 59 | 7 | 16 | 0 |
+| 0.50, 0.75 | 98.6% | 20 | 0.68 | 62 | 6 | 14 | 1 |
 
 A lower cut takes fewer other closures for blinks and starts to miss real ones; 0.6 keeps a
 margin for people whose shut eyes read higher than these five's.
@@ -90,15 +90,27 @@ same videos with only every n-th frame kept, the watcher's rule otherwise unchan
 |---|---|---|---|
 | 30 | 99.5% | 62 | 0 |
 | 15 | 99.0% | 63 | 0 |
-| 10 | 98.0% | 65 | 1 |
-| 7.5 | 94.4% | 70 | 7 |
-| 6 | 88.4% | 80 | 17 |
-| 5 | 80.9% | 90 | 29 |
+| 10 | 97.8% | 64 | 1 |
+| 7.5 | 94.4% | 70 | 6 |
+| 6 | 88.2% | 79 | 16 |
+| 5 | 80.6% | 90 | 28 |
 
 So frames more than 0.12 s apart start the count again (`BLIND_AFTER` in `src/track.rs`): under
 some nine frames a second the watcher says no dry moment at all. A slow camera makes it quiet,
 not wrong. (Thinning does not blur a blink as a long exposure does, so the real numbers in a dim
 room are somewhat worse than these.)
+
+## Eyes kept shut
+
+No closure in these videos lasts a second, so four were made, one from each of four of the people:
+the shut frames of a labelled closure played there and back for 30 s, between the ten seconds
+before it and the ten after. Three people's shut eyes read under 0.09 all the while, and that alone
+keeps them shut (`SHUT_UNDER`). The fourth's read 0.04 to 0.21, half of the frames 0.09 or more.
+A level taken from the last three seconds, whatever the eyes did in them, becomes the shut reading
+itself there: the watcher said the eyes were resting for 0.6 s, then 140 blinks in the half minute.
+So the level is taken from open eyes only (`src/vision.rs`), and all four are one closure of 30 s.
+The price is a gaze that drops for good (to the keys, a phone): it reads closed until it has stayed
+a second at a reading too open for shut eyes (`LIFTED`, `SETTLE`), then becomes the level.
 
 What these videos do not show: glasses with strong reflections, a room dark enough to blur the
 frames, a camera far off to the side. The watcher reads no eyes it cannot find (it then says
