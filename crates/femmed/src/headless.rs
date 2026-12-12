@@ -1394,7 +1394,7 @@ impl Actor {
         }
         // a replayed init too: after a daemon restart that is the only one there is
         if let Some(c) = &f.commands {
-            save_commands(d, c);
+            save_commands(d, self.agent, c);
         }
         if live_line {
             if let Some(u) = f.usage {
@@ -2344,11 +2344,17 @@ fn next_permission(now: Option<&str>) -> &'static str {
     }
 }
 
-/// `<state>/commands.json`: the `/` commands of the last `claude` that started, for the composer's
-/// menu ([`commands`]).
-// ponytail: one list for the box; project commands differ per folder, the last start wins.
-fn save_commands(d: &Daemon, names: &[String]) {
-    let path = d.cfg.state_path("commands.json");
+/// `<state>/commands-<agent>.json` (`commands-claude.json`, `commands-antigravity.json`, ...): the
+/// `/` commands of the last session of that agent that started, for the composer's menu.
+fn commands_path(d: &Daemon, agent: Agent) -> std::path::PathBuf {
+    let agent = format!("{agent:?}").to_lowercase();
+    d.cfg.state_path(&format!("commands-{agent}.json"))
+}
+
+/// Keeps `names` as `agent`'s `/` commands ([`commands_path`]).
+// ponytail: one list per agent for the box; project commands differ per folder, the last start wins.
+fn save_commands(d: &Daemon, agent: Agent, names: &[String]) {
+    let path = commands_path(d, agent);
     let json = serde_json::to_string(names).unwrap_or_default();
     if std::fs::read_to_string(&path).ok().as_deref() != Some(json.as_str()) {
         if let Err(e) = std::fs::write(&path, json) {
@@ -2357,24 +2363,40 @@ fn save_commands(d: &Daemon, names: &[String]) {
     }
 }
 
+/// The `/` commands `agent`'s last session said it takes; none when no session of it has started.
+fn saved_commands(d: &Daemon, agent: Agent) -> Vec<String> {
+    std::fs::read_to_string(commands_path(d, agent))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
 /// The `/` commands a Claude session takes: the saved list plus FEMME's own `btw`, `fork` and
 /// `mcp`, sorted.
 pub(crate) fn commands(d: &Daemon) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_to_string(d.cfg.state_path("commands.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
+    let mut names = saved_commands(d, Agent::Claude);
     names.extend(["btw".into(), "fork".into(), "mcp".into()]);
     names.sort();
     names.dedup();
     names
 }
 
-/// Saves the commands once when no session has yet: a `claude -p /context` is answered without
-/// the model, and its init line lists them.
+/// The `/` commands a session of `agent` takes: [`commands`] for Claude, and for any other agent
+/// the list its last session sent, as it is (FEMME's `btw`, `fork` and `mcp` are Claude's).
+pub(crate) fn agent_commands(d: &Daemon, agent: Agent) -> Vec<String> {
+    match agent {
+        Agent::Claude => commands(d),
+        _ => saved_commands(d, agent),
+    }
+}
+
+/// Saves Claude's commands once when no Claude session has yet: a `claude -p /context` is answered
+/// without the model, and its init line lists them.
 pub(crate) async fn seed_commands(d: Weak<Daemon>) {
     let Some(dm) = d.upgrade() else { return };
-    if dm.cfg.state_path("commands.json").exists() {
+    // The one list every agent used to share: whichever chat started last had written it.
+    let _ = std::fs::remove_file(dm.cfg.state_path("commands.json"));
+    if commands_path(&dm, Agent::Claude).exists() {
         return;
     }
     let path = dm.sessions.path(&dm.cfg);
@@ -2402,7 +2424,7 @@ pub(crate) async fn seed_commands(d: Weak<Daemon>) {
     for line in out.stdout.split(|&b| b == b'\n') {
         for ev in driver.on_line(0, line, &mut Out::default()) {
             if let (AgentEvent::Commands(c), Some(d)) = (ev, d.upgrade()) {
-                save_commands(&d, &c);
+                save_commands(&d, Agent::Claude, &c);
                 return;
             }
         }
@@ -4932,5 +4954,58 @@ mod tests {
         assert_eq!(push_title(&s), "femme");
         s.label = Some("fix-ci".into());
         assert_eq!(push_title(&s), "fix-ci");
+    }
+
+    fn strings(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn each_agent_keeps_its_own_commands() {
+        let (d, _dir) = daemon();
+        save_commands(&d, Agent::Claude, &strings(&["effort", "compact", "clear"]));
+        // a chat of another agent starting later no longer replaces Claude's list
+        save_commands(
+            &d,
+            Agent::Antigravity,
+            &strings(&["goal", "agy-customizations", "swarm"]),
+        );
+        let claude = strings(&["btw", "clear", "compact", "effort", "fork", "mcp"]);
+        assert_eq!(commands(&d), claude);
+        assert_eq!(agent_commands(&d, Agent::Claude), claude);
+        assert_eq!(
+            agent_commands(&d, Agent::Antigravity),
+            ["goal", "agy-customizations", "swarm"]
+        );
+        // an agent that has sent no list has none: FEMME's extras are Claude's
+        assert!(agent_commands(&d, Agent::Opencode).is_empty());
+        assert!(d.cfg.state_path("commands-claude.json").exists());
+        assert!(d.cfg.state_path("commands-antigravity.json").exists());
+    }
+
+    #[tokio::test]
+    async fn seeding_writes_claudes_list_whatever_the_old_shared_file_holds() {
+        let (d, dir) = daemon();
+        // the list every agent shared, last written by an Antigravity chat
+        let old = d.cfg.state_path("commands.json");
+        std::fs::write(&old, r#"["agy-customizations","swarm"]"#).unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::remove_file(bin.join("claude")).unwrap();
+        crate::testutil::install_tool(
+            &bin,
+            "claude",
+            r#"echo '{"type":"system","subtype":"init","session_id":"s","slash_commands":["effort","doctor","context"],"terminal_slash_commands":["doctor"]}'"#,
+        );
+        seed_commands(Arc::downgrade(&d)).await;
+        assert!(!old.exists(), "the shared file is gone");
+        assert_eq!(
+            commands(&d),
+            ["btw", "context", "effort", "fork", "mcp"],
+            "seeded from claude's init line"
+        );
+        // seeded once: a second start leaves the list alone
+        save_commands(&d, Agent::Claude, &strings(&["clear"]));
+        seed_commands(Arc::downgrade(&d)).await;
+        assert_eq!(commands(&d), ["btw", "clear", "fork", "mcp"]);
     }
 }
