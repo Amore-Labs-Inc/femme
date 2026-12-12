@@ -1,7 +1,59 @@
-//! The `/` menu: which of the daemon's commands (`Req::Commands`) to offer while the draft is a
-//! command word being typed. Pure, so the view in `composer.rs` only draws and routes keys.
+//! The `/` menu: which of the daemon's commands (`Req::Commands` for a Claude chat,
+//! `Req::AgentCommands` for any other agent's) to offer while the draft is a command word being
+//! typed. Pure, so the view in `composer.rs` only draws and routes keys.
 
-use femme_proto::rpc::PromptHow;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use femme_proto::rpc::{PromptHow, Req};
+use femme_proto::state::Agent;
+
+/// An empty or failed answer is asked again at most this often, so that a daemon deployed later,
+/// or a chat whose agent sends its commands after its first message, fills the `/` menu.
+const RETRY: Duration = Duration::from_secs(30);
+
+/// The daemon's slash commands by agent, names without the `/`: each chat's menu offers its own
+/// agent's, so a Claude chat never shows Antigravity's names nor the other way round.
+#[derive(Default)]
+pub struct Lists {
+    names: HashMap<Agent, Vec<String>>,
+    /// When each agent's list was last asked for on this connection.
+    asked: HashMap<Agent, Instant>,
+}
+
+impl Lists {
+    /// `agent`'s commands; none until the daemon answers.
+    pub fn of(&self, agent: Agent) -> &[String] {
+        self.names.get(&agent).map_or(&[], Vec::as_slice)
+    }
+
+    /// The request to send for `agent`'s list now, if one is due: the first time on a connection,
+    /// and while the list is empty at most every [`RETRY`]. Claude's goes as `Req::Commands`,
+    /// which daemons older than `Req::AgentCommands` answer too.
+    pub fn ask(&mut self, agent: Agent, now: Instant) -> Option<Req> {
+        let due = self.asked.get(&agent).is_none_or(|t| {
+            self.of(agent).is_empty() && now.saturating_duration_since(*t) >= RETRY
+        });
+        if !due {
+            return None;
+        }
+        self.asked.insert(agent, now);
+        Some(match agent {
+            Agent::Claude => Req::Commands,
+            _ => Req::AgentCommands { agent },
+        })
+    }
+
+    /// The daemon's answer for `agent`.
+    pub fn set(&mut self, agent: Agent, names: Vec<String>) {
+        self.names.insert(agent, names);
+    }
+
+    /// A new connection: every list is asked for again (the names stay until it answers).
+    pub fn reconnected(&mut self) {
+        self.asked.clear();
+    }
+}
 
 /// The most rows the menu shows.
 pub const MAX: usize = 8;
@@ -175,6 +227,54 @@ mod tests {
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn each_agents_chat_is_offered_its_own_commands() {
+        let mut lists = Lists::default();
+        let t = Instant::now();
+        // asked once per agent: Claude's the way old daemons know, the others' by agent
+        assert_eq!(lists.ask(Agent::Claude, t), Some(Req::Commands));
+        assert_eq!(
+            lists.ask(Agent::Antigravity, t),
+            Some(Req::AgentCommands {
+                agent: Agent::Antigravity
+            })
+        );
+        assert!(matches("/", lists.of(Agent::Claude)).is_empty());
+        lists.set(
+            Agent::Claude,
+            names(&["compact", "context", "effort", "btw"]),
+        );
+        lists.set(
+            Agent::Antigravity,
+            names(&["goal", "agy-customizations", "antigravity-guide", "swarm"]),
+        );
+        assert_eq!(
+            matches("/e", lists.of(Agent::Claude)),
+            ["effort", "context"]
+        );
+        assert_eq!(
+            matches("/a", lists.of(Agent::Antigravity)),
+            ["agy-customizations", "antigravity-guide", "goal", "swarm"]
+        );
+        assert_eq!(
+            matches("/e", lists.of(Agent::Antigravity)),
+            ["antigravity-guide"]
+        );
+        assert!(matches("/agy", lists.of(Agent::Claude)).is_empty());
+        assert!(matches("/eff", lists.of(Agent::Antigravity)).is_empty());
+        assert!(matches("/", lists.of(Agent::Opencode)).is_empty());
+
+        // a list that came is not asked for again; an empty one is, after a while
+        assert_eq!(lists.ask(Agent::Claude, t + RETRY), None);
+        lists.set(Agent::Antigravity, Vec::new());
+        assert_eq!(lists.ask(Agent::Antigravity, t + RETRY / 2), None);
+        assert!(lists.ask(Agent::Antigravity, t + RETRY).is_some());
+        // and every list again on a new connection, the names kept meanwhile
+        lists.reconnected();
+        assert_eq!(lists.ask(Agent::Claude, t), Some(Req::Commands));
+        assert_eq!(matches("/eff", lists.of(Agent::Claude)), ["effort"]);
     }
 
     #[test]

@@ -20,7 +20,7 @@ mod xp;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use femme_client::Event;
 use femme_proto::rpc::{PromptHow, Req, Resp, Scope};
@@ -50,9 +50,6 @@ use crate::ui::{button, button_dark, row, ruled};
 const MIN_ROWS: usize = 2;
 /// ...grows with the text up to this many, then scrolls.
 const MAX_ROWS: usize = 8;
-/// An empty or failed `Req::Commands` is asked again at most this often, so that a daemon deployed
-/// later fills the `/` menu.
-const COMMANDS_RETRY: Duration = Duration::from_secs(30);
 
 /// The composer: the attachment chips, a multi-line input and the send button, for the session
 /// the shell last gave it with [`Composer::set_session`]. What was typed and attached is kept per
@@ -90,10 +87,8 @@ pub struct Composer {
     btw: Option<Entity<crate::app::btw::Btw>>,
     /// The transcript above: `/mcp` opens its panel of the chat's MCP servers.
     transcript: Option<Entity<crate::transcript::Transcript>>,
-    /// The daemon's slash commands (`Req::Commands`), names without the `/`; empty until it answers.
-    commands: Vec<String>,
-    /// When `Req::Commands` was last sent on this connection (`None`: not yet).
-    asked: Option<Instant>,
+    /// The daemon's slash commands, per agent: the `/` menu offers those of the shown chat's.
+    commands: slash::Lists,
     /// Whether the link was up at the last look, to ask again on each new connection.
     link_up: bool,
     /// The `/` menu's selected row.
@@ -156,7 +151,7 @@ impl Composer {
             subs.push(cx.observe(net, |this, net, cx| {
                 let up = matches!(net.read(cx).model.link, Link::Up(_));
                 if up && !this.link_up {
-                    this.asked = None;
+                    this.commands.reconnected();
                     this.ask_commands(cx);
                 }
                 this.link_up = up;
@@ -230,8 +225,7 @@ impl Composer {
             ctx: cx.new(crate::ui::ctx::Menu::new),
             btw: None,
             transcript: None,
-            commands: Vec::new(),
-            asked: None,
+            commands: slash::Lists::default(),
             link_up: false,
             pick: 0,
             query: String::new(),
@@ -615,32 +609,40 @@ impl Composer {
         true
     }
 
-    /// `Req::Commands` for the `/` menu, once per connection; when the list came back empty or
-    /// failed, again on a later call, at most every [`COMMANDS_RETRY`]. A daemon that does not know
-    /// the request leaves the list empty, and the menu never shows.
+    /// Asks the daemon for the `/` commands of the shown chat's agent, once per agent and
+    /// connection; when the list came back empty or failed, again on a later call
+    /// ([`slash::Lists::ask`]). A daemon that does not know the request leaves the list empty, and
+    /// the menu never shows.
     fn ask_commands(&mut self, cx: &mut Context<Self>) {
         let Some(net) = self.net.clone() else { return };
         if !matches!(net.read(cx).model.link, Link::Up(_)) {
             return;
         }
-        let due = self
-            .asked
-            .is_none_or(|t| self.commands.is_empty() && t.elapsed() >= COMMANDS_RETRY);
-        if !due {
+        let Target::Agent(agent) = self.target(cx) else {
             return;
-        }
-        self.asked = Some(Instant::now());
-        let answer = request(&net, Req::Commands, cx);
+        };
+        let Some(req) = self.commands.ask(agent, Instant::now()) else {
+            return;
+        };
+        let answer = request(&net, req, cx);
         cx.spawn(async move |this, cx| {
             if let Ok(Resp::Commands { names }) = answer.await {
                 this.update(cx, |this, cx| {
-                    this.commands = names;
+                    this.commands.set(agent, names);
                     cx.notify();
                 })
                 .ok();
             }
         })
         .detach();
+    }
+
+    /// The shown chat's `/` commands: its agent's list, none for anything that takes no prompts.
+    fn names(&self, cx: &App) -> &[String] {
+        match self.target(cx) {
+            Target::Agent(agent) => self.commands.of(agent),
+            _ => &[],
+        }
     }
 
     /// The `/` menu's rows for the input's text: none while it is closed, the session takes no
@@ -653,7 +655,7 @@ impl Composer {
             return Vec::new();
         }
         let text = input.read(cx).value();
-        slash::matches(&text, &self.commands)
+        slash::matches(&text, self.names(cx))
     }
 
     /// Puts the picked command into the input, with a space for its arguments.
@@ -723,7 +725,7 @@ impl Composer {
             "tab" if !k.modifiers.modified() => self.complete(&rows[pick], window, cx),
             "enter" if !k.modifiers.shift => {
                 let text = self.input.as_ref().map(|i| i.read(cx).value());
-                if text.is_some_and(|t| slash::exact(&t, &self.commands)) {
+                if text.is_some_and(|t| slash::exact(&t, self.names(cx))) {
                     return true;
                 }
                 self.complete(&rows[pick], window, cx);
