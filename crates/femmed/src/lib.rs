@@ -26,6 +26,7 @@ pub mod hub;
 mod mcp;
 mod models;
 pub mod notify;
+pub mod router;
 pub mod scheduler;
 mod sent;
 mod spawn;
