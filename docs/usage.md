@@ -26,8 +26,26 @@ pr: merge          1        4  5 d ago     phone 3, laptop 1
   while a panel is open). A table full of polling would say nothing about you.
 - **By** is the device as `femmed devices` names it. `box` is a call made on the server itself:
   an agent's `femmed show` or `femmed spawn`, so your own uses and the agents' are told apart.
-- **Not recorded yet**: what only an app knows and never tells the daemon, such as a switch in
-  the desktop's menu (dark mode, eye care, screen warmth, dictation) or a panel you opened.
+- **What only an app knows** (a switch in its menu, a panel opened) the app reports itself, one
+  line of code where the person does it (`desktop/src/usage.rs`, `used("files panel", cx)`; on
+  the phone `markUsed(context, 'files screen')`). The desktop reports: the menu's switches with the state they
+  were put in (`eye care: on`, `screen warmth: off`, `dictation: on`, `dark mode: on`), the pull
+  requests and accounts cards, `reconnect`, `check for updates`, the terminal and files panels,
+  the drawing board, the split view, the project picker, folding the sidebar, the lightbox
+  (`lightbox: picture`, `video`, `document`, `file`), each `dictation` spoken, and what becomes
+  of eye care's two cards (`eye care: rest offered`, `rest, ok`, `rest, not now`, `exercise
+  offered`, `exercise, start`, `exercise, not now or stop`, `exercise done`), so offers and
+  answers can be compared. The blink heart is not written: it can come several times a minute.
+  The phone reports (`mobile/app/lib/state/usage.dart`): the tab switched to (`tab: chats`), the
+  appearance chosen, the notification switches and quiet hours, a chat muted, pairing again or
+  forgetting the box, the files screen and what is done there (`files: view file`, `share`,
+  `copy path`), the terminal screen with its extra keys and copy, the media viewer with share,
+  save and copy, where an attachment came from (`attach from: camera`), a message or code block
+  copied, the subagent view, earlier prompts, the chats search, session info and the link status.
+- **How an app reports**: `Req::BoardApi`, POST `/api/usage`, the feature's name as the body (a
+  few plain words, 60 characters at most). The daemon answers it itself and the board never
+  hears of it. It is a request every daemon already knows, so an app newer than its daemon is
+  refused the path and nothing more; the app does not wait for the answer.
 
 The log is `usage.tsv` in the state folder (`~/.local/state/femme`), one line a use:
 `<unix seconds> <tab> <device> <tab> <feature>`. No part of a message is written but the word of
