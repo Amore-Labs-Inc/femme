@@ -187,6 +187,15 @@ Keep it current: when your module's public API changes, edit your section in the
 - **Chat ↔ terminal**: the desktop has no button or shortcut for handing a Claude chat to its own TUI
   (it had `open in terminal` and mod+shift+t; both are gone). The daemon still answers
   `Req::Takeover { sid, to }`.
+- **Compaction runs on Haiku**: a Claude chat's automatic compaction is written by Haiku at xhigh,
+  about ten times faster to finish than the chat's own model on a long conversation. Claude Code
+  has no setting for it and fixes a turn's model when the turn starts, so the daemon does it in
+  steps: a `PreCompact` hook (passed with `--settings`) refuses the automatic compaction, the
+  daemon interrupts the turn, switches to Haiku, sends `/effort xhigh` and `/compact`, switches
+  back to the chat's model and effort, and sends `Continue from where you left off.` Those
+  commands show in the transcript. A message sent meanwhile waits for the last step. Not for
+  gateway models. The hook refuses once in ten minutes per process: if the daemon does not
+  compact, Claude Code's next try runs as before.
 - **Compaction hand-off**: while the conversation is being compacted, the transcript says so
   instead of standing on "Thinking": a ruled strip with `compacting the conversation…`, the elapsed
   time and a pink sweep on the panel grey (the driver's `Compacting the conversation…` row for an
