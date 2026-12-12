@@ -57,6 +57,7 @@ Afterwards: `./doctor.sh` checks everything, `./install.sh update` updates, `./u
 | [AWS](docs/aws.md) | the optional instance role, a spend brake |
 | [Troubleshooting](docs/troubleshooting.md) | common errors and their fixes |
 | [Costs](docs/costs.md) | what you pay for, what is optional |
+| [Usage](docs/usage.md) | which features get used, and from which device: `femmed usage` |
 | [Contributing](CONTRIBUTING.md) | how the pieces fit, how to change them |
 
 ## Requirements
