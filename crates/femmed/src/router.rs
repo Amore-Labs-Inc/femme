@@ -3,13 +3,14 @@
 //! The first piece is a subagent's. Claude Code runs `femmed route spawn` before every `Agent`
 //! tool call (a `PreToolUse` hook in the `--settings` the daemon launches it with, see
 //! `femme_agents::claude`). The brief goes to a decision model ([`jev`]), which names the kind of
-//! work; [`decide`] turns that into a model and an effort, and the hook's answer rewrites the
-//! call. `route launched` and `route done` (`PostToolUse`, `SubagentStop`) write down what became
+//! work and the least effort that handles it; [`decide`] turns that into a model and an effort,
+//! and the hook's answer rewrites the call. `route launched` and `route done` (`PostToolUse`, `SubagentStop`) write down what became
 //! of the run. Every line lands in `<state>/router/spawns.jsonl`, which `femmed speed` reads.
 //!
 //! What it may do is narrow on purpose:
 //! - It only lowers. The effort never goes above the chat's own, nor the model above the chat's.
-//! - A brief it calls hard, or is not sure about, runs as it would have without the router.
+//! - A brief it calls hard (by kind, or by asking for the most effort) runs as it would have
+//!   without the router. Only a kind it is sure of gets the small model.
 //! - What the parent set itself (a `model` or an `effort` on the call) stays.
 //! - No key, an error or a slow answer: nothing is changed. A hook that fails must not stop a
 //!   spawn.
@@ -88,16 +89,17 @@ const KINDS: [(Kind, &str); 6] = [
     (Kind::Lookup, "Find or list something specific and report it: where a symbol, file, setting or usage is. No judgment beyond finding it."),
 ];
 
-/// What a kind of brief runs on, before the caps. Nothing for a hard one: it runs as the chat does.
-fn table(kind: Kind) -> Option<(&'static str, Effort)> {
+/// The model a kind of brief runs on, before the caps: the fast small one for finding and
+/// fetching, the one that does everything for the rest.
+fn model_for(kind: Kind) -> &'static str {
     match kind {
-        Kind::Hard => None,
-        Kind::Implement | Kind::Review => Some(("opus", Effort::High)),
-        Kind::Read => Some(("opus", Effort::Medium)),
-        Kind::Web => Some(("sonnet", Effort::Medium)),
-        Kind::Lookup => Some(("haiku", Effort::Medium)),
+        Kind::Web | Kind::Lookup => "haiku",
+        Kind::Hard | Kind::Implement | Kind::Review | Kind::Read => "opus",
     }
 }
+
+/// From this probability on, the more demanding of the efforts the model wavers between is taken.
+const LEAN: f64 = 0.3;
 
 /// A model's place among Anthropic's, cheapest first; nothing for another maker's.
 fn tier(model: &str) -> Option<u8> {
@@ -121,10 +123,8 @@ pub struct Settings {
     pub spawn: Mode,
     /// The share of routed spawns that run one effort step lower than the pick.
     pub explore: f64,
-    /// The least probability of the chosen kind that is acted on.
+    /// The least probability of the chosen kind at which the small model is trusted with it.
     pub sure: f64,
-    /// From this probability of "hard" on, a brief runs as the chat does.
-    pub hard: f64,
     pub timeout_ms: u64,
     pub endpoint: String,
     pub model: String,
@@ -136,7 +136,6 @@ impl Default for Settings {
             spawn: Mode::On,
             explore: 0.2,
             sure: 0.6,
-            hard: 0.5,
             timeout_ms: 1500,
             endpoint: jev::ENDPOINT.to_owned(),
             model: jev::MODEL.to_owned(),
@@ -201,7 +200,8 @@ impl Spawn {
     }
 }
 
-/// The questions about a brief. Two, in one request: more questions cost no more time.
+/// The questions about a brief. Two, in one request: more questions cost no more time. The
+/// effort's options are the model's words for [`Effort`]'s.
 fn questions() -> Value {
     let criteria: serde_json::Map<String, Value> = KINDS
         .iter()
@@ -213,11 +213,36 @@ fn questions() -> Value {
             "instructions": "What kind of work does this brief ask a coding sub-agent to do?",
             "criteria": criteria,
         },
-        "hard": {
-            "type": "noul",
-            "instructions": "Doing this brief well needs deep, careful multi-step reasoning, or a mistake in it would be costly.",
+        // On 882 of the user's own past briefs this answer followed what the run then took: 3 min
+        // (median) for low, 12 for medium, 17 for high, 59 for max. A yes-or-no "is it hard" said
+        // yes to 98% of them.
+        "effort": {
+            "type": "choice",
+            "instructions": "The least thinking effort that reliably handles this brief.",
+            "criteria": {
+                "max": "Novel design, a subtle root cause, or a change where one wrong step breaks a lot.",
+                "high": "A change across several files, or a review that has to catch real bugs.",
+                "medium": "Well-specified work: the brief says what to do and where.",
+                "low": "Mechanical: find, list, fetch, copy or run something and report it.",
+            },
         },
     })
+}
+
+/// The answers as the log keeps them: a choice's probabilities, a yes-or-no's number.
+fn answers_short(answers: &Value) -> Value {
+    let short = |a: &Value| match a["type"].as_str() {
+        Some("choice") => a["probabilities"].clone(),
+        _ => a["noul"].clone(),
+    };
+    answers
+        .as_object()
+        .map(|all| {
+            all.iter()
+                .map(|(name, a)| (name.clone(), short(a)))
+                .collect()
+        })
+        .map_or(Value::Null, Value::Object)
 }
 
 fn name<T: Serialize>(v: &T) -> String {
@@ -233,8 +258,8 @@ pub struct Reading {
     pub kind: Kind,
     /// The probability of `kind`.
     pub p: f64,
-    /// The probability that it is hard.
-    pub hard: f64,
+    /// The least effort that handles it.
+    pub effort: Effort,
 }
 
 impl Reading {
@@ -244,8 +269,17 @@ impl Reading {
         Some(Reading {
             kind: serde_json::from_value(Value::String(chosen.to_owned())).ok()?,
             p: kind["probabilities"][chosen].as_f64()?,
-            hard: answers["hard"]["noul"].as_f64()?,
+            effort: Reading::effort(&answers["effort"])?,
         })
+    }
+
+    /// The most demanding effort the model gives at least [`LEAN`] to, else the one it chose.
+    fn effort(answer: &Value) -> Option<Effort> {
+        let p = |e: &Effort| answer["probabilities"][name(e)].as_f64().unwrap_or(0.0);
+        [Effort::Max, Effort::High, Effort::Medium, Effort::Low]
+            .into_iter()
+            .find(|e| p(e) >= LEAN)
+            .or_else(|| answer["choice"].as_str().and_then(Effort::parse))
     }
 }
 
@@ -287,17 +321,19 @@ pub fn decide(spawn: &Spawn, read: &Reading, s: &Settings) -> Decision {
     if spawn.agent_type == "fork" {
         return Decision::none("fork");
     }
-    if read.kind == Kind::Hard || read.hard >= s.hard {
+    // Hard work runs as the chat does: on the model and the effort the user picked for it.
+    if read.kind == Kind::Hard || read.effort == Effort::Max {
         return Decision::none("hard");
     }
-    if read.p < s.sure {
-        return Decision::none("unsure");
-    }
-    let Some((model, effort)) = table(read.kind) else {
-        return Decision::none("hard");
+    let model = if read.p >= s.sure {
+        model_for(read.kind)
+    } else {
+        "opus"
     };
     // Only ever down: never above what the chat itself runs on.
-    let mut effort = spawn.parent_effort.map_or(effort, |own| effort.min(own));
+    let mut effort = spawn
+        .parent_effort
+        .map_or(read.effort, |own| read.effort.min(own));
     let explore = draw(&spawn.id) < s.explore;
     if explore {
         effort = effort.lower().unwrap_or(effort);
@@ -345,12 +381,14 @@ fn log(cfg: &Config, mut row: Value) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(path)
-    {
-        let _ = writeln!(f, "{row}");
+        .open(path);
+    if let Ok(mut f) = file {
+        // One write for the whole line: several hooks run at once (subagents started together),
+        // and a line written in pieces would be cut through by another's.
+        let _ = f.write_all(format!("{row}\n").as_bytes());
     }
 }
 
@@ -402,6 +440,9 @@ async fn spawn_hook(cfg: &Config, s: &Settings, hook: &Value) -> Option<String> 
         "mode": s.spawn,
         "asked_ms": asked_ms,
     });
+    if let Ok(answers) = &answers {
+        row["jev"] = answers_short(answers);
+    }
     let read = match answers.as_ref().map(Reading::parse) {
         Ok(Some(read)) => read,
         Ok(None) => {
@@ -418,7 +459,7 @@ async fn spawn_hook(cfg: &Config, s: &Settings, hook: &Value) -> Option<String> 
     let d = decide(&spawn, &read, s);
     row["kind"] = json!(read.kind);
     row["p"] = json!(read.p);
-    row["hard"] = json!(read.hard);
+    row["effort"] = json!(read.effort);
     row["pick"] = json!(d);
     log(cfg, row);
     (s.spawn == Mode::On && d.changes()).then(|| rewrite(hook, &d).to_string())
@@ -549,8 +590,8 @@ mod tests {
         }
     }
 
-    fn read(kind: Kind, p: f64, hard: f64) -> Reading {
-        Reading { kind, p, hard }
+    fn read(kind: Kind, p: f64, effort: Effort) -> Reading {
+        Reading { kind, p, effort }
     }
 
     /// No exploring, so a pick is the table's.
@@ -583,13 +624,29 @@ mod tests {
     }
 
     #[test]
-    fn a_reading_is_the_chosen_kind_with_its_own_probability() {
-        let answers = json!({
-            "kind": {"type": "choice", "choice": "read", "confidence": 0.5,
-                     "probabilities": {"read": 0.81, "lookup": 0.19}},
-            "hard": {"type": "noul", "noul": 0.12},
-        });
-        assert_eq!(Reading::parse(&answers), Some(read(Kind::Read, 0.81, 0.12)));
+    fn a_reading_is_the_chosen_kind_and_the_more_demanding_effort_it_wavers_to() {
+        let answers = |effort: Value| {
+            json!({
+                "kind": {"type": "choice", "choice": "read", "confidence": 0.5,
+                         "probabilities": {"read": 0.81, "lookup": 0.19}},
+                "effort": {"type": "choice", "choice": "medium", "probabilities": effort},
+            })
+        };
+        let effort = |p: Value| Reading::parse(&answers(p)).map(|r| (r.kind, r.p, r.effort));
+        assert_eq!(
+            effort(json!({"medium": 0.75, "high": 0.25})),
+            Some((Kind::Read, 0.81, Effort::Medium))
+        );
+        assert_eq!(
+            effort(json!({"medium": 0.6, "high": 0.4})).map(|r| r.2),
+            Some(Effort::High)
+        );
+        assert_eq!(
+            effort(json!({"high": 0.17, "max": 0.83})).map(|r| r.2),
+            Some(Effort::Max)
+        );
+        // no probabilities: the choice itself
+        assert_eq!(effort(json!(null)).map(|r| r.2), Some(Effort::Medium));
         assert_eq!(Reading::parse(&json!({"kind": {"choice": "poetry"}})), None);
         assert_eq!(Reading::parse(&json!({})), None);
     }
@@ -611,16 +668,18 @@ mod tests {
     }
 
     #[test]
-    fn a_lookup_from_a_chat_at_max_runs_on_haiku_at_medium() {
-        let d = decide(
-            &spawn("general-purpose", "claude-fable-5-2", Some(Effort::Max)),
-            &read(Kind::Lookup, 0.9, 0.1),
-            &steady(),
-        );
+    fn a_lookup_from_a_chat_at_max_runs_on_haiku_at_the_effort_it_needs() {
+        let own = spawn("general-purpose", "claude-fable-5-2", Some(Effort::Max));
+        let d = decide(&own, &read(Kind::Lookup, 0.9, Effort::Low), &steady());
         assert_eq!(
             (d.model, d.effort, d.why),
-            (Some("haiku"), Some(Effort::Medium), "routed")
+            (Some("haiku"), Some(Effort::Low), "routed")
         );
+        // a kind it is not sure of: the effort still, but not the small model
+        let d = decide(&own, &read(Kind::Web, 0.4, Effort::Medium), &steady());
+        assert_eq!((d.model, d.effort), (Some("opus"), Some(Effort::Medium)));
+        let d = decide(&own, &read(Kind::Implement, 0.9, Effort::High), &steady());
+        assert_eq!((d.model, d.effort), (Some("opus"), Some(Effort::High)));
     }
 
     #[test]
@@ -628,7 +687,7 @@ mod tests {
         // implement asks for opus at high: a sonnet chat at low keeps both
         let d = decide(
             &spawn("general-purpose", "claude-sonnet-5-5", Some(Effort::Low)),
-            &read(Kind::Implement, 0.9, 0.1),
+            &read(Kind::Implement, 0.9, Effort::High),
             &steady(),
         );
         assert_eq!((d.model, d.effort), (None, Some(Effort::Low)));
@@ -639,31 +698,27 @@ mod tests {
                 "deepseek/deepseek-v4.1-flash-ultrafast",
                 Some(Effort::High),
             ),
-            &read(Kind::Lookup, 0.9, 0.1),
+            &read(Kind::Lookup, 0.9, Effort::Medium),
             &steady(),
         );
         assert_eq!((d.model, d.effort), (None, Some(Effort::Medium)));
     }
 
     #[test]
-    fn hard_unsure_and_forked_spawns_run_as_they_would_have() {
-        let own = spawn("general-purpose", "claude-opus-5-5", Some(Effort::Max));
+    fn hard_and_forked_spawns_run_as_they_would_have() {
+        let own = spawn("general-purpose", "claude-fable-5-2", Some(Effort::Max));
         let s = steady();
         assert_eq!(
-            decide(&own, &read(Kind::Hard, 0.9, 0.2), &s),
+            decide(&own, &read(Kind::Hard, 0.9, Effort::High), &s),
             Decision::none("hard")
         );
         assert_eq!(
-            decide(&own, &read(Kind::Read, 0.9, 0.7), &s),
+            decide(&own, &read(Kind::Implement, 0.9, Effort::Max), &s),
             Decision::none("hard")
         );
+        let fork = spawn("fork", "claude-fable-5-2", Some(Effort::Max));
         assert_eq!(
-            decide(&own, &read(Kind::Read, 0.4, 0.1), &s),
-            Decision::none("unsure")
-        );
-        let fork = spawn("fork", "claude-opus-5-5", Some(Effort::Max));
-        assert_eq!(
-            decide(&fork, &read(Kind::Lookup, 0.9, 0.1), &s),
+            decide(&fork, &read(Kind::Lookup, 0.9, Effort::Low), &s),
             Decision::none("fork")
         );
     }
@@ -672,11 +727,11 @@ mod tests {
     fn what_the_parent_set_on_the_call_stays() {
         let mut own = spawn("general-purpose", "claude-opus-5-5", Some(Effort::Max));
         own.has_model = true;
-        let d = decide(&own, &read(Kind::Lookup, 0.9, 0.1), &steady());
+        let d = decide(&own, &read(Kind::Lookup, 0.9, Effort::Medium), &steady());
         assert_eq!((d.model, d.effort), (None, Some(Effort::Medium)));
         own.has_effort = true;
         assert_eq!(
-            decide(&own, &read(Kind::Lookup, 0.9, 0.1), &steady()),
+            decide(&own, &read(Kind::Lookup, 0.9, Effort::Medium), &steady()),
             Decision::none("pinned")
         );
     }
@@ -688,8 +743,8 @@ mod tests {
         for i in 0..1000 {
             let mut own = spawn("general-purpose", "claude-opus-5-5", Some(Effort::Max));
             own.id = format!("toolu_{i}");
-            let d = decide(&own, &read(Kind::Implement, 0.9, 0.1), &s);
-            let again = decide(&own, &read(Kind::Implement, 0.9, 0.1), &s);
+            let d = decide(&own, &read(Kind::Implement, 0.9, Effort::High), &s);
+            let again = decide(&own, &read(Kind::Implement, 0.9, Effort::High), &s);
             assert_eq!(d, again, "the same spawn draws the same");
             if d.explore {
                 explored += 1;
