@@ -34,7 +34,10 @@ gateway) is only given an effort.
 
 ## Your own messages
 
-The draft is read the same way. In a running chat only a lower effort is offered, never a model:
+The draft is read the same way, together with the end of the chat's last answer, so that "do it"
+is read against what "it" is (on 2,351 past messages this moved 331 from `low` to `medium` and
+put 10 more hours of the long turns under `high` and `max`; a quarter of `low` still became
+real work, so the floor below stays). In a running chat only a lower effort is offered, never a model:
 a change of model makes the next call read the whole conversation again. The offer is never
 below `medium`. The line gives where the middle half of your past turns of that kind ended, at
 the offered effort and at the chat's own:
@@ -96,7 +99,7 @@ Kept in `<state>/router/`, on this machine only:
 - `ratings.jsonl`, `weak.jsonl`, `learned.json`.
 
 Sent to TypeSafe, with anything that looks like a credential replaced first: a subagent's brief
-(first 4,000 characters) and title; your draft, once it is 12 characters long and you pause; the
+(first 4,000 characters) and title; your draft, once it is 12 characters long and you pause, with the end of the chat's last answer; the
 last 1,500 characters of an answer; and, for an unrated turn, the message you sent next.
 
 ## Measured (2026-12-12)
