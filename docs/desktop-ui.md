@@ -211,7 +211,10 @@ Keep it current: when your module's public API changes, edit your section in the
   compact, Claude Code's next try runs as before.
 - **Compaction hand-off**: while the conversation is being compacted, the transcript says so
   instead of standing on "Thinking": a ruled strip with `compacting the conversation…`, the elapsed
-  time and a pink sweep on the panel grey (the driver's `Compacting the conversation…` row for an
+  time and a neon bar that fills from 0 to 100% with its number (an estimate from the clock and
+  the conversation's size against how long such compactions took: Claude Code reports no
+  progress; it reaches 95% at the expected time and never claims 100%), and for a Claude chat
+  Claude's mark with `haiku 5.5 · xhigh`, who writes the summary (the driver's `Compacting the conversation…` row for an
   automatic one, the composer's own mark for a typed `/compact`; the working line reads
   `✻ Compacting…` meanwhile). When it is done, a compaction shows as one row, `· Conversation
   compacted`. Claude Code

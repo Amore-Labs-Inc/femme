@@ -208,6 +208,21 @@ impl Transcript {
                 return div().into_any_element();
             }
             let sel = Sel::new(ix, TAIL);
+            // who compacts, and how much: a Claude chat's compaction is run on Haiku at xhigh by
+            // the daemon (not a gateway model's), and its size says about how long it takes
+            let (haiku, tokens) = self
+                .items
+                .sid()
+                .zip(self.net.as_ref())
+                .and_then(|(sid, net)| net.read(cx).model.sessions.get(&sid))
+                .map_or((false, 0), |s| {
+                    let gateway = s.model.as_deref().is_some_and(|m| m.contains('/'));
+                    let used = s.context.as_ref().map_or(0, |c| c.used);
+                    (
+                        s.agent == femme_proto::state::Agent::Claude && !gateway,
+                        used,
+                    )
+                });
             return div()
                 .w_full()
                 .flex()
@@ -220,7 +235,7 @@ impl Transcript {
                             .flex()
                             .justify_center()
                             .py(px(6.))
-                            .child(compaction_strip(since, window)),
+                            .child(compaction_strip(since, tokens, haiku, window)),
                     )
                 })
                 .when_some(self.working.clone(), |d, line| {
@@ -1488,21 +1503,43 @@ mod tests {
     }
 }
 
-/// While the session compacts the conversation: a ruled strip with the words and a pink sweep over
-/// the panel grey, drawn where the working line is (and keeping the window animating meanwhile).
-fn compaction_strip(since: i64, window: &mut Window) -> Div {
+/// How far a compaction of `tokens` is after `elapsed_ms`, 0 to 1. Claude Code says nothing while
+/// it compacts, so this is the clock against how long such a compaction took before: Haiku at
+/// xhigh wrote 508k tokens' summary in 41 s and 194k in 32 s; Fable took 80 to 120 s for 500k.
+/// It runs to 95% in that time and creeps towards 99% after it, so it never claims to be done.
+fn compaction_progress(elapsed_ms: i64, tokens: u64, haiku: bool) -> f32 {
+    // no size known (a chat that has not said its context yet): a middling one
+    let tokens = if tokens == 0 { 300_000. } else { tokens as f32 };
+    let expected_s = if haiku {
+        14. + tokens / 18_000.
+    } else {
+        20. + tokens / 6_000.
+    };
+    let part = (elapsed_ms.max(0) as f32 / 1000.) / expected_s;
+    if part < 1. {
+        0.95 * part
+    } else {
+        0.99 - 0.04 * (-(part - 1.) * 2.).exp()
+    }
+}
+
+/// While the session compacts the conversation: a ruled strip with the words, who writes the
+/// summary (`haiku`: Claude's mark and "haiku 5.5 · xhigh"), and a neon bar that fills from 0 to
+/// 100% with its number ([`compaction_progress`]), drawn where the working line is (and keeping
+/// the window animating meanwhile).
+fn compaction_strip(since: i64, tokens: u64, haiku: bool, window: &mut Window) -> Div {
     /// Width of the bar's track.
     const BAR_W: f32 = 480.;
     let now = super::live::now_ms();
     let elapsed = ((now - since) / 1000).max(0);
-    let phase = (now - since).rem_euclid(1200) as f32 / 1200.;
+    let part = compaction_progress(now - since, tokens, haiku);
     window.request_animation_frame();
-    let sweep = div()
+    let fill = div()
         .absolute()
         .top_0()
+        .left_0()
         .h_full()
-        .w(px(BAR_W * 0.3))
-        .left(px((phase * 1.3 - 0.3) * BAR_W))
+        .w(relative(part))
         .bg(neon());
     ruled(
         div()
@@ -1524,7 +1561,11 @@ fn compaction_strip(since: i64, window: &mut Window) -> Div {
             .text_size(px(12.))
             .text_color(ink())
             .child("compacting the conversation…")
-            .child(meta(super::working::elapsed(elapsed))),
+            .child(meta(format!(
+                "{:.0}% · {}",
+                part * 100.,
+                super::working::elapsed(elapsed)
+            ))),
     )
     .child(
         div()
@@ -1533,6 +1574,39 @@ fn compaction_strip(since: i64, window: &mut Window) -> Div {
             .w_full()
             .bg(panel())
             .overflow_hidden()
-            .child(sweep),
+            .child(fill),
     )
+    .when(haiku, |strip| {
+        strip.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(crate::ui::brand::brand_tile(
+                    crate::ui::brand::Brand::Claude,
+                ))
+                .child(meta("haiku 5.5 · xhigh")),
+        )
+    })
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::compaction_progress as p;
+
+    #[test]
+    fn the_bar_starts_empty_rises_all_the_way_and_never_says_done() {
+        assert_eq!(p(0, 500_000, true), 0.);
+        let mut last = 0.;
+        for s in 1..600 {
+            let now = p(s * 1000, 500_000, true);
+            assert!(now >= last && now < 1., "{s} s: {now}");
+            last = now;
+        }
+        // Haiku is about done with 500k tokens when Fable is not half way
+        assert!(p(40_000, 500_000, true) > 0.9);
+        assert!(p(40_000, 500_000, false) < 0.5);
+        // no size known: still a bar
+        assert!(p(10_000, 0, true) > 0.2);
+    }
 }
