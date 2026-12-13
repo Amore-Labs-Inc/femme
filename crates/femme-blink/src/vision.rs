@@ -265,6 +265,16 @@ mod tests {
     }
 
     #[test]
+    fn eyes_shut_that_read_steady_and_low_are_not_a_dropped_gaze() {
+        let mut eyes = Eyes::new();
+        judged(&mut eyes, 0, &[0.33; 30]);
+        // Over the shut floor, steady for a minute: only being under LIFTED keeps it shut.
+        let shut = judged(&mut eyes, 30, &[0.11; 1800]);
+        assert!(shut.iter().all(|l| *l == Look::Closed));
+        assert_eq!(judged(&mut eyes, 1830, &[0.33]), [Look::Open]);
+    }
+
+    #[test]
     fn eyes_shut_from_the_first_frame_are_shut_by_what_they_read() {
         let mut eyes = Eyes::new();
         // No level yet: the first readings count as open. Then the reading itself says shut.
