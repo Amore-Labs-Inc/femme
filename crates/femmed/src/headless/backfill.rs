@@ -701,6 +701,7 @@ const CONTEXT: &[&str] = &[
     "command_permissions",
     "compact_file_reference",
     "credential_org",
+    "critical_system_reminder",
     "date",
     "deferred_tools_delta",
     "deferred_tools_record",
@@ -1338,6 +1339,19 @@ mod tests {
             let v = serde_json::json!({"type":"attachment","attachment":{"type":kind}});
             assert!(read(v).is_none(), "{kind}");
         }
+    }
+
+    /// Since 2.1.340, after a tool call that took minutes: a note of the time passed, for the model.
+    #[test]
+    fn the_tool_delay_reminder_is_not_a_row() {
+        let v = serde_json::json!({
+            "type":"attachment","isSidechain":false,
+            "attachment":{
+                "type":"critical_system_reminder","onlyAsSystemMessage":true,
+                "content":"6 minutes passed between your tool call and these results. The current time is 6 minutes later than when you made the call."
+            }
+        });
+        assert!(disk_line(v.to_string().as_bytes(), Path::new("/nonexistent")).is_none());
     }
 
     #[test]
