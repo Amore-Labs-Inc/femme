@@ -15,7 +15,7 @@ const TAIL: usize = 1500;
 /// From this probability on, the message asks.
 const SURE: f64 = 0.7;
 
-fn tail(said: &str) -> String {
+pub(crate) fn tail(said: &str) -> String {
     let skip = said.chars().count().saturating_sub(TAIL);
     said.chars().skip(skip).collect()
 }

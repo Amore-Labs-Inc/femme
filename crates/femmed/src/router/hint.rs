@@ -32,6 +32,8 @@ pub(crate) struct Draft<'a> {
     pub effort: Option<Effort>,
     /// The chat has not started: its model can still be chosen freely.
     pub new_chat: bool,
+    /// What the agent last said in the chat: "do it" is read against what "it" is.
+    pub before: Option<&'a str>,
 }
 
 /// What the app shows and, when the user takes it, applies.
@@ -50,6 +52,22 @@ struct Kept {
 }
 
 static KEPT: Mutex<VecDeque<Kept>> = Mutex::new(VecDeque::new());
+
+/// The end of each chat's last answer, by session id, since this daemon started.
+// ponytail: one short string a chat, never dropped; evict closed chats if the daemon's memory matters
+static LAST: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+/// The chat `sid` ended a turn with `said`.
+pub(crate) fn said(sid: &str, said: &str) {
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    last.insert(sid.to_owned(), super::asks::tail(said));
+}
+
+/// The end of what the chat `sid` last said, if it ended a turn since the daemon started.
+pub(crate) fn last(sid: &str) -> Option<String> {
+    let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    last.get(sid).cloned()
+}
 
 fn key_of(text: &str) -> String {
     Sha256::digest(text.trim().as_bytes())
@@ -218,10 +236,14 @@ async fn read(cfg: &Config, s: &Settings, d: &Draft<'_>) -> Option<(Reading, Opt
     }
     let key = jev::key(&cfg.home)?;
     let draft: String = d.text.chars().take(BRIEF_MAX).collect();
-    let state = json!({
+    let mut state = json!({
         "request": jev::redact(&draft),
         "chat": if d.new_chat { "not started yet" } else { "running" },
     });
+    if let Some(before) = d.before {
+        state["the_agents_last_answer_in_this_chat"] =
+            json!(jev::redact(&super::asks::tail(before)));
+    }
     let answers = jev::ask(
         &s.endpoint,
         &s.model,
@@ -257,6 +279,7 @@ pub(crate) async fn cli(cfg: &Config, s: &Settings, asked: &Value) -> Option<Str
         model: asked["model"].as_str(),
         effort: asked["effort"].as_str().and_then(Effort::parse),
         new_chat: asked["new"] == true,
+        before: asked["before"].as_str(),
     };
     let (read, hint) = read(cfg, s, &d).await?;
     Some(json!({"read": read.effort, "kind": read.kind, "p": read.p, "hint": hint}).to_string())
@@ -272,6 +295,7 @@ mod tests {
             model: Some("claude-opus-5-5"),
             effort,
             new_chat,
+            before: None,
         }
     }
 
@@ -420,5 +444,16 @@ mod tests {
         );
         took(&key_of(text));
         assert_eq!(read_of(text), Some(json!({"read": "medium", "took": true})));
+    }
+
+    #[test]
+    fn a_chats_last_answer_is_kept_by_its_end_for_the_next_draft() {
+        assert_eq!(last("01NOBODY"), None);
+        said(
+            "01SOMEONE",
+            &format!("{}Shall I rename all 40 files?", "x".repeat(3000)),
+        );
+        let kept = last("01SOMEONE").unwrap();
+        assert!(kept.ends_with("Shall I rename all 40 files?") && kept.len() < 3000);
     }
 }

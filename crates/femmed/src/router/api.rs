@@ -69,6 +69,7 @@ pub(crate) async fn call(d: &Daemon, method: &str, path: &str, body: &str) -> (u
                 .as_str()
                 .and_then(|sid| sid.parse().ok())
                 .and_then(|sid| d.session(sid).ok());
+            let before = session.as_ref().and_then(|s| hint::last(&s.id.to_string()));
             let draft = hint::Draft {
                 text,
                 model: session.as_ref().and_then(|s| s.model.as_deref()),
@@ -77,6 +78,7 @@ pub(crate) async fn call(d: &Daemon, method: &str, path: &str, body: &str) -> (u
                     .and_then(|s| s.effort.as_deref())
                     .and_then(Effort::parse),
                 new_chat: session.is_none(),
+                before: before.as_deref(),
             };
             match hint::ask(&d.cfg, &Settings::load(&d.cfg), &draft).await {
                 Some(h) => (200, json!(h).to_string()),

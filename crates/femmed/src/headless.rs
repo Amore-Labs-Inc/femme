@@ -1531,7 +1531,10 @@ impl Actor {
         }
         if ended {
             self.waits = match self.said.take() {
-                Some(said) => crate::router::asks::asks(&d.cfg, &said).await,
+                Some(said) => {
+                    crate::router::hint::said(&self.sid.to_string(), &said);
+                    crate::router::asks::asks(&d.cfg, &said).await
+                }
                 None => false,
             };
         }
