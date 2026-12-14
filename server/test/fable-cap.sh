@@ -17,6 +17,9 @@ cp "$src" "$T/server/fable-cap.sh"
 HOME=$T/home FEMME_STATE=$T/state FAKE=$T/fake PATH=$T/bin:$PATH
 export HOME FEMME_STATE FAKE PATH
 unset FABLE_CAP FABLE_CAP_ONCE FABLE_CAP_INTERVAL
+# a Fable chat runs in every case but no_fable_chat: the real check would read the box's own chats
+FABLE_RUNNING=1
+export FABLE_RUNNING
 cat > "$T/bin/cswap" <<'FAKE'
 #!/bin/sh
 # Fake cswap. `list --json` prints $FAKE/list.json and exits with $FAKE/list.exit (default 0); on
@@ -149,6 +152,14 @@ fable_active_no_entry() {  # also: held ones come back below FABLE_CAP; no Fable
   accounts "$(account 1 idle "$(usage 10 10 5)")" "$(account 2 active "$(usage 10 10 99)")" \
     "$(account 3 disabled "$(usage 10 10 12)")" "$(account 4 disabled "$(usage 10 10)")"
   run && calls_are "disable 2" "enable 3" "enable 4" "switch --strategy best --model Fable" && held_are 2
+}
+
+no_fable_chat() {  # no Fable chat: Fable at 100% holds nothing, and one held for Fable comes back
+  fresh
+  held 3
+  accounts "$(account 1 active "$(usage 10 10 100)")" "$(account 2 idle "$(usage 10 10 99)")" \
+    "$(account 3 disabled "$(usage 10 10 100)")"
+  FABLE_RUNNING=0 run && calls_are "enable 3" && none_held
 }
 
 hand_disabled() {  # 2 and 3 were disabled by hand: never enabled, never recorded, even over a cap
@@ -322,6 +333,7 @@ for sh in sh dash bash; do
   check "d: no caps entry: 99% five-hour and weekly do nothing" no_entry
   check "e: Fable rule holds at FABLE_CAP with and without an entry, active one: --model Fable" fable_hold
   check "e: Fable rule for an active account without entry; held ones come back below it" fable_active_no_entry
+  check "e: no Fable chat: no Fable rule, and an account held for Fable comes back" no_fable_chat
   check "f: an account disabled by hand is never enabled or recorded" hand_disabled
   check "f: a hand-disabled active account over a cap: the box moves, nothing recorded" hand_disabled_active
   check "f: held here, then enabled by hand: forgotten, a later hand disable is kept" enabled_by_hand
