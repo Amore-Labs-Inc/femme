@@ -464,6 +464,8 @@ Keep it current: when your module's public API changes, edit your section in the
   created and shown; `claude` missing on the box (the create fails) → a shell session. The user
   never sees an empty centre for longer than the connect. Later, a new Claude session that appears
   while a shell is on show (`claude` typed in it) takes the centre, once.
+- Its left edge drags, to make it wider or narrower (never under 320 px, and it always leaves
+  320 px of the window). The width is kept until the app closes.
 
 Skin: keep FEMME's identity (fonts VT323 / JetBrains Mono / Schibsted Grotesk, ink borders, black
 title bars, the logo) but the work surface is paper, not pink: pink is the desk margin and accents.

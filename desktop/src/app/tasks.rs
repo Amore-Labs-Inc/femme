@@ -14,12 +14,14 @@ use std::rc::Rc;
 use femme_proto::rpc::Req;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, deferred, div, linear_color_stop, linear_gradient, px, AppContext as _, Bounds,
-    Context, Div, Entity, FocusHandle, InteractiveElement as _, IntoElement, MouseDownEvent,
-    ParentElement as _, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window,
+    canvas, deferred, div, linear_color_stop, linear_gradient, px, AppContext as _, Axis, Bounds,
+    Context, Div, DragMoveEvent, Empty, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    MouseDownEvent, ParentElement as _, Pixels, Render, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::resizable::HandleEdge;
+use gpui_component::resize_handle;
 
 use crate::accounts::clock;
 use crate::motion;
@@ -31,8 +33,30 @@ use crate::theme::{
 use crate::ui::{self, meta, Glyph};
 use model::{Board, Filter, Status, Task, Tone};
 
-/// Width of the panel.
+/// Width of the panel until its left edge is dragged.
 const CARD_W: Pixels = px(430.);
+/// The narrowest the panel is dragged to, and how much of the window it always leaves.
+const CARD_MIN: f32 = 320.;
+const LEFT_OVER: f32 = 320.;
+/// The gap between the panel and the strip's button.
+const GAP: Pixels = px(10.);
+
+/// The payload of a drag of the panel's left edge.
+#[derive(Clone)]
+struct TasksGrip;
+
+impl Render for TasksGrip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// The panel's width with its left edge dragged to `pointer` and its right edge at `right`, in a
+/// window `viewport` wide: never narrower than [`CARD_MIN`], never over all but [`LEFT_OVER`].
+fn dragged(pointer: f32, right: f32, viewport: f32) -> f32 {
+    let most = (viewport - LEFT_OVER).max(CARD_MIN);
+    (right - pointer).clamp(CARD_MIN, most)
+}
 /// The board's tasks, as the web app serves them.
 const PATH: &str = "/api/team/tasks";
 
@@ -44,6 +68,8 @@ pub(crate) struct Tasks {
     board: Option<Board>,
     /// Whose tasks are shown.
     filter: Filter,
+    /// How wide the panel is: its left edge drags. Kept while the app runs.
+    width: Pixels,
     /// A load is on its way.
     loading: bool,
     /// Why the last call failed, under the list.
@@ -81,6 +107,7 @@ impl Tasks {
             open: false,
             board: None,
             filter: Filter::default(),
+            width: CARD_W,
             loading: false,
             notice: None,
             input: None,
@@ -564,10 +591,11 @@ impl Tasks {
         let mut card = ui::ruled(
             div()
                 .id("tasks-card")
+                .relative()
                 .occlude()
                 .flex()
                 .flex_col()
-                .w(CARD_W)
+                .w(self.width)
                 .h(height)
                 .bg(paper())
                 .font_family(FONT_UI)
@@ -597,6 +625,23 @@ impl Tasks {
                 .child(add)
                 .children(input),
         )
+        .child(self.grip(cx))
+    }
+
+    /// The left edge, to drag: the panel's right edge stays at the strip.
+    fn grip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let button = self.button.clone();
+        resize_handle::<TasksGrip, TasksGrip>("tasks-grip", Axis::Horizontal)
+            .inside(HandleEdge::Leading)
+            .on_drag(TasksGrip, |grip, _, _, cx| cx.new(|_| grip.clone()))
+            .on_drag_move::<TasksGrip>(cx.listener(
+                move |this, ev: &DragMoveEvent<TasksGrip>, window, cx| {
+                    let right = f32::from(button.get().origin.x - GAP);
+                    let viewport = f32::from(window.viewport_size().width);
+                    this.width = px(dragged(f32::from(ev.event.position.x), right, viewport));
+                    cx.notify();
+                },
+            ))
     }
 }
 
@@ -633,10 +678,25 @@ impl Render for Tasks {
                     div()
                         .absolute()
                         .top(up)
-                        .left(-CARD_W - px(10.))
+                        .left(-self.width - GAP)
                         .opacity(a.opacity())
                         .child(self.card(height, cx)),
                 ))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dragged;
+
+    #[test]
+    fn the_left_edge_drags_between_a_least_width_and_what_the_window_can_spare() {
+        // right edge at 1300 in a 1400 window
+        assert_eq!(dragged(700., 1300., 1400.), 600.);
+        assert_eq!(dragged(1200., 1300., 1400.), 320.);
+        assert_eq!(dragged(0., 1300., 1400.), 1080.);
+        // a window too small to spare anything still shows the least width
+        assert_eq!(dragged(0., 500., 600.), 320.);
     }
 }
