@@ -217,6 +217,80 @@ pub enum Command {
     /// moves a kind's effort when enough of them say so, and prints what it found. The daemon
     /// runs this once a day.
     Learn,
+    /// The Exposure team board: with no more words, the open tasks (`--all` adds the done
+    /// ones). Needs an Exposure admin key in `EXPOSURE_API_KEY` or `~/.config/exposure/key`.
+    Team {
+        /// Also list the tasks that are done.
+        #[arg(long)]
+        all: bool,
+        #[command(subcommand)]
+        cmd: Option<TeamCmd>,
+    },
+}
+
+/// What `femmed team` changes.
+#[derive(Debug, Subcommand)]
+pub enum TeamCmd {
+    /// A new task, yours unless `--for` names someone.
+    Add {
+        /// The task, in a few words.
+        title: String,
+        #[command(flatten)]
+        fields: TeamFields,
+    },
+    /// Changes a task, named by the start of its id as `femmed team` lists it.
+    Set {
+        /// The start of the task's id.
+        id: String,
+        /// A new title.
+        #[arg(long)]
+        title: Option<String>,
+        #[command(flatten)]
+        fields: TeamFields,
+    },
+}
+
+/// What a task can be given.
+#[derive(Debug, clap::Args)]
+pub struct TeamFields {
+    /// Whose it is: `onur`, `cem` or `dora`.
+    #[arg(long = "for")]
+    assignee: Option<String>,
+    /// `todo`, `in_progress` or `done`.
+    #[arg(long, value_parser = ["todo", "in_progress", "done"])]
+    status: Option<String>,
+    /// When it is due, `YYYY-MM-DD`; `none` takes the date away.
+    #[arg(long)]
+    due: Option<String>,
+    /// A link to what came out of it.
+    #[arg(long)]
+    output: Option<String>,
+    /// More about it.
+    #[arg(long)]
+    notes: Option<String>,
+}
+
+impl TeamFields {
+    /// The fields named, as the board's API takes them.
+    fn json(self, title: Option<String>) -> serde_json::Value {
+        let due = self.due.map(|d| match d.as_str() {
+            "none" => serde_json::Value::Null,
+            _ => serde_json::Value::String(d),
+        });
+        let mut v = serde_json::Map::new();
+        let mut put = |k: &str, x: Option<serde_json::Value>| {
+            if let Some(x) = x {
+                v.insert(k.to_owned(), x);
+            }
+        };
+        put("title", title.map(Into::into));
+        put("assignee", self.assignee.map(Into::into));
+        put("status", self.status.map(Into::into));
+        put("due_date", due);
+        put("output_url", self.output.map(Into::into));
+        put("description", self.notes.map(Into::into));
+        serde_json::Value::Object(v)
+    }
 }
 
 /// What `femmed devices` does.
@@ -607,6 +681,29 @@ pub async fn run(cli: Cli) -> ExitCode {
             ExitCode::SUCCESS
         }
         Command::Learn => finish("learn", crate::router::learn::run(&Config::load()).await),
+        Command::Team { all, cmd } => {
+            let ask = match cmd {
+                None => crate::team::Ask::List { all },
+                Some(TeamCmd::Add { title, fields }) => crate::team::Ask::Add {
+                    title,
+                    fields: fields.json(None),
+                },
+                Some(TeamCmd::Set { id, title, fields }) => crate::team::Ask::Set {
+                    id,
+                    fields: fields.json(title),
+                },
+            };
+            match crate::team::cli(&Config::load().home, ask).await {
+                Ok(text) => {
+                    println!("{text}");
+                    ExitCode::SUCCESS
+                }
+                Err(why) => {
+                    eprintln!("femmed team: {why}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Command::Speed { days } => {
             finish("speed", crate::router::speed::print(&Config::load(), days))
         }
