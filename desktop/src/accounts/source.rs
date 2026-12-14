@@ -137,6 +137,8 @@ impl Fixture {
         let mut st = self.state.borrow_mut();
         match req {
             Req::Caps => Ok(Resp::Caps(st.caps.clone())),
+            // the fixture's box holds Fable-spent accounts and keeps no change of it
+            Req::FableHold { on } => Ok(Resp::FableHold(on.unwrap_or(true))),
             Req::SetCap {
                 account,
                 five_hour,

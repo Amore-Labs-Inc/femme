@@ -34,6 +34,8 @@ pub(super) enum Step {
     Caps,
     /// `GET /api/meta`.
     Meta,
+    /// `Req::FableHold`: whether Fable-spent accounts are held while a Fable chat runs.
+    Fable,
 }
 
 impl Step {
@@ -43,12 +45,19 @@ impl Step {
             Step::Keys => api::keys(),
             Step::Caps => api::caps(),
             Step::Meta => api::meta(),
+            Step::Fable => Req::FableHold { on: None },
         }
     }
 }
 
 /// Everything the card shows, in the order it needs it.
-pub(super) const ALL: [Step; 4] = [Step::Accounts, Step::Keys, Step::Caps, Step::Meta];
+pub(super) const ALL: [Step; 5] = [
+    Step::Accounts,
+    Step::Keys,
+    Step::Caps,
+    Step::Meta,
+    Step::Fable,
+];
 const KEYS: [Step; 1] = [Step::Keys];
 const ACCOUNTS: [Step; 1] = [Step::Accounts];
 const CAPS: [Step; 1] = [Step::Caps];
@@ -160,6 +169,14 @@ impl AccountsOverlay {
                 Ok(_) => Err("the daemon answered something else than the caps".into()),
                 Err(e) => Err(model::explain(&e)),
             }),
+            Step::Fable => {
+                // A daemon that does not know it: no switch, and no notice.
+                self.fable_hold = match answer {
+                    Ok(Resp::FableHold(on)) => Some(on),
+                    _ => None,
+                };
+                None
+            }
             Step::Meta => {
                 // The footer says less without it: not worth a notice.
                 if let Ok(body) = board_body(answer) {
@@ -177,6 +194,21 @@ impl AccountsOverlay {
             self.notice = None;
         }
         cx.notify();
+    }
+
+    /// The footer's switch: flips whether Fable-spent accounts are held while a Fable chat runs.
+    pub(super) fn toggle_fable_hold(&mut self, cx: &mut Context<Self>) {
+        let Some(cur) = self.fable_hold else {
+            return;
+        };
+        self.call(Req::FableHold { on: Some(!cur) }, cx, |t, answer, cx| {
+            match answer {
+                Ok(Resp::FableHold(on)) => t.fable_hold = Some(on),
+                Ok(_) => t.notice = Some(Notice::bad("the daemon answered something else")),
+                Err(e) => t.notice = Some(Notice::bad(model::explain(&e))),
+            }
+            cx.notify();
+        });
     }
 
     /// One second of the open card: asks again when it is time. Whether it goes on.

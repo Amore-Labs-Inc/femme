@@ -179,6 +179,9 @@ pub struct AccountsOverlay {
     keys: Load<Vec<Key>>,
     caps: Load<HashMap<u32, Caps>>,
     meta: Meta,
+    /// Whether Fable-spent accounts are held while a Fable chat runs (`Req::FableHold`); `None`
+    /// until the daemon says, or when it does not know: then the footer has no switch.
+    fable_hold: Option<bool>,
     /// A button's request is out: no other is sent, and no read starts.
     busy: bool,
     notice: Option<Notice>,
@@ -218,6 +221,7 @@ impl AccountsOverlay {
             keys: Load::Loading,
             caps: Load::Loading,
             meta: Meta::default(),
+            fable_hold: None,
             busy: false,
             notice: None,
             secret: None,

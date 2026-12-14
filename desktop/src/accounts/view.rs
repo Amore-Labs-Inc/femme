@@ -212,7 +212,7 @@ impl AccountsOverlay {
                             .children(self.aws_card())
                             .child(self.keys_card(now, cx))
                             .children(self.login_card(cx))
-                            .child(self.footer()),
+                            .child(self.footer(cx)),
                     ),
             )
     }
@@ -272,7 +272,9 @@ impl AccountsOverlay {
     fn account_card(&self, a: &Account, now: i64, offset: i64, cx: &mut Context<Self>) -> Div {
         let caps = self.caps_of(a.number);
         let five_cap = caps.five_hour.or(self.meta.cap);
-        let sign_in = a.sign_in(now).map(|(line, level)| self.sign_in_row(a.number, line, level, cx));
+        let sign_in = a
+            .sign_in(now)
+            .map(|(line, level)| self.sign_in_row(a.number, line, level, cx));
         let switch = (!a.active).then(|| {
             let n = a.number;
             div().ml_auto().child(
@@ -613,12 +615,30 @@ impl AccountsOverlay {
         })
     }
 
-    fn footer(&self) -> Div {
+    fn footer(&self, cx: &mut Context<Self>) -> Div {
         div()
             .py(px(8.))
-            .text_center()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(6.))
             .text_size(px(13.))
             .text_color(muted())
+            .when_some(self.fable_hold, |d, on| {
+                let check = ruled(div().flex_none().size(px(12.)).when(on, |d| d.bg(ink())));
+                d.child(
+                    div()
+                        .id("accounts-fable-hold")
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .cursor_pointer()
+                        .text_color(ink())
+                        .child(check)
+                        .child("Skip Fable-spent accounts while a Fable chat runs")
+                        .on_click(cx.listener(|t, _, _, cx| t.toggle_fable_hold(cx))),
+                )
+            })
             .child(usage_line(&self.meta))
     }
 }
