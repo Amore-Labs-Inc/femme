@@ -185,6 +185,7 @@ impl FemmeApp {
             .child(self.board_button(cx))
             .child(self.btw.clone())
             .child(self.diffs.clone())
+            .child(self.tasks.clone())
     }
 
     /// The right-hand panel, floating over the centre's right edge so that opening it never
