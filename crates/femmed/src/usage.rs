@@ -180,6 +180,8 @@ pub(crate) fn features(req: &Req) -> Vec<String> {
         Req::PrFix { .. } => one("pr: fix"),
         Req::PrAutoFix { on: Some(_) } => one("pr: auto-fix switch"),
         Req::PrAutoFix { on: None } => Vec::new(),
+        Req::FableHold { on: Some(_) } => one("accounts: fable hold switch"),
+        Req::FableHold { on: None } => Vec::new(),
         Req::Conversations { .. } | Req::PiConversations { .. } => one("old conversations list"),
         Req::McpStatus { .. } => one("mcp: servers list"),
         Req::McpSignIn { .. } => one("mcp: sign in"),
@@ -370,6 +372,7 @@ mod tests {
                 path: "a.png".into(),
             },
             Req::PrAutoFix { on: None },
+            Req::FableHold { on: None },
             Req::BoardApi {
                 method: "get".into(),
                 path: "/api/accounts".into(),

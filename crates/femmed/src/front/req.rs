@@ -82,6 +82,7 @@ pub(crate) fn mutates(req: &Req) -> bool {
             | Req::Conversations { .. }
             | Req::PiConversations { .. }
             | Req::GatewayModels
+            | Req::FableHold { on: None }
     )
 }
 
@@ -329,6 +330,7 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
             super::board::call(&d.cfg, &method, &path, body).await
         }
         Req::Caps => super::caps::caps(&d.cfg).await,
+        Req::FableHold { on } => super::caps::fable_hold(&d.cfg, on).await,
         Req::SetCap {
             account,
             five_hour,

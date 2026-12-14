@@ -4,7 +4,8 @@
 # $STATE/fable-held, when one of its rules trips:
 #   - every account, while any Fable chat runs: its Fable weekly is at FABLE_CAP% (default 96) or
 #     more. "A Fable chat runs": a FEMME chat whose model is Fable (`femmed chats`), or a `claude`
-#     process started with a Fable model. FABLE_RUNNING=1 or 0 overrides that check;
+#     process started with a Fable model. FABLE_RUNNING=1 or 0 overrides that check. The accounts
+#     panel's "hold Fable-spent accounts" switch turns the rule off ($STATE/fable-hold-off);
 #   - an account with an entry in $STATE/caps.json, which femmed writes for the desktop app and this
 #     loop re-reads every pass ({"<number>": {"five_hour": 80, "weekly": 90}}, either key optional):
 #     its 5-hour or its 7-day window is at that cap or more. A cap is a whole number from 50 to 99;
@@ -101,6 +102,8 @@ load_caps() {
 # Whether a Fable chat runs: FABLE_RUNNING when set, else a FEMME chat on Fable or a claude process
 # started on it.
 fable_running() {
+  # switched off in the app's accounts panel (femmed writes the file)
+  [ -e "$state/fable-hold-off" ] && return 1
   case ${FABLE_RUNNING:-} in
     1) return 0 ;;
     0) return 1 ;;

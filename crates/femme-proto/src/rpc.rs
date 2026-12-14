@@ -384,6 +384,12 @@ pub enum Req {
     /// may call it: what the `+` menu's `opengateway…` lists. Answered with `Resp::GatewayModels`;
     /// a pi `SessionCreate` on `opengateway/<id>` starts a chat on a usable one.
     GatewayModels,
+    /// Reads (`on: None`) or sets whether, while a Fable chat runs, accounts whose Fable weekly is
+    /// spent are held out of rotation (`server/fable-cap.sh`). On unless switched off. Answered
+    /// with `Resp::FableHold`.
+    FableHold {
+        on: Option<bool>,
+    },
 }
 
 /// Where a phone's pushes are delivered.
@@ -557,6 +563,8 @@ pub enum Resp {
     },
     /// The answer to `GatewayModels`: the usable ones first.
     GatewayModels(Vec<GatewayModel>),
+    /// Whether Fable-spent accounts are held out of rotation while a Fable chat runs.
+    FableHold(bool),
 }
 
 /// One chat model of OpenGateway's catalogue, as `Resp::GatewayModels` lists it.

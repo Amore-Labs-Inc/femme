@@ -94,6 +94,21 @@ pub(crate) async fn set_cap(
     Ok(Resp::Ok)
 }
 
+/// The file whose presence turns the Fable hold off (`server/fable-cap.sh` reads it too).
+const FABLE_HOLD_OFF: &str = "fable-hold-off";
+
+/// Reads, or sets and then reads, whether Fable-spent accounts are held while a Fable chat runs.
+pub(crate) async fn fable_hold(cfg: &Config, on: Option<bool>) -> Result<Resp, WireErr> {
+    let off = cfg.state_path(FABLE_HOLD_OFF);
+    let io = |e: io::Error| err(ErrCode::Internal, format!("{FABLE_HOLD_OFF}: {e}"));
+    match on {
+        Some(false) => tokio::fs::write(&off, b"off\n").await.map_err(io)?,
+        Some(true) if off.exists() => tokio::fs::remove_file(&off).await.map_err(io)?,
+        _ => {}
+    }
+    Ok(Resp::FableHold(!off.exists()))
+}
+
 fn unreadable(why: &str) -> WireErr {
     err(ErrCode::Internal, format!("caps.json is not usable: {why}"))
 }
@@ -134,6 +149,19 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[tokio::test]
+    async fn the_fable_hold_is_on_until_switched_off_and_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = config(dir.path());
+        let ask = |on| fable_hold(&cfg, on);
+        assert_eq!(ask(None).await.unwrap(), Resp::FableHold(true));
+        assert_eq!(ask(Some(false)).await.unwrap(), Resp::FableHold(false));
+        assert!(dir.path().join(FABLE_HOLD_OFF).exists());
+        assert_eq!(ask(None).await.unwrap(), Resp::FableHold(false));
+        assert_eq!(ask(Some(true)).await.unwrap(), Resp::FableHold(true));
+        assert_eq!(ask(Some(true)).await.unwrap(), Resp::FableHold(true));
+    }
 
     fn config(dir: &Path) -> Config {
         let mut cfg = Config::from_vars([("HOME".to_string(), dir.display().to_string())]);

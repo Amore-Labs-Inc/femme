@@ -162,6 +162,14 @@ no_fable_chat() {  # no Fable chat: Fable at 100% holds nothing, and one held fo
   FABLE_RUNNING=0 run && calls_are "enable 3" && none_held
 }
 
+fable_hold_off() {  # switched off in the app: as with no Fable chat, even while one runs
+  fresh
+  held 3
+  echo off > "$FEMME_STATE/fable-hold-off"
+  accounts "$(account 1 active "$(usage 10 10 100)")" "$(account 3 disabled "$(usage 10 10 100)")"
+  run && calls_are "enable 3" && none_held
+}
+
 hand_disabled() {  # 2 and 3 were disabled by hand: never enabled, never recorded, even over a cap
   fresh
   accounts "$(account 1 active "$(usage 10 10 10)")" "$(account 2 disabled "$(usage 10 10 10)")" \
@@ -334,6 +342,7 @@ for sh in sh dash bash; do
   check "e: Fable rule holds at FABLE_CAP with and without an entry, active one: --model Fable" fable_hold
   check "e: Fable rule for an active account without entry; held ones come back below it" fable_active_no_entry
   check "e: no Fable chat: no Fable rule, and an account held for Fable comes back" no_fable_chat
+  check "e: the app's switch turns the Fable rule off" fable_hold_off
   check "f: an account disabled by hand is never enabled or recorded" hand_disabled
   check "f: a hand-disabled active account over a cap: the box moves, nothing recorded" hand_disabled_active
   check "f: held here, then enabled by hand: forgotten, a later hand disable is kept" enabled_by_hand
