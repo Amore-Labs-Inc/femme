@@ -184,6 +184,24 @@ Keep it current: when your module's public API changes, edit your section in the
   `apply_patch` calls of the transcript (`transcript::items::edits`; a subagent's count, a failed
   call does not), fetching the input of a long one (a blob) when the card opens. It is what the
   agent said it changed, not `git diff`: a change made by hand or by a shell command is not in it.
+- **Team board**: the `▤` button under diffs' opens the team's task board (`app/tasks.rs`, its
+  rules in `app/tasks/model.rs`) in a panel of the same kind, 430 px wide and the height of the
+  window (Esc, the button or a click outside closes it). It asks the web app through the daemon
+  (`Req::BoardApi`, `GET /api/team/tasks`) each time it opens and on `refresh` in its title bar; a
+  call that fails shows the board's `error` in the line under the list and keeps the last list.
+  - The title bar counts the open tasks of the filter shown (`3 open · mine`). Chips under it pick
+    whose tasks: `mine`, one per other member, `all`.
+  - The list has three groups with a count each: `IN PROGRESS`, `TO DO`, `DONE THIS WEEK` (done in
+    the last 7 days, or with no completion time). Within a group: a place set by hand first, then
+    by due date, then by title. An empty group is not drawn; no tasks at all reads `nothing here`.
+  - A row is a round tick (empty to do, half pink in progress, filled done), the title (struck
+    through when done), `↻` for a recurring task, its category, and at the right the due date
+    (`today`, `tomorrow`, `yesterday`, a weekday within 6 days, else `22 Dec`; overdue in red,
+    today in pink) or, for a done task with an output link, `↗ output`, which opens it.
+  - Only the tick acts: it moves the task on (to do, in progress, done, to do) with a `PATCH`,
+    shown at once and put back with the reason if the board refuses. The rest of the row is text.
+  - The input at the bottom (`new task for <key>…`) adds a task with Enter or `+`, for the person
+    picked, or for you under `mine` and `all`.
 - **Chat ↔ terminal**: the desktop has no button or shortcut for handing a Claude chat to its own TUI
   (it had `open in terminal` and mod+shift+t; both are gone). The daemon still answers
   `Req::Takeover { sid, to }`.
