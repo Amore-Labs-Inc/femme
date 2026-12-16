@@ -16,6 +16,7 @@ pub mod dictation;
 pub mod eyecare;
 pub mod files;
 pub mod frame;
+pub mod google;
 pub mod lightbox;
 pub mod menu;
 pub mod motion;
