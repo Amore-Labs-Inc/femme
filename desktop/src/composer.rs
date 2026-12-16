@@ -952,6 +952,65 @@ impl Composer {
         slash::matches(&text, &self.commands)
     }
 
+    /// The agent of the chat on show (Claude when none).
+    fn target_agent(&self, cx: &App) -> Agent {
+        self.net
+            .as_ref()
+            .zip(self.session)
+            .and_then(|(net, sid)| net.read(cx).model.sessions.get(&sid).map(|s| s.agent))
+            .unwrap_or(Agent::Claude)
+    }
+
+    /// `/model` picked a model on another engine: a chat that never ran a turn (no context
+    /// reported) is closed and a new one on that model opens in its folder, on its box; one that ran
+    /// keeps its engine, and the line under the input says to start a new chat for it.
+    fn new_chat_for(&mut self, row: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(net), Some(sid)) = (self.net.clone(), self.session) else {
+            return;
+        };
+        if let Some(input) = self.input.clone() {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        self.input_empty = true;
+        self.keep(sid, "");
+        let (ran, cwd, on) = {
+            let n = net.read(cx);
+            let s = n.model.sessions.get(&sid);
+            (
+                s.is_none_or(|s| s.context.is_some()),
+                s.map(|s| s.cwd.clone()).unwrap_or_default(),
+                n.model.box_of(sid),
+            )
+        };
+        let shown = slash::label(row);
+        let shown = shown.trim_start_matches("model ");
+        let req = if ran {
+            None
+        } else {
+            slash::fresh_chat(row, &cwd)
+        };
+        let Some(req) = req else {
+            if let Some(draft) = self.drafts.get_mut(sid) {
+                draft.notice = Some(format!(
+                    "{shown} needs a chat of its own: this one keeps the engine it started on. \
+                     Start a new chat (+) and pick it there with /model."
+                ));
+            }
+            return;
+        };
+        // ponytail: inkling is served on the laptop only; the box a chat lives on is used as is.
+        let made = net.update(cx, |n, cx| n.run_on(on, req, cx));
+        cx.spawn(async move |_, cx| {
+            if let Some(Resp::Session(new)) = made.await {
+                net.update(cx, |n, cx| {
+                    n.set_current(Some(new), cx);
+                    n.run(Req::SessionClose { sid }, cx).detach();
+                });
+            }
+        })
+        .detach();
+    }
+
     /// Puts the picked command into the input, with a space for its arguments.
     fn complete(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         // `/btw` takes its question in the card, not in the composer.
@@ -978,6 +1037,13 @@ impl Composer {
         self.menu_off = false;
         if let Some(draft) = self.session.and_then(|sid| self.drafts.get_mut(sid)) {
             draft.notice = None;
+        }
+        // A model the chat cannot switch to (another engine, or any model in a non-Claude chat):
+        // a chat that has not run yet is swapped for a new one on it, one that has says so.
+        if slash::is_whole(name) && slash::needs_new_chat(self.target_agent(cx), name) {
+            self.new_chat_for(name, window, cx);
+            cx.notify();
+            return;
         }
         // `/model`'s list: a Claude model asks for its effort next, then both are sent; DeepSeek
         // (no effort) switches at once

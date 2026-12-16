@@ -1,7 +1,10 @@
 //! The `/` menu: which of the daemon's commands (`Req::Commands`) to offer while the draft is a
 //! command word being typed. Pure, so the view in `composer.rs` only draws and routes keys.
 
-use femme_proto::rpc::PromptHow;
+use femme_proto::rpc::{PromptHow, Req};
+use femme_proto::state::Agent;
+
+use crate::session;
 
 /// The most rows the menu shows.
 pub const MAX: usize = 8;
@@ -13,7 +16,67 @@ pub const MODELS: &[&str] = &[
     "model haiku",
     "model fable",
     "model deepseek",
+    "model antigravity",
+    "model subq",
+    "model inkling",
 ];
+
+/// The `/model` names that are another engine, not a model Claude Code switches to: picking one
+/// needs a new chat on that engine. Name, what the menu calls it.
+const ENGINES: &[(&str, &str)] = &[
+    ("antigravity", "antigravity"),
+    ("subq", "subq savant"),
+    ("inkling", "inkling 2 mini (uncensored)"),
+];
+
+/// Whether `/model <name>` takes no effort after it (DeepSeek and the other engines).
+fn no_effort(name: &str) -> bool {
+    name == "deepseek" || ENGINES.iter().any(|(n, _)| *n == name)
+}
+
+/// Whether a picked `/model` row (`model opus high`, `model antigravity`) is more than the chat on
+/// show can switch to by itself: a Claude chat switches between Claude's models and DeepSeek;
+/// another engine, or any model in a non-Claude chat, needs a new chat.
+pub fn needs_new_chat(agent: Agent, row: &str) -> bool {
+    let Some(name) = row.strip_prefix("model ") else {
+        return false;
+    };
+    let name = name.split(' ').next().unwrap_or("");
+    agent != Agent::Claude || ENGINES.iter().any(|(n, _)| *n == name)
+}
+
+/// A picked `/model` row that is complete: a model that takes no effort, or a Claude model with its
+/// effort.
+pub fn is_whole(row: &str) -> bool {
+    row.strip_prefix("model ")
+        .is_some_and(|n| no_effort(n) || model_and_effort(row).is_some())
+}
+
+/// The new chat, in `cwd`, that a picked `/model` row asks for when the chat on show cannot switch
+/// ([`needs_new_chat`]); `None` for a name it does not know.
+pub fn fresh_chat(row: &str, cwd: &str) -> Option<Req> {
+    let rest = row.strip_prefix("model ")?;
+    let (name, effort) = rest.split_once(' ').unwrap_or((rest, ""));
+    let req = match name {
+        "antigravity" => session::new_antigravity(cwd),
+        "subq" => session::new_subq(cwd),
+        "inkling" => session::new_inkling(cwd),
+        "deepseek" => session::new_deepseek(cwd),
+        _ => {
+            let (_, id) = IDS.iter().find(|(n, _)| *n == name)?;
+            let mut req = session::new_claude(cwd);
+            if let Req::SessionCreate {
+                model, effort: e, ..
+            } = &mut req
+            {
+                *model = Some((*id).to_owned());
+                *e = (!effort.is_empty()).then(|| effort.to_owned());
+            }
+            req
+        }
+    };
+    Some(req)
+}
 
 /// The id each `/model` name stands for, as the daemon's `model_switch` maps it: the menu names
 /// the model in full.
@@ -32,6 +95,9 @@ pub fn label(row: &str) -> String {
         return row.to_owned();
     };
     let (m, effort) = rest.split_once(' ').unwrap_or((rest, ""));
+    if let Some((_, shown)) = ENGINES.iter().find(|(n, _)| *n == m) {
+        return format!("model {shown}");
+    }
     match IDS.iter().find(|(name, _)| *name == m) {
         Some((_, id)) => format!("model {} {effort}", super::draft::model_name(id))
             .trim_end()
@@ -73,7 +139,7 @@ pub fn matches(text: &str, names: &[String]) -> Vec<String> {
                     .collect()
             }
             // a Claude model picked, its effort being typed: the efforts
-            [m, e] if m != "deepseek" && MODELS.contains(&format!("model {m}").as_str()) => EFFORTS
+            [m, e] if !no_effort(m) && MODELS.contains(&format!("model {m}").as_str()) => EFFORTS
                 .iter()
                 .filter(|x| x.starts_with(&e.to_lowercase()))
                 .map(|x| format!("model {m} {x}"))
@@ -175,6 +241,44 @@ mod tests {
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn a_model_on_another_engine_needs_a_chat_of_its_own() {
+        use femme_proto::state::Agent;
+        // Claude switches between its models and DeepSeek itself
+        assert!(!needs_new_chat(Agent::Claude, "model opus high"));
+        assert!(!needs_new_chat(Agent::Claude, "model deepseek"));
+        // another engine, or any model from a non-Claude chat, does not
+        assert!(needs_new_chat(Agent::Claude, "model antigravity"));
+        assert!(needs_new_chat(Agent::Pi, "model opus high"));
+        // a Claude model is whole once its effort is picked; the engines take none
+        assert!(!is_whole("model opus"));
+        assert!(is_whole("model opus high"));
+        assert!(is_whole("model subq"));
+        assert_eq!(label("model subq"), "model subq savant");
+        match fresh_chat("model sonnet low", "/home/cem/x").unwrap() {
+            Req::SessionCreate {
+                agent,
+                model,
+                effort,
+                cwd,
+                ..
+            } => {
+                assert_eq!(agent, Agent::Claude);
+                assert_eq!(model.as_deref(), Some("claude-sonnet-5-5"));
+                assert_eq!(effort.as_deref(), Some("low"));
+                assert_eq!(cwd, "/home/cem/x");
+            }
+            other => panic!("{other:?}"),
+        }
+        match fresh_chat("model inkling", "/w").unwrap() {
+            Req::SessionCreate { agent, cwd, .. } => {
+                assert_eq!((agent, cwd.as_str()), (Agent::Pi, "/w"))
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(fresh_chat("model nope", "/w"), None);
     }
 
     #[test]
