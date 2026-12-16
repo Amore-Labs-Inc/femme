@@ -390,6 +390,50 @@ pub enum Req {
     FableHold {
         on: Option<bool>,
     },
+    /// The key vault (`docs/keys.md`): API keys stored sealed on the daemon's machine, which agents
+    /// use by name (`femmed keys run`) without the value entering their context. No request ever
+    /// answers with a value. Answered with `Resp::Keys`, the list after the change.
+    Keys(KeyOp),
+}
+
+/// What `Req::Keys` does. Its `Debug` leaves the value out: requests are logged.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub enum KeyOp {
+    List,
+    /// Adds a key, or replaces the value and description of the one with that name. A name is an
+    /// environment variable's: `[A-Z_][A-Z0-9_]*`.
+    Put {
+        name: String,
+        about: String,
+        value: String,
+    },
+    Remove {
+        name: String,
+    },
+}
+
+impl std::fmt::Debug for KeyOp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            KeyOp::List => f.write_str("List"),
+            KeyOp::Put { name, about, .. } => f
+                .debug_struct("Put")
+                .field("name", name)
+                .field("about", about)
+                .finish_non_exhaustive(),
+            KeyOp::Remove { name } => f.debug_struct("Remove").field("name", name).finish(),
+        }
+    }
+}
+
+/// One key of the vault, as `Resp::Keys` lists it: never its value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyInfo {
+    pub name: String,
+    /// What it is for, as the person who added it wrote.
+    pub about: String,
+    /// When it was put, in ms since the epoch.
+    pub added: i64,
 }
 
 /// Where a phone's pushes are delivered.
@@ -565,6 +609,8 @@ pub enum Resp {
     GatewayModels(Vec<GatewayModel>),
     /// Whether Fable-spent accounts are held out of rotation while a Fable chat runs.
     FableHold(bool),
+    /// The answer to `Keys`, by name.
+    Keys(Vec<KeyInfo>),
 }
 
 /// One chat model of OpenGateway's catalogue, as `Resp::GatewayModels` lists it.
