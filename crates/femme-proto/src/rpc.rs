@@ -399,7 +399,8 @@ pub enum Req {
     Google(GoogleOp),
 }
 
-/// What `Req::Google` does. Times are ms since the epoch.
+/// What `Req::Google` does. Several Google accounts may be signed in; `account` is one's address.
+/// Times are ms since the epoch.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub enum GoogleOp {
     /// Answered with `GoogleResp::Status`.
@@ -408,30 +409,42 @@ pub enum GoogleOp {
     /// `redirect` (a `http://127.0.0.1:<port>` the app listens on) with `?code=..&state=..`.
     /// Answered with `GoogleResp::SignInUrl`.
     SignInUrl { redirect: String },
-    /// Finishes it with what the browser came back with. Answered with `GoogleResp::Status`.
+    /// Finishes it with what the browser came back with: adds that account (or renews it).
+    /// Answered with `GoogleResp::Status`.
     SignIn { code: String, state: String },
-    /// Forgets the sign-in. Answered with `GoogleResp::Status`.
-    SignOut,
-    /// The newest mails matching a Gmail search (`in:inbox` when empty), `page` from the last
-    /// answer's `next`. Answered with `GoogleResp::Mails`.
-    Mails { query: String, page: Option<String> },
+    /// Forgets one account's sign-in. Answered with `GoogleResp::Status`.
+    SignOut { account: String },
+    /// The newest mails of one account matching a Gmail search (`in:inbox` when empty), `page`
+    /// from the last answer's `next`. Answered with `GoogleResp::Mails`.
+    Mails {
+        account: String,
+        query: String,
+        page: Option<String>,
+    },
     /// One mail whole. Answered with `GoogleResp::Mail`.
-    Mail { id: String },
+    Mail { account: String, id: String },
     /// Answered with `GoogleResp::Done`.
-    MailAct { id: String, act: MailAct },
-    /// Sends a mail; `reply_to` (a mail's id) threads it as a reply. Answered with
+    MailAct {
+        account: String,
+        id: String,
+        act: MailAct,
+    },
+    /// Sends a mail from `account`; `reply_to` (a mail's id) threads it as a reply. Answered with
     /// `GoogleResp::Done`.
     Send {
+        account: String,
         to: String,
         subject: String,
         body: String,
         reply_to: Option<String>,
     },
-    /// The events of every calendar shown in Google Calendar that touch `[from, to)`. Answered
-    /// with `GoogleResp::Events`.
+    /// The events of every account's calendars shown in Google Calendar that touch `[from, to)`,
+    /// in start order; an event on several of them comes once. Answered with
+    /// `GoogleResp::Events`.
     Events { from: i64, to: i64 },
     /// Answers an invitation. Answered with `GoogleResp::Done`.
     Rsvp {
+        account: String,
         calendar: String,
         event: String,
         answer: Rsvp,
@@ -457,11 +470,11 @@ pub enum Rsvp {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GoogleResp {
-    /// `configured`: the vault has `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`; `account`: the
-    /// address signed in, if any.
+    /// `configured`: the vault has `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`; `accounts`:
+    /// the addresses signed in, in the order they were added.
     Status {
         configured: bool,
-        account: Option<String>,
+        accounts: Vec<String>,
     },
     SignInUrl {
         url: String,
@@ -496,6 +509,8 @@ pub struct MailHead {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CalEvent {
+    /// The signed-in account it was read through: what `Rsvp` takes.
+    pub account: String,
     pub calendar: String,
     /// The calendar's name, and its colour as `#rrggbb`.
     pub calendar_name: String,
