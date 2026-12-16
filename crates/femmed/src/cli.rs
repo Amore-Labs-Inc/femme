@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use clap::builder::NonEmptyStringValueParser;
 use clap::{Parser, Subcommand};
-use femme_proto::rpc::{Req, Resp};
+use femme_proto::rpc::{KeyOp, Req, Resp};
 use femme_proto::state::{Agent, Mode};
 use femme_transport::DeviceIdentity;
 use serde_json::{Map, Value};
@@ -226,6 +226,36 @@ pub enum Command {
         #[command(subcommand)]
         cmd: Option<TeamCmd>,
     },
+    /// The key vault: with no more words, the API keys the user stored (name and what each is
+    /// for, never the value). `femmed keys run NAME -- <command>` uses one.
+    Keys {
+        #[command(subcommand)]
+        cmd: Option<KeysCmd>,
+    },
+}
+
+/// What `femmed keys` does besides listing.
+#[derive(Debug, Subcommand)]
+pub enum KeysCmd {
+    /// Runs a command with keys in its environment, each under its own name (`$GROQ_KEY`). Its
+    /// output comes back with any key's value replaced by `[NAME]`.
+    Run {
+        /// The key, or several with commas (`A,B`).
+        keys: String,
+        /// The command and its arguments, after `--`.
+        #[arg(last = true, required = true)]
+        cmd: Vec<String>,
+    },
+    /// Stores a key, its value read from stdin (or replaces one with the same name).
+    Add {
+        /// Its name, an environment variable's (`GROQ_KEY`).
+        name: String,
+        /// What it is for.
+        #[arg(long, default_value = "")]
+        about: String,
+    },
+    /// Deletes a key.
+    Rm { name: String },
 }
 
 /// What `femmed team` changes.
@@ -601,7 +631,10 @@ pub async fn run(cli: Cli) -> ExitCode {
             effort,
             cwd,
             task,
-        } => finish("spawn", crate::spawn::spawn(models, effort, cwd, task).await),
+        } => finish(
+            "spawn",
+            crate::spawn::spawn(models, effort, cwd, task).await,
+        ),
         Command::Chats => finish("chats", chat("list_chats", serde_json::json!({})).await),
         Command::Read { chat: c, limit } => {
             let args = serde_json::json!({"chat": c, "limit": limit});
@@ -611,12 +644,14 @@ pub async fn run(cli: Cli) -> ExitCode {
             let args = serde_json::json!({"chat": c, "text": text, "now": now});
             finish("send", chat("send_message", args).await)
         }
-        Command::Stop { chat: c } => {
-            finish("stop", chat("stop_chat", serde_json::json!({"chat": c})).await)
-        }
-        Command::Close { chat: c } => {
-            finish("close", chat("close_chat", serde_json::json!({"chat": c})).await)
-        }
+        Command::Stop { chat: c } => finish(
+            "stop",
+            chat("stop_chat", serde_json::json!({"chat": c})).await,
+        ),
+        Command::Close { chat: c } => finish(
+            "close",
+            chat("close_chat", serde_json::json!({"chat": c})).await,
+        ),
         Command::Wait { ids, timeout } => {
             let limit = Duration::from_secs(timeout);
             finish("wait", crate::spawn::wait(ids, limit).await)
@@ -681,6 +716,43 @@ pub async fn run(cli: Cli) -> ExitCode {
             ExitCode::SUCCESS
         }
         Command::Learn => finish("learn", crate::router::learn::run(&Config::load()).await),
+        Command::Keys { cmd } => {
+            let dir = Config::load().state_dir;
+            let op = match cmd {
+                Some(KeysCmd::Run { keys, cmd }) => {
+                    let names: Vec<String> =
+                        keys.split(',').map(|k| k.trim().to_string()).collect();
+                    return crate::keys::run(&dir, &names, &cmd);
+                }
+                Some(KeysCmd::Add { name, about }) => match crate::keys::read_value() {
+                    Ok(value) => KeyOp::Put { name, about, value },
+                    Err(e) => return finish("keys add", Err(e.into())),
+                },
+                Some(KeysCmd::Rm { name }) => KeyOp::Remove { name },
+                None => KeyOp::List,
+            };
+            match crate::keys::apply(&dir, op) {
+                Ok(list) if list.is_empty() => {
+                    println!("No keys. The user adds them in the FEMME app (Keys panel).");
+                    ExitCode::SUCCESS
+                }
+                Ok(list) => {
+                    for k in list {
+                        let about = if k.about.is_empty() {
+                            "(no description)"
+                        } else {
+                            &k.about
+                        };
+                        println!("{}  {}", k.name, about);
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(m) => {
+                    eprintln!("femmed keys: {m}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Command::Team { all, cmd } => {
             let ask = match cmd {
                 None => crate::team::Ask::List { all },
@@ -915,9 +987,7 @@ pub(crate) fn own_conversation(home: &Path) -> Option<String> {
 /// `audio` its codecs (`None`: no such stream). iOS takes MP4/MOV with H.264/HEVC video and AAC or
 /// MP3 sound; WebM, MKV, AVI and VP8/VP9/AV1 do not open there.
 fn ios_playable(format: &str, video: Option<&str>, audio: Option<&str>) -> bool {
-    let container = format
-        .split(',')
-        .any(|f| f == "mp4" || f == "mov");
+    let container = format.split(',').any(|f| f == "mp4" || f == "mov");
     let video_ok = matches!(video, Some("h264") | Some("hevc"));
     let audio_ok = matches!(audio, None | Some("aac") | Some("mp3"));
     container && video_ok && audio_ok
@@ -1103,12 +1173,24 @@ mod tests {
 
     #[test]
     fn a_phone_plays_mp4_h264_aac_and_not_webm() {
-        assert!(ios_playable("mov,mp4,m4a,3gp,3g2,mj2", Some("h264"), Some("aac")));
+        assert!(ios_playable(
+            "mov,mp4,m4a,3gp,3g2,mj2",
+            Some("h264"),
+            Some("aac")
+        ));
         assert!(ios_playable("mov,mp4,m4a,3gp,3g2,mj2", Some("hevc"), None));
-        assert!(ios_playable("mov,mp4,m4a,3gp,3g2,mj2", Some("h264"), Some("mp3")));
+        assert!(ios_playable(
+            "mov,mp4,m4a,3gp,3g2,mj2",
+            Some("h264"),
+            Some("mp3")
+        ));
         assert!(!ios_playable("matroska,webm", Some("vp9"), Some("opus")));
         assert!(!ios_playable("matroska,webm", Some("h264"), Some("aac")));
-        assert!(!ios_playable("mov,mp4,m4a,3gp,3g2,mj2", Some("h264"), Some("opus")));
+        assert!(!ios_playable(
+            "mov,mp4,m4a,3gp,3g2,mj2",
+            Some("h264"),
+            Some("opus")
+        ));
         assert!(!ios_playable("avi", Some("mpeg4"), Some("mp3")));
     }
 

@@ -21,6 +21,7 @@ pub mod daemon;
 pub mod front;
 mod gateway;
 mod headless;
+pub mod keys;
 pub mod holder_client;
 pub mod hub;
 mod mcp;

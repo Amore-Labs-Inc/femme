@@ -857,6 +857,7 @@ dependencies = [
  "hdrhistogram",
  "qrcode",
  "reqwest",
+ "ring",
  "sd-notify",
  "serde",
  "serde_json",

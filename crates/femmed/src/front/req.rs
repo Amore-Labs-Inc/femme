@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use femme_proto::rpc::{
-    Err as WireErr, ErrCode, IssueField, PushPlatform, PushRules, Req, Resp, MAX_BLOB_PUT,
+    Err as WireErr, ErrCode, IssueField, KeyOp, PushPlatform, PushRules, Req, Resp, MAX_BLOB_PUT,
     MAX_FS_WRITE,
 };
 use femme_proto::state::{Agent, Mode};
@@ -83,6 +83,7 @@ pub(crate) fn mutates(req: &Req) -> bool {
             | Req::PiConversations { .. }
             | Req::GatewayModels
             | Req::FableHold { on: None }
+            | Req::Keys(KeyOp::List)
     )
 }
 
@@ -331,6 +332,14 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
         }
         Req::Caps => super::caps::caps(&d.cfg).await,
         Req::FableHold { on } => super::caps::fable_hold(&d.cfg, on).await,
+        Req::Keys(op) => {
+            let dir = d.cfg.state_dir.clone();
+            tokio::task::spawn_blocking(move || crate::keys::apply(&dir, op))
+                .await
+                .map_err(|e| err(ErrCode::Internal, e.to_string()))?
+                .map(Resp::Keys)
+                .map_err(|m| err(ErrCode::Bad, m))
+        }
         Req::SetCap {
             account,
             five_hour,

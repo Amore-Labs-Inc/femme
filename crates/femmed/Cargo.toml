@@ -39,6 +39,8 @@ sd-notify.workspace = true
 hdrhistogram.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
 sha2 = "0.10"
+# The key vault's seal (`keys.rs`); already built for rustls.
+ring = "0.17"
 # Quiet hours of push registrations are the box's local time.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 base64 = "0.22"

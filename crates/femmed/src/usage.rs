@@ -182,6 +182,8 @@ pub(crate) fn features(req: &Req) -> Vec<String> {
         Req::PrAutoFix { on: None } => Vec::new(),
         Req::FableHold { on: Some(_) } => one("accounts: fable hold switch"),
         Req::FableHold { on: None } => Vec::new(),
+        Req::Keys(femme_proto::rpc::KeyOp::List) => Vec::new(),
+        Req::Keys(_) => one("keys: change"),
         Req::Conversations { .. } | Req::PiConversations { .. } => one("old conversations list"),
         Req::McpStatus { .. } => one("mcp: servers list"),
         Req::McpSignIn { .. } => one("mcp: sign in"),
@@ -373,6 +375,7 @@ mod tests {
             },
             Req::PrAutoFix { on: None },
             Req::FableHold { on: None },
+            Req::Keys(femme_proto::rpc::KeyOp::List),
             Req::BoardApi {
                 method: "get".into(),
                 path: "/api/accounts".into(),
