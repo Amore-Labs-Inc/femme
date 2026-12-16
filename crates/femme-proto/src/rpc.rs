@@ -394,6 +394,124 @@ pub enum Req {
     /// use by name (`femmed keys run`) without the value entering their context. No request ever
     /// answers with a value. Answered with `Resp::Keys`, the list after the change.
     Keys(KeyOp),
+    /// The user's Google mail and calendar (`docs/google.md`), through the daemon's own Google
+    /// sign-in. Answered with `Resp::Google`.
+    Google(GoogleOp),
+}
+
+/// What `Req::Google` does. Times are ms since the epoch.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub enum GoogleOp {
+    /// Answered with `GoogleResp::Status`.
+    Status,
+    /// Starts a sign-in: the page to open in a browser, which sends the browser back to
+    /// `redirect` (a `http://127.0.0.1:<port>` the app listens on) with `?code=..&state=..`.
+    /// Answered with `GoogleResp::SignInUrl`.
+    SignInUrl { redirect: String },
+    /// Finishes it with what the browser came back with. Answered with `GoogleResp::Status`.
+    SignIn { code: String, state: String },
+    /// Forgets the sign-in. Answered with `GoogleResp::Status`.
+    SignOut,
+    /// The newest mails matching a Gmail search (`in:inbox` when empty), `page` from the last
+    /// answer's `next`. Answered with `GoogleResp::Mails`.
+    Mails { query: String, page: Option<String> },
+    /// One mail whole. Answered with `GoogleResp::Mail`.
+    Mail { id: String },
+    /// Answered with `GoogleResp::Done`.
+    MailAct { id: String, act: MailAct },
+    /// Sends a mail; `reply_to` (a mail's id) threads it as a reply. Answered with
+    /// `GoogleResp::Done`.
+    Send {
+        to: String,
+        subject: String,
+        body: String,
+        reply_to: Option<String>,
+    },
+    /// The events of every calendar shown in Google Calendar that touch `[from, to)`. Answered
+    /// with `GoogleResp::Events`.
+    Events { from: i64, to: i64 },
+    /// Answers an invitation. Answered with `GoogleResp::Done`.
+    Rsvp {
+        calendar: String,
+        event: String,
+        answer: Rsvp,
+    },
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MailAct {
+    Archive,
+    Read,
+    Unread,
+    Star,
+    Unstar,
+    Trash,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Rsvp {
+    Yes,
+    No,
+    Maybe,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GoogleResp {
+    /// `configured`: the vault has `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`; `account`: the
+    /// address signed in, if any.
+    Status {
+        configured: bool,
+        account: Option<String>,
+    },
+    SignInUrl {
+        url: String,
+    },
+    Mails {
+        mails: Vec<MailHead>,
+        next: Option<String>,
+    },
+    Mail {
+        head: MailHead,
+        to: String,
+        cc: String,
+        /// The plain-text part, or the HTML part reduced to text.
+        text: String,
+    },
+    Events(Vec<CalEvent>),
+    Done,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailHead {
+    pub id: String,
+    pub thread: String,
+    /// `Name <address>` as the mail has it.
+    pub from: String,
+    pub subject: String,
+    pub snippet: String,
+    pub date: i64,
+    pub unread: bool,
+    pub starred: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalEvent {
+    pub calendar: String,
+    /// The calendar's name, and its colour as `#rrggbb`.
+    pub calendar_name: String,
+    pub color: String,
+    pub id: String,
+    pub title: String,
+    pub start: i64,
+    pub end: i64,
+    pub all_day: bool,
+    pub location: String,
+    /// A video call link (Meet or one in the location), if any.
+    pub call: Option<String>,
+    /// The user's own answer when invited; `None` when they are not a guest (their own event).
+    pub rsvp: Option<Rsvp>,
+    /// The organiser's address.
+    pub organizer: String,
 }
 
 /// What `Req::Keys` does. Its `Debug` leaves the value out: requests are logged.
@@ -611,6 +729,7 @@ pub enum Resp {
     FableHold(bool),
     /// The answer to `Keys`, by name.
     Keys(Vec<KeyInfo>),
+    Google(GoogleResp),
 }
 
 /// One chat model of OpenGateway's catalogue, as `Resp::GatewayModels` lists it.

@@ -332,6 +332,7 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
         }
         Req::Caps => super::caps::caps(&d.cfg).await,
         Req::FableHold { on } => super::caps::fable_hold(&d.cfg, on).await,
+        Req::Google(_) => Err(err(ErrCode::Bad, "Google is not wired yet")),
         Req::Keys(op) => {
             let dir = d.cfg.state_dir.clone();
             tokio::task::spawn_blocking(move || crate::keys::apply(&dir, op))

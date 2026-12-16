@@ -182,6 +182,7 @@ pub(crate) fn features(req: &Req) -> Vec<String> {
         Req::PrAutoFix { on: None } => Vec::new(),
         Req::FableHold { on: Some(_) } => one("accounts: fable hold switch"),
         Req::FableHold { on: None } => Vec::new(),
+        Req::Google(_) => one("google"),
         Req::Keys(femme_proto::rpc::KeyOp::List) => Vec::new(),
         Req::Keys(_) => one("keys: change"),
         Req::Conversations { .. } | Req::PiConversations { .. } => one("old conversations list"),
