@@ -246,7 +246,8 @@ Keep it current: when your module's public API changes, edit your section in the
   served by `desktop/src/dictation/server.py` on `127.0.0.1:8177`. `FEMME_DICTATION_BITS=8` loads
   it in 8 bits: 2.3 GB, four times slower. Nothing leaves the computer.
 - **Local models**: the menu's "Local models" switch loads Inkling 2 Mini (uncensored) on this
-  computer with llama.cpp (`llama-server`, about half a minute) and unloads it again; the choice is
+  computer (with Strata when Strata installed it, else llama.cpp; about half a minute) and unloads
+  it again; the choice is
   kept in `$XDG_STATE_HOME/femme/local-models`. While it is on, `/model inkling` in a pi chat
   (`inkling/inkling-2-mini-sq-10`) has a server at `127.0.0.1:8178`, and turning the switch on
   makes sure pi's `~/.pi/agent/models.json` has that provider pointing there: added when missing,
@@ -256,8 +257,11 @@ Keep it current: when your module's public API changes, edit your section in the
   already answering on 8178 (another program, or one left by a run killed hard) is reported, not
   adopted; the pidfile `$XDG_STATE_HOME/femme/local-models.pid` lets the next run end its own
   orphan first. The engine's output is in `local-models.log` beside it. Loading is polled for 300 s:
-  past that the red dot says so and the server is left running. The model is not part of FEMME: it
-  is expected in `~/inkling` (`FEMME_LOCAL_MODELS_DIR`) as `llama-server` (or the one on PATH,
+  past that the red dot says so and the server is left running. The model is not part of FEMME.
+  Strata's install comes first: its config `~/.local/share/strata/install/strata-inkling-2-mini-sq-10.json`
+  (`FEMME_STRATA_CONFIG`) and its server in `~/.local/share/strata/terminal/current`, run with
+  `--port 8178 --no-api-key` (the context and offload are the config's). Without it the model is
+  expected for llama.cpp in `~/inkling` (`FEMME_LOCAL_MODELS_DIR`) as `llama-server` (or the one on PATH,
   `FEMME_LLAMA_SERVER`) and `inkling-2-mini-sq-10.gguf` (`FEMME_INKLING_GGUF`).
   `FEMME_INKLING_CTX` (16384) and `FEMME_INKLING_ARGS` (offload flags) tune it; `--jinja` is
   passed for tool calling. Nothing leaves the computer. The switch is on the laptop only: the model

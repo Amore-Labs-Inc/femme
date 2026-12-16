@@ -4,7 +4,9 @@
 //! turning the switch on makes sure `~/.pi/agent/models.json` points there. Nothing leaves the
 //! computer.
 //!
-//! The model is not part of FEMME: it is expected in `~/inkling` (`FEMME_LOCAL_MODELS_DIR`), the
+//! The model is not part of FEMME. When Strata has installed it (`~/.local/share/strata`, its
+//! config `install/strata-inkling-2-mini-sq-10.json` or `FEMME_STRATA_CONFIG`), Strata's server
+//! runs it. Otherwise it is expected for llama.cpp in `~/inkling` (`FEMME_LOCAL_MODELS_DIR`), the
 //! engine at `llama-server` there (or the one on `PATH`, or `FEMME_LLAMA_SERVER`) and the weights
 //! at `inkling-2-mini-sq-10.gguf` (`FEMME_INKLING_GGUF`). `FEMME_INKLING_CTX` sets the context
 //! (16384 by default) and `FEMME_INKLING_ARGS` is added whole, split on spaces, for the offload
@@ -287,36 +289,74 @@ fn flags() -> Vec<String> {
     args
 }
 
-/// Starts the server, its output in [`log_path`], its pid in [`pid_path`].
-fn serve() -> Result<Child, String> {
+/// Strata's own install of the model, when there is one: the command that serves it (its
+/// python, `server.py` and the model's config: `$FEMME_STRATA_CONFIG`, else the one Strata's
+/// installer wrote).
+fn strata() -> Option<Command> {
+    let share = PathBuf::from(std::env::var_os("HOME")?).join(".local/share/strata");
+    let config = std::env::var_os("FEMME_STRATA_CONFIG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| share.join(format!("install/strata-{MODEL_ID}.json")));
+    let term = share.join("terminal/current");
+    let python = term.join("python/bin/python3.12");
+    let server = term.join("serve/server.py");
+    if !(config.is_file() && python.is_file() && server.is_file()) {
+        return None;
+    }
+    // killing server.py takes its engine with it (checked on the laptop: no orphan, the
+    // graphics memory freed), so Proc's plain kill is enough
+    let mut cmd = Command::new(python);
+    cmd.current_dir(term)
+        .arg(server)
+        .args(["--engine", "strata", "--config"])
+        .arg(config)
+        .args(["--port", &PORT.to_string(), "--no-api-key"]);
+    Some(cmd)
+}
+
+/// llama.cpp's server for the `.gguf` in [`models_dir`].
+fn llama() -> Result<Command, String> {
     let dir = models_dir().ok_or("no home directory")?;
     let gguf = weights(&dir);
     if !gguf.is_file() {
         return Err(format!(
-            "The local model is not installed: {} (set FEMME_INKLING_GGUF or \
-             FEMME_LOCAL_MODELS_DIR)",
+            "The local model is not installed: neither Strata's (~/.local/share/strata/install/strata-{MODEL_ID}.json) nor {} (set \
+             FEMME_STRATA_CONFIG, FEMME_INKLING_GGUF or FEMME_LOCAL_MODELS_DIR)",
             gguf.display()
         ));
     }
+    let mut cmd = Command::new(engine(&dir));
+    cmd.arg("-m")
+        .arg(&gguf)
+        // the owner's own flags first: the host, port and alias below must not be moved
+        .args(flags())
+        .args(["--host", "127.0.0.1", "--port", &PORT.to_string()])
+        .args(["--alias", MODEL_ID, "--jinja"]);
+    Ok(cmd)
+}
+
+/// Starts the server, its output in [`log_path`], its pid in [`pid_path`]: Strata's when Strata
+/// has installed the model (its own `.strata` weights), else llama.cpp's.
+fn serve() -> Result<Child, String> {
+    let mut cmd = match strata() {
+        Some(cmd) => cmd,
+        None => llama()?,
+    };
     let log_at = log_path();
     if let Some(parent) = log_at.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
     let log = std::fs::File::create(&log_at).map_err(|e| format!("{}: {e}", log_at.display()))?;
     let err = log.try_clone().map_err(|e| e.to_string())?;
-    let engine = engine(&dir);
-    let child = Command::new(&engine)
-        .arg("-m")
-        .arg(&gguf)
-        // the owner's own flags first: the host, port and alias below must not be moved
-        .args(flags())
-        .args(["--host", "127.0.0.1", "--port", &PORT.to_string()])
-        .args(["--alias", MODEL_ID, "--jinja"])
+    let child = cmd
         .stdin(Stdio::null())
         .stdout(log)
         .stderr(err)
         .spawn()
-        .map_err(|e| format!("The local model did not start ({}): {e}", engine.display()))?;
+        .map_err(|e| {
+            let program = cmd.get_program().to_string_lossy().into_owned();
+            format!("The local model did not start ({program}): {e}")
+        })?;
     if let Some(parent) = pid_path().parent() {
         std::fs::create_dir_all(parent).ok();
     }
