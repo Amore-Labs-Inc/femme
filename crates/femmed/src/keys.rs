@@ -130,8 +130,13 @@ fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
+/// One change of the vault at a time in this process: two at once would share the `.tmp` file
+/// and lose one of them (the desktop saves the Google app's id and secret together).
+static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Runs `op` on the vault in `dir`; the list after it.
 pub fn apply(dir: &Path, op: KeyOp) -> Result<Vec<KeyInfo>, String> {
+    let _turn = WRITING.lock().unwrap_or_else(|p| p.into_inner());
     let io = |e: io::Error| e.to_string();
     let mut file = read(dir).map_err(io)?;
     match op {
@@ -330,6 +335,18 @@ mod tests {
         )
         .unwrap()
         .is_empty());
+    }
+
+    #[test]
+    fn puts_at_the_same_time_all_land() {
+        let dir = tempfile::tempdir().unwrap();
+        std::thread::scope(|s| {
+            for i in 0..8 {
+                let d = dir.path();
+                s.spawn(move || put(d, &format!("K{i}"), "v").unwrap());
+            }
+        });
+        assert_eq!(apply(dir.path(), KeyOp::List).unwrap().len(), 8);
     }
 
     #[test]
