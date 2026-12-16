@@ -88,6 +88,7 @@ mod tests {
 
     fn head(id: &str, date: i64) -> MailHead {
         MailHead {
+            account: "a@x".into(),
             id: id.into(),
             thread: id.into(),
             from: "A <a@x>".into(),

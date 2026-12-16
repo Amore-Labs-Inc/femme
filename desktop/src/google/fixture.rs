@@ -242,6 +242,7 @@ fn mails(now: i64) -> Vec<Mail> {
             |(i, &(acct, from, subject, text, age, unread, starred))| Mail {
                 account: POOL[acct].to_owned(),
                 head: MailHead {
+                    account: POOL[acct].to_owned(),
                     id: format!("m{i}"),
                     thread: format!("t{i}"),
                     from: from.into(),

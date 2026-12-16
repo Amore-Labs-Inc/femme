@@ -496,6 +496,8 @@ pub enum GoogleResp {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MailHead {
+    /// The signed-in account it was read from: what `Mail`, `MailAct` and a reply take.
+    pub account: String,
     pub id: String,
     pub thread: String,
     /// `Name <address>` as the mail has it.

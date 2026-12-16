@@ -39,6 +39,25 @@ static TOKENS: Mutex<Option<HashMap<String, (String, Instant)>>> = Mutex::new(No
 type R<T> = Result<T, String>;
 
 pub(crate) async fn handle(state: &Path, op: GoogleOp) -> R<GoogleResp> {
+    let what = match &op {
+        GoogleOp::SignIn { .. } => Some("sign-in"),
+        GoogleOp::SignInUrl { .. } => Some("sign-in page"),
+        GoogleOp::SignOut { .. } => Some("sign-out"),
+        _ => None,
+    };
+    let r = run(state, op).await;
+    match (&r, what) {
+        (Ok(GoogleResp::Status { accounts, .. }), Some(w)) => {
+            tracing::info!("google {w}: accounts now {}", accounts.join(", "))
+        }
+        (Err(e), Some(w)) => tracing::warn!("google {w} failed: {e}"),
+        (Err(e), None) => tracing::warn!("google: {e}"),
+        _ => {}
+    }
+    r
+}
+
+async fn run(state: &Path, op: GoogleOp) -> R<GoogleResp> {
     let dir = state.to_path_buf();
     match op {
         GoogleOp::Status => status(&dir),
@@ -187,7 +206,9 @@ fn sign_in_url(dir: &Path, redirect: String) -> R<GoogleResp> {
             ("response_type", "code"),
             ("scope", SCOPES),
             ("access_type", "offline"),
-            ("prompt", "consent"),
+            // The chooser every time: else Google signs in the browser's account again, and
+            // "add account" adds nothing.
+            ("prompt", "select_account consent"),
             ("state", &state),
             ("code_challenge", &challenge),
             ("code_challenge_method", "S256"),
@@ -371,12 +392,13 @@ fn header<'a>(m: &'a Value, name: &str) -> &'a str {
         .unwrap_or("")
 }
 
-fn head_of(m: &Value) -> MailHead {
+fn head_of(account: &str, m: &Value) -> MailHead {
     let labels: Vec<&str> = m["labelIds"]
         .as_array()
         .map(|l| l.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
     MailHead {
+        account: account.into(),
         id: m["id"].as_str().unwrap_or("").into(),
         thread: m["threadId"].as_str().unwrap_or("").into(),
         from: header(m, "From").into(),
@@ -420,7 +442,7 @@ async fn mails(dir: &Path, account: &str, query: &str, page: Option<String>) -> 
     let mails = heads
         .into_iter()
         .filter_map(Result::ok)
-        .map(|m| head_of(&m))
+        .map(|m| head_of(account, &m))
         .collect();
     Ok(GoogleResp::Mails {
         mails,
@@ -505,7 +527,7 @@ async fn mail(dir: &Path, account: &str, id: &str) -> R<GoogleResp> {
         .or_else(|| part(p, "text/html").map(|h| html_text(&h)))
         .unwrap_or_default();
     Ok(GoogleResp::Mail {
-        head: head_of(&m),
+        head: head_of(account, &m),
         to: header(&m, "To").into(),
         cc: header(&m, "Cc").into(),
         text,

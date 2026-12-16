@@ -299,8 +299,16 @@ pub(crate) fn sign_in<T: Paned>(this: &mut T, window: &mut Window, cx: &mut Cont
             let shell = t.shell();
             shell.signing = None;
             shell.sign_in_url = None;
+            let before = t.shell_ref().accounts().to_vec();
             match result {
-                Ok(answer) => take_status(t, Ok(answer), window, cx),
+                Ok(answer) => {
+                    take_status(t, Ok(answer), window, cx);
+                    if !before.is_empty() && t.shell_ref().accounts() == before.as_slice() {
+                        t.shell().notice = Some(
+                            "Google signed in an account already here: pick the other one in Google's account chooser".into(),
+                        );
+                    }
+                }
                 Err(why) => t.shell().notice = Some(why),
             }
             cx.notify();
