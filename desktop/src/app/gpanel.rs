@@ -324,7 +324,12 @@ pub(crate) fn link_button(
 /// error, the app not set up, or the sign-in. `None` once an account is signed in.
 pub(crate) fn link_body<T: Paned>(this: &T, what: &str, cx: &mut Context<T>) -> Option<AnyElement> {
     let shell = this.shell_ref();
-    let body = div().flex().flex_col().gap(px(10.)).p(px(14.));
+    let body = div()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(10.))
+        .p(px(14.));
     let body = match &shell.link {
         Link::Accounts(a) if !a.is_empty() => return None,
         Link::Unknown => body.child(meta("asking the daemon…")),
