@@ -16,7 +16,7 @@ pub mod when;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use femme_proto::rpc::{GoogleOp, GoogleResp, Req, Resp};
+use femme_proto::rpc::{GoogleOp, GoogleResp, KeyOp, Req, Resp};
 use gpui::{Context, Entity, Task};
 
 use crate::net::Net;
@@ -58,6 +58,43 @@ impl Source {
                 cx.spawn(async move |_, _| answer(sent.await))
             }
             Self::Fixture(f) => Task::ready(f.borrow_mut().answer(op)),
+            Self::Detached => Task::ready(Err("no daemon connection".into())),
+        }
+    }
+}
+
+impl Source {
+    /// Stores the Google app's client id and secret in the daemon's key vault (`Req::Keys`), where
+    /// its Google client reads them.
+    pub fn save_app<T: 'static>(
+        &self,
+        id: String,
+        secret: String,
+        cx: &mut Context<T>,
+    ) -> Task<Result<(), String>> {
+        let put = |name: &str, value: String| {
+            Req::Keys(KeyOp::Put {
+                name: name.into(),
+                about: "FEMME's Google app (mail and calendar panels)".into(),
+                value,
+            })
+        };
+        match self {
+            Self::Daemon(net) => {
+                let a = net.update(cx, |n, cx| n.try_run(put("GOOGLE_CLIENT_ID", id), cx));
+                let b = net.update(cx, |n, cx| {
+                    n.try_run(put("GOOGLE_CLIENT_SECRET", secret), cx)
+                });
+                cx.spawn(async move |_, _| {
+                    a.await.map_err(|e| tidy(&e))?;
+                    b.await.map_err(|e| tidy(&e))?;
+                    Ok(())
+                })
+            }
+            Self::Fixture(f) => {
+                f.borrow_mut().configure();
+                Task::ready(Ok(()))
+            }
             Self::Detached => Task::ready(Err("no daemon connection".into())),
         }
     }

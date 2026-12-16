@@ -18,6 +18,7 @@ use gpui::{
     ParentElement as _, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, Window,
 };
+use gpui_component::input::{Input, InputState};
 use gpui_component::resizable::HandleEdge;
 use gpui_component::resize_handle;
 use gpui_component::tooltip::Tooltip;
@@ -70,8 +71,20 @@ pub(crate) struct Shell {
     pub notice: Option<String>,
     /// The refresh loop while the panel is open.
     ticker: Option<Task<()>>,
+    /// The fields for the Google app's id and secret, made the first time it is found not set up.
+    setup: Option<Setup>,
     _escape: Subscription,
 }
+
+/// Where the Google app's client id and secret are typed in.
+struct Setup {
+    id: gpui::Entity<InputState>,
+    secret: gpui::Entity<InputState>,
+    saving: bool,
+}
+
+/// Where the Desktop OAuth client is made.
+const CONSOLE: &str = "https://console.cloud.google.com/apis/credentials";
 
 /// A panel built on [`Shell`].
 pub(crate) trait Paned: Render + Sized + 'static {
@@ -112,6 +125,7 @@ impl Shell {
             sign_in_url: None,
             notice: None,
             ticker: None,
+            setup: None,
             _escape: escape,
         }
     }
@@ -207,6 +221,19 @@ fn take_status<T: Paned>(
         Err(why) => Link::Failed(why),
     };
     let changed = this.shell_ref().link != link;
+    if link == Link::Unset && this.shell_ref().setup.is_none() {
+        let id = cx.new(|cx| InputState::new(window, cx).placeholder("client ID"));
+        let secret = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("client secret")
+                .masked(true)
+        });
+        this.shell().setup = Some(Setup {
+            id,
+            secret,
+            saving: false,
+        });
+    }
     this.shell().link = link;
     if changed && matches!(this.shell_ref().link, Link::Accounts(_)) {
         this.reload(window, cx);
@@ -286,6 +313,110 @@ pub(crate) fn sign_in<T: Paned>(this: &mut T, window: &mut Window, cx: &mut Cont
     cx.notify();
 }
 
+/// Saves the typed id and secret into the daemon's key vault, then asks again who is signed in:
+/// the panel turns into the sign-in.
+fn save_app<T: Paned>(this: &mut T, window: &mut Window, cx: &mut Context<T>) {
+    let Some(s) = this.shell_ref().setup.as_ref() else {
+        return;
+    };
+    if s.saving {
+        return;
+    }
+    let id = s.id.read(cx).value().trim().to_string();
+    let secret = s.secret.read(cx).value().trim().to_string();
+    if id.is_empty() || secret.is_empty() {
+        this.shell().notice = Some("paste both the client ID and the client secret".into());
+        cx.notify();
+        return;
+    }
+    let saved = this.source().save_app(id, secret, cx);
+    if let Some(s) = this.shell().setup.as_mut() {
+        s.saving = true;
+    }
+    this.shell().notice = None;
+    cx.spawn_in(window, async move |weak, cx| {
+        let result = saved.await;
+        weak.update_in(cx, |t, window, cx| {
+            if let Some(s) = t.shell().setup.as_mut() {
+                s.saving = false;
+            }
+            match result {
+                Ok(()) => {
+                    // The secret leaves the app's memory with its field.
+                    t.shell().setup = None;
+                    status(t, window, cx);
+                    sign_in(t, window, cx);
+                }
+                Err(why) => t.shell().notice = Some(why),
+            }
+            cx.notify();
+        })
+        .ok();
+    })
+    .detach();
+    cx.notify();
+}
+
+/// The Google app's setup: what to make in the Google Cloud console, and where to paste it.
+fn setup_body<T: Paned>(this: &T, what: &str, cx: &mut Context<T>) -> Div {
+    let field = |state: &gpui::Entity<InputState>| {
+        div()
+            .w_full()
+            .border_1()
+            .border_color(ink())
+            .px(px(6.))
+            .child(Input::new(state).appearance(false))
+    };
+    let step = |n: &str, words: &str| {
+        div()
+            .flex()
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex_none()
+                    .font_family(FONT_MONO)
+                    .text_size(META_SIZE)
+                    .child(n.to_owned()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(META_SIZE)
+                    .child(words.to_owned()),
+            )
+    };
+    let mut body = div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .w_full()
+        .child(div().child(format!(
+            "Connect Google to see your {what} here. FEMME signs in through a Google app of your own: make it once in the Google Cloud console (about 10 minutes; Google cannot make it for you), then paste its ID and secret below."
+        )))
+        .child(step("1", "Make a project; enable the Gmail API and the Google Calendar API."))
+        .child(step("2", "OAuth consent screen: External, add each of your addresses as a test user, then Publish app (in Testing, sign-ins end after 7 days)."))
+        .child(step("3", "Credentials, Create credentials, OAuth client ID, type Desktop app."))
+        .child(
+            link_button("g-console", "open the Google Cloud console ↗")
+                .on_click(|_, _, cx| cx.open_url(CONSOLE)),
+        );
+    if let Some(s) = this.shell_ref().setup.as_ref() {
+        body = body
+            .child(field(&s.id))
+            .child(field(&s.secret))
+            .child(if s.saving {
+                meta("saving…").into_any_element()
+            } else {
+                ui::button_dark("g-save-app", "Save and sign in")
+                    .flex_none()
+                    .on_click(cx.listener(|t, _, window, cx| save_app(t, window, cx)))
+                    .into_any_element()
+            });
+    }
+    body
+}
+
 /// Gives up waiting for the browser.
 fn cancel_sign_in<T: Paned>(this: &mut T, cx: &mut Context<T>) {
     let shell = this.shell();
@@ -339,13 +470,7 @@ pub(crate) fn link_body<T: Paned>(this: &T, what: &str, cx: &mut Context<T>) -> 
                 ui::button("g-retry", "try again")
                     .on_click(cx.listener(|t, _, window, cx| status(t, window, cx))),
             ),
-        Link::Unset => body
-            .child(div().child(format!(
-                "The Google app is not set up yet, so FEMME cannot read your {what}."
-            )))
-            .child(meta(
-                "docs/google.md: put GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in the key vault",
-            )),
+        Link::Unset => body.child(setup_body(this, what, cx)),
         Link::Accounts(_) => body
             .child(div().child(format!("Sign in to see your {what} here.")))
             .child(sign_in_row(this, "Sign in with Google", cx)),

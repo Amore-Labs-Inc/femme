@@ -72,6 +72,12 @@ impl Fixture {
     }
 
     /// Answers `op` as the daemon would.
+    /// The Google app's id and secret were saved.
+    pub fn configure(&mut self) {
+        self.configured = true;
+    }
+
+    /// The fake's answer to `op`.
     pub fn answer(&mut self, op: GoogleOp) -> Result<GoogleResp, String> {
         if !self.configured && op != GoogleOp::Status {
             return Err("the Google app is not set up (docs/google.md)".into());
