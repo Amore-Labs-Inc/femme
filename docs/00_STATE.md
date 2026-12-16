@@ -19,4 +19,5 @@ something only the owner can answer; nothing is built on a guess until they do.
 | Eye care on the owner's laptop (real webcam, real screen tint) | `awaiting-human`: needs their yes; only recorded clips so far. |
 | Which kind of app the in-FEMME preview handles first (web, phone, desktop) | `awaiting-human` |
 | Whether the yes/no decision model scores router suggestions or gates web searches | `awaiting-human` |
+| Local models switch: where the engine and the Inkling 2 Mini weights sit on the laptop, which offload flags its 4050 needs, and the context window pi should be told | `awaiting-human`: the switch reads `~/inkling` (`FEMME_LOCAL_MODELS_DIR`), `llama-server` + `inkling-2-mini-sq-10.gguf`, `FEMME_INKLING_CTX` / `FEMME_INKLING_ARGS`; the defaults are guesses until the owner says. The patched provider sets no `contextWindow`, so pi does not compact before the server (`-c`) refuses; a window and a `reserveTokens` under it (default 16384) must be chosen together. |
 | A gaze that settles very low for good reads as shut until the camera restarts | Known limit of D5; no fix chosen. |

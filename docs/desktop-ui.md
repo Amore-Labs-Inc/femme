@@ -245,6 +245,23 @@ Keep it current: when your module's public API changes, edit your section in the
   Python venv at `~/odesa/.venv` and the weights at `~/odesa/model` (`FEMME_DICTATION_DIR`),
   served by `desktop/src/dictation/server.py` on `127.0.0.1:8177`. `FEMME_DICTATION_BITS=8` loads
   it in 8 bits: 2.3 GB, four times slower. Nothing leaves the computer.
+- **Local models**: the menu's "Local models" switch loads Inkling 2 Mini (uncensored) on this
+  computer with llama.cpp (`llama-server`, about half a minute) and unloads it again; the choice is
+  kept in `$XDG_STATE_HOME/femme/local-models`. While it is on, `/model inkling` in a pi chat
+  (`inkling/inkling-2-mini-sq-10`) has a server at `127.0.0.1:8178`, and turning the switch on
+  makes sure pi's `~/.pi/agent/models.json` has that provider pointing there: added when missing,
+  repaired in place (`baseUrl`, `api`, a missing `apiKey`) when it exists, the owner's own fields
+  and other models kept; `FEMME_PI_DIR` moves the folder. A models.json that is not one, or that
+  cannot be written, shows a red dot and the reason while the model itself still runs. A server
+  already answering on 8178 (another program, or one left by a run killed hard) is reported, not
+  adopted; the pidfile `$XDG_STATE_HOME/femme/local-models.pid` lets the next run end its own
+  orphan first. The engine's output is in `local-models.log` beside it. Loading is polled for 300 s:
+  past that the red dot says so and the server is left running. The model is not part of FEMME: it
+  is expected in `~/inkling` (`FEMME_LOCAL_MODELS_DIR`) as `llama-server` (or the one on PATH,
+  `FEMME_LLAMA_SERVER`) and `inkling-2-mini-sq-10.gguf` (`FEMME_INKLING_GGUF`).
+  `FEMME_INKLING_CTX` (16384) and `FEMME_INKLING_ARGS` (offload flags) tune it; `--jinja` is
+  passed for tool calling. Nothing leaves the computer. The switch is on the laptop only: the model
+  needs that machine's graphics card.
 - **Compaction runs on Haiku**: a Claude chat's compaction, automatic or a typed `/compact`
   (same steps, started by the daemon, nothing to resume), is written by Haiku at xhigh,
   about ten times faster to finish than the chat's own model on a long conversation. Claude Code
@@ -607,7 +624,7 @@ teal for the hourly rest, yellow for the blinking exercise (`heart::colour`).
 | Agent | Branch | Owns (only these files) | Public API (stubs are in place, compile-clean) |
 |---|---|---|---|
 | shell | `ui/shell` | `desktop/src/app.rs`, `main.rs`, `lib.rs` (mod list), deletes `panels.rs` and `bench.rs`'s transcript parts | `FemmeApp` layout, keymap, mounts every module below, focus cycle, integration owner |
-| menu | `ui/menu` | `desktop/src/menu.rs` | `FemmeMenu::new(net, cx)`, emits `MenuEvent::{Accounts, CheckUpdates, Reconnect, Quit, ToggleBlink, ToggleWarmth}`; renders the wordmark button + dropdown (with a `Dark mode` switch that calls `theme::set_dark` itself and emits nothing, and the two eye care switches, which show what `set_eyecare` last told them); "check for updates" compares `env!("FEMME_COMMIT")` (add `desktop/build.rs` to stamp it) with `Req::ServerInfo.deployed` and says what the timer will do |
+| menu | `ui/menu` | `desktop/src/menu.rs` | `FemmeMenu::new(net, cx)`, emits `MenuEvent::{Accounts, CheckUpdates, Reconnect, Quit, ToggleBlink, ToggleWarmth, ToggleDictation, ToggleLocalModels}`; renders the wordmark button + dropdown (with a `Dark mode` switch that calls `theme::set_dark` itself and emits nothing, and the two eye care switches, which show what `set_eyecare` last told them, and the dictation and local models switches, which show what `set_dictation` / `set_local_models` last told them); "check for updates" compares `env!("FEMME_COMMIT")` (add `desktop/build.rs` to stamp it) with `Req::ServerInfo.deployed` and says what the timer will do |
 | accounts | `ui/accounts` | `desktop/src/accounts.rs` | `AccountsOverlay::new(net, cx)`, `open/close/is_open`; data from `Req::BoardApi{GET /api/accounts, GET /api/keys}`, `Req::Caps`; actions `POST /api/accounts/switch`, `POST/DELETE /api/keys…`, `Req::SetCap` |
 | sidebar | `ui/sidebar` | `desktop/src/sidebar.rs` | `Sidebar::new(net, cx)`, `set_selected(sid, cx)`, emits `OpenSession(Sid)`; lists `Net.model.sessions` that are live, newest first, status dot, title as `net::title` |
 | sessions | `ui/sessions` | `desktop/src/net.rs`, `desktop/src/session.rs` | `Net::current()/set_current()`, `session::open_at_start(net, cx)`; status/attention handling; `Model` fields other agents read stay (`sessions`, `panes`, `link`, `rtt_ms`, `current`) |

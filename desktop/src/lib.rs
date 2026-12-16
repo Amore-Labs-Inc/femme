@@ -18,6 +18,7 @@ pub mod files;
 pub mod frame;
 pub mod google;
 pub mod lightbox;
+pub mod local_models;
 pub mod menu;
 pub mod motion;
 pub mod net;

@@ -1,5 +1,6 @@
 //! The `femme` button at the top left and the dropdown it opens: version, check for updates,
-//! pull requests, accounts, dark mode, eye care, screen warmth, reconnect, quit. The shell mounts it (see
+//! pull requests, accounts, dark mode, eye care, screen warmth, dictation, local models, reconnect,
+//! quit. The shell mounts it (see
 //! docs/desktop-ui.md) and handles [`MenuEvent::PullRequests`], [`MenuEvent::Accounts`],
 //! [`MenuEvent::Reconnect`] and [`MenuEvent::Quit`].
 //!
@@ -91,6 +92,8 @@ pub enum MenuEvent {
     ToggleWarmth,
     /// Turn dictation on or off. The menu stays open to show the new state.
     ToggleDictation,
+    /// Turn local models on or off. The menu stays open to show the new state.
+    ToggleLocalModels,
     /// Drop the connection and connect again.
     Reconnect,
     /// Close the app.
@@ -217,12 +220,13 @@ enum Item {
     Blink,
     Warmth,
     Dictation,
+    LocalModels,
     Reconnect,
     Quit,
 }
 
 impl Item {
-    const ALL: [Item; 9] = [
+    const ALL: [Item; 10] = [
         Item::Check,
         Item::PullRequests,
         Item::Accounts,
@@ -230,6 +234,7 @@ impl Item {
         Item::Blink,
         Item::Warmth,
         Item::Dictation,
+        Item::LocalModels,
         Item::Reconnect,
         Item::Quit,
     ];
@@ -243,6 +248,7 @@ impl Item {
             Item::Blink => "Eye care",
             Item::Warmth => "Screen warmth",
             Item::Dictation => "Dictation",
+            Item::LocalModels => "Local models",
             Item::Reconnect => "Reconnect",
             Item::Quit => "Quit",
         }
@@ -257,6 +263,7 @@ impl Item {
             Item::Blink => "menu-blink",
             Item::Warmth => "menu-warmth",
             Item::Dictation => "menu-dictation",
+            Item::LocalModels => "menu-local-models",
             Item::Reconnect => "menu-reconnect",
             Item::Quit => "menu-quit",
         }
@@ -299,6 +306,11 @@ const DICTATION_TIP: &str = "Loads a speech model on this computer's graphics ca
     Then hold Ctrl+Alt in the message box and speak: letting go writes what you said, Esc drops \
     it. \
     English only; nothing leaves this computer.";
+
+/// The tooltip of the "Local models" row when nothing is wrong.
+const LOCAL_MODELS_TIP: &str = "Loads Inkling 2 Mini (uncensored) on this computer with llama.cpp \
+    for the inkling chat (about 0.5 min to load). \
+    Nothing leaves this computer.";
 
 /// The row under "Check for updates".
 #[derive(Debug)]
@@ -383,6 +395,8 @@ pub struct FemmeMenu {
     eyecare: (Toggle, Toggle),
     /// The "Dictation" row.
     dictation: Toggle,
+    /// The "Local models" row.
+    local_models: Toggle,
     _keys: Subscription,
 }
 
@@ -413,6 +427,7 @@ impl FemmeMenu {
             accounts_alert: false,
             eyecare: Default::default(),
             dictation: Toggle::default(),
+            local_models: Toggle::default(),
             _keys: keys,
         }
     }
@@ -429,6 +444,14 @@ impl FemmeMenu {
     pub fn set_dictation(&mut self, dictation: Toggle, cx: &mut Context<Self>) {
         if self.dictation != dictation {
             self.dictation = dictation;
+            cx.notify();
+        }
+    }
+
+    /// What the "Local models" row shows.
+    pub fn set_local_models(&mut self, local_models: Toggle, cx: &mut Context<Self>) {
+        if self.local_models != local_models {
+            self.local_models = local_models;
             cx.notify();
         }
     }
@@ -531,13 +554,15 @@ impl FemmeMenu {
                 crate::usage::switched(theme::is_dark(), "dark mode: on", "dark mode: off", cx);
                 return;
             }
-            Item::Blink | Item::Warmth | Item::Dictation => {
+            Item::Blink | Item::Warmth | Item::Dictation | Item::LocalModels => {
                 // The row shows the new state: stay open, as for dark mode.
                 self.open(cx);
                 cx.emit(match item {
                     Item::Blink => MenuEvent::ToggleBlink,
                     Item::Warmth => MenuEvent::ToggleWarmth,
-                    _ => MenuEvent::ToggleDictation,
+                    Item::Dictation => MenuEvent::ToggleDictation,
+                    Item::LocalModels => MenuEvent::ToggleLocalModels,
+                    other => unreachable!("{other:?} is not a switch row"),
                 });
                 return;
             }
@@ -720,7 +745,10 @@ impl FemmeMenu {
 
     /// One row of the dropdown.
     fn row(&self, item: Item, cx: &mut Context<Self>) -> Stateful<Div> {
-        if matches!(item, Item::Blink | Item::Warmth | Item::Dictation) {
+        if matches!(
+            item,
+            Item::Blink | Item::Warmth | Item::Dictation | Item::LocalModels
+        ) {
             return self.eyecare_row(item, cx);
         }
         self.row_box(item, cx)
@@ -739,7 +767,10 @@ impl FemmeMenu {
         let (toggle, tip) = match item {
             Item::Blink => (&self.eyecare.0, BLINK_TIP),
             Item::Warmth => (&self.eyecare.1, WARMTH_TIP),
-            _ => (&self.dictation, DICTATION_TIP),
+            Item::Dictation => (&self.dictation, DICTATION_TIP),
+            Item::LocalModels => (&self.local_models, LOCAL_MODELS_TIP),
+            // only the rows `row` sends here
+            other => unreachable!("{other:?} is not a switch row"),
         };
         let tip: SharedString = toggle.trouble.clone().map_or(tip.into(), Into::into);
         let label = div()
@@ -833,6 +864,7 @@ impl FemmeMenu {
         .child(self.row(Item::Blink, cx))
         .child(self.row(Item::Warmth, cx))
         .child(self.row(Item::Dictation, cx))
+        .child(self.row(Item::LocalModels, cx))
         .child(self.row(Item::Reconnect, cx))
         .child(rule())
         .child(self.row(Item::Quit, cx))
@@ -1026,10 +1058,12 @@ mod tests {
         assert_eq!(Item::step(Some(DarkMode), true), Blink);
         assert_eq!(Item::step(Some(Blink), true), Warmth);
         assert_eq!(Item::step(Some(Warmth), true), Dictation);
-        assert_eq!(Item::step(Some(Dictation), true), Reconnect);
+        assert_eq!(Item::step(Some(Dictation), true), LocalModels);
+        assert_eq!(Item::step(Some(LocalModels), true), Reconnect);
         assert_eq!(Item::step(Some(Quit), true), Check);
         assert_eq!(Item::step(Some(Check), false), Quit);
-        assert_eq!(Item::step(Some(Reconnect), false), Dictation);
+        assert_eq!(Item::step(Some(Reconnect), false), LocalModels);
+        assert_eq!(Item::step(Some(LocalModels), false), Dictation);
         assert_eq!(Item::step(Some(Dictation), false), Warmth);
         assert_eq!(Item::step(Some(Warmth), false), Blink);
         assert_eq!(Item::step(Some(Blink), false), DarkMode);
@@ -1056,7 +1090,8 @@ mod tests {
         assert_eq!(at(Item::Blink), at(Item::DarkMode) + 1);
         assert_eq!(at(Item::Warmth), at(Item::Blink) + 1);
         assert_eq!(at(Item::Warmth) + 1, at(Item::Dictation));
-        assert_eq!(at(Item::Dictation) + 1, at(Item::Reconnect));
+        assert_eq!(at(Item::Dictation) + 1, at(Item::LocalModels));
+        assert_eq!(at(Item::LocalModels) + 1, at(Item::Reconnect));
         assert_eq!(Item::Blink.label(), "Eye care");
         assert_eq!(Item::Warmth.label(), "Screen warmth");
         // The blink row's words promise what the camera does and does not do.

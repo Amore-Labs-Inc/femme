@@ -364,6 +364,8 @@ pub struct FemmeApp {
     eyecare: EyeCare,
     /// The dictation switch of the menu, and the speech model it loads.
     dictation: Entity<crate::dictation::Dictation>,
+    /// The local models switch of the menu, and the llama.cpp server it runs.
+    local_models: Entity<crate::local_models::LocalModels>,
     /// The chats open beside the selected one (`app/split.rs`).
     splits: Vec<split::Split>,
     /// The benchmark's synthetic terminals; empty otherwise.
@@ -518,6 +520,19 @@ impl FemmeApp {
         };
         dictation_row(&dictation, cx);
         subs.push(cx.observe(&dictation, move |_, d, cx| dictation_row(&d, cx)));
+        let local_models = cx.new(crate::local_models::LocalModels::new);
+        let local_models_row = {
+            let menu = menu.clone();
+            move |m: &Entity<crate::local_models::LocalModels>, cx: &mut App| {
+                let row = crate::menu::Toggle {
+                    on: m.read(cx).is_on(),
+                    trouble: m.read(cx).trouble().map(str::to_owned),
+                };
+                menu.update(cx, |menu, cx| menu.set_local_models(row, cx));
+            }
+        };
+        local_models_row(&local_models, cx);
+        subs.push(cx.observe(&local_models, move |_, m, cx| local_models_row(&m, cx)));
         let shown = net.as_ref().map_or_else(Shown::no_daemon, |n| {
             let net = n.read(cx);
             Shown::of(&net.model, note_of(net))
@@ -547,6 +562,7 @@ impl FemmeApp {
             lightbox,
             eyecare,
             dictation,
+            local_models,
             splits: Vec::new(),
             panes,
             shown,
@@ -735,6 +751,11 @@ impl FemmeApp {
                 let on = !self.dictation.read(cx).is_on();
                 self.dictation.update(cx, |d, cx| d.set_on(on, cx));
                 crate::usage::switched(on, "dictation: on", "dictation: off", cx);
+            }
+            MenuEvent::ToggleLocalModels => {
+                let on = !self.local_models.read(cx).is_on();
+                self.local_models.update(cx, |m, cx| m.set_on(on, cx));
+                crate::usage::switched(on, "local models: on", "local models: off", cx);
             }
             MenuEvent::Quit => cx.quit(),
             // The menu says what the timer will do by itself.
