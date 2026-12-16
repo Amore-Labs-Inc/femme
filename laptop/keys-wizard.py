@@ -4,8 +4,8 @@
     python3 laptop/keys-wizard.py scan      # finds, names and describes them: ~/keys-review.md
     python3 laptop/keys-wizard.py import    # sends the ticked rows of ~/keys-review.md to the box
 
-`scan` looks through .env files, shell startup files and small config files under your home
-folder. A small local model (ollama, KEYS_MODEL, default qwen3:4b-instruct-2507-q4_K_M) proposes
+`scan` looks through .env files and shell startup files under your home folder, and Stripe's
+config (other app config folders are browser profiles and app logins, left alone). A small local model (ollama, KEYS_MODEL, default qwen3:4b-instruct-2507-q4_K_M) proposes
 a name and a one-line description for each find. It sees the variable's name, the file and a
 masked value (the first characters and the length), never the value itself. The review file has
 no values either, so it can be shown to anyone, Claude included.
@@ -42,7 +42,9 @@ SKIP_DIRS = {
 # Logins of apps that manage their own (Claude, Codex, gh, opencode): not API keys to move.
 SKIP_PATHS = [".claude", ".codex", ".config/gh", ".local/share/opencode", ".pi", ".ssh",
               ".gnupg", ".local/share/keyrings", ".config/chromium", ".config/google-chrome",
-              ".local/share/Steam", "odesa", "inkling", "models"]
+              ".local/share/Steam", "odesa", "inkling", "models", "config-pre-quattro"]
+# App config folders are mostly browser profiles and app logins: only these hold API keys.
+CONFIG_DIRS = [".config/stripe"]
 CONFIG_EXT = {".json", ".toml", ".yaml", ".yml", ".ini", ".conf", ".cfg"}
 RC_FILES = [".bashrc", ".zshrc", ".profile", ".bash_profile", ".zprofile", ".config/fish/config.fish",
             ".aws/credentials", ".npmrc", ".netrc", ".pypirc"]
@@ -81,7 +83,7 @@ def files():
         for n in names:
             p = r / n
             envish = n == ".env" or n.startswith(".env.") or n.endswith(".env")
-            config = p.suffix in CONFIG_EXT and (".config" in p.parts or envish)
+            config = p.suffix in CONFIG_EXT and any(str(p).startswith(str(HOME / c)) for c in CONFIG_DIRS)
             if (envish or config) and not n.endswith((".example", ".sample", ".template")):
                 try:
                     if p.is_file() and p.stat().st_size <= MAX_SIZE:
