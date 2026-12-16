@@ -17,10 +17,11 @@ FEMME signs in through a Google app of your own:
    - Press **Publish app**. An app left in "Testing" loses its sign-ins every 7 days.
    - Google warns that the app is unverified when you sign in; continue past it.
 3. Create an OAuth client ID of type **Desktop app**.
-4. Store its ID and secret in the key vault, on the box:
-   `femmed keys add GOOGLE_CLIENT_ID --about "FEMME Google app"` and
-   `femmed keys add GOOGLE_CLIENT_SECRET --about "FEMME Google app"`. Paste the value, then
-   press Enter and Ctrl-D.
+4. Paste its ID and secret into the Mail or Calendar panel and press **Save and sign in**. The
+   panel shows these steps and a link to the console while the app is not set up. Both values go
+   to the key vault as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` (`Req::Keys`), and the sign-in
+   starts. From a terminal on the box, `femmed keys add GOOGLE_CLIENT_ID` (value on stdin) does the
+   same.
 
 ## Signing in
 
