@@ -17,6 +17,8 @@ use crate::session::GATEWAY;
 
 /// The usable models' entries are written here (`<home>/.pi/agent/models.json`).
 const PI_MODELS: &str = ".pi/agent/models.json";
+/// The window pi is told a gateway model has, at most: pi auto-compacts 16k below it.
+const PI_WINDOW: u64 = 256_000;
 /// Where the gateway's key is, as pi reads it: never the key itself in pi's file.
 const KEY_FILE: &str = ".config/opengateway/key";
 
@@ -108,7 +110,9 @@ fn chat_models(all: &Value, mine: &Value) -> (Vec<GatewayModel>, Vec<Value>) {
                     .as_array()
                     .is_some_and(|e| !e.is_empty()),
                 "input": if image { json!(["text", "image"]) } else { json!(["text"]) },
-                "contextWindow": m["context_window"].as_u64().unwrap_or(128_000),
+                // pi compacts at the window less 16k: capped, a long chat stays under the
+                // gateway's long-context price tier (>256K) instead of filling 1M first
+                "contextWindow": m["context_window"].as_u64().unwrap_or(128_000).min(PI_WINDOW),
                 "maxTokens": m["max_output_tokens"].as_u64().unwrap_or(8_192),
             }));
         }
