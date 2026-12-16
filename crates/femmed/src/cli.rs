@@ -230,6 +230,21 @@ pub enum Command {
         #[command(subcommand)]
         cmd: Option<TeamCmd>,
     },
+    /// Puts a question to a guest's gateway chat (the one their femme MCP `ask` reaches) and
+    /// prints its answer: how Exposure Instinct hands on a teammate's WhatsApp message.
+    Ask {
+        /// The guest (`docs/guests.md`).
+        #[arg(long)]
+        guest: String,
+        /// Where it came from, told to the chat (`on WhatsApp: ...`).
+        #[arg(long, default_value = "through the femme MCP")]
+        via: String,
+        /// How long to wait for the answer, in seconds.
+        #[arg(long, default_value_t = 240)]
+        wait: u64,
+        /// The message; read from stdin when left out.
+        text: Option<String>,
+    },
     /// The key vault: with no more words, the API keys the user stored (name and what each is
     /// for, never the value). `femmed keys run NAME -- <command>` uses one.
     Keys {
@@ -722,6 +737,22 @@ pub async fn run(cli: Cli) -> ExitCode {
             ExitCode::SUCCESS
         }
         Command::Learn => finish("learn", crate::router::learn::run(&Config::load()).await),
+        Command::Ask {
+            guest,
+            via,
+            wait,
+            text,
+        } => {
+            let text = match text {
+                Some(t) => t,
+                None => match crate::keys::read_value() {
+                    Ok(t) => t,
+                    Err(e) => return finish("ask", Err(e.into())),
+                },
+            };
+            let wait = std::time::Duration::from_secs(wait);
+            finish("ask", crate::mcp::ask_as(&guest, text, &via, wait).await)
+        }
         Command::Keys { cmd } => {
             let dir = Config::load().state_dir;
             let op = match cmd {

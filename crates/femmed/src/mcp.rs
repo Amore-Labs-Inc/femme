@@ -116,6 +116,17 @@ pub(crate) async fn connect(name: &str) -> anyhow::Result<Server> {
 }
 
 /// Runs the server until stdin closes. `guest`: only that guest's own chats ([`crate::guest`]).
+/// `femmed ask`: puts `text` to guest `name`'s gateway chat, the one their femme MCP `ask` uses,
+/// and returns its answer (`docs/guests.md`). Exposure Instinct sends a teammate's WhatsApp
+/// messages this way.
+pub async fn ask_as(name: &str, text: String, via: &str, wait: Duration) -> anyhow::Result<String> {
+    let mut srv = connect(&format!("femmed ask {name}")).await?;
+    let name =
+        crate::guest::name(name).ok_or_else(|| anyhow::anyhow!("not a guest name: {name:?}"))?;
+    srv.guest = Some(crate::guest::dir(&config::Config::load().home, name));
+    srv.ask(text, via, wait).await
+}
+
 pub async fn run(guest: Option<String>) -> anyhow::Result<()> {
     let mut srv = connect("femmed mcp").await?;
     if let Some(name) = guest {
@@ -215,7 +226,7 @@ impl Server {
         match name {
             "ask" if self.guest.is_some() => {
                 let text = s("text").ok_or_else(|| anyhow::anyhow!("text is required"))?;
-                self.ask(text).await
+                self.ask(text, "through the femme MCP", ASK_WAIT).await
             }
             "list_chats" => self.list().await,
             "read_chat" => {
@@ -296,9 +307,9 @@ impl Server {
     }
 
     /// A guest's question to their own gateway chat (the open chat in their folder labelled with
-    /// their name; started when there is none), and its answer once its turn ends, up to
-    /// [`ASK_WAIT`].
-    async fn ask(&self, text: String) -> anyhow::Result<String> {
+    /// their name; started when there is none), and its answer once its turn ends, up to `wait`.
+    /// `via` says where it came from (the MCP, WhatsApp): the same chat answers both.
+    async fn ask(&self, text: String, via: &str, wait: Duration) -> anyhow::Result<String> {
         let dir = self.guest.clone().unwrap_or_default();
         let who = dir
             .file_name()
@@ -338,13 +349,13 @@ impl Server {
             .map_or(0, |i| i.seq);
         let req = Req::Prompt {
             sid,
-            text: format!("[{who}, a teammate, through the femme MCP]\n{text}"),
+            text: format!("[{who}, a teammate, {via}]\n{text}"),
             attachments: Vec::new(),
             how: PromptHow::Queue,
         };
         self.client.request_timeout(req, WAIT).await?;
         let started = std::time::Instant::now();
-        while started.elapsed() < ASK_WAIT {
+        while started.elapsed() < wait {
             tokio::time::sleep(Duration::from_secs(2)).await;
             let Some(s) = self.session(sid).await else {
                 anyhow::bail!("the chat {sid} closed");
