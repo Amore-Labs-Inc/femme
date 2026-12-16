@@ -60,13 +60,14 @@ Keep it current: when your module's public API changes, edit your section in the
   is read from the session's model, not its agent, so it changes when the model is switched
   mid-chat (`/model deepseek`); its tooltip is the model's id. `ctrl-shift-b` and a thin edge
   handle collapse/expand it. The title bar's `+` is the one place a chat starts
-  (`sidebar/new.rs`): a menu under it asks the model (`claude`, `deepseek`, `inkling 2 mini
-  (uncensored)`, `antigravity`, `subq savant`, `opengateway…`), then, for claude, deepseek, antigravity and subq savant while `femmed local` is connected, the box (`femme`
+  (`sidebar/new.rs`): a menu under it in two sections. `new chat` lists the models (`claude`,
+  `deepseek`, `inkling 2 mini (uncensored)`, `antigravity`, `subq savant`, `any opengateway
+  model…`) and `claude in a folder…`; `previous chat` has `open a past chat…`. A model then asks, for claude, deepseek, antigravity and subq savant while `femmed local` is connected, the box (`femme`
   or `this laptop`); without the local daemon they start on femme at once. Inkling is served on the
   laptop only (pi's `inkling` provider, a local llama.cpp server): it starts there without asking,
   and is dimmed with `needs this laptop` while the local daemon is down. `subq savant` starts a
   headless opencode chat (`opencode acp`, `crates/femme-agents/src/opencode.rs`) on
-  `subq/subq-savant-1.4`, with the key opencode has on that machine. `opengateway…` lists the
+  `subq/subq-savant-1.4`, with the key opencode has on that machine. `any opengateway model…` lists the
   chat models OpenGateway serves now, asked of that box's daemon (`Req::GatewayModels`,
   `crates/femmed/src/gateway.rs`: the public catalogue, and the same list fetched with the key in
   `~/.config/opengateway/key` to know which ones its plan covers): `on your plan` first, each
@@ -79,7 +80,7 @@ Keep it current: when your module's public API changes, edit your section in the
   Agent Client Protocol over stdio; `crates/femme-agents/src/agy.rs`) on the model agy starts with:
   like a Claude chat it never stops to ask for a permission, a message sent while it works waits
   for the turn to end (ACP has no steering), and a question it asks in text is answered by the
-  next message. `femmed` resumes one by its ACP session id (`SessionCreate.resume`, headless). `past chats…`
+  next message. `femmed` resumes one by its ACP session id (`SessionCreate.resume`, headless). `open a past chat…`
   asks the box the same way, then lists that machine's Claude Code conversations no FEMME chat
   holds (`Req::Conversations { limit: 200 }`: the ones run in a plain terminal, and those of closed
   chats), grouped by project, projects and the chats within them newest first, a heading per
@@ -96,8 +97,8 @@ Keep it current: when your module's public API changes, edit your section in the
   transcript shows the branch the session was left on (`~/.pi/agent/sessions/*/<time>_<id>.jsonl`), the chat
   goes by the session's name or first message, and a session another chat holds is refused (`Conflict`).
   An older daemon that knows no pi request still lists its Claude conversations. `looking…`,
-  `no past chats here` and a failed request (both refused) show as rows. The last row,
-  `project…`, opens the projects picker. A model's chat starts headless in the home directory and is shown; one
+  `no past chats here` and a failed request (both refused) show as rows. `claude in a folder…`
+  opens the projects picker. A model's chat starts headless in the home directory and is shown; one
   request at a time (the `+` dims meanwhile). Up/Down/Enter/Esc drive the menu wherever the keyboard
   is, a press outside closes it. The foot keeps only the `ctrl-shift-b` hint; the empty list points
   at the `+`. A folder header's `+` starts a Claude chat in that folder. Nothing else on the left (no accounts, no lanes). From a shell on the box,

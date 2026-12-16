@@ -1,10 +1,11 @@
-//! The title bar's `+`: the one place a chat starts. Its menu asks for the model (`claude`,
-//! `deepseek`, `inkling 2 mini (uncensored)`, `antigravity`, `subq savant`), then, while `femmed local`
-//! is connected, the box: `femme` or `this laptop`. Inkling is served on the laptop only, so it goes
-//! there without asking and is dimmed while that daemon is down. `past chats…` asks the box the
+//! The title bar's `+`: the one place a chat starts. Its menu has two sections. `new chat` lists the
+//! models (`claude`, `deepseek`, `inkling 2 mini (uncensored)`, `antigravity`, `subq savant`, `any
+//! opengateway model…`) and `claude in a folder…`; `previous chat` has `open a past chat…`. A model
+//! then asks, while `femmed local` is connected, the box: `femme` or `this laptop`. Inkling is served on the laptop only, so it goes
+//! there without asking and is dimmed while that daemon is down. `open a past chat…` asks the box the
 //! same way, then lists that machine's Claude Code conversations and pi sessions (deepseek, inkling)
 //! no FEMME chat holds: picking one opens it as a chat, a Claude one as a copy while a terminal
-//! still has it open. The last row, `project…`, opens the projects picker as the `+` did before.
+//! still has it open. `claude in a folder…` opens the projects picker (a Claude chat in the folder picked).
 //!
 //! While it is open Up/Down move the highlight, Enter picks and Esc closes, wherever the keyboard is
 //! (the femme menu's way: the focus never moves, so the composer keeps its caret); a press outside
@@ -62,8 +63,8 @@ impl Pick {
             Pick::Inkling => "inkling 2 mini (uncensored)",
             Pick::Antigravity => "antigravity",
             Pick::Subq => "subq savant",
-            Pick::Gateway => "opengateway…",
-            Pick::Existing => "past chats…",
+            Pick::Gateway => "any opengateway model…",
+            Pick::Existing => "open a past chat…",
         }
     }
 
@@ -206,15 +207,31 @@ const KNOWN_PROJECTS: &[(&str, &str)] = &[
 
 /// Folders that name no project on their own: a chat opened in one is grouped by its title.
 const SHARED: &[&str] = &[
-    "home", "darkwarro", "documents", "web_apps", "web-apps", "twitter", "desktop", "repos", "repo",
-    "projects", "src", "var", "opt", "users", "root", "claude", ".claude",
+    "home",
+    "darkwarro",
+    "documents",
+    "web_apps",
+    "web-apps",
+    "twitter",
+    "desktop",
+    "repos",
+    "repo",
+    "projects",
+    "src",
+    "var",
+    "opt",
+    "users",
+    "root",
+    "claude",
+    ".claude",
 ];
 
 /// A cwd segment, lowercased, with a version/hex suffix cut (`exposure.5b13…`, `ps2-rea-2`).
 fn segment(seg: &str) -> String {
     let s = seg.to_lowercase();
     let s = s.split('.').next().unwrap_or("");
-    s.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-').to_string()
+    s.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-')
+        .to_string()
 }
 
 /// The project a past chat belongs to: a known project folder in its path, else the deepest real
@@ -223,7 +240,11 @@ fn project_of(cwd: &str, title: &str) -> String {
     if cwd.starts_with("/tmp") {
         return "scratch".to_owned();
     }
-    let mut segs: Vec<String> = cwd.split('/').filter(|s| !s.is_empty()).map(segment).collect();
+    let mut segs: Vec<String> = cwd
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(segment)
+        .collect();
     // The folder right under `home`/`Users` is the user's own name: it names no project.
     if segs.len() > 1 && matches!(segs[0].as_str(), "home" | "users") {
         segs.remove(1);
@@ -244,7 +265,10 @@ fn project_in_title(title: &str) -> Option<String> {
     let t = title.to_lowercase();
     KNOWN_PROJECTS
         .iter()
-        .filter(|(k, _)| t.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == *k))
+        .filter(|(k, _)| {
+            t.split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|w| w == *k)
+        })
         .max_by_key(|(k, _)| k.len())
         .map(|(_, name)| (*name).to_owned())
 }
@@ -461,6 +485,8 @@ pub(super) enum Act {
 /// One row: its words, what it does, and why it cannot (`Some`: dimmed, inert, the reason after).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Entry {
+    /// The section heading drawn above this row (`new chat`, `previous chat`), on a section's first row.
+    head: Option<&'static str>,
     label: &'static str,
     act: Act,
     off: Option<&'static str>,
@@ -482,28 +508,42 @@ fn after(p: Pick, remote: bool, local: bool) -> (Act, Option<&'static str>) {
 /// The rows of `step` (none for the list, whose rows are [`conv_rows`]).
 pub(super) fn entries(step: Step, remote: bool, local: bool) -> Vec<Entry> {
     match step {
-        Step::Model => Pick::ALL
-            .into_iter()
-            .map(|p| {
+        Step::Model => {
+            let model = |p: Pick| {
                 let (act, off) = after(p, remote, local);
                 Entry {
+                    head: None,
                     label: p.label(),
                     act,
                     off,
                 }
-            })
-            .chain([Entry {
-                label: "project…",
+            };
+            let mut v: Vec<Entry> = Pick::ALL
+                .into_iter()
+                .filter(|p| *p != Pick::Existing)
+                .map(model)
+                .collect();
+            v[0].head = Some("new chat");
+            v.push(Entry {
+                head: None,
+                label: "claude in a folder…",
                 act: Act::Project,
                 off: None,
-            }])
-            .collect(),
+            });
+            v.push(Entry {
+                head: Some("previous chat"),
+                ..model(Pick::Existing)
+            });
+            v
+        }
         Step::Place(p) => [
             ("femme", BoxId::Remote, remote),
             ("this laptop", BoxId::Local, local),
         ]
         .into_iter()
-        .map(|(label, on, up)| Entry {
+        .enumerate()
+        .map(|(i, (label, on, up))| Entry {
+            head: (i == 0).then_some("run on"),
             label,
             act: p.on(on),
             off: (!up).then_some("offline"),
@@ -614,7 +654,11 @@ impl Sidebar {
                 Err(e) => Models::Failed(e),
             };
             this.update(cx, |this, cx| {
-                let Some(m) = this.new_menu.as_mut().filter(|m| m.step == Step::Models(on)) else {
+                let Some(m) = this
+                    .new_menu
+                    .as_mut()
+                    .filter(|m| m.step == Step::Models(on))
+                else {
                     return;
                 };
                 m.models = got;
@@ -677,7 +721,9 @@ impl Sidebar {
         }
         if let Step::List(on) = step {
             let req = self.new_menu.as_ref().and_then(|m| {
-                let at = conv_rows(&m.convs, 0, &m.query).get(ix).and_then(|r| r.conv)?;
+                let at = conv_rows(&m.convs, 0, &m.query)
+                    .get(ix)
+                    .and_then(|r| r.conv)?;
                 match &m.convs {
                     Convs::Got(v) => v.get(at).map(resume),
                     _ => None,
@@ -742,14 +788,10 @@ impl Sidebar {
     /// Esc closes. Anything else goes where it was going.
     pub(super) fn new_key(&mut self, ev: &KeystrokeEvent, window: &Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
-        let Some((lit, at, list)) = self
-            .new_menu
-            .as_ref()
-            .map(|m| {
-                let list = matches!(m.step, Step::List(_) | Step::Models(_));
-                (m.lit, m.window, list)
-            })
-        else {
+        let Some((lit, at, list)) = self.new_menu.as_ref().map(|m| {
+            let list = matches!(m.step, Step::List(_) | Step::Models(_));
+            (m.lit, m.window, list)
+        }) else {
             return;
         };
         if at != window.window_handle() {
@@ -934,11 +976,23 @@ impl Sidebar {
                     .new_entries(m.step)
                     .into_iter()
                     .enumerate()
-                    .map(|(ix, e)| {
-                        self.new_row(ix, e.off.is_some(), m.lit == Some(ix), cx)
+                    .flat_map(|(ix, e)| {
+                        let head = e.head.map(|h| {
+                            div()
+                                .pt(px(if ix == 0 { 2. } else { 10. }))
+                                .pb(px(2.))
+                                .px(px(4.))
+                                .text_size(px(13.))
+                                .text_color(accent())
+                                .child(h)
+                                .into_any_element()
+                        });
+                        let row = self
+                            .new_row(ix, e.off.is_some(), m.lit == Some(ix), cx)
                             .child(e.label)
                             .when_some(e.off, |r, why| r.child(div().flex_1()).child(meta(why)))
-                            .into_any_element()
+                            .into_any_element();
+                        head.into_iter().chain([row])
                     })
                     .collect();
                 (rows, px(340.))
@@ -1005,9 +1059,9 @@ mod tests {
                 ),
                 ("antigravity", Start(Pick::Antigravity, Remote), None),
                 ("subq savant", Start(Pick::Subq, Remote), None),
-                ("opengateway…", Models(Remote), None),
-                ("past chats…", List(Remote), None),
-                ("project…", Project, None),
+                ("any opengateway model…", Models(Remote), None),
+                ("claude in a folder…", Project, None),
+                ("open a past chat…", List(Remote), None),
             ]
         );
         assert_eq!(
@@ -1018,9 +1072,9 @@ mod tests {
                 (inkling, Start(Pick::Inkling, Local), None),
                 ("antigravity", Ask(Pick::Antigravity), None),
                 ("subq savant", Ask(Pick::Subq), None),
-                ("opengateway…", Ask(Pick::Gateway), None),
-                ("past chats…", Ask(Pick::Existing), None),
-                ("project…", Project, None),
+                ("any opengateway model…", Ask(Pick::Gateway), None),
+                ("claude in a folder…", Project, None),
+                ("open a past chat…", Ask(Pick::Existing), None),
             ]
         );
         // The box down: the laptop runs it; both down: nothing can.
@@ -1034,6 +1088,22 @@ mod tests {
             [
                 ("femme", Start(Pick::Deepseek, Remote), None),
                 ("this laptop", Start(Pick::Deepseek, Local), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_menu_has_a_new_chat_and_a_previous_chat_section() {
+        let heads: Vec<(Option<&str>, &str)> = entries(Step::Model, true, true)
+            .into_iter()
+            .filter(|e| e.head.is_some())
+            .map(|e| (e.head, e.label))
+            .collect();
+        assert_eq!(
+            heads,
+            [
+                (Some("new chat"), "claude"),
+                (Some("previous chat"), "open a past chat…")
             ]
         );
     }
@@ -1057,7 +1127,10 @@ mod tests {
             Req::SessionCreate {
                 effort: None,
                 parent: None,
-                agent, model, cwd, ..
+                agent,
+                model,
+                cwd,
+                ..
             } => (agent, model.unwrap(), cwd),
             other => panic!("{other:?}"),
         };
@@ -1071,7 +1144,10 @@ mod tests {
                 Req::SessionCreate {
                     effort: None,
                     parent: None,
-                    agent, model, mode, ..
+                    agent,
+                    model,
+                    mode,
+                    ..
                 } => (agent, model, mode),
                 other => panic!("{other:?}"),
             },
@@ -1083,7 +1159,11 @@ mod tests {
         );
         assert_eq!(
             of(Pick::Subq),
-            (Agent::Opencode, "subq/subq-savant-1.4".into(), String::new())
+            (
+                Agent::Opencode,
+                "subq/subq-savant-1.4".into(),
+                String::new()
+            )
         );
         assert_eq!(
             of(Pick::Inkling),
@@ -1134,10 +1214,15 @@ mod tests {
         assert_eq!(said("nope")[0].0, "no models match “nope”");
         assert_eq!(model_rows(&Models::Looking, "")[0].title, "looking…");
         let failed = model_rows(&Models::Failed("offline".into()), "");
-        assert_eq!((failed[0].title.as_str(), failed[0].pick), ("offline", false));
+        assert_eq!(
+            (failed[0].title.as_str(), failed[0].pick),
+            ("offline", false)
+        );
         // the request of a picked model: pi, on the gateway's provider
         match session::new_gateway("z-ai/glm-5.3") {
-            Req::SessionCreate { agent, model, mode, .. } => {
+            Req::SessionCreate {
+                agent, model, mode, ..
+            } => {
                 assert_eq!(agent, Agent::Pi);
                 assert_eq!(model.as_deref(), Some("opengateway/z-ai/glm-5.3"));
                 assert_eq!(mode, Mode::Headless);
@@ -1150,8 +1235,8 @@ mod tests {
     fn past_chats_asks_the_box_like_claude_then_lists_it() {
         use Act::*;
         use BoxId::*;
-        let row = |remote, local| say(Step::Model, remote, local)[6];
-        let name = "past chats…";
+        let row = |remote, local| say(Step::Model, remote, local)[7];
+        let name = "open a past chat…";
         assert_eq!(row(true, true), (name, Ask(Pick::Existing), None));
         assert_eq!(row(true, false), (name, List(Remote), None));
         assert_eq!(row(false, true), (name, List(Local), None));
@@ -1301,9 +1386,16 @@ mod tests {
             .collect();
         assert_eq!(
             heads,
-            [("femme".into(), "2".into()), ("exposure".into(), "1".into())]
+            [
+                ("femme".into(), "2".into()),
+                ("exposure".into(), "1".into())
+            ]
         );
-        let titles: Vec<&str> = rows.iter().filter(|r| r.pick).map(|r| r.title.as_str()).collect();
+        let titles: Vec<&str> = rows
+            .iter()
+            .filter(|r| r.pick)
+            .map(|r| r.title.as_str())
+            .collect();
         assert_eq!(titles, ["newer", "older", "exp"]);
     }
 
@@ -1313,7 +1405,13 @@ mod tests {
         let v = vec![
             conv("1", "/home/cem/femme", "Fix login", now - MIN, false),
             conv("2", "/home/cem/Exposure", "deploy", now - 2 * MIN, false),
-            conv("3", "/home/cem/other", "femme related bug", now - 3 * MIN, false),
+            conv(
+                "3",
+                "/home/cem/other",
+                "femme related bug",
+                now - 3 * MIN,
+                false,
+            ),
         ];
         let got = merge(Ok(v), Ok(Vec::new()));
         let heads = |q: &str| -> Vec<String> {
