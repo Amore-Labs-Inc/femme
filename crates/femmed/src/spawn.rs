@@ -133,7 +133,7 @@ fn signed(handle: &str, label: Option<&str>, text: &str) -> String {
 }
 
 /// What `wait` says of a chat that needs no more waiting, `None` while it works.
-fn verdict(status: SessionStatus, last: Option<(ItemKind, ItemStatus)>) -> Option<&'static str> {
+pub(crate) fn verdict(status: SessionStatus, last: Option<(ItemKind, ItemStatus)>) -> Option<&'static str> {
     match status {
         SessionStatus::Blocked => Some("waiting on a question for the user"),
         SessionStatus::Paused => Some("paused"),
@@ -151,7 +151,7 @@ fn verdict(status: SessionStatus, last: Option<(ItemKind, ItemStatus)>) -> Optio
 }
 
 /// An item's whole text: its body (inline, or the blob a long one went to), else its preview.
-async fn text(client: &Client, item: &Item) -> String {
+pub(crate) async fn text(client: &Client, item: &Item) -> String {
     let body = match (&item.body, item.blob_hash) {
         (Some(b), _) => Some(b.clone()),
         (None, Some(hash)) => match client
@@ -170,7 +170,7 @@ async fn text(client: &Client, item: &Item) -> String {
 
 /// The last thing said in the chat's own transcript (the user's or the agent's), and the question
 /// it waits on when there is one.
-async fn last_said(client: &Client, sid: Sid) -> Option<Item> {
+pub(crate) async fn last_said(client: &Client, sid: Sid) -> Option<Item> {
     let req = Req::TranscriptPage {
         sid,
         before_seq: u64::MAX,

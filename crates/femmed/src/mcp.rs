@@ -30,12 +30,20 @@ use crate::config;
 
 /// How long a tool waits for the daemon.
 const WAIT: Duration = Duration::from_secs(20);
+/// How long `ask` waits for the answer before it says to read it later.
+const ASK_WAIT: Duration = Duration::from_secs(240);
 
 const INSTRUCTIONS: &str = "FEMME runs Claude Code, Codex and Pi agents on the user's own server \
 (the box), where they keep working after the laptop closes; the user follows them in the FEMME \
 desktop and phone apps. Use these tools when the user asks about their agents or chats on the box, \
 wants work started there, or wants to hand a running agent a message. Chats are named by id (or the \
 short handle list_chats shows).";
+
+const GUEST_INSTRUCTIONS: &str = "FEMME runs Claude Code agents on the team's server (the box). \
+The user has a gateway chat there: an agent with the team's resources (the Exposure team board, \
+the other agents and code on the box) that remembers the conversation. Use `ask` to put a question \
+or a task to it and get its answer; the other tools list, read, start, message, stop or close the \
+user's own chats on the box. Chats are named by id or the short handle list_chats shows.";
 
 /// The daemon's sessions, kept current from the `Global` scope.
 #[derive(Default)]
@@ -103,12 +111,18 @@ pub(crate) async fn connect(name: &str) -> anyhow::Result<Server> {
         client,
         chats,
         loaded,
+        guest: None,
     })
 }
 
-/// Runs the server until stdin closes.
-pub async fn run() -> anyhow::Result<()> {
-    let srv = connect("femmed mcp").await?;
+/// Runs the server until stdin closes. `guest`: only that guest's own chats ([`crate::guest`]).
+pub async fn run(guest: Option<String>) -> anyhow::Result<()> {
+    let mut srv = connect("femmed mcp").await?;
+    if let Some(name) = guest {
+        let name = crate::guest::name(&name)
+            .ok_or_else(|| anyhow::anyhow!("not a guest name: {name:?}"))?;
+        srv.guest = Some(crate::guest::dir(&config::Config::load().home, name));
+    }
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut out = tokio::io::stdout();
     while let Some(line) = lines.next_line().await? {
@@ -137,6 +151,8 @@ pub(crate) struct Server {
     pub(crate) client: Client,
     chats: Arc<Mutex<Chats>>,
     loaded: Arc<Notify>,
+    /// A guest's folder: only the chats in it are seen, and new ones start there.
+    guest: Option<std::path::PathBuf>,
 }
 
 impl Server {
@@ -147,10 +163,13 @@ impl Server {
                 "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-06-18"),
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "femme", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": INSTRUCTIONS,
+                "instructions": if self.guest.is_some() { GUEST_INSTRUCTIONS } else { INSTRUCTIONS },
             })),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({"tools": tools()})),
+            "tools/list" => Ok(json!({"tools": match self.guest {
+                Some(_) => guest_tools(),
+                None => tools(),
+            }})),
             "tools/call" => {
                 let name = params["name"].as_str().unwrap_or("");
                 let args = &params["arguments"];
@@ -165,6 +184,24 @@ impl Server {
         }
     }
 
+    /// Whether the chat in `cwd` is one this server may see: all of them, or a guest's own.
+    fn mine(&self, cwd: &str) -> bool {
+        self.guest
+            .as_deref()
+            .is_none_or(|dir| crate::guest::owns(dir, cwd))
+    }
+
+    /// The open sessions this server may see.
+    pub(crate) async fn open(&self) -> Vec<Session> {
+        self.ready().await;
+        let c = self.chats.lock().unwrap_or_else(|e| e.into_inner());
+        c.by_id
+            .values()
+            .filter(|s| s.closed.is_none() && self.mine(&s.cwd))
+            .cloned()
+            .collect()
+    }
+
     /// The open session `sid`, as the list has it.
     pub(crate) async fn session(&self, sid: Sid) -> Option<Session> {
         self.ready().await;
@@ -176,6 +213,10 @@ impl Server {
     pub(crate) async fn call(&self, name: &str, a: &Value) -> anyhow::Result<String> {
         let s = |k: &str| a[k].as_str().filter(|v| !v.is_empty()).map(str::to_owned);
         match name {
+            "ask" if self.guest.is_some() => {
+                let text = s("text").ok_or_else(|| anyhow::anyhow!("text is required"))?;
+                self.ask(text).await
+            }
             "list_chats" => self.list().await,
             "read_chat" => {
                 let sid = self.sid(&s("chat").unwrap_or_default()).await?;
@@ -183,7 +224,18 @@ impl Server {
                 self.read(sid, limit).await
             }
             "start_chat" => {
-                let cwd = s("cwd").ok_or_else(|| anyhow::anyhow!("cwd is required"))?;
+                let cwd = match &self.guest {
+                    Some(dir) => {
+                        anyhow::ensure!(
+                            s("resume").is_none(),
+                            "a guest starts new chats only, not resumed ones"
+                        );
+                        crate::guest::folder(dir, s("cwd").as_deref())?
+                            .to_string_lossy()
+                            .into_owned()
+                    }
+                    None => s("cwd").ok_or_else(|| anyhow::anyhow!("cwd is required"))?,
+                };
                 let req = Req::SessionCreate {
                     cwd,
                     agent: Agent::Claude,
@@ -243,6 +295,82 @@ impl Server {
         }
     }
 
+    /// A guest's question to their own gateway chat (the open chat in their folder labelled with
+    /// their name; started when there is none), and its answer once its turn ends, up to
+    /// [`ASK_WAIT`].
+    async fn ask(&self, text: String) -> anyhow::Result<String> {
+        let dir = self.guest.clone().unwrap_or_default();
+        let who = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let gateway = self
+            .open()
+            .await
+            .into_iter()
+            .filter(|s| s.label.as_deref() == Some(who.as_str()))
+            .max_by_key(|s| s.created);
+        let sid = match gateway {
+            Some(s) => s.id,
+            None => {
+                let cwd = crate::guest::folder(&dir, None)?;
+                let req = Req::SessionCreate {
+                    cwd: cwd.to_string_lossy().into_owned(),
+                    agent: Agent::Claude,
+                    mode: Mode::Headless,
+                    label: Some(who.clone()),
+                    name: None,
+                    prompt: None,
+                    model: None,
+                    resume: None,
+                    fork: false,
+                    effort: None,
+                    parent: None,
+                };
+                match self.client.request_timeout(req, WAIT).await? {
+                    Resp::Session(sid) => sid,
+                    other => anyhow::bail!("unexpected answer {other:?}"),
+                }
+            }
+        };
+        let before = crate::spawn::last_said(&self.client, sid)
+            .await
+            .map_or(0, |i| i.seq);
+        let req = Req::Prompt {
+            sid,
+            text: format!("[{who}, a teammate, through the femme MCP]\n{text}"),
+            attachments: Vec::new(),
+            how: PromptHow::Queue,
+        };
+        self.client.request_timeout(req, WAIT).await?;
+        let started = std::time::Instant::now();
+        while started.elapsed() < ASK_WAIT {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let Some(s) = self.session(sid).await else {
+                anyhow::bail!("the chat {sid} closed");
+            };
+            let last = crate::spawn::last_said(&self.client, sid).await;
+            let fresh = last.as_ref().filter(|i| i.seq > before);
+            let Some(what) = crate::spawn::verdict(s.status, fresh.map(|i| (i.kind, i.status)))
+            else {
+                continue;
+            };
+            let said = match fresh {
+                Some(i) if i.kind != ItemKind::UserMessage => {
+                    crate::spawn::text(&self.client, i).await
+                }
+                _ => String::new(),
+            };
+            return Ok(match what {
+                "done" => said.trim().to_owned(),
+                other => format!("the chat is {other}: {}", said.trim()),
+            });
+        }
+        Ok(format!(
+            "still working on it (chat {sid}); call read_chat on it in a while for the answer"
+        ))
+    }
+
     /// Waits for the first rows of the session list (a fresh connection), up to [`WAIT`].
     async fn ready(&self) {
         let notified = self.loaded.notified();
@@ -254,12 +382,19 @@ impl Server {
 
     /// A chat by its id, its handle, or its label when one open chat only has it.
     async fn sid(&self, chat: &str) -> anyhow::Result<Sid> {
-        if let Ok(sid) = chat.parse() {
-            return Ok(sid);
-        }
         self.ready().await;
         let c = self.chats.lock().unwrap_or_else(|e| e.into_inner());
-        let open = || c.by_id.values().filter(|s| s.closed.is_none());
+        if let Ok(sid) = chat.parse::<Sid>() {
+            // a guest's id of a chat that is not theirs reads as no chat at all
+            let theirs = c.by_id.get(&sid).is_some_and(|s| self.mine(&s.cwd));
+            anyhow::ensure!(self.guest.is_none() || theirs, "no chat {chat:?}");
+            return Ok(sid);
+        }
+        let open = || {
+            c.by_id
+                .values()
+                .filter(|s| s.closed.is_none() && self.mine(&s.cwd))
+        };
         if let Some(s) = open().find(|s| s.handle == chat) {
             return Ok(s.id);
         }
@@ -284,7 +419,11 @@ impl Server {
     async fn list(&self) -> anyhow::Result<String> {
         self.ready().await;
         let c = self.chats.lock().unwrap_or_else(|e| e.into_inner());
-        let mut open: Vec<&Session> = c.by_id.values().filter(|s| s.closed.is_none()).collect();
+        let mut open: Vec<&Session> = c
+            .by_id
+            .values()
+            .filter(|s| s.closed.is_none() && self.mine(&s.cwd))
+            .collect();
         open.sort_by_key(|s| std::cmp::Reverse(s.created));
         if open.is_empty() {
             return Ok("no open chats".into());
@@ -405,6 +544,23 @@ fn tools() -> Value {
             "inputSchema": {"type": "object", "properties": {"chat": chat}, "required": ["chat"]},
         },
     ])
+}
+
+/// A guest's tools: `ask` their gateway chat first, the rest to manage their own chats.
+fn guest_tools() -> Value {
+    let mut all = tools();
+    let list = all.as_array_mut().expect("a list");
+    list.insert(
+        0,
+        json!({
+            "name": "ask",
+            "description": "Ask your FEMME chat on the box something, or give it work, and get its answer. It is an agent on the team's server with the team's tools (the Exposure team board, the other agents, the code there); it remembers the conversation. Waits up to 4 minutes for the answer.",
+            "inputSchema": {"type": "object", "properties": {
+                "text": {"type": "string", "description": "What to ask or ask for"},
+            }, "required": ["text"]},
+        }),
+    );
+    all
 }
 
 #[cfg(test)]

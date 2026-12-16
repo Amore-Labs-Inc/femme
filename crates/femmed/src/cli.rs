@@ -150,7 +150,11 @@ pub enum Command {
         timeout: u64,
     },
     /// Serve the daemon's chats to Claude Code as a stdio MCP server (`ssh -T host femmed mcp`).
-    Mcp,
+    Mcp {
+        /// Serve one guest only: their own chats, in `~/guests/<name>` (`docs/guests.md`).
+        #[arg(long)]
+        guest: Option<String>,
+    },
     /// Show the user a file (a screenshot, a chart) in the transcript, from inside a session.
     Show {
         /// The file to show.
@@ -362,6 +366,8 @@ async fn serve_daemon() -> anyhow::Result<()> {
     ));
     // the router's ratings are read once a day
     tokio::spawn(crate::router::learn::daily(cfg.clone()));
+    // guests' chats compact themselves when quiet
+    tokio::spawn(crate::guest::compactor(cfg.clone()));
     crate::serve_with(daemon, cfg, Some(front.gate())).await
 }
 
@@ -656,7 +662,7 @@ pub async fn run(cli: Cli) -> ExitCode {
             let limit = Duration::from_secs(timeout);
             finish("wait", crate::spawn::wait(ids, limit).await)
         }
-        Command::Mcp => match crate::mcp::run().await {
+        Command::Mcp { guest } => match crate::mcp::run(guest).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("femmed mcp: {e}");

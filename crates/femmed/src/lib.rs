@@ -29,6 +29,7 @@ mod mcp;
 mod models;
 pub mod notify;
 pub mod router;
+pub mod guest;
 pub mod team;
 pub mod scheduler;
 mod sent;
