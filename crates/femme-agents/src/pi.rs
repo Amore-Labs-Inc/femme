@@ -112,6 +112,8 @@ pub struct PiDriver {
     in_turn: bool,
     /// Pi answered `started` to a prompt whose run has not settled yet.
     announced: bool,
+    /// A `compact` command (a typed `/compact`) is running: pi answers it once it is done.
+    compacting: bool,
     /// `prompt` commands written and not answered yet, oldest first: (command id, prompt). A
     /// `Vec`, not a map keyed by id: `f10` sorts before `f9`.
     pending: Vec<(String, HeldPrompt)>,
@@ -199,6 +201,13 @@ impl Turn {
     }
 }
 
+/// `/compact` or `/compact <instructions>`: the instructions (maybe empty).
+fn compact_command(text: &str) -> Option<&str> {
+    let t = text.trim();
+    let rest = t.strip_prefix("/compact")?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+}
+
 impl PiDriver {
     /// A driver for one pi process (fresh, or re-attached after a daemon restart).
     pub fn new() -> Self {
@@ -206,7 +215,7 @@ impl PiDriver {
     }
 
     fn busy(&self) -> bool {
-        self.in_turn || self.announced || !self.pending.is_empty()
+        self.in_turn || self.announced || self.compacting || !self.pending.is_empty()
     }
 
     /// Write `cmd` with the next id (`f<n>`, `f<epoch>-<n>` after a re-attach); returns the id.
@@ -222,6 +231,17 @@ impl PiDriver {
     }
 
     fn send_prompt(&mut self, h: HeldPrompt, steer: bool, out: &mut Out) {
+        // pi's RPC `prompt` takes `/compact` as text for the model (only its terminal knows the
+        // command): send its `compact` command instead, with what follows as the instructions
+        if let Some(rest) = compact_command(&h.text) {
+            let mut cmd = json!({"type": "compact"});
+            if !rest.is_empty() {
+                cmd["customInstructions"] = json!(rest);
+            }
+            self.compacting = true;
+            self.send(out, cmd);
+            return;
+        }
         let mut cmd = json!({"type": "prompt", "message": h.text});
         if steer {
             cmd["streamingBehavior"] = json!("steer");
@@ -352,6 +372,17 @@ impl PiDriver {
                             id: h.id,
                         });
                     }
+                }
+                self.flush(out);
+            }
+            "compact" => {
+                self.compacting = false;
+                // success shows as `compaction_end`'s note; a refusal has no event of its own
+                if !ok {
+                    ev.push(note(
+                        offset,
+                        format!("Compaction failed: {}", str_of(v, "error")),
+                    ));
                 }
                 self.flush(out);
             }
@@ -1490,6 +1521,45 @@ mod tests {
         t.saw(Some(100), None);
         t.saw(Some(90), Some(150));
         assert_eq!(t.duration(), Some(60));
+    }
+
+    #[test]
+    fn a_typed_compact_is_pis_compact_command_and_holds_what_comes_after() {
+        assert_eq!(compact_command("/compact"), Some(""));
+        assert_eq!(
+            compact_command(" /compact keep the plan "),
+            Some("keep the plan")
+        );
+        assert_eq!(compact_command("/compacted"), None);
+        assert_eq!(compact_command("compact"), None);
+
+        let mut d = PiDriver::new();
+        let mut out = Out::default();
+        d.prompt("/compact keep the plan", PromptHow::Queue, &mut out)
+            .unwrap();
+        d.prompt("hi", PromptHow::Queue, &mut out).unwrap();
+        let sent: Vec<Value> = out
+            .lines()
+            .iter()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(sent.len(), 1, "hi waits for the compaction: {sent:?}");
+        assert_eq!(sent[0]["type"], "compact");
+        assert_eq!(sent[0]["customInstructions"], "keep the plan");
+
+        let mut out = Out::default();
+        let answer = json!({"type": "response", "id": sent[0]["id"], "command": "compact", "success": true, "data": {}});
+        d.on_line(10, answer.to_string().as_bytes(), &mut out);
+        let sent: Vec<Value> = out
+            .lines()
+            .iter()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            (sent[0]["type"].as_str(), sent[0]["message"].as_str()),
+            (Some("prompt"), Some("hi"))
+        );
     }
 
     #[test]
