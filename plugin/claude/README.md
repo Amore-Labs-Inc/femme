@@ -23,6 +23,26 @@ host in place of `agentbox`:
 
 `--scope user` makes it available in every project. `claude mcp remove femme` takes it away.
 
+### In the Claude desktop app
+
+The desktop chat app runs local MCP servers from its config file
+(`~/Library/Application Support/Claude/claude_desktop_config.json` on macOS,
+`%APPDATA%\Claude\claude_desktop_config.json` on Windows). Add, with your host:
+
+    {
+      "mcpServers": {
+        "femme": {
+          "command": "/usr/bin/ssh",
+          "args": ["-T", "-o", "BatchMode=yes", "agentbox", ".local/bin/femmed", "mcp"]
+        }
+      }
+    }
+
+then quit the app fully (Cmd+Q) and open it again. The app starts `ssh` without your shell, so
+the key must load without a prompt (in `ssh-agent`, or a key with no passphrase); on Windows the
+command is `C:\\Windows\\System32\\OpenSSH\\ssh.exe`. claude.ai in a browser and the phone app cannot
+use it: they only take MCP servers reachable over HTTPS.
+
 ## What Claude can do then
 
 - List the chats on the box, read one, start a new one in a folder, or send a message to one
