@@ -202,6 +202,35 @@ Keep it current: when your module's public API changes, edit your section in the
     shown at once and put back with the reason if the board refuses. The rest of the row is text.
   - The input at the bottom (`new task for <key>…`) adds a task with Enter or `+`, for the person
     picked, or for you under `mine` and `all`.
+- **Mail and calendar**: the `@` and `⊞` buttons under the team board's open the user's Gmail and
+  Google Calendar (`app/mail.rs`, `app/calendar.rs`, the shared chrome and sign-in in
+  `app/gpanel.rs`) in panels of the same kind, 440 px wide until the left edge is dragged. Both
+  talk to the daemon's Google sign-in (`Req::Google`, `docs/google.md`); a call that fails shows
+  the daemon's words in a line at the bottom (`ok` dismisses it) and keeps what was shown.
+  - Sign-in: with no account the panel says `Sign in to see your mail here.` and shows
+    `Sign in with Google`; when the daemon has no Google app set up it says so and points to
+    `docs/google.md`; when the daemon cannot be asked it shows its error and `try again`. Signing in
+    listens once on `127.0.0.1:<free port>` of this computer, opens Google's page in the browser,
+    and finishes when the browser comes back (the tab reads "Signed in to FEMME. You can close this
+    tab."); while it waits the panel offers `open the page again` and `cancel`, and it gives up
+    after 5 minutes. Each sign-in adds an account.
+  - Mail: a pill per account (the one shown dark, its `×` signs it out; `+ account` adds one), a
+    search line that takes a Gmail query on Enter (empty is the inbox) and `new`. A row is the star
+    (`*`, click to star or unstar), the sender, the date (`5m`, `14:05`, `yesterday`, a weekday,
+    `Dec 3`, `Dec 3 2025`), the subject and the snippet; unread rows are bold with a pink left edge.
+    `more` loads the next page. A click opens the mail (marked read) with `archive`,
+    `mark read`/`mark unread`, `star`/`unstar`, `trash` and `reply`; actions show at once and a
+    refusal reloads the list. `new` and `reply` open a form (from, to, subject, text, `send`);
+    a reply goes out from the account the mail came to, threaded. The list is asked for again
+    every minute while the panel is open, keeping pages already loaded.
+  - Calendar: today and the next 7 days of every account's calendars, merged, under day headings
+    (`today · Wed Dec 16`, `tomorrow · …`); days with nothing are left out. A row is the time
+    (`09:30–10:00`, `all day`, or `from 22:00` / `until 02:00` across midnight), the calendar's
+    colour dot (its name and account on hover), the title (struck through when declined), the
+    place, `↗ join` for a call, and when invited `going?` with `yes`, `no`, `maybe` (the current
+    answer dark). Past events are faded. Asked for again every 5 minutes while open.
+  - `FEMME_GOOGLE_FIXTURE=in|out|unset` puts both panels on sample data (three accounts) instead
+    of the daemon, for screenshots and try-outs; its sign-in runs the whole loopback flow.
 - **Chat ↔ terminal**: the desktop has no button or shortcut for handing a Claude chat to its own TUI
   (it had `open in terminal` and mod+shift+t; both are gone). The daemon still answers
   `Req::Takeover { sid, to }`.
