@@ -68,6 +68,9 @@ mod split;
 mod tasks;
 mod gpanel;
 mod mail;
+mod calendar;
+mod gpanel;
+mod mail;
 mod gpanel;
 
 use right::CLOSE_AFTER;
