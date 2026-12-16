@@ -1,11 +1,10 @@
-//! The title bar's `+`: the one place a chat starts. Its menu has two sections. `new chat` lists the
-//! models (`claude`, `deepseek`, `inkling 2 mini (uncensored)`, `antigravity`, `subq savant`, `any
-//! opengateway model…`) and `claude in a folder…`; `previous chat` has `open a past chat…`. A model
-//! then asks, while `femmed local` is connected, the box: `femme` or `this laptop`. Inkling is served on the laptop only, so it goes
-//! there without asking and is dimmed while that daemon is down. `open a past chat…` asks the box the
-//! same way, then lists that machine's Claude Code conversations and pi sessions (deepseek, inkling)
-//! no FEMME chat holds: picking one opens it as a chat, a Claude one as a copy while a terminal
-//! still has it open. `claude in a folder…` opens the projects picker (a Claude chat in the folder picked).
+//! The title bar's `+`: the one place a chat starts. Its menu: `new chat` starts a Claude chat at
+//! once (its model is changed in the chat with `/model`, any model there), `new chat in a folder…`
+//! opens the projects picker, `previous chat…` lists past chats. While `femmed local` is connected
+//! too, `new chat on this laptop` starts one there and `previous chat…` asks the box first: `femme`
+//! or `this laptop`. `previous chat…` lists that
+//! machine's Claude Code conversations and pi sessions (deepseek, inkling) no FEMME chat holds:
+//! picking one opens it as a chat, a Claude one as a copy while a terminal still has it open.
 //!
 //! While it is open Up/Down move the highlight, Enter picks and Esc closes, wherever the keyboard is
 //! (the femme menu's way: the focus never moves, so the composer keeps its caret); a press outside
@@ -13,7 +12,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use femme_proto::rpc::{Conversation, GatewayModel, Req, Resp};
+use femme_proto::rpc::{Conversation, Req, Resp};
 use femme_proto::state::{Agent, Mode};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -26,59 +25,22 @@ use super::{AddProject, Sidebar};
 use crate::net::BoxId;
 use crate::session;
 use crate::theme::accent;
-use crate::ui::{brand_tile, menu, menu_item, menu_item_off, meta, Brand};
+use crate::ui::{menu, menu_item, menu_item_off, meta};
 
-/// A model the menu starts a chat on.
+/// What a row of the menu opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Pick {
+    /// A Claude chat in the daemon's home directory.
     Claude,
-    Deepseek,
-    Inkling,
-    /// Google's Antigravity CLI (`agy`), driven over ACP: a headless chat on its default model.
-    Antigravity,
-    /// Subquadratic's SubQ Savant, through opencode (`opencode acp`).
-    Subq,
-    /// Not one model: any chat model OpenGateway serves, picked from a list ([`Step::Models`]).
-    Gateway,
-    /// Not a model: a past chat on that box (a Claude Code conversation or a pi session), picked
-    /// from a list.
+    /// A past chat on that box (a Claude Code conversation or a pi session), picked from a list.
     Existing,
 }
 
 impl Pick {
-    const ALL: [Pick; 7] = [
-        Pick::Claude,
-        Pick::Deepseek,
-        Pick::Inkling,
-        Pick::Antigravity,
-        Pick::Subq,
-        Pick::Gateway,
-        Pick::Existing,
-    ];
-
     fn label(self) -> &'static str {
         match self {
-            Pick::Claude => "claude",
-            Pick::Deepseek => "deepseek",
-            Pick::Inkling => "inkling 2 mini (uncensored)",
-            Pick::Antigravity => "antigravity",
-            Pick::Subq => "subq savant",
-            Pick::Gateway => "any opengateway model…",
-            Pick::Existing => "open a past chat…",
-        }
-    }
-
-    /// The session-making request, in the daemon's home directory; `None` for `Existing`, whose
-    /// request is made from the conversation picked ([`resume`]), and for `Gateway`, whose
-    /// request is made from the model picked.
-    fn req(self) -> Option<Req> {
-        match self {
-            Pick::Claude => Some(session::new_claude("")),
-            Pick::Deepseek => Some(session::new_deepseek("")),
-            Pick::Inkling => Some(session::new_inkling("")),
-            Pick::Antigravity => Some(session::new_antigravity("")),
-            Pick::Subq => Some(session::new_subq("")),
-            Pick::Gateway | Pick::Existing => None,
+            Pick::Claude => "new chat",
+            Pick::Existing => "previous chat…",
         }
     }
 
@@ -86,7 +48,6 @@ impl Pick {
     fn on(self, on: BoxId) -> Act {
         match self {
             Pick::Existing => Act::List(on),
-            Pick::Gateway => Act::Models(on),
             p => Act::Start(p, on),
         }
     }
@@ -298,69 +259,6 @@ pub(super) enum Convs {
     Failed(String),
 }
 
-/// What the models step has: the request is out, the answer, or why there is none.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Models {
-    Looking,
-    /// The usable ones first, as the daemon sent them.
-    Got(Vec<GatewayModel>),
-    Failed(String),
-}
-
-/// The rows of the models step: the models the key may call under one heading, the rest of the
-/// catalogue (dimmed, not pickable) under another. Only models whose id (`maker/model`) contains
-/// `query` (case-insensitive) are kept. A row's `conv` is the model's place in [`Models::Got`].
-fn model_rows(models: &Models, query: &str) -> Vec<ConvRow> {
-    let say = |t: String| {
-        vec![ConvRow {
-            title: t,
-            meta: String::new(),
-            pick: false,
-            conv: None,
-            header: false,
-        }]
-    };
-    let v = match models {
-        Models::Looking => return say("looking…".to_owned()),
-        Models::Failed(e) => return say(e.clone()),
-        Models::Got(v) if v.is_empty() => return say("OpenGateway lists no models".to_owned()),
-        Models::Got(v) => v,
-    };
-    let q = query.trim().to_lowercase();
-    let mut rows = Vec::new();
-    for (usable, heading) in [(true, "on your plan"), (false, "not on your plan")] {
-        let of: Vec<(usize, &GatewayModel)> = v
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| m.usable == usable && m.id.to_lowercase().contains(&q))
-            .collect();
-        if of.is_empty() {
-            continue;
-        }
-        rows.push(ConvRow {
-            title: heading.to_owned(),
-            meta: of.len().to_string(),
-            pick: false,
-            conv: None,
-            header: true,
-        });
-        for (ix, m) in of {
-            let (maker, name) = m.id.split_once('/').unwrap_or(("", &m.id));
-            rows.push(ConvRow {
-                title: name.to_owned(),
-                meta: maker.to_owned(),
-                pick: usable,
-                conv: Some(ix),
-                header: false,
-            });
-        }
-    }
-    if rows.is_empty() {
-        return say(format!("no models match “{query}”"));
-    }
-    rows
-}
-
 /// A row of the list step: a project heading, a chat (its title and the dimmer line under it), or a
 /// note that only says something (`looking…`, no match, the error).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -463,8 +361,6 @@ pub(super) enum Step {
     Place(Pick),
     /// The conversations of that box.
     List(BoxId),
-    /// OpenGateway's models, as that box's daemon lists them.
-    Models(BoxId),
 }
 
 /// What picking a row does.
@@ -476,8 +372,6 @@ pub(super) enum Act {
     Start(Pick, BoxId),
     /// List that box's past chats.
     List(BoxId),
-    /// List OpenGateway's models, asked of that box.
-    Models(BoxId),
     /// The projects picker.
     Project,
 }
@@ -485,7 +379,7 @@ pub(super) enum Act {
 /// One row: its words, what it does, and why it cannot (`Some`: dimmed, inert, the reason after).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Entry {
-    /// The section heading drawn above this row (`new chat`, `previous chat`), on a section's first row.
+    /// The heading drawn above this row (`run on`), on the first row.
     head: Option<&'static str>,
     label: &'static str,
     act: Act,
@@ -496,8 +390,6 @@ pub(super) struct Entry {
 /// the second question only when both could run it, else straight to the one that can.
 fn after(p: Pick, remote: bool, local: bool) -> (Act, Option<&'static str>) {
     match (p, remote, local) {
-        (Pick::Inkling, _, true) => (p.on(BoxId::Local), None),
-        (Pick::Inkling, _, false) => (p.on(BoxId::Local), Some("needs this laptop")),
         (_, true, true) => (Act::Ask(p), None),
         (_, false, true) => (p.on(BoxId::Local), None),
         (_, true, false) => (p.on(BoxId::Remote), None),
@@ -509,7 +401,7 @@ fn after(p: Pick, remote: bool, local: bool) -> (Act, Option<&'static str>) {
 pub(super) fn entries(step: Step, remote: bool, local: bool) -> Vec<Entry> {
     match step {
         Step::Model => {
-            let model = |p: Pick| {
+            let row = |p: Pick| {
                 let (act, off) = after(p, remote, local);
                 Entry {
                     head: None,
@@ -518,22 +410,34 @@ pub(super) fn entries(step: Step, remote: bool, local: bool) -> Vec<Entry> {
                     off,
                 }
             };
-            let mut v: Vec<Entry> = Pick::ALL
-                .into_iter()
-                .filter(|p| *p != Pick::Existing)
-                .map(model)
-                .collect();
-            v[0].head = Some("new chat");
-            v.push(Entry {
-                head: None,
-                label: "claude in a folder…",
-                act: Act::Project,
-                off: None,
-            });
-            v.push(Entry {
-                head: Some("previous chat"),
-                ..model(Pick::Existing)
-            });
+            // A new chat never asks where: femme, or this laptop when only it is up; the laptop
+            // gets its own row while both are.
+            let mut v = vec![match (remote, local) {
+                (false, true) => row(Pick::Claude),
+                _ => Entry {
+                    head: None,
+                    label: Pick::Claude.label(),
+                    act: Act::Start(Pick::Claude, BoxId::Remote),
+                    off: (!remote).then_some("offline"),
+                },
+            }];
+            if remote && local {
+                v.push(Entry {
+                    head: None,
+                    label: "new chat on this laptop",
+                    act: Act::Start(Pick::Claude, BoxId::Local),
+                    off: None,
+                });
+            }
+            v.extend([
+                Entry {
+                    head: None,
+                    label: "new chat in a folder…",
+                    act: Act::Project,
+                    off: None,
+                },
+                row(Pick::Existing),
+            ]);
             v
         }
         Step::Place(p) => [
@@ -549,7 +453,7 @@ pub(super) fn entries(step: Step, remote: bool, local: bool) -> Vec<Entry> {
             off: (!up).then_some("offline"),
         })
         .collect(),
-        Step::List(_) | Step::Models(_) => Vec::new(),
+        Step::List(_) => Vec::new(),
     }
 }
 
@@ -578,8 +482,6 @@ pub(super) struct NewMenu {
     window: gpui::AnyWindowHandle,
     /// The list step's conversations.
     convs: Convs,
-    /// The models step's models.
-    models: Models,
     /// The list step's search: keeps only chats whose project or title contains it.
     query: String,
     /// The list step's scroller, so the arrows keep the lit row in view.
@@ -587,12 +489,11 @@ pub(super) struct NewMenu {
 }
 
 impl NewMenu {
-    /// The rows of a step that is a list (past chats, models), ages counted from `now`; `None`
+    /// The rows of the list step (past chats), ages counted from `now`; `None`
     /// for a step of fixed rows.
     fn list_rows(&self, now: i64) -> Option<Vec<ConvRow>> {
         match self.step {
             Step::List(_) => Some(conv_rows(&self.convs, now, &self.query)),
-            Step::Models(_) => Some(model_rows(&self.models, &self.query)),
             _ => None,
         }
     }
@@ -607,7 +508,6 @@ impl Sidebar {
             lit: None,
             window: window.window_handle(),
             convs: Convs::Looking,
-            models: Models::Looking,
             query: String::new(),
             scroll: ScrollHandle::new(),
         });
@@ -640,34 +540,6 @@ impl Sidebar {
                 .map(|e| e.off.is_none())
                 .collect(),
         }
-    }
-
-    /// Asks box `on`'s daemon which models OpenGateway serves; the answer fills the models step
-    /// if it is still open. A daemon older than the request says so, as the list's one line.
-    fn list_models(&mut self, on: BoxId, cx: &mut Context<Self>) {
-        let Some(net) = self.net.clone() else { return };
-        let answer = net.update(cx, |n, cx| n.try_run_on(on, Req::GatewayModels, cx));
-        cx.spawn(async move |this, cx| {
-            let got = match answer.await {
-                Ok(Resp::GatewayModels(v)) => Models::Got(v),
-                Ok(other) => Models::Failed(format!("unexpected answer {other:?}")),
-                Err(e) => Models::Failed(e),
-            };
-            this.update(cx, |this, cx| {
-                let Some(m) = this
-                    .new_menu
-                    .as_mut()
-                    .filter(|m| m.step == Step::Models(on))
-                else {
-                    return;
-                };
-                m.models = got;
-                m.lit = None;
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// Asks box `on` for its Claude conversations and pi sessions, both at once; the answers fill
@@ -705,20 +577,6 @@ impl Sidebar {
         let Some(step) = self.new_menu.as_ref().map(|m| m.step) else {
             return;
         };
-        if let Step::Models(on) = step {
-            let req = self.new_menu.as_ref().and_then(|m| {
-                let row = model_rows(&m.models, &m.query).into_iter().nth(ix)?;
-                match (&m.models, row.conv.filter(|_| row.pick)) {
-                    (Models::Got(v), Some(at)) => v.get(at).map(|g| session::new_gateway(&g.id)),
-                    _ => None,
-                }
-            });
-            if let Some(req) = req {
-                self.close_new(cx);
-                self.start(on, req, cx);
-            }
-            return;
-        }
         if let Step::List(on) = step {
             let req = self.new_menu.as_ref().and_then(|m| {
                 let at = conv_rows(&m.convs, 0, &m.query)
@@ -753,8 +611,8 @@ impl Sidebar {
             }
             Act::Start(p, on) => {
                 self.close_new(cx);
-                if let Some(req) = p.req() {
-                    self.start(on, req, cx);
+                if p == Pick::Claude {
+                    self.start(on, session::new_claude(""), cx);
                 }
             }
             Act::List(on) => {
@@ -765,16 +623,6 @@ impl Sidebar {
                     m.query.clear();
                 }
                 self.list_convs(on, cx);
-                cx.notify();
-            }
-            Act::Models(on) => {
-                if let Some(m) = &mut self.new_menu {
-                    m.step = Step::Models(on);
-                    m.lit = None;
-                    m.models = Models::Looking;
-                    m.query.clear();
-                }
-                self.list_models(on, cx);
                 cx.notify();
             }
             Act::Project => {
@@ -789,7 +637,7 @@ impl Sidebar {
     pub(super) fn new_key(&mut self, ev: &KeystrokeEvent, window: &Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let Some((lit, at, list)) = self.new_menu.as_ref().map(|m| {
-            let list = matches!(m.step, Step::List(_) | Step::Models(_));
+            let list = matches!(m.step, Step::List(_));
             (m.lit, m.window, list)
         }) else {
             return;
@@ -797,7 +645,7 @@ impl Sidebar {
         if at != window.window_handle() {
             return;
         }
-        // In a list (past chats, models), typing filters it and Backspace edits the filter. Those
+        // In the list (past chats), typing filters it and Backspace edits the filter. Those
         // keys would otherwise fall through to the composer behind the menu.
         if list {
             if k.key == "backspace" {
@@ -895,20 +743,6 @@ impl Sidebar {
                                 .into_any_element();
                         }
                         let row = self.new_row(ix, !r.pick, m.lit == Some(ix), cx);
-                        // A model: its maker's tile, its name, the maker; dimmed when the key
-                        // may not call it.
-                        if let (Models::Got(v), Step::Models(_), Some(at)) =
-                            (&m.models, m.step, r.conv)
-                        {
-                            let id = v.get(at).map_or("", |g| g.id.as_str());
-                            let model = format!("opengateway/{id}");
-                            return row
-                                .gap(px(8.))
-                                .child(brand_tile(Brand::of(Agent::Pi, Some(&model))))
-                                .child(div().flex_1().min_w_0().truncate().child(r.title))
-                                .child(meta(r.meta))
-                                .into_any_element();
-                        }
                         if !r.pick {
                             // A note (`looking…`, no match, the error): wraps rather than cut off.
                             return row
@@ -946,8 +780,6 @@ impl Sidebar {
                     .child(meta("⌕"))
                     .child(meta(if !m.query.is_empty() {
                         m.query.clone()
-                    } else if matches!(m.step, Step::Models(_)) {
-                        "type to filter by maker or model".to_owned()
                     } else {
                         "type to filter by project or title".to_owned()
                     }));
@@ -1046,35 +878,21 @@ mod tests {
     fn the_box_is_asked_only_when_this_laptop_is_connected() {
         use Act::*;
         use BoxId::*;
-        let inkling = "inkling 2 mini (uncensored)";
         assert_eq!(
             say(Step::Model, true, false),
             [
-                ("claude", Start(Pick::Claude, Remote), None),
-                ("deepseek", Start(Pick::Deepseek, Remote), None),
-                (
-                    inkling,
-                    Start(Pick::Inkling, Local),
-                    Some("needs this laptop")
-                ),
-                ("antigravity", Start(Pick::Antigravity, Remote), None),
-                ("subq savant", Start(Pick::Subq, Remote), None),
-                ("any opengateway model…", Models(Remote), None),
-                ("claude in a folder…", Project, None),
-                ("open a past chat…", List(Remote), None),
+                ("new chat", Start(Pick::Claude, Remote), None),
+                ("new chat in a folder…", Project, None),
+                ("previous chat…", List(Remote), None),
             ]
         );
         assert_eq!(
             say(Step::Model, true, true),
             [
-                ("claude", Ask(Pick::Claude), None),
-                ("deepseek", Ask(Pick::Deepseek), None),
-                (inkling, Start(Pick::Inkling, Local), None),
-                ("antigravity", Ask(Pick::Antigravity), None),
-                ("subq savant", Ask(Pick::Subq), None),
-                ("any opengateway model…", Ask(Pick::Gateway), None),
-                ("claude in a folder…", Project, None),
-                ("open a past chat…", Ask(Pick::Existing), None),
+                ("new chat", Start(Pick::Claude, Remote), None),
+                ("new chat on this laptop", Start(Pick::Claude, Local), None),
+                ("new chat in a folder…", Project, None),
+                ("previous chat…", Ask(Pick::Existing), None),
             ]
         );
         // The box down: the laptop runs it; both down: nothing can.
@@ -1082,28 +900,12 @@ mod tests {
             say(Step::Model, false, true)[0].1,
             Start(Pick::Claude, Local)
         );
-        assert_eq!(say(Step::Model, false, false)[1].2, Some("offline"));
+        assert_eq!(say(Step::Model, false, false)[0].2, Some("offline"));
         assert_eq!(
-            say(Step::Place(Pick::Deepseek), true, true),
+            say(Step::Place(Pick::Claude), true, true),
             [
-                ("femme", Start(Pick::Deepseek, Remote), None),
-                ("this laptop", Start(Pick::Deepseek, Local), None),
-            ]
-        );
-    }
-
-    #[test]
-    fn the_menu_has_a_new_chat_and_a_previous_chat_section() {
-        let heads: Vec<(Option<&str>, &str)> = entries(Step::Model, true, true)
-            .into_iter()
-            .filter(|e| e.head.is_some())
-            .map(|e| (e.head, e.label))
-            .collect();
-        assert_eq!(
-            heads,
-            [
-                (Some("new chat"), "claude"),
-                (Some("previous chat"), "open a past chat…")
+                ("femme", Start(Pick::Claude, Remote), None),
+                ("this laptop", Start(Pick::Claude, Local), None),
             ]
         );
     }
@@ -1121,122 +923,11 @@ mod tests {
     }
 
     #[test]
-    fn each_model_starts_a_headless_chat_on_its_own_model() {
-        assert_eq!(Pick::Existing.req(), None);
-        let of = |p: Pick| match p.req().unwrap() {
-            Req::SessionCreate {
-                effort: None,
-                parent: None,
-                agent,
-                model,
-                cwd,
-                ..
-            } => (agent, model.unwrap(), cwd),
-            other => panic!("{other:?}"),
-        };
-        assert_eq!(
-            of(Pick::Claude),
-            (Agent::Claude, session::CLAUDE_MODEL.into(), String::new())
-        );
-        // its own default model: the daemon asks agy which one that is
-        assert_eq!(
-            match Pick::Antigravity.req().unwrap() {
-                Req::SessionCreate {
-                    effort: None,
-                    parent: None,
-                    agent,
-                    model,
-                    mode,
-                    ..
-                } => (agent, model, mode),
-                other => panic!("{other:?}"),
-            },
-            (Agent::Antigravity, None, Mode::Headless)
-        );
-        assert_eq!(
-            of(Pick::Deepseek),
-            (Agent::Pi, session::DEEPSEEK_MODEL.into(), String::new())
-        );
-        assert_eq!(
-            of(Pick::Subq),
-            (
-                Agent::Opencode,
-                "subq/subq-savant-1.4".into(),
-                String::new()
-            )
-        );
-        assert_eq!(
-            of(Pick::Inkling),
-            (
-                Agent::Pi,
-                "inkling/inkling-2-mini-sq-10".into(),
-                String::new()
-            )
-        );
-    }
-
-    #[test]
-    fn the_models_list_has_the_usable_ones_first_and_the_rest_dimmed() {
-        let m = |id: &str, usable| GatewayModel {
-            id: id.into(),
-            usable,
-        };
-        let got = Models::Got(vec![
-            m("deepseek/flash", true),
-            m("z-ai/glm-5.3", true),
-            m("openai/gpt-6", false),
-        ]);
-        let said = |q: &str| -> Vec<(String, String, bool, Option<usize>)> {
-            model_rows(&got, q)
-                .into_iter()
-                .map(|r| (r.title, r.meta, r.pick, r.conv))
-                .collect()
-        };
-        let row = |t: &str, m: &str, pick, at| (t.to_owned(), m.to_owned(), pick, at);
-        assert_eq!(
-            said(""),
-            [
-                row("on your plan", "2", false, None),
-                row("flash", "deepseek", true, Some(0)),
-                row("glm-5.3", "z-ai", true, Some(1)),
-                row("not on your plan", "1", false, None),
-                row("gpt-6", "openai", false, Some(2)),
-            ]
-        );
-        // the filter is over maker and model; a heading goes with its last row
-        assert_eq!(
-            said("GLM"),
-            [
-                row("on your plan", "1", false, None),
-                row("glm-5.3", "z-ai", true, Some(1))
-            ]
-        );
-        assert_eq!(said("nope")[0].0, "no models match “nope”");
-        assert_eq!(model_rows(&Models::Looking, "")[0].title, "looking…");
-        let failed = model_rows(&Models::Failed("offline".into()), "");
-        assert_eq!(
-            (failed[0].title.as_str(), failed[0].pick),
-            ("offline", false)
-        );
-        // the request of a picked model: pi, on the gateway's provider
-        match session::new_gateway("z-ai/glm-5.3") {
-            Req::SessionCreate {
-                agent, model, mode, ..
-            } => {
-                assert_eq!(agent, Agent::Pi);
-                assert_eq!(model.as_deref(), Some("opengateway/z-ai/glm-5.3"));
-                assert_eq!(mode, Mode::Headless);
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
     fn past_chats_asks_the_box_like_claude_then_lists_it() {
         use Act::*;
         use BoxId::*;
-        let row = |remote, local| say(Step::Model, remote, local)[7];
-        let name = "open a past chat…";
+        let row = |remote, local| *say(Step::Model, remote, local).last().unwrap();
+        let name = "previous chat…";
         assert_eq!(row(true, true), (name, Ask(Pick::Existing), None));
         assert_eq!(row(true, false), (name, List(Remote), None));
         assert_eq!(row(false, true), (name, List(Local), None));
