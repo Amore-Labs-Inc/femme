@@ -13,6 +13,10 @@ on the box with what every agent there has: the team board (`femmed team`), the 
 (`femmed chats`, `femmed send`), the code. Each message reaches it signed
 `[onur, a teammate, through the femme MCP]`, so it knows who is asking.
 
+From the box, `femmed ask --guest onur [--via "on WhatsApp"] [--wait 240] "<text>"` puts a
+message to the same chat and prints its answer: Exposure Instinct hands a teammate's WhatsApp
+messages on this way, so their WhatsApp and their Claude talk to one conversation.
+
 ## What a guest can and cannot do
 
 - Their MCP tools (`list_chats`, `read_chat`, `start_chat`, `send_message`, `stop_chat`,
