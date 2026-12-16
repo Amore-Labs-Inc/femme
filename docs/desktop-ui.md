@@ -66,8 +66,8 @@ Keep it current: when your module's public API changes, edit your section in the
   (`composer/slash.rs`): opus, sonnet, haiku, fable (each then asks its effort), deepseek,
   antigravity, subq savant, inkling 2 mini (uncensored). A Claude chat switches between Claude's
   models and deepseek itself. Another engine (antigravity, subq savant, inkling), or any model
-  picked in a non-Claude chat, needs a chat of its own: a chat that has not run a turn yet (no
-  context reported) is closed and a new one on that model opens in its folder on its box (inkling's on this
+  picked in a non-Claude chat, needs a chat of its own: a chat that has not run a turn yet (no prompt
+  sent yet) is closed and a new one on that model opens in its folder on its box (inkling's on this
   laptop, whatever box the chat was on: the Local models switch serves it there); one that
   has run says so under the input and is left as it is. In a Claude chat `/model maker/model`
   typed whole switches Claude Code to any OpenGateway model. `subq savant` is a

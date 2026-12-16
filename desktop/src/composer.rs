@@ -961,8 +961,8 @@ impl Composer {
             .unwrap_or(Agent::Claude)
     }
 
-    /// `/model` picked a model on another engine: a chat that never ran a turn (no context
-    /// reported) is closed and a new one on that model opens in its folder, on its box; one that ran
+    /// `/model` picked a model on another engine: a chat that never ran a turn (no prompt sent)
+    /// is closed and a new one on that model opens in its folder, on its box; one that ran
     /// keeps its engine, and the line under the input says to start a new chat for it.
     fn new_chat_for(&mut self, row: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(net), Some(sid)) = (self.net.clone(), self.session) else {
@@ -973,11 +973,14 @@ impl Composer {
         }
         self.input_empty = true;
         self.keep(sid, "");
+        // a chat ran when it has a prompt of its own: a fresh Claude chat reports its context
+        // (the system prompt, ~60k) before any turn, so the context says nothing
+        let prompted = self.history.get(&sid).is_some_and(|h| !h.list().is_empty());
         let (ran, cwd, on) = {
             let n = net.read(cx);
             let s = n.model.sessions.get(&sid);
             (
-                s.is_none_or(|s| s.context.is_some()),
+                s.is_none() || prompted,
                 s.map(|s| s.cwd.clone()).unwrap_or_default(),
                 n.model.box_of(sid),
             )
