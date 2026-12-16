@@ -105,6 +105,12 @@ pub(crate) fn new_inkling(cwd: &str) -> Req {
     create_in(cwd, Agent::Pi, Mode::Headless, Some(INKLING_MODEL))
 }
 
+/// `/model codex`'s chat: a headless Codex session (`codex app-server`) in `cwd` (empty: the
+/// daemon's home) on the model and login Codex has on that machine.
+pub(crate) fn new_codex(cwd: &str) -> Req {
+    create_in(cwd, Agent::Codex, Mode::Headless, None)
+}
+
 /// The `+` menu's antigravity chat: a headless `agy` session in `cwd` (empty: the daemon's home)
 /// on the model it starts with.
 pub(crate) fn new_antigravity(cwd: &str) -> Req {

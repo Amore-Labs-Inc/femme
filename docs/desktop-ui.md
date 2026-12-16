@@ -64,13 +64,15 @@ Keep it current: when your module's public API changes, edit your section in the
   directory on femme at once (on this laptop when only `femmed local` is up).
   `previous chat…` lists past chats (below). The model is picked in the chat with `/model`
   (`composer/slash.rs`): opus, sonnet, haiku, fable (each then asks its effort), deepseek,
-  antigravity, subq savant, inkling 2 mini (uncensored). A Claude chat switches between Claude's
-  models and deepseek itself. Another engine (antigravity, subq savant, inkling), or any model
+  antigravity, codex, subq savant, inkling 2 mini (uncensored). A Claude chat switches between
+  Claude's models and deepseek itself. Another engine (antigravity, codex, subq savant, inkling), or any model
   picked in a non-Claude chat, needs a chat of its own: a chat that has not run a turn yet (no prompt
   sent yet) is closed and a new one on that model opens in its folder on its box (inkling's on this
   laptop, whatever box the chat was on: the Local models switch serves it there); one that
   has run says so under the input and is left as it is. In a Claude chat `/model maker/model`
-  typed whole switches Claude Code to any OpenGateway model. `subq savant` is a
+  typed whole switches Claude Code to any OpenGateway model. `codex` is a headless Codex chat
+  (`codex app-server`, `crates/femme-agents/src/codex.rs`) on the model and ChatGPT login Codex has
+  on that machine. `subq savant` is a
   headless opencode chat (`opencode acp`, `crates/femme-agents/src/opencode.rs`) on
   `subq/subq-savant-1.4`, with the key opencode has on that machine. Inkling is pi's `inkling`
   provider, the Local models switch's server on the laptop (Strata or llama.cpp).

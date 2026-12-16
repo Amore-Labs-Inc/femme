@@ -17,6 +17,7 @@ pub const MODELS: &[&str] = &[
     "model fable",
     "model deepseek",
     "model antigravity",
+    "model codex",
     "model subq",
     "model inkling",
 ];
@@ -25,6 +26,7 @@ pub const MODELS: &[&str] = &[
 /// needs a new chat on that engine. Name, what the menu calls it.
 const ENGINES: &[(&str, &str)] = &[
     ("antigravity", "antigravity"),
+    ("codex", "codex"),
     ("subq", "subq savant"),
     ("inkling", "inkling 2 mini (uncensored)"),
 ];
@@ -59,6 +61,7 @@ pub fn fresh_chat(row: &str, cwd: &str) -> Option<Req> {
     let (name, effort) = rest.split_once(' ').unwrap_or((rest, ""));
     let req = match name {
         "antigravity" => session::new_antigravity(cwd),
+        "codex" => session::new_codex(cwd),
         "subq" => session::new_subq(cwd),
         "inkling" => session::new_inkling(cwd),
         "deepseek" => session::new_deepseek(cwd),
@@ -275,6 +278,17 @@ mod tests {
         match fresh_chat("model inkling", "/w").unwrap() {
             Req::SessionCreate { agent, cwd, .. } => {
                 assert_eq!((agent, cwd.as_str()), (Agent::Pi, "/w"))
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(needs_new_chat(Agent::Claude, "model codex"));
+        assert!(is_whole("model codex"));
+        match fresh_chat("model codex", "/w").unwrap() {
+            Req::SessionCreate { agent, mode, .. } => {
+                assert_eq!(
+                    (agent, mode),
+                    (Agent::Codex, femme_proto::state::Mode::Headless)
+                )
             }
             other => panic!("{other:?}"),
         }
