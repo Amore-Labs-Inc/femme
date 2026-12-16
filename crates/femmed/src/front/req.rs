@@ -5,8 +5,8 @@
 use std::path::Path;
 
 use femme_proto::rpc::{
-    Err as WireErr, ErrCode, IssueField, KeyOp, PushPlatform, PushRules, Req, Resp, MAX_BLOB_PUT,
-    MAX_FS_WRITE,
+    Err as WireErr, ErrCode, GoogleOp, IssueField, KeyOp, PushPlatform, PushRules, Req, Resp,
+    MAX_BLOB_PUT, MAX_FS_WRITE,
 };
 use femme_proto::state::{Agent, Mode};
 use femme_proto::{OpId, Sid};
@@ -84,6 +84,13 @@ pub(crate) fn mutates(req: &Req) -> bool {
             | Req::GatewayModels
             | Req::FableHold { on: None }
             | Req::Keys(KeyOp::List)
+            | Req::Google(
+                GoogleOp::Status
+                    | GoogleOp::SignInUrl { .. }
+                    | GoogleOp::Mails { .. }
+                    | GoogleOp::Mail { .. }
+                    | GoogleOp::Events { .. }
+            )
     )
 }
 
@@ -332,7 +339,10 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
         }
         Req::Caps => super::caps::caps(&d.cfg).await,
         Req::FableHold { on } => super::caps::fable_hold(&d.cfg, on).await,
-        Req::Google(_) => Err(err(ErrCode::Bad, "Google is not wired yet")),
+        Req::Google(op) => crate::google::handle(&d.cfg.state_dir, op)
+            .await
+            .map(Resp::Google)
+            .map_err(|m| err(ErrCode::Bad, m)),
         Req::Keys(op) => {
             let dir = d.cfg.state_dir.clone();
             tokio::task::spawn_blocking(move || crate::keys::apply(&dir, op))

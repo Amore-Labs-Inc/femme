@@ -188,6 +188,15 @@ fn values(dir: &Path, names: &[String]) -> io::Result<Vec<(String, String)>> {
         .collect()
 }
 
+/// One key's value, if the vault has it: for the daemon's own use (the Google client), never
+/// for an answer.
+pub(crate) fn get(dir: &Path, name: &str) -> io::Result<Option<String>> {
+    if !read(dir)?.contains_key(name) {
+        return Ok(None);
+    }
+    Ok(values(dir, &[name.to_string()])?.pop().map(|(_, v)| v))
+}
+
 /// `text` with every value replaced by `[NAME]`.
 fn scrub(text: &[u8], secrets: &[(String, String)]) -> Vec<u8> {
     let mut out = text.to_vec();

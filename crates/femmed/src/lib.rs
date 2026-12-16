@@ -20,6 +20,7 @@ pub mod core_fake;
 pub mod daemon;
 pub mod front;
 mod gateway;
+mod google;
 mod headless;
 pub mod keys;
 pub mod holder_client;
