@@ -73,7 +73,7 @@ Keep it current: when your module's public API changes, edit your section in the
   typed whole switches Claude Code to any OpenGateway model. `subq savant` is a
   headless opencode chat (`opencode acp`, `crates/femme-agents/src/opencode.rs`) on
   `subq/subq-savant-1.4`, with the key opencode has on that machine. Inkling is pi's `inkling`
-  provider, a llama.cpp server on the laptop.
+  provider, the Local models switch's server on the laptop (Strata or llama.cpp).
   `antigravity`
   starts a headless chat on Google's Antigravity CLI (`agy acp --dangerously-skip-permissions`, the
   Agent Client Protocol over stdio; `crates/femme-agents/src/agy.rs`) on the model agy starts with:
