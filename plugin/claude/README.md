@@ -14,6 +14,15 @@ In Claude Code:
 When it asks for **Box SSH host**, give the host you `ssh` to (default `agentbox`). Change it
 later with `/plugin` or `claude plugin configure femme`.
 
+### Only the MCP server, in one line
+
+Without the plugin (no `send-to-box` skill), from a terminal on the laptop, with your box's SSH
+host in place of `agentbox`:
+
+    claude mcp add --scope user femme -- ssh -T -o BatchMode=yes agentbox .local/bin/femmed mcp
+
+`--scope user` makes it available in every project. `claude mcp remove femme` takes it away.
+
 ## What Claude can do then
 
 - List the chats on the box, read one, start a new one in a folder, or send a message to one
