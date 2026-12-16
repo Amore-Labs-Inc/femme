@@ -255,6 +255,12 @@ Keep it current: when your module's public API changes, edit your section in the
   commands show in the transcript. A message sent meanwhile waits for the last step. Not for
   gateway models. The hook refuses once in ten minutes per process: if the daemon does not
   compact, Claude Code's next try runs as before.
+- **Compaction in pi chats** (DeepSeek and the other OpenGateway models): a typed `/compact`, with
+  or without instructions after it, is sent as pi's own `compact` command (pi's RPC mode would
+  otherwise pass the text to the model); messages sent meanwhile wait for it, and the transcript
+  notes "Context compacted (manual)". pi also compacts by itself 16k tokens below the window it is
+  told, and FEMME tells it at most 256k for a gateway model (`gateway.rs`), so a long chat
+  compacts around 240k instead of running into the gateway's long-context price tier.
 - **Compaction hand-off**: while the conversation is being compacted, the transcript says so
   instead of standing on "Thinking": a ruled strip with `compacting the conversation…`, the elapsed
   time and a neon bar that fills from 0 to 100% with its number (an estimate from the clock and
