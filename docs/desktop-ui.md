@@ -60,15 +60,15 @@ Keep it current: when your module's public API changes, edit your section in the
   is read from the session's model, not its agent, so it changes when the model is switched
   mid-chat (`/model deepseek`); its tooltip is the model's id. `ctrl-shift-b` and a thin edge
   handle collapse/expand it. The title bar's `+` is the one place a chat starts
-  (`sidebar/new.rs`): a menu of three rows. `new chat` starts a headless Claude chat in the home
-  directory on femme at once (on this laptop when only `femmed local` is up; while both are, a
-  `new chat on this laptop` row is added). `new chat in a folder…` opens the projects picker.
+  (`sidebar/new.rs`): a menu of two rows. `new chat` starts a headless Claude chat in the home
+  directory on femme at once (on this laptop when only `femmed local` is up).
   `previous chat…` lists past chats (below). The model is picked in the chat with `/model`
   (`composer/slash.rs`): opus, sonnet, haiku, fable (each then asks its effort), deepseek,
   antigravity, subq savant, inkling 2 mini (uncensored). A Claude chat switches between Claude's
   models and deepseek itself. Another engine (antigravity, subq savant, inkling), or any model
   picked in a non-Claude chat, needs a chat of its own: a chat that has not run a turn yet (no
-  context reported) is closed and a new one on that model opens in its folder on its box; one that
+  context reported) is closed and a new one on that model opens in its folder on its box (inkling's on this
+  laptop, whatever box the chat was on: the Local models switch serves it there); one that
   has run says so under the input and is left as it is. In a Claude chat `/model maker/model`
   typed whole switches Claude Code to any OpenGateway model. `subq savant` is a
   headless opencode chat (`opencode acp`, `crates/femme-agents/src/opencode.rs`) on

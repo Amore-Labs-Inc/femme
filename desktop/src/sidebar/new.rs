@@ -1,8 +1,8 @@
-//! The title bar's `+`: the one place a chat starts. Its menu: `new chat` starts a Claude chat at
-//! once (its model is changed in the chat with `/model`, any model there), `new chat in a folder…`
-//! opens the projects picker, `previous chat…` lists past chats. While `femmed local` is connected
-//! too, `new chat on this laptop` starts one there and `previous chat…` asks the box first: `femme`
-//! or `this laptop`. `previous chat…` lists that
+//! The title bar's `+`: the one place a chat starts. Its menu has two rows: `new chat` starts a
+//! Claude chat at once on femme (on this laptop when only `femmed local` is up; its model is
+//! changed in the chat with `/model`, and `/model inkling` moves it to the laptop), `previous chat…`
+//! lists past chats. While `femmed local` is connected too, `previous chat…` asks the box first:
+//! `femme` or `this laptop`. `previous chat…` lists that
 //! machine's Claude Code conversations and pi sessions (deepseek, inkling) no FEMME chat holds:
 //! picking one opens it as a chat, a Claude one as a copy while a terminal still has it open.
 //!
@@ -21,7 +21,7 @@ use gpui::{
     Stateful, StatefulInteractiveElement as _, Styled as _, Window,
 };
 
-use super::{AddProject, Sidebar};
+use super::Sidebar;
 use crate::net::BoxId;
 use crate::session;
 use crate::theme::accent;
@@ -372,8 +372,6 @@ pub(super) enum Act {
     Start(Pick, BoxId),
     /// List that box's past chats.
     List(BoxId),
-    /// The projects picker.
-    Project,
 }
 
 /// One row: its words, what it does, and why it cannot (`Some`: dimmed, inert, the reason after).
@@ -410,35 +408,20 @@ pub(super) fn entries(step: Step, remote: bool, local: bool) -> Vec<Entry> {
                     off,
                 }
             };
-            // A new chat never asks where: femme, or this laptop when only it is up; the laptop
-            // gets its own row while both are.
-            let mut v = vec![match (remote, local) {
-                (false, true) => row(Pick::Claude),
-                _ => Entry {
-                    head: None,
-                    label: Pick::Claude.label(),
-                    act: Act::Start(Pick::Claude, BoxId::Remote),
-                    off: (!remote).then_some("offline"),
-                },
-            }];
-            if remote && local {
-                v.push(Entry {
-                    head: None,
-                    label: "new chat on this laptop",
-                    act: Act::Start(Pick::Claude, BoxId::Local),
-                    off: None,
-                });
-            }
-            v.extend([
-                Entry {
-                    head: None,
-                    label: "new chat in a folder…",
-                    act: Act::Project,
-                    off: None,
+            // A new chat never asks where: femme, or this laptop when only it is up. A model that
+            // runs on the laptop only (inkling) moves the chat there when it is picked.
+            vec![
+                match (remote, local) {
+                    (false, true) => row(Pick::Claude),
+                    _ => Entry {
+                        head: None,
+                        label: Pick::Claude.label(),
+                        act: Act::Start(Pick::Claude, BoxId::Remote),
+                        off: (!remote).then_some("offline"),
+                    },
                 },
                 row(Pick::Existing),
-            ]);
-            v
+            ]
         }
         Step::Place(p) => [
             ("femme", BoxId::Remote, remote),
@@ -624,10 +607,6 @@ impl Sidebar {
                 }
                 self.list_convs(on, cx);
                 cx.notify();
-            }
-            Act::Project => {
-                self.close_new(cx);
-                cx.emit(AddProject);
             }
         }
     }
@@ -882,7 +861,6 @@ mod tests {
             say(Step::Model, true, false),
             [
                 ("new chat", Start(Pick::Claude, Remote), None),
-                ("new chat in a folder…", Project, None),
                 ("previous chat…", List(Remote), None),
             ]
         );
@@ -890,8 +868,6 @@ mod tests {
             say(Step::Model, true, true),
             [
                 ("new chat", Start(Pick::Claude, Remote), None),
-                ("new chat on this laptop", Start(Pick::Claude, Local), None),
-                ("new chat in a folder…", Project, None),
                 ("previous chat…", Ask(Pick::Existing), None),
             ]
         );
