@@ -66,6 +66,7 @@ mod diffs;
 mod right;
 mod split;
 mod tasks;
+mod gpanel;
 
 use right::CLOSE_AFTER;
 

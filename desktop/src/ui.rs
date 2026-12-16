@@ -396,11 +396,15 @@ pub enum Glyph {
     Diff,
     /// `▤` the team board button under diffs: a box of ruled lines, a task list.
     Tasks,
+    /// `@` the mail button under the team board's.
+    Mail,
+    /// `⊞` the calendar button under mail's: a grid of days.
+    Calendar,
 }
 
 impl Glyph {
     /// Every glyph, in the order the style sheet shows them.
-    pub const ALL: [Glyph; 14] = [
+    pub const ALL: [Glyph; 16] = [
         Glyph::Right,
         Glyph::Down,
         Glyph::Back,
@@ -415,6 +419,8 @@ impl Glyph {
         Glyph::Btw,
         Glyph::Diff,
         Glyph::Tasks,
+        Glyph::Mail,
+        Glyph::Calendar,
     ];
 
     /// The glyph's name, for tooltips and the style sheet.
@@ -434,6 +440,8 @@ impl Glyph {
             Glyph::Btw => "btw",
             Glyph::Diff => "diffs",
             Glyph::Tasks => "tasks",
+            Glyph::Mail => "mail",
+            Glyph::Calendar => "calendar",
         }
     }
 
@@ -455,6 +463,8 @@ impl Glyph {
             Glyph::Btw => ("?", FONT_MONO, true, 20., -0.5),
             Glyph::Diff => ("±", FONT_MONO, true, 20., -0.5),
             Glyph::Tasks => ("▤", FONT_MONO, true, 18., -0.5),
+            Glyph::Mail => ("@", FONT_PIXEL, false, 24., -1.),
+            Glyph::Calendar => ("⊞", FONT_MONO, true, 18., -0.5),
         };
         GlyphSpec {
             text,
