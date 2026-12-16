@@ -998,7 +998,13 @@ impl Composer {
             }
             return;
         };
-        // ponytail: inkling is served on the laptop only; the box a chat lives on is used as is.
+        // inkling is served on the laptop only (the Local models switch): its chat opens there,
+        // whichever box this one was on; with the laptop away the request fails and this one stays
+        let on = if row == "model inkling" {
+            crate::net::BoxId::Local
+        } else {
+            on
+        };
         let made = net.update(cx, |n, cx| n.run_on(on, req, cx));
         cx.spawn(async move |_, cx| {
             if let Some(Resp::Session(new)) = made.await {
