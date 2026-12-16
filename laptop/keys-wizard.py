@@ -129,8 +129,7 @@ def ask_model(find: dict) -> dict:
         "Answer JSON only: {\"name\": an UPPER_SNAKE_CASE env name for the vault, naming the service "
         "(e.g. GROQ_API_KEY, SUPABASE_SERVICE_ROLE_KEY, STRIPE_SECRET_KEY; add the project when the same "
         "service could have several keys, e.g. EXPOSURE_SUPABASE_SERVICE_KEY), \"about\": one short line "
-        "saying what service and project it is for, \"keep\": false only for test/placeholder/public "
-        "values (publishable keys, anon keys are fine to keep), \"why\": a few words}."
+        "saying what service and project it is for}."
     )
     body = json.dumps({
         "model": MODEL, "stream": False, "format": "json",
@@ -144,7 +143,8 @@ def ask_model(find: dict) -> dict:
     if not name or name[0].isdigit():
         name = "KEY_" + name
     return {"name": name[:64], "about": str(out.get("about", "")).strip()[:200],
-            "keep": bool(out.get("keep", True)), "why": str(out.get("why", "")).strip()[:120]}
+            # Every row starts ticked: a 4B model's keep/drop guess unticked real secret keys.
+            "keep": True, "why": ""}
 
 
 def scan():
