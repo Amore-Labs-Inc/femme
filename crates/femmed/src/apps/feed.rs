@@ -27,7 +27,11 @@ pub(super) fn feed(
     let list: Vec<Value> = apps
         .iter()
         .filter_map(|a| {
-            let f = a.found.as_ref()?;
+            // What a manifest names and no look found is left out, but for a FEMME app: its
+            // manifest is all of it.
+            let none = found::Found::default();
+            let own = a.found.is_none() && a.manifest().source.kind == "femme";
+            let f = a.found.as_ref().or(own.then_some(&none))?;
             let v = a.json(now, false, usage);
             let mine = || kept.iter().rev().filter(|e| e.app == a.id);
             let status_since = mine().find(|e| STATUS.contains(&e.kind.as_str()));

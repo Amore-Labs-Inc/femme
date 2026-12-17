@@ -326,6 +326,20 @@ async fn the_command_lists_shows_adopts_and_keeps_notes() {
     };
     let page: Value = serde_json::from_str(&ask(show).await.unwrap()).unwrap();
     assert_eq!(page["screen"]["lib"], "/opt/town/libtown.so");
+    // The feed has it too (and not the manifest whose app was not found).
+    let (_, feed) = call(&home, &state, "GET", "/api/apps/feed", "").await;
+    let feed: Value = serde_json::from_str(&feed).unwrap();
+    let ids: Vec<&str> = feed["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["id"].as_str())
+        .collect();
+    assert_eq!(ids, ["town"]);
+    assert_eq!(
+        (&feed["apps"][0]["has_screen"], &feed["apps"][0]["status"]),
+        (&json!(true), &json!(""))
+    );
     let plain = Ask::Show {
         id: id(),
         json: true,

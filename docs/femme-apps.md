@@ -47,7 +47,7 @@ An app:
 | `title`, `org`, `group`, `kind` | From its manifest; any may be empty. `group` ties apps that are one thing (`mail`). |
 | `source` | `dokploy`, `docker`, `systemd`, `aws-ec2`, `femme`. |
 | `where` | The host's name, or `aws:<region>` for a machine. |
-| `status` | `up`, `down`, `stopped`, `error`, `deploying`, `scheduled` (a timer starts it), `unreachable`. |
+| `status` | `up`, `down`, `stopped`, `error`, `deploying`, `scheduled` (a timer starts it), `unreachable`; empty for a FEMME app (`source` `femme`), which runs on no machine. |
 | `since` | When it last changed state or was deployed, as far as the events kept go back; else null. |
 | `in_use` | Whether anything used it in the last 30 days. |
 | `domains` | Its sites, the main one first. |
