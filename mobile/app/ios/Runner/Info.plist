@@ -79,6 +79,8 @@
 			<string>UIInterfaceOrientationLandscapeLeft</string>
 			<string>UIInterfaceOrientationLandscapeRight</string>
 		</array>
+		<key>NSFaceIDUsageDescription</key>
+		<string>FEMME checks it is you before it shows a secret value of one of your apps or keys.</string>
 		<key>NSCameraUsageDescription</key>
 		<string>FEMME scans the pairing QR code and takes photos to send to a chat.</string>
 		<key>NSPhotoLibraryUsageDescription</key>
