@@ -41,16 +41,9 @@ pub fn models() -> Vec<&'static str> {
         .collect()
 }
 
-/// The efforts `name` takes: none for DeepSeek and the engines, Codex's with `ultra`.
+/// The efforts `name` takes ([`super::slash::levels`]): none for DeepSeek and the engines.
 pub fn efforts(name: &str) -> &'static [&'static str] {
-    let row = format!("model {name}");
-    if super::slash::is_codex(&row) {
-        &["low", "medium", "high", "xhigh", "max", "ultra"]
-    } else if GROUPS[0].1.contains(&name) {
-        super::slash::EFFORTS
-    } else {
-        &[]
-    }
+    super::slash::levels(name)
 }
 
 /// The `/model` name the chat runs on now, to mark: Claude's by its id, Codex's by its family
@@ -181,7 +174,13 @@ mod tests {
         assert_eq!(p.key("enter"), Key::Pick("model terra ultra".into()));
         assert_eq!(shown("astra"), "gpt astra");
         assert_eq!(shown("subq"), "subq savant");
-        assert!(efforts("codex").is_empty() && efforts("deepseek").is_empty());
+        assert!(efforts("deepseek").is_empty() && efforts("antigravity").is_empty());
+        assert_eq!(efforts("codex").last(), Some(&"ultra"));
+        assert_eq!(efforts("astra").last(), Some(&"persistent"));
+        let mut p = Picker::open(Some("astra"));
+        assert_eq!(p.key("enter"), Key::Moved);
+        assert_eq!(p.choose(6), Key::Pick("model astra persistent".into()));
+        assert_eq!(efforts("luna").last(), Some(&"max"), "luna has no ultra");
         assert_eq!(current(Agent::Codex, None), Some("codex"));
         assert_eq!(
             current(Agent::Claude, Some("claude-opus-5-5")),

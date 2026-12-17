@@ -67,7 +67,10 @@ Keep it current: when your module's public API changes, edit your section in the
   (`composer/model_pick.rs`), grouped by engine, with the chat's own model marked `now`: Claude
   (opus, sonnet, haiku, fable), Codex (gpt astra, terra, sol, luna, and `codex` on Codex's
   default), others (deepseek, antigravity, subq savant, inkling 2 mini (uncensored)). Claude's and
-  Codex's models then ask their effort (Codex adds `ultra`, above `max`). Arrows move, Enter or a
+  Codex's models then ask their effort, each level with its maker's own description (Claude Code's
+  `/effort` wording, `codex debug models`). Codex's levels are per model (`slash::levels`): `ultra`
+  (above `max`, runs subagents on its own) on astra, terra, sol and codex, not luna; `persistent`
+  (keeps working until the task is done, up to 24 h) on astra, 6.3 being the newest. Arrows move, Enter or a
   click picks, Left goes back from the efforts, Esc closes. What it sends is the prompt the menu
   rows sent (`composer/slash.rs`). A Claude chat switches between Claude's models and deepseek
   itself; a Codex chat switches between Codex's models in place with one prompt,

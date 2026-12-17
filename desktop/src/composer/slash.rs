@@ -40,11 +40,16 @@ const ENGINES: &[(&str, &str)] = &[
 /// the chat to Codex.
 const CODEX: &[&str] = &["astra", "terra", "sol", "luna"];
 
-/// Whether a `/model` row (`model astra`, `model astra ultra`) is one of Codex's models.
+/// Whether `/model <name>` is Codex's: a family, or `codex` (Codex's default model).
+fn codex_like(name: &str) -> bool {
+    name == "codex" || CODEX.contains(&name)
+}
+
+/// Whether a `/model` row (`model astra`, `model codex ultra`) is Codex's.
 pub fn is_codex(row: &str) -> bool {
     row.strip_prefix("model ")
         .and_then(|r| r.split(' ').next())
-        .is_some_and(|n| CODEX.contains(&n))
+        .is_some_and(codex_like)
 }
 
 /// Whether `/model <name>` takes no effort after it (DeepSeek and the other engines).
@@ -60,7 +65,7 @@ pub fn needs_new_chat(agent: Agent, row: &str) -> bool {
         return false;
     };
     let name = name.split(' ').next().unwrap_or("");
-    if CODEX.contains(&name) {
+    if codex_like(name) {
         return agent != Agent::Codex;
     }
     agent != Agent::Claude || ENGINES.iter().any(|(n, _)| *n == name)
@@ -105,7 +110,7 @@ pub fn fresh_chat(row: &str, cwd: &str) -> Option<Req> {
 /// The prompt a new chat from [`fresh_chat`] is sent first: a Codex model's `/model astra high`,
 /// since only the daemon knows which version is newest.
 pub fn after_fresh(row: &str) -> Option<String> {
-    is_codex(row).then(|| format!("/{row}"))
+    (is_codex(row) && row != "model codex").then(|| format!("/{row}"))
 }
 
 /// What picking a `/model` row of another engine ([`needs_new_chat`]) does.
@@ -167,8 +172,53 @@ pub fn label(row: &str) -> String {
 /// How hard a Claude model thinks (`/effort`), offered once its model is picked.
 pub const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
-/// Codex's levels: Claude's and `ultra` above `max`.
-const CODEX_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max", "ultra"];
+/// The levels `/model <name>` takes after it: Claude's models Claude Code's, Codex's models each
+/// their own; none for DeepSeek and the other engines.
+// ponytail: a copy of what `codex debug models` said on 2026-12-17 (`persistent` is 6.3 Astra's,
+// the newest, which `/model astra` resolves to); ask the daemon for that list if they drift.
+pub fn levels(name: &str) -> &'static [&'static str] {
+    const ULTRA: &[&str] = &["low", "medium", "high", "xhigh", "max", "ultra"];
+    match name {
+        "opus" | "sonnet" | "haiku" | "fable" | "luna" => EFFORTS,
+        "astra" => &[
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent",
+        ],
+        "terra" | "sol" | "codex" => ULTRA,
+        _ => &[],
+    }
+}
+
+/// What a level of `/model <name>` does, in its maker's own words: Claude Code's `/effort`, or
+/// what `codex debug models` says.
+pub fn effort_note(name: &str, effort: &str) -> &'static str {
+    if codex_like(name) {
+        match effort {
+            "low" => "Fast responses with lighter reasoning",
+            "medium" => "Balances speed and reasoning depth for everyday tasks",
+            "high" => "Greater reasoning depth for complex problems",
+            "xhigh" => "Extra high reasoning depth for complex problems",
+            "max" => "Maximum reasoning depth for the hardest problems",
+            "ultra" => "Maximum reasoning with automatic task delegation",
+            "persistent" => "Keep working on long-running tasks",
+            _ => "",
+        }
+    } else {
+        match effort {
+            "low" => "Quick, straightforward implementation with minimal overhead",
+            "medium" => "Balanced approach with standard implementation and testing",
+            "high" => "Comprehensive implementation with extensive testing and documentation",
+            "xhigh" => "Deeper reasoning than high, just below maximum (on supported models)",
+            "max" => "Maximum capability with deepest reasoning",
+            _ => "",
+        }
+    }
+}
 
 /// A picked `model <name> <effort>` row: the two commands it sends, `/model <name>` then
 /// `/effort <effort>`.
@@ -200,17 +250,11 @@ pub fn matches(text: &str, names: &[String]) -> Vec<String> {
                     .collect()
             }
             // a Claude model picked, its effort being typed: the efforts
-            [m, e] if !no_effort(m) && MODELS.contains(&format!("model {m}").as_str()) => {
-                if CODEX.contains(&m) {
-                    CODEX_EFFORTS
-                } else {
-                    EFFORTS
-                }
-            }
-            .iter()
-            .filter(|x| x.starts_with(&e.to_lowercase()))
-            .map(|x| format!("model {m} {x}"))
-            .collect(),
+            [m, e] if MODELS.contains(&format!("model {m}").as_str()) => levels(m)
+                .iter()
+                .filter(|x| x.starts_with(&e.to_lowercase()))
+                .map(|x| format!("model {m} {x}"))
+                .collect(),
             _ => Vec::new(),
         };
     }
@@ -401,8 +445,8 @@ mod tests {
         );
         assert_eq!(matches("/model astr", &n), ["model astra"]);
         assert_eq!(
-            matches("/model luna ", &n).last().map(String::as_str),
-            Some("model luna ultra")
+            matches("/model sol ", &n).last().map(String::as_str),
+            Some("model sol ultra")
         );
         assert!(matches("/model opus u", &n).is_empty(), "ultra is Codex's");
         assert_eq!(label("model astra"), "model gpt astra");
@@ -411,7 +455,8 @@ mod tests {
         assert!(is_whole("model terra high"));
         // a Codex chat switches in place, with one prompt
         assert!(!needs_new_chat(Agent::Codex, "model astra ultra"));
-        assert!(is_codex("model astra ultra") && !is_codex("model codex"));
+        assert!(is_codex("model astra ultra") && is_codex("model codex high"));
+        assert!(!is_codex("model opus high"));
         // any other chat moves to Codex on it, or a new Codex chat is told the model
         assert!(needs_new_chat(Agent::Claude, "model astra ultra"));
         assert!(needs_new_chat(Agent::Pi, "model sol low"));
@@ -428,6 +473,47 @@ mod tests {
             Some("/model astra ultra")
         );
         assert_eq!(after_fresh("model codex"), None);
+    }
+
+    #[test]
+    fn each_codex_family_has_its_levels_and_every_level_says_what_it_does() {
+        assert_eq!(levels("astra").last(), Some(&"persistent"));
+        assert_eq!(levels("terra").last(), Some(&"ultra"));
+        assert_eq!(levels("sol").last(), Some(&"ultra"));
+        assert_eq!(levels("codex").last(), Some(&"ultra"));
+        assert_eq!(levels("luna"), EFFORTS, "luna has no ultra");
+        assert!(levels("deepseek").is_empty());
+        let n = names(&["model"]);
+        assert_eq!(matches("/model astra p", &n), ["model astra persistent"]);
+        assert!(matches("/model luna u", &n).is_empty());
+        assert_eq!(
+            effort_note("astra", "persistent"),
+            "Keep working on long-running tasks"
+        );
+        assert_eq!(
+            effort_note("codex", "ultra"),
+            "Maximum reasoning with automatic task delegation"
+        );
+        assert_eq!(
+            effort_note("opus", "max"),
+            "Maximum capability with deepest reasoning"
+        );
+        for m in ["opus", "astra", "terra", "sol", "luna", "codex"] {
+            for e in levels(m) {
+                assert!(!effort_note(m, e).is_empty(), "{m} {e}");
+            }
+        }
+        // codex with a level: in place in a Codex chat, a move elsewhere
+        assert!(!needs_new_chat(Agent::Codex, "model codex high"));
+        assert!(needs_new_chat(Agent::Claude, "model codex high"));
+        assert_eq!(
+            after_fresh("model astra persistent").as_deref(),
+            Some("/model astra persistent")
+        );
+        assert_eq!(
+            after_fresh("model codex ultra").as_deref(),
+            Some("/model codex ultra")
+        );
     }
 
     #[test]

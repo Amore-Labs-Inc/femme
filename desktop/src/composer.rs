@@ -1105,7 +1105,8 @@ impl Composer {
         let send = match slash::model_and_effort(name) {
             Some(_) if slash::is_codex(name) => Some((format!("/{name}"), None)),
             Some((model, effort)) => Some((model, Some(effort))),
-            None => (name == "model deepseek").then(|| (format!("/{name}"), None)),
+            None => (name == "model deepseek" || slash::is_codex(name))
+                .then(|| (format!("/{name}"), None)),
         };
         if let Some((model, effort)) = send {
             input.update(cx, |input, cx| input.set_value(model, window, cx));
@@ -1211,11 +1212,14 @@ impl Composer {
         on: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let item = |ix: usize, text: String, mark: bool, cx: &mut Context<Self>| {
+        // a row: the model or level, then what is said of it (`now`, a level's description)
+        let item = |ix: usize, text: String, note: &str, cx: &mut Context<Self>| {
+            let wide = p.model.is_some();
             menu_item(SharedString::from(format!("c-model-{ix}")))
                 .when(ix == p.lit, |r| r.bg(accent()))
-                .child(text)
-                .when(mark, |r| r.child(div().flex_1()).child(meta("now")))
+                .child(div().when(wide, |d| d.w(px(84.))).child(text))
+                .when(!wide && !note.is_empty(), |r| r.child(div().flex_1()))
+                .when(!note.is_empty(), |r| r.child(meta(note.to_owned())))
                 .on_mouse_move(cx.listener(move |this, _, _, cx| {
                     if let Some(p) = this.model_picker.as_mut().filter(|p| p.lit != ix) {
                         p.lit = ix;
@@ -1250,7 +1254,8 @@ impl Composer {
                     model_pick::shown(m)
                 )));
                 for (ix, e) in model_pick::efforts(m).iter().enumerate() {
-                    rows.push(item(ix, (*e).to_owned(), false, cx));
+                    let note = slash::effort_note(m, e);
+                    rows.push(item(ix, (*e).to_owned(), note, cx));
                 }
             }
             None => {
@@ -1258,7 +1263,8 @@ impl Composer {
                 for (group, names) in model_pick::GROUPS {
                     rows.push(head((*group).to_owned()));
                     for n in *names {
-                        rows.push(item(ix, model_pick::shown(n), on == Some(*n), cx));
+                        let note = if on == Some(*n) { "now" } else { "" };
+                        rows.push(item(ix, model_pick::shown(n), note, cx));
                         ix += 1;
                     }
                 }
@@ -1279,7 +1285,7 @@ impl Composer {
         menu()
             .id("c-model-picker")
             .occlude()
-            .w(px(320.))
+            .w(px(if p.model.is_some() { 680. } else { 320. }))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.model_picker = None;
                 cx.notify();
