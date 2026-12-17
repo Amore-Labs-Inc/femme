@@ -597,7 +597,14 @@ async fn serve_daemon() -> anyhow::Result<()> {
     tokio::spawn(crate::router::learn::daily(cfg.clone()));
     // guests' chats compact themselves when quiet
     tokio::spawn(crate::guest::compactor(cfg.clone()));
-    tokio::spawn(crate::apps::poll(cfg.home.clone(), cfg.state_dir.clone()));
+    // the apps are looked at every two minutes; one that goes down is a push
+    let told = daemon.clone();
+    let tell = move |title, line| told.notifier.push(title, line, 4);
+    tokio::spawn(crate::apps::poll(
+        cfg.home.clone(),
+        cfg.state_dir.clone(),
+        tell,
+    ));
     crate::serve_with(daemon, cfg, Some(front.gate())).await
 }
 

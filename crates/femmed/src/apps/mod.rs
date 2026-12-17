@@ -294,15 +294,37 @@ fn log(
 
 /// The daemon's part: looks every two minutes, so that what happens to an app is noticed and
 /// an ask finds a fresh look kept. Without a hosts file it does nothing.
-pub async fn poll(home: PathBuf, state: PathBuf) {
+/// `tell` is given a title and a line for what the user should hear of at once: an app that
+/// went down, is failing or did not deploy.
+pub async fn poll(home: PathBuf, state: PathBuf, tell: impl Fn(String, String)) {
+    // Whoever looked (this loop, a `femmed apps --fresh`), the events say it; only the ones
+    // from now on are told.
+    let mut told = events::read(&state, 0, 1).last().map_or(0, |e| e.rev);
     loop {
         if manifest::dir(&home).join("hosts.toml").exists() {
             if let Err(why) = snapshot(&home, &state, true, false).await {
                 tracing::warn!("apps: {why}");
             }
         }
+        for e in events::read(&state, told, usize::MAX) {
+            told = e.rev;
+            if let Some(title) = alarm(&e) {
+                tell(title, e.detail);
+            }
+        }
         tokio::time::sleep(POLL).await;
     }
+}
+
+/// The title of the push an event is worth, if it is worth one.
+fn alarm(e: &events::Event) -> Option<String> {
+    let what = match e.kind.as_str() {
+        "down" => "is down",
+        "error" => "is failing",
+        "deploy_failed" => "failed to deploy",
+        _ => return None,
+    };
+    Some(format!("{} {what}", e.app))
 }
 
 /// What was found: the last look if it is fresh enough, else a new one (kept for the next ask).
@@ -684,6 +706,17 @@ pub(crate) async fn call_as(
             }
             Ok(None) => problem(404, &format!("no key {name} in the vault")),
             Err(e) => problem(500, &e.to_string()),
+        };
+    }
+    if (method.as_str(), rest) == ("GET", "vault") {
+        // The vault's keys by name, for the apps' own list: never a value.
+        return match crate::keys::apply(state, femme_proto::rpc::KeyOp::List) {
+            Ok(keys) => {
+                let key = |k: &femme_proto::rpc::KeyInfo| json!({"name": k.name, "about": k.about});
+                let keys: Vec<Value> = keys.iter().map(key).collect();
+                (200, json!({"keys": keys}).to_string())
+            }
+            Err(why) => problem(500, &why),
         };
     }
     if (method.as_str(), rest) == ("GET", "feed") {

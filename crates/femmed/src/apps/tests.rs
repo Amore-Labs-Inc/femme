@@ -675,6 +675,23 @@ async fn secrets_go_into_the_vault_are_masked_written_back_and_shown_only_to_the
     let later: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(later["events"], json!([]));
 
+    // The vault's own keys are listed by name, and shown to a device only.
+    let (_, body) = call_as(&home, &state, &agent, "GET", "/api/apps/vault", "").await;
+    assert_eq!(
+        body,
+        "{\"keys\":[{\"about\":\"\",\"name\":\"FAKE_DOKPLOY\"}]}"
+    );
+    let show = "/api/apps/vault/FAKE_DOKPLOY/reveal";
+    assert_eq!(
+        call_as(&home, &state, &agent, "POST", show, "").await.0,
+        403
+    );
+    let (status, body) = call_as(&home, &state, &desk, "POST", show, "").await;
+    assert_eq!(
+        (status, body.as_str()),
+        (200, "{\"value\":\"panel-key-123\"}")
+    );
+
     // Its page says what can be done to it and what deleting it takes.
     let (_, body) = call_as(&home, &state, &agent, "GET", "/api/apps/shop", "").await;
     let page: Value = serde_json::from_str(&body).unwrap();
@@ -731,4 +748,30 @@ async fn secrets_go_into_the_vault_are_masked_written_back_and_shown_only_to_the
         );
     }
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn only_an_app_that_went_down_broke_or_failed_to_deploy_is_a_push() {
+    let event = |kind: &str| events::Event {
+        rev: 1,
+        ts: String::new(),
+        app: "shop".to_owned(),
+        kind: kind.to_owned(),
+        detail: String::new(),
+    };
+    assert_eq!(alarm(&event("down")).unwrap(), "shop is down");
+    assert_eq!(
+        alarm(&event("deploy_failed")).unwrap(),
+        "shop failed to deploy"
+    );
+    for quiet in [
+        "up",
+        "stopped",
+        "deployed",
+        "env_changed",
+        "action",
+        "deleted",
+    ] {
+        assert!(alarm(&event(quiet)).is_none(), "{quiet}");
+    }
 }
