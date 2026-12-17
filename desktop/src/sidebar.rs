@@ -25,7 +25,7 @@
 use std::collections::{HashMap, HashSet};
 
 use femme_proto::rpc::{Req, Resp};
-use femme_proto::state::{Agent, Attention, Session, SessionStatus};
+use femme_proto::state::{Agent, Attention, Mode, Session, SessionStatus};
 use femme_proto::Sid;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -244,6 +244,8 @@ struct Row {
     claude: bool,
     /// The agent that runs it. The row menu forks every kind but a shell.
     kind: Agent,
+    /// The chat runs in a terminal (TUI): a terminal chat is not forked, whatever its agent.
+    terminal: bool,
     /// The agent's conversation id, once it has one: what a fork copies.
     agent_sid: Option<String>,
     /// The chat that spawned this one (`femmed spawn`), as the daemon has it.
@@ -257,9 +259,9 @@ struct Row {
 }
 
 impl Row {
-    /// The row menu offers `fork`: any agent's chat, never a shell.
+    /// The row menu offers `fork`: any agent's chat, never a shell or a terminal chat.
     fn forks(&self) -> bool {
-        self.kind != Agent::Shell
+        self.kind != Agent::Shell && !self.terminal
     }
 
     fn of(s: &Session) -> Self {
@@ -281,6 +283,7 @@ impl Row {
             local: false,
             claude: s.agent == Agent::Claude,
             kind: s.agent,
+            terminal: s.mode == Mode::Tui,
             agent_sid: s.agent_sid.clone(),
             parent: s.parent,
             under: None,
@@ -1251,6 +1254,7 @@ mod tests {
         deep.agent_sid = Some("0b5e-uuid".into());
         assert_eq!(Row::of(&deep).agent_sid.as_deref(), Some("0b5e-uuid"));
         assert!(!rows[1].claude);
+        deep.mode = Mode::Headless;
         for agent in [
             Agent::Claude,
             Agent::Codex,
@@ -1264,6 +1268,9 @@ mod tests {
             assert_eq!(Row::of(&deep).claude, agent == Agent::Claude);
         }
         deep.agent = Agent::Shell;
+        assert!(!Row::of(&deep).forks());
+        deep.agent = Agent::Codex;
+        deep.mode = Mode::Tui;
         assert!(!Row::of(&deep).forks());
     }
 
