@@ -15,6 +15,7 @@ use femme_proto::Sid;
 use femme_store::{auth, issues, sessions, Store};
 use serde_json::Value;
 
+use crate::codex_accounts::CodexAccounts;
 use crate::config::Config;
 use crate::core::{
     ApiKey, Core, CoreError, CreateSession, GithubAccount, PaneInfo, PaneRef, Screen, SessionInfo,
@@ -44,6 +45,8 @@ pub struct Daemon {
     pub(crate) holders: Mutex<HashMap<Sid, Arc<tokio::sync::Mutex<Option<Holder>>>>>,
     /// Ourselves, for the tasks that follow holders (they must not keep the daemon alive).
     pub(crate) me: Weak<Daemon>,
+    /// The Codex accounts: the chats and the compat layer share this one.
+    pub codex_accounts: Arc<CodexAccounts>,
 }
 
 impl Daemon {
@@ -68,6 +71,7 @@ impl Daemon {
         let notifier = Notifier::new(Some(cfg.ntfy_topic.clone()))
             .with_base(cfg.ntfy_url.clone())
             .with_store(store.clone());
+        let codex_accounts = CodexAccounts::new(cfg.home.clone(), cfg.state_dir.clone());
         Ok(Arc::new_cyclic(|me| Daemon {
             cfg,
             store,
@@ -78,6 +82,7 @@ impl Daemon {
             sched_wake: Arc::default(),
             holders: Default::default(),
             me: me.clone(),
+            codex_accounts,
         }))
     }
 
@@ -433,6 +438,10 @@ impl Core for Daemon {
 
     fn config(&self) -> &Config {
         &self.cfg
+    }
+
+    fn codex_accounts(&self) -> Arc<CodexAccounts> {
+        self.codex_accounts.clone()
     }
 }
 

@@ -13,7 +13,7 @@ mod remote;
 mod rotate;
 mod store;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod usage;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -305,6 +305,133 @@ impl CodexAccounts {
             "rotate": st.book.rotate,
             "login": login::view(&st),
         })
+    }
+}
+
+impl CodexAccounts {
+    /// Makes account `n` the one the box runs on. An account that is signed out cannot be made
+    /// active; one that is already active is a no-op.
+    pub async fn switch(&self, n: u32) -> Result<(), CodexError> {
+        let _op = self.ops.lock().await;
+        let (known, active, refused) = {
+            let st = self.load();
+            (
+                st.book.find(n).is_some(),
+                st.book.active,
+                st.revoked.contains(&n),
+            )
+        };
+        if !known {
+            return Err(CodexError::BadRequest(format!("no account {n}")));
+        }
+        if active == Some(n) {
+            return Ok(());
+        }
+        if refused {
+            return Err(CodexError::Conflict(format!(
+                "account {n} must sign in again first"
+            )));
+        }
+        self.switch_to(n)
+            .await
+            .map(drop)
+            .map_err(CodexError::Upstream)
+    }
+
+    /// Sets account `n`'s caps: `None` leaves a cap as it is, `Some(None)` is the default. The rule
+    /// is applied at once when rotation is on.
+    pub async fn set_caps(
+        &self,
+        n: u32,
+        five_hour: Option<Option<u8>>,
+        weekly: Option<Option<u8>>,
+    ) -> Result<(), CodexError> {
+        let _op = self.ops.lock().await;
+        {
+            let mut st = self.load();
+            let a = st
+                .book
+                .find_mut(n)
+                .ok_or_else(|| CodexError::BadRequest(format!("no account {n}")))?;
+            if let Some(c) = five_hour {
+                a.five_hour_cap = c;
+            }
+            if let Some(c) = weekly {
+                a.weekly_cap = c;
+            }
+            self.persist(&st).map_err(CodexError::Upstream)?;
+        }
+        self.settle_if_rotating().await;
+        Ok(())
+    }
+
+    /// Takes account `n` in or out of rotation. Disabling the active account moves the box off it
+    /// even with rotation off: that is the user's own switch.
+    pub async fn set_disabled(&self, n: u32, disabled: bool) -> Result<(), CodexError> {
+        let _op = self.ops.lock().await;
+        let (active, rotate) = {
+            let mut st = self.load();
+            let a = st
+                .book
+                .find_mut(n)
+                .ok_or_else(|| CodexError::BadRequest(format!("no account {n}")))?;
+            a.disabled = disabled;
+            self.persist(&st).map_err(CodexError::Upstream)?;
+            (st.book.active, st.book.rotate)
+        };
+        if rotate || (disabled && active == Some(n)) {
+            self.settle_logged().await;
+        }
+        Ok(())
+    }
+
+    /// Turns the automatic rotation on or off. On applies the rule at once.
+    pub async fn set_rotate(&self, on: bool) -> Result<(), CodexError> {
+        let _op = self.ops.lock().await;
+        {
+            let mut st = self.load();
+            st.book.rotate = on;
+            self.persist(&st).map_err(CodexError::Upstream)?;
+        }
+        if on {
+            self.settle_logged().await;
+        }
+        Ok(())
+    }
+
+    /// Removes account `n` and its login. The active account cannot be removed: switch first.
+    pub async fn remove(&self, n: u32) -> Result<(), CodexError> {
+        let _op = self.ops.lock().await;
+        {
+            let mut st = self.load();
+            if st.book.active == Some(n) {
+                return Err(CodexError::Conflict(
+                    "the active account cannot be removed: switch to another first".into(),
+                ));
+            }
+            if st.book.find(n).is_none() {
+                return Err(CodexError::BadRequest(format!("no account {n}")));
+            }
+            st.book.accounts.retain(|a| a.number != n);
+            st.revoked.remove(&n);
+            st.usage.remove(&n);
+            self.persist(&st).map_err(CodexError::Upstream)?;
+        }
+        store::remove_account_dir(&self.root, n).map_err(CodexError::Upstream)
+    }
+
+    /// The rotation rule when rotation is on; caller holds `ops`.
+    async fn settle_if_rotating(&self) {
+        if self.load().book.rotate {
+            self.settle_logged().await;
+        }
+    }
+
+    /// [`CodexAccounts::settle`], its failure logged: the page's next read shows the state either way.
+    async fn settle_logged(&self) {
+        if let Err(e) = self.settle().await {
+            tracing::warn!("codex accounts: rotation: {e}");
+        }
     }
 }
 

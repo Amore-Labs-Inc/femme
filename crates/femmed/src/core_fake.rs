@@ -5,7 +5,7 @@
 //! one-shot errors, and what the router asked for (`prompts`, `inputs`, `created`, `closed`, `hooks`).
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -14,6 +14,7 @@ use femme_proto::state::{Agent, Attention, Issue, IssueStatus, Mode, PaneKind, S
 use femme_proto::Sid;
 use serde_json::{json, Value};
 
+use crate::codex_accounts::CodexAccounts;
 use crate::config::Config;
 use crate::core::{
     ApiKey, Core, CoreError, CreateSession, GithubAccount, PaneInfo, PaneRef, Screen, SessionInfo,
@@ -22,6 +23,7 @@ use crate::core::{
 /// See the module docs.
 pub struct FakeCore {
     cfg: Config,
+    codex: Arc<CodexAccounts>,
     st: Mutex<State>,
 }
 
@@ -52,8 +54,10 @@ fn now_ms() -> i64 {
 impl FakeCore {
     /// An empty core with `cfg`.
     pub fn new(cfg: Config) -> FakeCore {
+        let codex = CodexAccounts::new(cfg.home.clone(), cfg.state_dir.clone());
         FakeCore {
             cfg,
+            codex,
             st: Mutex::new(State {
                 sessions: Vec::new(),
                 screens: HashMap::new(),
@@ -481,5 +485,9 @@ impl Core for FakeCore {
 
     fn config(&self) -> &Config {
         &self.cfg
+    }
+
+    fn codex_accounts(&self) -> Arc<CodexAccounts> {
+        self.codex.clone()
     }
 }

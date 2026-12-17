@@ -10,6 +10,7 @@
 //!   agents API), matching `openapi.json`. [`SessionInfo`] carries what is needed to mint them.
 
 use std::fmt;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::http::StatusCode;
@@ -18,6 +19,7 @@ use femme_proto::state::{Agent, Attention, Issue, Mode, PaneKind, SessionStatus}
 use femme_proto::Sid;
 use serde_json::Value;
 
+use crate::codex_accounts::CodexAccounts;
 use crate::config::Config;
 
 /// What a [`Core`] call can fail with; [`CoreError::status`] is the one place it becomes HTTP.
@@ -427,6 +429,9 @@ pub trait Core: Send + Sync + 'static {
 
     /// The parsed `.env`.
     fn config(&self) -> &Config;
+
+    /// The daemon's Codex accounts: one instance, shared by the chats and the compat layer.
+    fn codex_accounts(&self) -> Arc<CodexAccounts>;
 }
 
 #[cfg(test)]

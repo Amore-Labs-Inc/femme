@@ -25,7 +25,7 @@ pub(super) fn jwt(claims: Value) -> String {
 }
 
 /// A codex auth.json for `account_id`: access token expiring at `exp`, id token naming `email`.
-pub(super) fn login(account_id: &str, refresh: &str, exp: i64, email: &str, last: &str) -> Value {
+pub(crate) fn login(account_id: &str, refresh: &str, exp: i64, email: &str, last: &str) -> Value {
     json!({
         "auth_mode": "chatgpt",
         "OPENAI_API_KEY": null,
@@ -344,9 +344,27 @@ impl Fixture {
 fn three_accounts() -> Fixture {
     let f = fixture();
     let exp = now() + 10 * DAY;
-    f.put_home(&login("acc-1", "rt-1", exp, "one@example.test", "2026-12-01T00:00:00Z"));
-    f.add(&login("acc-2", "rt-2", exp, "two@example.test", "2026-12-01T00:00:00Z"));
-    f.add(&login("acc-3", "rt-3", exp, "three@example.test", "2026-12-01T00:00:00Z"));
+    f.put_home(&login(
+        "acc-1",
+        "rt-1",
+        exp,
+        "one@example.test",
+        "2026-12-01T00:00:00Z",
+    ));
+    f.add(&login(
+        "acc-2",
+        "rt-2",
+        exp,
+        "two@example.test",
+        "2026-12-01T00:00:00Z",
+    ));
+    f.add(&login(
+        "acc-3",
+        "rt-3",
+        exp,
+        "three@example.test",
+        "2026-12-01T00:00:00Z",
+    ));
     f
 }
 
@@ -354,16 +372,29 @@ fn three_accounts() -> Fixture {
 async fn past_its_cap_the_box_moves_to_the_account_whose_week_resets_soonest() {
     let f = three_accounts();
     let (now_s, five, week) = (now(), now() + 3600, now() + 5 * DAY);
-    f.remote.usage.lock().unwrap().insert("acc-1".into(), usage_answer(96.0, five, 20.0, week));
-    f.remote.usage.lock().unwrap().insert("acc-2".into(), usage_answer(10.0, five, 10.0, now_s + 9 * DAY));
-    f.remote.usage.lock().unwrap().insert("acc-3".into(), usage_answer(10.0, five, 10.0, now_s + 2 * DAY));
+    f.remote
+        .usage
+        .lock()
+        .unwrap()
+        .insert("acc-1".into(), usage_answer(96.0, five, 20.0, week));
+    f.remote.usage.lock().unwrap().insert(
+        "acc-2".into(),
+        usage_answer(10.0, five, 10.0, now_s + 9 * DAY),
+    );
+    f.remote.usage.lock().unwrap().insert(
+        "acc-3".into(),
+        usage_answer(10.0, five, 10.0, now_s + 2 * DAY),
+    );
     let before = *f.ca.generation().borrow();
 
     f.ca.tick().await;
 
     assert_eq!(f.active(), Some(3));
     assert_eq!(f.home_auth()["tokens"]["account_id"], "acc-3");
-    assert!(*f.ca.generation().borrow() > before, "a switch bumps the generation");
+    assert!(
+        *f.ca.generation().borrow() > before,
+        "a switch bumps the generation"
+    );
     let view = f.ca.view();
     assert_eq!(view["accounts"][0]["usage"]["windows"][0]["label"], "5h");
     assert_eq!(view["accounts"][2]["active"], true);
@@ -374,20 +405,38 @@ async fn past_its_cap_the_box_moves_to_the_account_whose_week_resets_soonest() {
 async fn usage_is_read_at_most_every_two_minutes() {
     let f = three_accounts();
     for n in ["acc-1", "acc-2", "acc-3"] {
-        f.remote.usage.lock().unwrap().insert(n.into(), usage_answer(5.0, now() + 3600, 5.0, now() + DAY));
+        f.remote
+            .usage
+            .lock()
+            .unwrap()
+            .insert(n.into(), usage_answer(5.0, now() + 3600, 5.0, now() + DAY));
     }
     f.ca.tick().await;
     f.ca.tick().await;
-    assert_eq!(f.remote.usage_calls.lock().unwrap().len(), 3, "the second tick is served from the cache");
+    assert_eq!(
+        f.remote.usage_calls.lock().unwrap().len(),
+        3,
+        "the second tick is served from the cache"
+    );
 }
 
 #[tokio::test]
 async fn with_no_account_left_the_active_one_stays_past_every_cap_and_the_soonest_reset_is_named() {
     let f = three_accounts();
     let (five2, week2) = (now() + 2 * 3600, now() + 6 * DAY);
-    f.remote.usage.lock().unwrap().insert("acc-1".into(), usage_answer(96.0, now() + 3600, 20.0, now() + 5 * DAY));
-    f.remote.usage.lock().unwrap().insert("acc-2".into(), usage_answer(97.0, five2, 40.0, week2));
-    f.remote.usage.lock().unwrap().insert("acc-3".into(), usage_answer(10.0, five2, 99.0, now() + 4 * DAY));
+    f.remote.usage.lock().unwrap().insert(
+        "acc-1".into(),
+        usage_answer(96.0, now() + 3600, 20.0, now() + 5 * DAY),
+    );
+    f.remote
+        .usage
+        .lock()
+        .unwrap()
+        .insert("acc-2".into(), usage_answer(97.0, five2, 40.0, week2));
+    f.remote.usage.lock().unwrap().insert(
+        "acc-3".into(),
+        usage_answer(10.0, five2, 99.0, now() + 4 * DAY),
+    );
     // Account 3 is out of its weekly cap too, so only accounts 1 and 2 hold the box out.
     f.ca.tick().await;
     assert_eq!(f.active(), Some(1), "nothing has room: the box stays put");
@@ -397,7 +446,10 @@ async fn with_no_account_left_the_active_one_stays_past_every_cap_and_the_soones
     assert!(f.ca.on_usage_limit("acc-1").await.is_none());
     assert_eq!(f.active(), Some(1));
     let limited = f.ca.load().book.find(1).unwrap().limited_until;
-    assert!(limited.is_some_and(|t| t > now()), "account 1 is held out past now");
+    assert!(
+        limited.is_some_and(|t| t > now()),
+        "account 1 is held out past now"
+    );
 
     // Account 2's 5h window resets first (in 2 h); that is the account and time the chat reports.
     let (n, at) = f.ca.soonest_reset().expect("a reset is known");
@@ -408,18 +460,41 @@ async fn with_no_account_left_the_active_one_stays_past_every_cap_and_the_soones
 async fn a_usage_limit_mid_turn_moves_the_box_and_returns_the_new_tokens_to_retry_on() {
     let f = three_accounts();
     let five = now() + 3600;
-    f.remote.usage.lock().unwrap().insert("acc-1".into(), usage_answer(40.0, five, 40.0, now() + 3 * DAY));
-    f.remote.usage.lock().unwrap().insert("acc-2".into(), usage_answer(10.0, five, 30.0, now() + 6 * DAY));
-    f.remote.usage.lock().unwrap().insert("acc-3".into(), usage_answer(10.0, five, 50.0, now() + 2 * DAY));
+    f.remote.usage.lock().unwrap().insert(
+        "acc-1".into(),
+        usage_answer(40.0, five, 40.0, now() + 3 * DAY),
+    );
+    f.remote.usage.lock().unwrap().insert(
+        "acc-2".into(),
+        usage_answer(10.0, five, 30.0, now() + 6 * DAY),
+    );
+    f.remote.usage.lock().unwrap().insert(
+        "acc-3".into(),
+        usage_answer(10.0, five, 50.0, now() + 2 * DAY),
+    );
     f.ca.tick().await;
-    assert_eq!(f.active(), Some(1), "account 1 has room, so a tick leaves it be");
+    assert_eq!(
+        f.active(),
+        Some(1),
+        "account 1 has room, so a tick leaves it be"
+    );
 
     // Codex hits the usage limit on account 1 mid-turn: account 3 resets its week soonest of those with room.
-    let t = f.ca.on_usage_limit("acc-1").await.expect("accounts 2 and 3 have room");
+    let t =
+        f.ca.on_usage_limit("acc-1")
+            .await
+            .expect("accounts 2 and 3 have room");
     assert_eq!((t.number, t.account_id.as_str()), (3, "acc-3"));
     assert_eq!(f.active(), Some(3));
     assert_eq!(f.home_auth()["tokens"]["account_id"], "acc-3");
-    assert!(f.ca.load().book.find(1).unwrap().limited_until.is_some_and(|t| t > now()));
+    assert!(f
+        .ca
+        .load()
+        .book
+        .find(1)
+        .unwrap()
+        .limited_until
+        .is_some_and(|t| t > now()));
 }
 
 #[tokio::test]
@@ -427,7 +502,13 @@ async fn a_finished_sign_in_adds_an_account_and_signing_in_again_replaces_that_l
     let f = three_accounts();
     let pending = f.root.join("pending-test");
     store::make_dir(&pending).unwrap();
-    let new = login("acc-4", "rt-4", now() + DAY, "four@example.test", "2026-12-03T00:00:00Z");
+    let new = login(
+        "acc-4",
+        "rt-4",
+        now() + DAY,
+        "four@example.test",
+        "2026-12-03T00:00:00Z",
+    );
     store::write_private(&pending.join("auth.json"), &pretty(&new)).unwrap();
     f.ca.capture(&pending).await.unwrap();
     let view = f.ca.view();
@@ -437,13 +518,22 @@ async fn a_finished_sign_in_adds_an_account_and_signing_in_again_replaces_that_l
 
     // Account 2's own ChatGPT account signs in again: same number, new login, refused state cleared.
     f.ca.load().revoked.insert(2);
-    let again = login("acc-2", "rt-2b", now() + DAY, "two@example.test", "2026-12-04T00:00:00Z");
+    let again = login(
+        "acc-2",
+        "rt-2b",
+        now() + DAY,
+        "two@example.test",
+        "2026-12-04T00:00:00Z",
+    );
     store::write_private(&pending.join("auth.json"), &pretty(&again)).unwrap();
     f.ca.capture(&pending).await.unwrap();
     let view = f.ca.view();
     assert_eq!(view["accounts"].as_array().unwrap().len(), 4);
     assert_eq!(view["accounts"][1]["signed_in"], true);
-    assert_eq!(store::tokens_of(&f.stored(2)).unwrap().refresh_token, "rt-2b");
+    assert_eq!(
+        store::tokens_of(&f.stored(2)).unwrap().refresh_token,
+        "rt-2b"
+    );
 }
 
 #[tokio::test]
@@ -451,7 +541,13 @@ async fn signing_in_again_on_the_active_account_rewrites_the_boxs_login() {
     let f = three_accounts();
     let pending = f.root.join("pending-test");
     store::make_dir(&pending).unwrap();
-    let again = login("acc-1", "rt-1b", now() + DAY, "one@example.test", "2026-12-05T00:00:00Z");
+    let again = login(
+        "acc-1",
+        "rt-1b",
+        now() + DAY,
+        "one@example.test",
+        "2026-12-05T00:00:00Z",
+    );
     store::write_private(&pending.join("auth.json"), &pretty(&again)).unwrap();
     let before = *f.ca.generation().borrow();
     f.ca.capture(&pending).await.unwrap();
