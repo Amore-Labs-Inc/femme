@@ -336,7 +336,10 @@ pi sessions no chat holds, newest first, searchable; a tap goes on with it in it
 while a terminal has it open). `/model` (sent alone, or picked from the `/` list) opens an action
 sheet grouped by engine, the chat's own model ticked: Claude (opus, sonnet, haiku, fable), Codex
 (codex, gpt astra, terra, sol, luna), others (deepseek, antigravity, subq savant, inkling); Claude's
-and Codex's models then ask their effort in a second sheet (Codex adds `ultra`). A Codex model in a
+and Codex's models then ask their effort in a second sheet, each level with its maker's own
+description (Claude Code's `/effort` wording, `codex debug models`); Codex's levels are per model:
+`ultra` (above `max`, runs subagents on its own) on astra, terra, sol and codex, not luna, and
+`persistent` (keeps working until the task is done, up to 24 h) on astra. A Codex model in a
 Codex chat switches in place with one prompt, `/model astra high` (the daemon picks the newest
 version Codex lists), and a new Codex chat that replaces one that never ran is sent it first.
 Another engine, a Codex model outside a Codex chat, or any model in another non-Claude chat, swaps a chat

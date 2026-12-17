@@ -64,7 +64,7 @@ void main() {
       expect(movePrompt(m('deepseek'), null), '/model deepseek');
       expect(movePrompt(m('opus'), 'high'), '/model opus high');
       expect(movePrompt(m('fable'), null), '/model fable');
-      expect(movePrompt(m('codex'), 'high'), '/model codex');
+      expect(movePrompt(m('codex'), 'high'), '/model codex high');
     },
   );
 
@@ -93,7 +93,7 @@ void main() {
   test('Codex models switch a Codex chat in place and move any other', () {
     final astra = m('astra');
     expect(astra.label, 'gpt astra');
-    expect(astra.efforts.last, 'ultra');
+    expect(astra.efforts.last, 'persistent');
     expect(m('opus').efforts.contains('ultra'), isFalse);
     expect(needsNewChat(Agent.codex, astra), isFalse);
     expect(needsNewChat(Agent.claude, astra), isTrue);
@@ -107,7 +107,7 @@ void main() {
     expect(fresh['agent'], 'Codex');
     expect(afterFresh(astra, 'high'), '/model astra high');
     expect(afterFresh(m('codex'), null), isNull);
-    expect((modelStep('/model luna ') as PickEffort).choices.last, 'ultra');
+    expect((modelStep('/model sol ') as PickEffort).choices.last, 'ultra');
     expect(currentModel(Agent.codex, 'gpt-6.1-terra')?.name, 'terra');
     expect(currentModel(Agent.codex, null)?.name, 'codex');
     expect(currentModel(Agent.claude, 'claude-opus-5-5')?.name, 'opus');
@@ -116,6 +116,33 @@ void main() {
       'Others',
       'Codex',
     ]);
+  });
+
+  test('each Codex model has its levels, each level its description', () {
+    expect(m('astra').efforts.last, 'persistent');
+    expect(m('terra').efforts.last, 'ultra');
+    expect(m('sol').efforts.last, 'ultra');
+    expect(m('codex').efforts.last, 'ultra');
+    expect(m('luna').efforts.last, 'max');
+    expect(m('deepseek').takesEffort, isFalse);
+    expect(
+      effortNote(m('astra'), 'persistent'),
+      'Keep working on long-running tasks',
+    );
+    expect(
+      effortNote(m('opus'), 'low'),
+      'Quick, straightforward implementation with minimal overhead',
+    );
+    for (final c in models) {
+      for (final e in c.efforts) {
+        expect(effortNote(c, e), isNotEmpty, reason: '${c.name} $e');
+      }
+    }
+    // plain codex: in place in a Codex chat, a level after it
+    expect(needsNewChat(Agent.codex, m('codex')), isFalse);
+    expect(modelPrompts(m('codex'), 'ultra'), ['/model codex ultra']);
+    expect(afterFresh(m('codex'), 'ultra'), '/model codex ultra');
+    expect(modelPrompts(m('astra'), 'persistent'), ['/model astra persistent']);
   });
 
   test(
@@ -206,6 +233,8 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('model codex'));
     await tester.pump();
+    await tester.tap(find.text('effort high'));
+    await tester.pump();
     await tester.pump();
   }
 
@@ -215,7 +244,7 @@ void main() {
       final (box, link) = await openChat(tester, sessionJson(status: 'Idle'));
 
       await pickCodex(tester);
-      expect(box.prompts, ['/model codex']);
+      expect(box.prompts, ['/model codex high']);
       expect(find.byKey(const ValueKey('toast')), findsNothing);
 
       box.refuse = const FemmeError(
@@ -223,7 +252,7 @@ void main() {
         'a turn is running: wait for it to end or interrupt it',
       );
       await pickCodex(tester);
-      expect(box.prompts, ['/model codex', '/model codex']);
+      expect(box.prompts, ['/model codex high', '/model codex high']);
       expect(
         find.text(
           'could not move to codex: a turn is running: wait for it to end or interrupt it',
@@ -260,9 +289,10 @@ void main() {
       expect(find.text('gpt terra  ✓'), findsOneWidget);
       await tester.tap(find.text('gpt astra'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('ultra'));
+      expect(find.text('Keep working on long-running tasks'), findsOneWidget);
+      await tester.tap(find.text('persistent'));
       await tester.pumpAndSettle();
-      expect(box.prompts, ['/model astra ultra']);
+      expect(box.prompts, ['/model astra persistent']);
 
       await tester.pumpWidget(const SizedBox());
       link.close();
@@ -294,7 +324,7 @@ void main() {
 
       await pickCodex(tester);
       // the move went to the store; a swap would have sent SessionCreate on the link instead
-      expect(box.prompts, ['/model codex']);
+      expect(box.prompts, ['/model codex high']);
       expect(find.byKey(const ValueKey('toast')), findsNothing);
       expect(find.byType(ChatScreen), findsOneWidget);
 

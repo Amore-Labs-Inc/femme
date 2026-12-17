@@ -280,7 +280,20 @@ class _ComposerState extends State<Composer> {
               key: ValueKey('effort-$e'),
               isDefaultAction: e == mine,
               onPressed: () => Navigator.pop(ctx, e),
-              child: Text(e == mine ? '$e  ✓' : e),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(e == mine ? '$e  ✓' : e),
+                  Text(
+                    effortNote(m, e),
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: CupertinoColors.secondaryLabel.resolveFrom(ctx),
+                    ),
+                  ),
+                ],
+              ),
             ),
         ],
         cancelButton: CupertinoActionSheetAction(
@@ -372,7 +385,7 @@ class _ComposerState extends State<Composer> {
       ],
       PickEffort(:final model, :final choices) => [
         for (final e in choices)
-          ('effort $e', model.label, () => _pickModel(model, e)),
+          ('effort $e', effortNote(model, e), () => _pickModel(model, e)),
       ],
       null => [
         for (final n in matchSlash(text, ChatScope.of(context).commands))

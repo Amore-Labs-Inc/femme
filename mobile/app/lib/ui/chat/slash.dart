@@ -51,14 +51,10 @@ class ModelChoice {
   final bool codex;
 
   /// Whether an effort is picked next: Claude's models, and Codex's (with `ultra`).
-  bool get takesEffort => claude || codex;
+  bool get takesEffort => efforts.isNotEmpty;
 
-  /// The efforts it takes.
-  List<String> get efforts => codex
-      ? codexEfforts
-      : claude
-      ? _efforts
-      : const [];
+  /// The efforts it takes: Claude Code's for Claude's models, each Codex model its own.
+  List<String> get efforts => claude ? _efforts : codexLevels[name] ?? const [];
 
   /// Which group of the picker it is in.
   String get group => claude
@@ -88,7 +84,14 @@ final models = [
     'deepseek v4.1 flash',
     claude: false,
   ),
-  ModelChoice('codex', '', 'codex', claude: false, engine: Agent.codex),
+  ModelChoice(
+    'codex',
+    '',
+    'codex',
+    claude: false,
+    engine: Agent.codex,
+    codex: true,
+  ),
   ...[
     for (final f in ['astra', 'terra', 'sol', 'luna']) _codex(f),
   ],
@@ -151,7 +154,9 @@ String movePrompt(ModelChoice m, String? effort) =>
 /// The prompt a new chat from [freshChat] is sent first: a Codex model's `/model astra high`,
 /// since only the daemon knows which version is newest.
 String? afterFresh(ModelChoice m, String? effort) =>
-    m.codex ? movePrompt(m, effort) : null;
+    m.codex && (effort != null || m.name != 'codex')
+    ? movePrompt(m, effort)
+    : null;
 
 /// The `SessionCreate` of the chat that runs [m] in [cwd], with [effort] for a Claude model.
 Object freshChat(ModelChoice m, String cwd, String? effort) =>
@@ -177,8 +182,41 @@ Object freshChat(ModelChoice m, String cwd, String? effort) =>
 
 const _efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
 
-/// Codex's levels: Claude's and `ultra` above `max`.
-const codexEfforts = [..._efforts, 'ultra'];
+/// Each Codex model's levels: `ultra` (above `max`) but not on luna, `persistent` on astra.
+// ponytail: a copy of what `codex debug models` said on 2026-12-17 (`persistent` is 6.3 Astra's,
+// the newest, which `/model astra` resolves to); ask the daemon for that list if they drift.
+const codexLevels = {
+  'astra': [..._efforts, 'ultra', 'persistent'],
+  'terra': [..._efforts, 'ultra'],
+  'sol': [..._efforts, 'ultra'],
+  'luna': _efforts,
+  'codex': [..._efforts, 'ultra'],
+};
+
+/// What a level of [m] does, in its maker's own words: Claude Code's `/effort`, or what
+/// `codex debug models` says.
+String effortNote(ModelChoice m, String effort) =>
+    (m.codex ? _codexNotes : _claudeNotes)[effort] ?? '';
+
+const _claudeNotes = {
+  'low': 'Quick, straightforward implementation with minimal overhead',
+  'medium': 'Balanced approach with standard implementation and testing',
+  'high':
+      'Comprehensive implementation with extensive testing and documentation',
+  'xhigh':
+      'Deeper reasoning than high, just below maximum (on supported models)',
+  'max': 'Maximum capability with deepest reasoning',
+};
+
+const _codexNotes = {
+  'low': 'Fast responses with lighter reasoning',
+  'medium': 'Balances speed and reasoning depth for everyday tasks',
+  'high': 'Greater reasoning depth for complex problems',
+  'xhigh': 'Extra high reasoning depth for complex problems',
+  'max': 'Maximum reasoning depth for the hardest problems',
+  'ultra': 'Maximum reasoning with automatic task delegation',
+  'persistent': 'Keep working on long-running tasks',
+};
 
 /// The model the chat runs on now, to mark in the picker: Claude's by its id, Codex's by its
 /// family (`gpt-6.1-terra`), the other engines by what they are.
