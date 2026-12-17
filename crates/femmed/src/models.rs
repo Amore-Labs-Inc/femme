@@ -26,7 +26,89 @@ const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// The names `resolve` knows, for the error that says so.
 pub const KNOWN: &str = "opus, fable, sonnet, haiku (Claude Code); subq savant (opencode); \
-gemini 4 neon, carbon, hydrogen (Antigravity); deepseek, inkling (pi); codex";
+gemini 4 neon, carbon, hydrogen (Antigravity); deepseek, inkling (pi); codex, astra, terra, sol, luna \
+(Codex, with a version: \"astra 6.3\")";
+
+/// Codex's model families: `gpt-<version>-<family>`.
+const CODEX_FAMILIES: [&str; 5] = ["astra", "terra", "sol", "luna", "reserve"];
+
+/// The models Codex last listed (`~/.codex/models_cache.json`): each slug with its levels.
+fn codex_cache() -> Vec<(String, Vec<String>)> {
+    let home = std::env::var("CODEX_HOME")
+        .unwrap_or_else(|_| format!("{}/.codex", std::env::var("HOME").unwrap_or_default()));
+    std::fs::read_to_string(format!("{home}/models_cache.json"))
+        .map(|t| codex_models(&t))
+        .unwrap_or_default()
+}
+
+/// The slugs and levels in a `models_cache.json`.
+fn codex_models(text: &str) -> Vec<(String, Vec<String>)> {
+    let v: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+    v["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let levels = m["supported_reasoning_levels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|l| l["effort"].as_str().map(str::to_owned))
+                .collect();
+            Some((m["slug"].as_str()?.to_owned(), levels))
+        })
+        .collect()
+}
+
+/// The newest `gpt-<version>-<family>` in `models` (highest version).
+fn codex_newest(family: &str, models: &[(String, Vec<String>)]) -> Option<String> {
+    let version = |slug: &str| -> Option<Vec<u32>> {
+        let v = slug
+            .strip_prefix("gpt-")?
+            .strip_suffix(&format!("-{family}"))?;
+        v.split('.').map(|n| n.parse().ok()).collect()
+    };
+    models
+        .iter()
+        .filter_map(|(slug, _)| Some((version(slug)?, slug)))
+        .max()
+        .map(|(_, slug)| slug.clone())
+}
+
+/// The Codex model and effort for the words said: a family with its version (`astra 6.3`,
+/// `gpt-6-astra`), else the family's newest Codex knows, else Codex's default. "ultra",
+/// "highest" or "maximum" is Codex's top level (`ultra`), or `max` on a model without it.
+fn codex(
+    words: &[&str],
+    effort: Option<&'static str>,
+    top: bool,
+    models: &[(String, Vec<String>)],
+) -> Result<(Option<String>, Option<String>), String> {
+    let model = match CODEX_FAMILIES.iter().find(|f| words.contains(f)) {
+        None => None,
+        Some(family) => {
+            let version = words.iter().find(|w| {
+                w.split('.')
+                    .all(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+            });
+            Some(match version {
+                Some(v) => format!("gpt-{v}-{family}"),
+                None => codex_newest(family, models)
+                    .ok_or_else(|| format!("{family}: say its version (\"{family} 6.1\")"))?,
+            })
+        }
+    };
+    let effort = if top {
+        let has_ultra = model
+            .as_ref()
+            .and_then(|m| models.iter().find(|(s, _)| s == m))
+            .is_none_or(|(_, levels)| levels.iter().any(|l| l == "ultra"));
+        Some(if has_ultra { "ultra" } else { "max" }.to_owned())
+    } else {
+        effort.map(str::to_owned)
+    };
+    Ok((model, effort))
+}
 
 fn effort_word(w: &str) -> Option<&'static str> {
     match w {
@@ -47,6 +129,7 @@ pub fn resolve(name: &str, effort: Option<&str>) -> Result<Spec, String> {
         .collect();
     let has = |w: &str| words.contains(&w);
     let said = words.iter().rev().find_map(|w| effort_word(w));
+    let given = effort.map(|e| e.trim().to_lowercase());
     let effort = match effort.map(str::trim).filter(|e| !e.is_empty()) {
         Some(e) => Some(
             effort_word(&e.to_lowercase())
@@ -111,8 +194,12 @@ pub fn resolve(name: &str, effort: Option<&str>) -> Result<Spec, String> {
         claude("claude-haiku-5-5")
     } else if has("claude") {
         claude("claude-opus-5-5")
-    } else if has("codex") || has("gpt") || has("openai") {
-        (Agent::Codex, None, effort.map(str::to_owned))
+    } else if has("codex") || has("gpt") || has("openai") || CODEX_FAMILIES.iter().any(|f| has(f)) {
+        let top = ["ultra", "highest", "maximum"]
+            .iter()
+            .any(|w| has(w) || given.as_deref() == Some(*w));
+        let (model, effort) = codex(&words, effort, top, &codex_cache())?;
+        (Agent::Codex, model, effort)
     } else {
         return Err(format!("{name}: not a model I can start. Known: {KNOWN}"));
     };
@@ -194,6 +281,59 @@ mod tests {
         assert_eq!(of("gemini low").1.as_deref(), Some("gemini-4-neon-low"));
         // the version's digits are not an effort, and the label is the name as asked
         assert_eq!(resolve(" Opus 5.5 ", None).unwrap().label, "Opus 5.5");
+    }
+
+    #[test]
+    fn codex_models_by_family_and_version() {
+        let cache = codex_models(
+            r#"{"models": [
+                {"slug": "gpt-6-astra", "supported_reasoning_levels": [{"effort": "max"}, {"effort": "ultra"}]},
+                {"slug": "gpt-6.1-terra", "supported_reasoning_levels": []},
+                {"slug": "gpt-5.6-luna", "supported_reasoning_levels": [{"effort": "max"}]},
+                {"slug": "gpt-6-luna", "supported_reasoning_levels": [{"effort": "max"}]},
+                {"slug": "codex-auto-review"}
+            ]}"#,
+        );
+        let c = |name: &str, top: bool| {
+            let lower = name.to_lowercase();
+            let words: Vec<&str> = lower
+                .split(|c: char| !(c.is_alphanumeric() || c == '.'))
+                .filter(|w| !w.is_empty())
+                .collect();
+            codex(&words, None, top, &cache)
+        };
+        assert_eq!(
+            c("codex astra 6.3", true).unwrap(),
+            (Some("gpt-6.3-astra".into()), Some("ultra".into()))
+        );
+        assert_eq!(
+            c("gpt-6-astra", false).unwrap(),
+            (Some("gpt-6-astra".into()), None)
+        );
+        assert_eq!(
+            c("astra", true).unwrap(),
+            (Some("gpt-6-astra".into()), Some("ultra".into()))
+        );
+        // the newest, by version, and `max` where the model has no `ultra`
+        assert_eq!(
+            c("luna", true).unwrap(),
+            (Some("gpt-6-luna".into()), Some("max".into()))
+        );
+        assert!(
+            c("sol", false).is_err(),
+            "a family Codex does not list needs its version"
+        );
+        assert_eq!(c("codex", false).unwrap(), (None, None));
+        // through `resolve`: the engine, and "ultra" kept for Codex
+        let s = resolve("codex astra 6.3 ultra", None).unwrap();
+        assert_eq!(
+            (s.agent, s.model.as_deref(), s.effort.as_deref()),
+            (Agent::Codex, Some("gpt-6.3-astra"), Some("ultra"))
+        );
+        assert_eq!(
+            resolve("codex", Some("ultra")).unwrap().effort.as_deref(),
+            Some("ultra")
+        );
     }
 
     #[test]

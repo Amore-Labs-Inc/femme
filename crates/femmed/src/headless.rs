@@ -834,6 +834,17 @@ impl Actor {
         // `/model codex`: another engine. Before `ready`: a chat whose engine failed can still
         // leave it.
         let ask = model_ask(self.agent, text);
+        // Codex takes the effort with each turn: `/effort ultra`, or `/model astra 6.3 ultra`
+        if let Some(e) = (self.agent == Agent::Codex)
+            .then(|| codex_effort(text))
+            .flatten()
+        {
+            self.driver.set_effort(&e);
+            self.update(d, None, |s| s.effort = Some(e));
+            if effort_switch(text).is_some() {
+                return Ok(());
+            }
+        }
         match ask {
             Some(ModelAsk::Move(spec)) => return self.move_to(d, spec).await,
             // not a message for the agent
@@ -2169,6 +2180,8 @@ impl Actor {
                 // every opencode model is a `provider/model`: it thinks at its own default
                 // unless the chat was asked for with an effort (`femmed spawn`)
                 Agent::Opencode => known_effort(s.effort.clone()),
+                // Codex takes its models' own levels (`ultra` above `max`), as asked
+                Agent::Codex => s.effort.clone().filter(|e| !e.is_empty()),
                 _ => (s.owner.starts_with("device:") && !is_gateway(s.model.as_deref()))
                     .then(|| known_effort(s.effort.clone()).unwrap_or_else(|| "medium".into())),
             });
@@ -2717,6 +2730,17 @@ fn model_id(sid: Sid, model: Option<String>) -> Option<String> {
         return None;
     }
     model
+}
+
+/// The effort a Codex chat's `/effort <level>` or `/model <name> <level>` asks for.
+fn codex_effort(text: &str) -> Option<String> {
+    effort_switch(text).or_else(|| {
+        let name = text.trim().strip_prefix("/model ")?;
+        let spec = crate::models::resolve(name, None).ok()?;
+        (spec.agent == Agent::Codex)
+            .then_some(spec.effort)
+            .flatten()
+    })
 }
 
 /// The level an `/effort <level>` prompt sets.
@@ -4767,6 +4791,16 @@ mod tests {
             parent: None,
         }));
         assert_eq!(effort_switch(" /effort High ").as_deref(), Some("high"));
+        assert_eq!(codex_effort("/effort ultra").as_deref(), Some("ultra"));
+        assert_eq!(
+            codex_effort("/model astra 6.3 highest").as_deref(),
+            Some("ultra")
+        );
+        assert_eq!(codex_effort("/model opus max"), None, "not Codex's");
+        assert_eq!(
+            model_ask(Agent::Codex, "/model gpt-6-astra"),
+            Some(ModelAsk::Same("gpt-6-astra".into()))
+        );
         assert_eq!(effort_switch("/effort"), None);
         assert_eq!(effort_switch("/effort a b"), None);
         assert_eq!(known_effort(Some("xhigh".into())).as_deref(), Some("xhigh"));
