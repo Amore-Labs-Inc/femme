@@ -211,6 +211,7 @@ impl AccountsOverlay {
                             .child(self.accounts_list(now, offset, cx))
                             .children(self.aws_card())
                             .child(self.keys_card(now, cx))
+                            .child(self.providers.clone())
                             .children(self.login_card(cx))
                             .child(self.footer(cx)),
                     ),

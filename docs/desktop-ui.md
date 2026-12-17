@@ -64,6 +64,7 @@ Keep it current: when your module's public API changes, edit your section in the
   directory on femme at once (on this laptop when only `femmed local` is up).
   `previous chat…` lists past chats (below). The model is picked in the chat with `/model`
   (`composer/slash.rs`): opus, sonnet, haiku, fable (each then asks its effort), deepseek,
+<<<<<<< 19a89ad8137807d2c6239f5fe008289d0eb797e3
 <<<<<<< 134d8a784aca6cd9012ccadabb6e09721d53443a
   antigravity, codex, subq savant, inkling 2 mini (uncensored). A Claude chat switches between
   Claude's models and deepseek itself. Another engine (antigravity, codex, subq savant, inkling), or any model
@@ -71,6 +72,8 @@ Keep it current: when your module's public API changes, edit your section in the
   sent yet) is closed and a new one on that model opens in its folder on its box (inkling's on this
   laptop, whatever box the chat was on: the Local models switch serves it there); one that
 =======
+=======
+>>>>>>> 7d7e625
   antigravity, subq savant, inkling 2 mini (uncensored), codex. A Claude chat switches between
   Claude's models and deepseek itself. Another engine (antigravity, subq savant, inkling, codex), or any model
   picked in a non-Claude chat, needs a chat of its own: a chat that has not run a turn yet (no
@@ -82,6 +85,7 @@ Keep it current: when your module's public API changes, edit your section in the
   on that machine. `subq savant` is a
   headless opencode chat (`opencode acp`, `crates/femme-agents/src/opencode.rs`) on
   `subq/subq-savant-1.4`, with the key opencode has on that machine. Inkling is pi's `inkling`
+<<<<<<< 19a89ad8137807d2c6239f5fe008289d0eb797e3
 <<<<<<< 134d8a784aca6cd9012ccadabb6e09721d53443a
   provider, the Local models switch's server on the laptop (Strata or llama.cpp).
 =======
@@ -89,6 +93,11 @@ Keep it current: when your module's public API changes, edit your section in the
   app-server`, `crates/femme-agents/src/codex.rs`) on the model Codex starts with, under that
   machine's Codex sign-in (accounts page, `OpenAI`).
 >>>>>>> 217c981
+=======
+  provider, a llama.cpp server on the laptop. `codex` is a headless Codex chat (`codex
+  app-server`, `crates/femme-agents/src/codex.rs`) on the model Codex starts with, under that
+  machine's Codex sign-in (accounts page, `OpenAI`).
+>>>>>>> 7d7e625
   `antigravity`
   starts a headless chat on Google's Antigravity CLI (`agy acp --dangerously-skip-permissions`, the
   Agent Client Protocol over stdio; `crates/femme-agents/src/agy.rs`) on the model agy starts with:
@@ -495,7 +504,17 @@ Keep it current: when your module's public API changes, edit your section in the
   marker, the per-model line (`fable 71% · November 5 at 02:59`), 5 h and 7 d bars with the reset
   time, and **two editable caps** (5 h %, 7 d %) at which the box rotates off that account; an AWS
   line; API keys with revoke / connect GitHub / add (name + optional GitHub token); sign-out is NOT
-  shown (the desktop has no cookie). `Esc` or the `‹` button closes it.
+  shown (the desktop has no cookie). Under the keys, **model providers**
+  (`accounts/providers.rs`, the daemon's `/api/providers` routes in `crates/femmed/src/providers.rs`,
+  asked with `Req::BoardApi`): OpenAI (ChatGPT, for Codex), Google Antigravity, OpenGateway,
+  Subquadratic, DeepSeek and OpenRouter (opencode's keys) and TypeSafe, each with what it is used
+  for and `signed in as <email>`, `signed in`, `key set`, or in red `not signed in` / `no key`.
+  `sign in` starts the tool's own sign-in on the box: Codex (`codex login --device-auth`) shows
+  `open the sign-in page` and the code to enter there (15 minutes); Antigravity (`agy login
+  --no-browser`) shows the page and a box for the code Google shows after signing in. The card
+  reads the list every 3 s while a sign-in waits. `add key` / `change key` opens a masked box; the
+  key goes to that tool's own file (`~/.config/opengateway/key`, opencode's `auth.json`,
+  `~/.config/typesafe/key`, mode 600) and is never shown again. `Esc` or the `‹` button closes it.
 - **Pull requests** (`femme ▾ ▸ Pull requests`, `desktop/src/prs.rs` + `prs/view.rs`): a card over
   the centre like accounts. Left, the box repo's open pull requests (`Req::Prs`): `#n title`, branch,
   `+adds −dels`, author; up/down move the selection. Right, the selected one: title, branch and

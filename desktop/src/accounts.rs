@@ -23,6 +23,7 @@ pub mod api;
 pub mod clock;
 mod flow;
 pub mod model;
+pub mod providers;
 pub mod source;
 mod view;
 
@@ -197,6 +198,8 @@ pub struct AccountsOverlay {
     /// The closed card's slow re-read of the accounts, for the menu's sign-in dot.
     watcher: Option<Task<()>>,
     ticks: u32,
+    /// The model providers' sign-ins and keys.
+    providers: Entity<providers::Providers>,
 }
 
 impl EventEmitter<Closed> for AccountsOverlay {}
@@ -211,7 +214,9 @@ impl AccountsOverlay {
     /// A closed card over the daemon `net` talks to (or over the fixture file
     /// `FEMME_ACCOUNTS_FIXTURE` names, which wins; with neither it says there is no daemon).
     pub fn new(net: Option<Entity<Net>>, cx: &mut Context<Self>) -> Self {
+        let providers = providers::make(Source::pick(net.clone()), cx);
         let mut this = Self {
+            providers,
             source: Source::pick(net),
             open: false,
             focus: cx.focus_handle(),
@@ -262,6 +267,7 @@ impl AccountsOverlay {
         self.secret = None;
         self.ticks = 0;
         self.refresh(cx);
+        self.providers.update(cx, |p, cx| p.refresh(cx));
         self.ticker = Some(cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
             if !this.update(cx, |t, cx| t.tick(cx)).unwrap_or(false) {
