@@ -834,8 +834,11 @@ impl Actor {
         // `/model codex`: another engine. Before `ready`: a chat whose engine failed can still
         // leave it.
         let ask = model_ask(self.agent, text);
-        if let Some(ModelAsk::Move(spec)) = ask {
-            return self.move_to(d, spec).await;
+        match ask {
+            Some(ModelAsk::Move(spec)) => return self.move_to(d, spec).await,
+            // not a message for the agent
+            Some(ModelAsk::Stay) => return Ok(()),
+            _ => {}
         }
         self.ready()?;
         let row = d.session(self.sid)?;
@@ -2586,6 +2589,8 @@ pub(crate) enum ModelAsk {
     Same(String),
     /// A model of another engine: the chat moves there ([`handoff`]).
     Move(crate::models::Spec),
+    /// The chat's own engine by its name (`/model codex` in a Codex chat): nothing to do.
+    Stay,
 }
 
 /// What `text` asks of a chat on `agent` when it is a `/model <name>` the daemon knows. A Claude
@@ -2607,7 +2612,7 @@ pub(crate) fn model_ask(agent: Agent, text: &str) -> Option<ModelAsk> {
         Ok(spec) if spec.agent != agent => Some(ModelAsk::Move(spec)),
         // Claude Code's own to take (`/model opusplan`), as a command
         Ok(_) if agent == Agent::Claude => None,
-        Ok(spec) => spec.model.map(ModelAsk::Same),
+        Ok(spec) => Some(spec.model.map_or(ModelAsk::Stay, ModelAsk::Same)),
         Err(_) => None,
     }
 }
@@ -4597,7 +4602,7 @@ mod tests {
             moved(Agent::Codex, "/model deepseek").map(|m| m.0),
             Some(Agent::Pi)
         );
-        assert_eq!(ask(Agent::Codex, "/model codex"), None);
+        assert_eq!(ask(Agent::Codex, "/model codex"), Some(ModelAsk::Stay));
     }
 
     #[test]
