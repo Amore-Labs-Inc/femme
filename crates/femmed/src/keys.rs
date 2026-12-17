@@ -1,8 +1,9 @@
 //! The key vault: API keys the user adds in the desktop app (`Req::Keys`), stored sealed in
 //! `<state>/keys.json` under a random master key in `<state>/keys.key` (both 0600). Agents list
 //! them (`femmed keys`) and use them by name (`femmed keys run NAME -- <command>`): the command
-//! gets the value in its environment and its output comes back with the value replaced by
-//! `[NAME]`, so the value never enters a transcript. No request answers with a value.
+//! gets the value in its environment and its output streams back with every secret FEMME knows
+//! replaced by its label (`apps/scrub.rs`), so the value never enters a transcript. No request
+//! answers with a value.
 //!
 //! What this keeps out: values in chats, logs, grep hits and commits. What it cannot: an agent
 //! that runs as the same user and sets out to print a key in a disguised form (the master key is
@@ -20,6 +21,8 @@ use femme_proto::rpc::{KeyInfo, KeyOp};
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305, NONCE_LEN};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
+
+use crate::apps::scrub::{pump, Scrubber};
 
 const FILE: &str = "keys.json";
 const MASTER: &str = "keys.key";
@@ -53,7 +56,7 @@ fn read(dir: &Path) -> io::Result<File> {
 }
 
 /// Writes `bytes` to a 0600 sibling and renames it over `path`.
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = path.with_extension("tmp");
     let mut f = fs::OpenOptions::new()
         .write(true)
@@ -73,7 +76,7 @@ fn write(dir: &Path, file: &File) -> io::Result<()> {
 }
 
 /// The master key, made on first use.
-fn master(dir: &Path, make: bool) -> io::Result<LessSafeKey> {
+pub(crate) fn master(dir: &Path, make: bool) -> io::Result<LessSafeKey> {
     let path = dir.join(MASTER);
     let bytes = match fs::read(&path) {
         Ok(b) => b,
@@ -92,7 +95,8 @@ fn master(dir: &Path, make: bool) -> io::Result<LessSafeKey> {
     Ok(LessSafeKey::new(key))
 }
 
-fn seal(key: &LessSafeKey, name: &str, value: &str) -> io::Result<String> {
+/// `value` sealed under `key`, with `name` as the associated data: base64 of nonce, ciphertext, tag.
+pub(crate) fn seal(key: &LessSafeKey, name: &str, value: &str) -> io::Result<String> {
     let mut nonce = [0u8; NONCE_LEN];
     SystemRandom::new()
         .fill(&mut nonce)
@@ -109,7 +113,8 @@ fn seal(key: &LessSafeKey, name: &str, value: &str) -> io::Result<String> {
     Ok(B64.encode(out))
 }
 
-fn open(key: &LessSafeKey, name: &str, sealed: &str) -> io::Result<String> {
+/// A value `seal` made under the same `name`, opened.
+pub(crate) fn open(key: &LessSafeKey, name: &str, sealed: &str) -> io::Result<String> {
     let bad = || io::Error::other(format!("{name} does not open"));
     let raw = B64.decode(sealed).map_err(|_| bad())?;
     if raw.len() < NONCE_LEN {
@@ -202,30 +207,29 @@ pub(crate) fn get(dir: &Path, name: &str) -> io::Result<Option<String>> {
     Ok(values(dir, &[name.to_string()])?.pop().map(|(_, v)| v))
 }
 
-/// `text` with every value replaced by `[NAME]`.
-fn scrub(text: &[u8], secrets: &[(String, String)]) -> Vec<u8> {
-    let mut out = text.to_vec();
-    for (name, value) in secrets {
-        let (v, mark) = (value.as_bytes(), format!("[{name}]"));
-        let mut next = Vec::with_capacity(out.len());
-        let mut i = 0;
-        while i < out.len() {
-            if out[i..].starts_with(v) {
-                next.extend_from_slice(mark.as_bytes());
-                i += v.len();
-            } else {
-                next.push(out[i]);
-                i += 1;
-            }
-        }
-        out = next;
+/// Every key in the vault as (name, value): what `run` scrubs out of output.
+pub(crate) fn all_values(dir: &Path) -> io::Result<Vec<(String, String)>> {
+    let file = read(dir)?;
+    if file.is_empty() {
+        return Ok(Vec::new());
     }
-    out
+    let key = master(dir, false)?;
+    file.iter()
+        .map(|(n, e)| Ok((n.clone(), open(&key, n, &e.sealed)?)))
+        .collect()
 }
 
-/// `femmed keys run`: `cmd` with each key in its environment under its name; its output, scrubbed.
-/// ponytail: output is collected whole and printed at the end; stream it if a long-running
-/// command ever needs a key.
+/// Every secret FEMME knows, labelled: the vault's keys by name, the apps' secret variables as
+/// `<app>/<NAME>`.
+fn known_secrets(dir: &Path) -> io::Result<Vec<(String, String)>> {
+    let mut all = all_values(dir)?;
+    all.extend(crate::apps::secrets::all_values(dir)?);
+    Ok(all)
+}
+
+/// `femmed keys run`: `cmd` with each key in its environment under its name. Its output and
+/// errors stream back as they come, with every secret FEMME knows (not only the keys asked for)
+/// replaced by its label.
 pub fn run(dir: &Path, names: &[String], cmd: &[String]) -> ExitCode {
     let fail = |m: String| {
         eprintln!("femmed keys run: {m}");
@@ -234,9 +238,14 @@ pub fn run(dir: &Path, names: &[String], cmd: &[String]) -> ExitCode {
     let Some((prog, args)) = cmd.split_first() else {
         return fail("no command after --".into());
     };
-    let secrets = match values(dir, names) {
+    let env = match values(dir, names) {
         Ok(s) => s,
         Err(e) => return fail(e.to_string()),
+    };
+    // Fail closed: a command whose output cannot be scrubbed does not run.
+    let scrubber = match known_secrets(dir) {
+        Ok(s) => Scrubber::new(&s),
+        Err(e) => return fail(format!("the secrets to scrub do not open: {e}")),
     };
     let mut child = Command::new(prog);
     child
@@ -244,19 +253,29 @@ pub fn run(dir: &Path, names: &[String], cmd: &[String]) -> ExitCode {
         .stdin(Stdio::inherit())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    for (n, v) in &secrets {
+    for (n, v) in &env {
         child.env(n, v);
     }
-    let out = match child.output() {
-        Ok(o) => o,
+    let mut child = match child.spawn() {
+        Ok(c) => c,
         Err(e) => return fail(format!("{prog}: {e}")),
     };
-    let _ = io::stdout().write_all(&scrub(&out.stdout, &secrets));
-    let _ = io::stderr().write_all(&scrub(&out.stderr, &secrets));
-    match out.status.code() {
-        Some(0) => ExitCode::SUCCESS,
-        Some(c) => ExitCode::from(c.clamp(1, 255) as u8),
-        None => ExitCode::FAILURE,
+    let (out, err) = (child.stdout.take(), child.stderr.take());
+    std::thread::scope(|s| {
+        if let Some(out) = out {
+            let sc = scrubber.clone();
+            s.spawn(move || pump(out, io::stdout(), sc));
+        }
+        if let Some(err) = err {
+            let sc = scrubber.clone();
+            s.spawn(move || pump(err, io::stderr(), sc));
+        }
+    });
+    match child.wait().map(|st| st.code()) {
+        Ok(Some(0)) => ExitCode::SUCCESS,
+        Ok(Some(c)) => ExitCode::from(c.clamp(1, 255) as u8),
+        Ok(None) => ExitCode::FAILURE,
+        Err(e) => fail(format!("{prog}: {e}")),
     }
 }
 
@@ -350,8 +369,17 @@ mod tests {
     }
 
     #[test]
-    fn output_names_the_key_where_its_value_was() {
-        let s = vec![("K".to_string(), "abc".to_string())];
-        assert_eq!(scrub(b"x abc yabcabc", &s), b"x [K] y[K][K]");
+    fn output_names_the_key_where_its_value_was_for_every_key_not_only_those_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        put(dir.path(), "ASKED", "abc-value").unwrap();
+        put(dir.path(), "OTHER", "hunter2-other").unwrap();
+        let s = Scrubber::new(&known_secrets(dir.path()).unwrap());
+        let mut s2 = s.clone();
+        let mut out = s2.feed(b"x abc-value yabc-valueabc-value hunter2-other");
+        out.extend(s2.finish());
+        assert_eq!(out, b"x [ASKED] y[ASKED][ASKED] [OTHER]");
+        assert!(all_values(tempfile::tempdir().unwrap().path())
+            .unwrap()
+            .is_empty());
     }
 }

@@ -22,8 +22,11 @@ descriptions), and the request's debug print leaves the value out.
   at start (a `SessionStart` hook in `~/.claude/settings.json`), so it knows which keys exist.
 - `femmed keys run GROQ_KEY -- curl -H "Authorization: Bearer $GROQ_KEY" ...` runs the command
   with the key in its environment under its own name. Several keys: `femmed keys run A,B -- ...`.
-  The command's output and errors come back with the value replaced by `[GROQ_KEY]`, and its exit
-  code is passed on. Write `$GROQ_KEY` inside single quotes or after `sh -c` so that the command
+  The command's output and errors stream back as they come, with every secret FEMME knows
+  replaced by its label: every key in the vault (`[GROQ_KEY]`), not only the ones asked for, and
+  every secret variable of the apps (`[shop/DATABASE_URL]`, its previous value too). Each value of
+  6 bytes or more is matched as it is, in base64 (both alphabets, all three alignments), in hex
+  (both cases), percent-encoded and JSON-escaped. Its exit code is passed on. Write `$GROQ_KEY` inside single quotes or after `sh -c` so that the command
   expands it, not the agent's own shell.
 - `femmed keys add NAME --about "..."` (value on stdin) and `femmed keys rm NAME` do from a
   terminal what the panel does.
@@ -32,7 +35,8 @@ descriptions), and the request's debug print leaves the value out.
 
 The vault keeps values out of transcripts, logs, grep hits and commits, which is where they
 leaked before. An agent runs as the same user as the daemon and could read `keys.key` or
-print a value in a disguised form (reversed, base64). The vault guards against accidents,
-not against an agent that sets out to get a key. The output is also collected whole and
-printed when the command ends, so a command that streams for a long time shows nothing
-until it finishes.
+print a value in a form the scrub does not know: reversed, one character per line, split by
+other bytes, compressed, ROT13. The vault guards against accidents, not against an agent that
+sets out to get a key. To catch a value split across two reads, the scrub holds back the last
+bytes of the output (as many as the longest form of any secret, less one) until more comes or
+the command ends, so a prompt without a newline can show late.
