@@ -126,7 +126,17 @@ Keep it current: when your module's public API changes, edit your section in the
   opencode keep theirs in a store nothing else may write, so the history rides in front of the
   chat's next message (the transcript shows the message as typed). A history too big for the
   engine's window comes along as a summary of its older part (made on Claude's small model, as
-  a compaction is) and the newest turns as they were said; the `Moved to` line then says so.
+  a compaction is) and the newest turns as they were said. The transcript then says `Moving to
+  codex: the conversation is long, its older part is being summarized (120 seconds at most)`
+  while it is made (a long one in up to six pieces side by side: a 4,200-item chat took 18 s),
+  and the `Moved to` line says the older part came as a summary, or that it was left out when
+  no summary could be made. It works on any chat with a transcript, whenever it was started:
+  the history is read from FEMME's store, so a chat from before this feature, one reopened from
+  `Previous chat` and one spawned by another chat move the same way (what moves is what the
+  transcript holds: of a Claude conversation reopened when it was already over 4 MiB, that is
+  its end). A chat shown as a terminal and a shell do not move (`a terminal chat stays on its
+  engine: FEMME keeps no transcript of a terminal to bring along`), and a chat that is
+  starting, restarting or compacting says to try again when it is idle.
   Moving back to an engine the chat ran on before goes on with that engine's own conversation,
   which is told what was said since. A message sent while the chat moves is the new engine's
   first. An engine that does not start leaves the chat failed with the reason; `/model` moves it

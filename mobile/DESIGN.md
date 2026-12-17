@@ -338,5 +338,6 @@ Claude's models and deepseek; another engine, or any model in a non-Claude chat,
 that has not run a turn for a new one on it in the same folder, and moves one that has: the app
 sends the prompt `/model codex` (`/model opus high`) and the daemon carries the chat over with its
 history, as the same chat, under a line `Moved to codex` (`docs/desktop-ui.md`, "Moving a chat to
-another engine"). While a turn runs the daemon refuses and the toast says to wait or interrupt.
+another engine"). While a turn runs the daemon refuses and the toast says to wait or interrupt;
+a chat shown as a terminal and a shell are refused too, with the daemon's reason in the toast.
 Antigravity and opencode chats are known to the app (they read as shells before).
