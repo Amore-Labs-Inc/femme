@@ -38,7 +38,7 @@ fn no_effort(name: &str) -> bool {
 
 /// Whether a picked `/model` row (`model opus high`, `model antigravity`) is more than the chat on
 /// show can switch to by itself: a Claude chat switches between Claude's models and DeepSeek;
-/// another engine, or any model in a non-Claude chat, needs a new chat.
+/// another engine, or any model in a non-Claude chat, is another engine's ([`engine_pick`]).
 pub fn needs_new_chat(agent: Agent, row: &str) -> bool {
     let Some(name) = row.strip_prefix("model ") else {
         return false;
@@ -79,6 +79,31 @@ pub fn fresh_chat(row: &str, cwd: &str) -> Option<Req> {
         }
     };
     Some(req)
+}
+
+/// What picking a `/model` row of another engine ([`needs_new_chat`]) does.
+#[derive(Debug, PartialEq)]
+pub enum Pick {
+    /// The chat never ran a turn: a new chat on that model takes its place (nothing to bring).
+    Fresh(Req),
+    /// The chat ran: it moves to that engine with its history, as the same chat. The prompt the
+    /// daemon takes for it (`/model codex`, `/model opus high`).
+    Move(String),
+    /// inkling, picked in a chat on the box: it is served on this laptop only.
+    LaptopOnly,
+}
+
+/// What the picked `row` does for a chat in `cwd` that `ran` a turn or not, on the laptop's own
+/// daemon (`local`) or the box's; `None` for a name nothing knows.
+pub fn engine_pick(row: &str, ran: bool, local: bool, cwd: &str) -> Option<Pick> {
+    if !ran {
+        return fresh_chat(row, cwd).map(Pick::Fresh);
+    }
+    fresh_chat(row, cwd)?;
+    if row == "model inkling" && !local {
+        return Some(Pick::LaptopOnly);
+    }
+    Some(Pick::Move(format!("/{row}")))
 }
 
 /// The id each `/model` name stands for, as the daemon's `model_switch` maps it: the menu names
@@ -293,6 +318,39 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(fresh_chat("model nope", "/w"), None);
+    }
+
+    #[test]
+    fn a_chat_that_ran_moves_to_the_engine_and_one_that_did_not_is_swapped() {
+        // never ran: a new chat on it, in the same folder
+        assert!(matches!(
+            engine_pick("model codex", false, false, "/w"),
+            Some(Pick::Fresh(Req::SessionCreate { .. }))
+        ));
+        // ran: the same chat moves, by the prompt the daemon takes
+        assert_eq!(
+            engine_pick("model codex", true, false, "/w"),
+            Some(Pick::Move("/model codex".into()))
+        );
+        assert_eq!(
+            engine_pick("model opus high", true, false, "/w"),
+            Some(Pick::Move("/model opus high".into()))
+        );
+        assert_eq!(
+            engine_pick("model deepseek", true, true, "/w"),
+            Some(Pick::Move("/model deepseek".into()))
+        );
+        // inkling is the laptop's: a chat there moves, one on the box cannot
+        assert_eq!(
+            engine_pick("model inkling", true, true, "/w"),
+            Some(Pick::Move("/model inkling".into()))
+        );
+        assert_eq!(
+            engine_pick("model inkling", true, false, "/w"),
+            Some(Pick::LaptopOnly)
+        );
+        assert_eq!(engine_pick("model nope", true, false, "/w"), None);
+        assert_eq!(engine_pick("model nope", false, false, "/w"), None);
     }
 
     #[test]

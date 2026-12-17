@@ -961,9 +961,10 @@ impl Composer {
             .unwrap_or(Agent::Claude)
     }
 
-    /// `/model` picked a model on another engine: a chat that never ran a turn (no prompt sent)
-    /// is closed and a new one on that model opens in its folder, on its box; one that ran
-    /// keeps its engine, and the line under the input says to start a new chat for it.
+    /// `/model` picked a model on another engine. A chat that ran a turn moves to it with its
+    /// history (the daemon's `/model`: same chat, same folder, a line in the transcript says so);
+    /// one that never ran (no prompt sent) is closed and a new one on that model opens in its
+    /// folder, on its box.
     fn new_chat_for(&mut self, row: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(net), Some(sid)) = (self.net.clone(), self.session) else {
             return;
@@ -986,20 +987,39 @@ impl Composer {
             )
         };
         let shown = slash::label(row);
-        let shown = shown.trim_start_matches("model ");
-        let req = if ran {
-            None
-        } else {
-            slash::fresh_chat(row, &cwd)
-        };
-        let Some(req) = req else {
-            if let Some(draft) = self.drafts.get_mut(sid) {
-                draft.notice = Some(format!(
-                    "{shown} needs a chat of its own: this one keeps the engine it started on. \
-                     Start a new chat (+) and pick it there with /model."
-                ));
+        let shown = shown.trim_start_matches("model ").to_owned();
+        let local = on == crate::net::BoxId::Local;
+        let req = match slash::engine_pick(row, ran, local, &cwd) {
+            Some(slash::Pick::Fresh(req)) => req,
+            Some(slash::Pick::Move(text)) => {
+                let req = Req::Prompt {
+                    sid,
+                    text,
+                    attachments: Vec::new(),
+                    how: PromptHow::Queue,
+                };
+                let answer = request(&net, req, cx);
+                cx.spawn_in(window, async move |this, cx| {
+                    // mid-turn the daemon says to wait for the turn or interrupt it
+                    if let Err(why) = answer.await {
+                        this.update_in(cx, |this, _, cx| {
+                            this.notice(sid, format!("{shown} did not take the chat: {why}"), cx)
+                        })
+                        .ok();
+                    }
+                })
+                .detach();
+                return;
             }
-            return;
+            Some(slash::Pick::LaptopOnly) => {
+                let line = format!(
+                    "{shown} runs on this laptop only: start a chat for it here (+) and pick it \
+                     with /model."
+                );
+                self.notice(sid, line, cx);
+                return;
+            }
+            None => return,
         };
         // inkling is served on the laptop only (the Local models switch): its chat opens there,
         // whichever box this one was on; with the laptop away the request fails and this one stays
@@ -1047,8 +1067,8 @@ impl Composer {
         if let Some(draft) = self.session.and_then(|sid| self.drafts.get_mut(sid)) {
             draft.notice = None;
         }
-        // A model the chat cannot switch to (another engine, or any model in a non-Claude chat):
-        // a chat that has not run yet is swapped for a new one on it, one that has says so.
+        // A model of another engine (or any model in a non-Claude chat): a chat that has not
+        // run yet is swapped for a new one on it, one that has moves there with its history.
         if slash::is_whole(name) && slash::needs_new_chat(self.target_agent(cx), name) {
             self.new_chat_for(name, window, cx);
             cx.notify();
