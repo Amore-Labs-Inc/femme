@@ -206,7 +206,7 @@ async fn a_chat_moves_to_another_engine_with_its_history_and_back_to_its_own_con
     assert_eq!(lines[1]["sessionId"], claude_conv.as_str());
     let said = said_in(&lines[1..]);
     assert!(
-        said.starts_with("[FEMME: since your last message this chat ran on Antigravity."),
+        said.starts_with("[FEMME: since your last message this chat went on on another engine (last: Antigravity)."),
         "{said}"
     );
     assert!(
@@ -235,7 +235,7 @@ async fn a_chat_moves_to_another_engine_with_its_history_and_back_to_its_own_con
     let v = turn(&d, sid, &pane, "and now?", "and now?").await;
     let reply = texts(&v, ItemKind::AssistantMessage).pop().unwrap();
     assert!(
-        reply.starts_with("echo: [FEMME: since your last message this chat ran on Claude."),
+        reply.starts_with("echo: [FEMME: since your last message this chat went on on another engine (last: Claude)."),
         "{reply}"
     );
     assert!(

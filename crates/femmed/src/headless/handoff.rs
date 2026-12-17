@@ -397,14 +397,30 @@ pub(crate) fn opening(from: Agent) -> [Turn; 2] {
     ]
 }
 
-/// What the turns a chat gained on another engine open with, when it comes back to one it ran
-/// on before.
+/// What the turns a chat gained elsewhere open with, when it comes back to an engine it ran on
+/// before (`from`: the engine it comes from).
 pub(crate) fn since(from: Agent) -> Turn {
     Turn::user(format!(
-        "[FEMME: since your last message this chat ran on {}. What was said there follows; tool \
-         calls made there are shown as notes in parentheses.]",
+        "[FEMME: since your last message this chat went on on another engine (last: {}). What \
+         was said there follows; tool calls made there are shown as notes in parentheses.]",
         agent_label(from)
     ))
+}
+
+/// `turns` with neighbours of one speaker made one turn: a conversation file takes them in
+/// turns.
+pub(crate) fn merged(turns: Vec<Turn>) -> Vec<Turn> {
+    let mut out: Vec<Turn> = Vec::new();
+    for t in turns {
+        match out.last_mut() {
+            Some(last) if last.user == t.user => {
+                last.text.push_str("\n\n");
+                last.text.push_str(&t.text);
+            }
+            _ => out.push(t),
+        }
+    }
+    out
 }
 
 /// The line that ends a [`preamble`]: the user's own message comes after it.
@@ -575,6 +591,17 @@ mod tests {
         assert_eq!(strip(&sent), Some("what is the word?"));
         assert_eq!(strip("what is the word?"), None);
         let back = preamble(Agent::Codex, true, &turns);
-        assert!(back.starts_with("[FEMME: since your last message this chat ran on Codex."));
+        assert!(back.starts_with(
+            "[FEMME: since your last message this chat went on on another engine (last: Codex)."
+        ));
+        let m = merged(vec![
+            since(Agent::Pi),
+            Turn::user("a"),
+            Turn::agent("b"),
+            Turn::agent("c"),
+        ]);
+        assert_eq!(m.len(), 2);
+        assert!(m[0].text.ends_with("parentheses.]\n\na"));
+        assert_eq!(m[1], Turn::agent("b\n\nc"));
     }
 }

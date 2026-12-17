@@ -4,7 +4,7 @@
 //! `~/.codex/sessions/<y>/<m>/<d>/rollout-<time>-<id>.jsonl`. Each is a file of JSON lines, one
 //! per message, that the engine reads when it resumes the conversation; only plain text messages
 //! are written. The shapes were taken from files the CLIs wrote themselves (Claude Code 2.1.348,
-//! pi 0.73, codex-cli 0.163) and each is checked by a test that has the real CLI resume one.
+//! pi 1.3, codex-cli 0.163) and each is checked by a test that has the real CLI resume one.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use femme_proto::state::Agent;
 use serde_json::{json, Value};
 
-use super::{opening, preamble, since, Turn};
+use super::{merged, opening, preamble, since, Turn};
 use crate::headless::{backfill, pi_convs};
 
 /// How a moved chat's engine gets the history.
@@ -65,7 +65,7 @@ pub(crate) fn give(
             .chain(turns.iter().cloned())
             .collect(),
     };
-    let all = closed(all);
+    let all = closed(merged(all));
     // the folder as the engine's process will see it
     let cwd = std::fs::canonicalize(cwd)
         .map(|p| p.to_string_lossy().into_owned())
@@ -392,12 +392,80 @@ fn codex_find(home: &Path, id: &str) -> Option<PathBuf> {
     None
 }
 
-fn codex_new(_home: &Path, _cwd: &str, _turns: &[Turn]) -> std::io::Result<String> {
-    Err(std::io::Error::other("not written yet"))
+/// `turns` as rollout lines: `response_item` messages, which Codex puts before the model again
+/// when it resumes the thread. No `event_msg` lines go with them: those are what Codex hands
+/// back as the thread's history on a resume, and the driver would store that history as new
+/// items of a transcript that already has them. (So Codex's own TUI shows none of it either.)
+/// `ordinal`: the number of the first line in a file that numbers its lines (Codex 0.163's own).
+fn codex_lines(turns: &[Turn], mut ordinal: Option<u64>) -> Vec<Value> {
+    let mut out = Vec::new();
+    for (i, t) in turns.iter().enumerate() {
+        let payload = if t.user {
+            json!({"type": "message", "role": "user",
+                   "content": [{"type": "input_text", "text": t.text}]})
+        } else {
+            json!({"type": "message", "role": "assistant", "status": "completed",
+                   "content": [{"type": "output_text", "text": t.text, "annotations": []}],
+                   "phase": "final_answer"})
+        };
+        let mut line = json!({
+            "timestamp": now_iso(i64::try_from(i).unwrap_or(0) + 1),
+            "type": "response_item",
+            "payload": payload,
+        });
+        if let Some(n) = ordinal.as_mut() {
+            line["ordinal"] = json!(*n);
+            *n += 1;
+        }
+        out.push(line);
+    }
+    out
 }
 
-fn codex_add(_home: &Path, _id: &str, _turns: &[Turn]) -> std::io::Result<String> {
-    Err(std::io::Error::other("not written yet"))
+/// A new thread of `turns` in `cwd`: its id, for `thread/resume`. Codex finds the file by the
+/// id in its name, and runs the thread on the provider its first line names.
+fn codex_new(home: &Path, cwd: &str, turns: &[Turn]) -> std::io::Result<String> {
+    let id = uuid_v7();
+    let at = now_iso(0);
+    let local = chrono::Local::now();
+    let path = home
+        .join(".codex/sessions")
+        .join(local.format("%Y/%m/%d").to_string())
+        .join(format!(
+            "rollout-{}-{id}.jsonl",
+            local.format("%Y-%m-%dT%H-%M-%S")
+        ));
+    let mut lines = vec![json!({
+        "timestamp": at,
+        "type": "session_meta",
+        "payload": {
+            "id": id, "timestamp": at, "cwd": cwd, "originator": "femme",
+            "cli_version": CODEX_VERSION, "model_provider": "openai",
+        },
+    })];
+    lines.extend(codex_lines(turns, None));
+    write_lines(&path, false, &lines)?;
+    Ok(id)
+}
+
+/// The version written into a rollout's first line: the one whose files these were modelled on.
+const CODEX_VERSION: &str = "0.163.0";
+
+/// Adds `turns` to thread `id`, at the end of its rollout, numbered on when the file numbers
+/// its lines.
+fn codex_add(home: &Path, id: &str, turns: &[Turn]) -> std::io::Result<String> {
+    let path = codex_find(home, id).ok_or_else(|| std::io::Error::other("no such file"))?;
+    let lines = read_lines(&path)?;
+    if lines.is_empty() {
+        return Err(std::io::Error::other("an empty rollout"));
+    }
+    let next = lines
+        .iter()
+        .filter_map(|l| l["ordinal"].as_u64())
+        .max()
+        .map(|n| n + 1);
+    write_lines(&path, true, &codex_lines(turns, next))?;
+    Ok(id.to_owned())
 }
 
 #[cfg(test)]
@@ -495,6 +563,61 @@ mod tests {
     }
 
     #[test]
+    fn a_codex_thread_is_a_rollout_named_by_its_id_that_holds_only_what_the_model_reads() {
+        let home = tempfile::tempdir().unwrap();
+        let id = codex_new(home.path(), "/home/u/proj", &conv()).unwrap();
+        let path = codex_find(home.path(), &id).unwrap();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("rollout-") && name.ends_with(&format!("-{id}.jsonl")));
+        assert!(has(home.path(), Agent::Codex, &id));
+        assert!(!has(
+            home.path(),
+            Agent::Codex,
+            "01a28306-0000-7000-8000-000000000000"
+        ));
+        let l = lines_of(&path);
+        assert_eq!(l.len(), 3);
+        assert_eq!(l[0]["type"], "session_meta");
+        let meta = &l[0]["payload"];
+        assert_eq!(meta["id"], id.as_str());
+        assert_eq!(meta["cwd"], "/home/u/proj");
+        assert_eq!(meta["model_provider"], "openai");
+        assert!(meta["originator"].is_string() && meta["cli_version"].is_string());
+        assert!(l
+            .iter()
+            .all(|x| x["ordinal"].is_null() && x["type"] != "event_msg"));
+        assert_eq!(l[1]["payload"]["role"], "user");
+        assert_eq!(l[1]["payload"]["content"][0]["type"], "input_text");
+        assert_eq!(
+            l[1]["payload"]["content"][0]["text"],
+            "the secret word is KIWI-42"
+        );
+        assert_eq!(l[2]["payload"]["role"], "assistant");
+        assert_eq!(l[2]["payload"]["content"][0]["type"], "output_text");
+
+        // a file of Codex's own numbers its lines: what is added goes on from the last number
+        write_lines(
+            &path,
+            true,
+            &[json!({"type": "event_msg", "ordinal": 7, "payload": {}})],
+        )
+        .unwrap();
+        codex_add(
+            home.path(),
+            &id,
+            &[Turn::user("and LIME-7"), Turn::agent("ok")],
+        )
+        .unwrap();
+        let l = lines_of(&path);
+        assert_eq!(l.len(), 6);
+        assert_eq!(
+            (l[4]["ordinal"].as_u64(), l[5]["ordinal"].as_u64()),
+            (Some(8), Some(9))
+        );
+        assert_eq!(l[4]["payload"]["content"][0]["text"], "and LIME-7");
+    }
+
+    #[test]
     fn a_history_that_ends_on_the_user_is_closed_and_an_unwritable_engine_carries_it() {
         let home = tempfile::tempdir().unwrap();
         let turns = [Turn::user("the word is KIWI")];
@@ -543,10 +666,9 @@ mod tests {
             &turns,
         );
         assert_eq!(g.resume.as_deref(), Some("ses_1"));
-        assert!(g
-            .carry
-            .unwrap()
-            .starts_with("[FEMME: since your last message this chat ran on pi."));
+        assert!(g.carry.unwrap().starts_with(
+            "[FEMME: since your last message this chat went on on another engine (last: pi)."
+        ));
         // nothing new to bring
         let g = give(
             home.path(),
