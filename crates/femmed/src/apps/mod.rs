@@ -20,9 +20,13 @@ mod dokploy;
 mod env;
 mod events;
 mod exec;
+mod feed;
 mod found;
 mod host;
 mod manifest;
+pub(crate) mod mcp;
+mod one;
+mod remove;
 mod requests;
 pub(crate) mod scrub;
 pub(crate) mod secrets;
@@ -52,7 +56,7 @@ const POLL: std::time::Duration = std::time::Duration::from_secs(120);
 /// Below this many bytes in 30 days an app has only been asked whether it is alive.
 const RX_FLOOR: u64 = 1_000_000;
 /// Ids that are routes.
-const ROUTES: [&str; 5] = ["adopt", "new", "events", "feed", "secrets"];
+const ROUTES: [&str; 6] = ["adopt", "new", "events", "feed", "secrets", "vault"];
 
 /// Whether a `BoardApi` call is for the apps.
 pub(crate) fn is_ours(path: &str) -> bool {
@@ -281,6 +285,10 @@ fn log(
     usage.hits(day, &now.requests);
     if let Err(e) = usage.save(state) {
         tracing::warn!("apps: the traffic was not kept: {e}");
+    }
+    // The variables of an app deleted 30 days ago go for good.
+    if let Err(e) = secrets::purge(state, chrono::Utc::now().timestamp_millis()) {
+        tracing::warn!("apps: old deleted variables were not dropped: {e}");
     }
 }
 
@@ -542,12 +550,44 @@ pub(crate) async fn run_in(
         Ok((exec::script(&m, system, service, &what)?, host))
     };
     match ready.await {
-        Ok((script, host)) => exec::run(&host, &script, &[], &exec::known_secrets(state)),
+        Ok((script, host)) => match exec::known_secrets(state) {
+            Ok(secrets) => exec::run(&host, &script, &[], &secrets),
+            Err(why) => {
+                eprintln!("femmed apps: {why}");
+                std::process::ExitCode::FAILURE
+            }
+        },
         Err(why) => {
             eprintln!("femmed apps: {why}");
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+/// What a command prints where the app runs, whole and without the secrets: for a caller that
+/// takes one answer, not a stream (the MCP).
+pub(crate) async fn captured(
+    home: &Path,
+    state: &Path,
+    id: &str,
+    service: &str,
+    what: What,
+) -> Result<String, String> {
+    let (apps, _) = all(home, state, false).await?;
+    let app = apps.iter().find(|a| a.id == id);
+    let app = app.ok_or(format!("no app {id} (apps_list lists them)"))?;
+    let dir = manifest::dir(home);
+    let hosts = Hosts::load(&dir)?.unwrap_or_default();
+    let cx = one::Cx {
+        home,
+        state,
+        dir: &dir,
+        hosts: &hosts,
+        who: &Who::here(),
+        now: Utc::now(),
+    };
+    let printed = one::output(&cx, app, service, &what).await;
+    printed.map_err(|(_, why)| why)
 }
 
 /// `femmed apps env <id> run -- <command>`: runs a command on this machine with the app's
@@ -572,12 +612,13 @@ pub(crate) fn env_run(state: &Path, id: &str, cmd: &[String]) -> std::process::E
             .collect::<Vec<_>>()
             .join(" "),
     };
-    exec::run(
-        &host::Host::default(),
-        &line,
-        &vars,
-        &exec::known_secrets(state),
-    )
+    match exec::known_secrets(state) {
+        Ok(secrets) => exec::run(&host::Host::default(), &line, &vars, &secrets),
+        Err(why) => {
+            eprintln!("femmed apps: {why}");
+            std::process::ExitCode::FAILURE
+        }
+    }
 }
 
 /// Answers a call made on this machine (`femmed apps`, a test).
@@ -606,16 +647,51 @@ pub(crate) async fn call_as(
     let method = method.to_ascii_uppercase();
     let dir = manifest::dir(home);
     let now = Utc::now();
+    let param = |name: &str| {
+        let mut pairs = query.split('&').filter_map(|q| q.split_once('='));
+        pairs.find(|(k, _)| *k == name).map(|(_, v)| v)
+    };
+    let number = |name: &str| param(name).and_then(|v| v.parse::<u64>().ok());
+    let since = number("since").unwrap_or(0);
     if (method.as_str(), rest) == ("GET", "events") {
-        let number = |name: &str| {
-            let value = query
-                .split('&')
-                .find_map(|q| q.strip_prefix(name)?.strip_prefix('='));
-            value.and_then(|v| v.parse::<u64>().ok())
-        };
         let last = number("last").map_or(usize::MAX, |n| n as usize);
-        let events = events::read(state, number("since").unwrap_or(0), last);
+        // One app's events: the newest `last` of its own, not of everyone's.
+        let mut events = events::read(state, since, usize::MAX);
+        if let Some(app) = param("app") {
+            events.retain(|e| e.app == app);
+        }
+        events.drain(..events.len().saturating_sub(last));
         return (200, json!({"events": events}).to_string());
+    }
+    if let ("POST", Some(name)) = (
+        method.as_str(),
+        rest.strip_prefix("vault/")
+            .and_then(|r| r.strip_suffix("/reveal")),
+    ) {
+        // A key of the vault is shown to the user's own device and to nothing else.
+        if !who.is_device() {
+            let why = "a value is shown only to the user, on the desktop or the phone";
+            return problem(403, why);
+        }
+        return match crate::keys::get(state, name) {
+            Ok(Some(value)) => {
+                let what = ("vault".to_owned(), "secret_revealed".to_owned());
+                let event = (what.0, what.1, format!("{name} by {}", who.name()));
+                if let Err(e) = events::append(state, &now.to_rfc3339(), vec![event]) {
+                    tracing::warn!("apps: a reveal was not written down: {e}");
+                }
+                (200, json!({"value": value}).to_string())
+            }
+            Ok(None) => problem(404, &format!("no key {name} in the vault")),
+            Err(e) => problem(500, &e.to_string()),
+        };
+    }
+    if (method.as_str(), rest) == ("GET", "feed") {
+        // A reader that has everything waits here for the next change, 25 seconds at most.
+        let wait = number("wait").unwrap_or(0).min(25);
+        if wait > 0 && events::read(state, since, 1).is_empty() {
+            feed::hold(state, wait).await;
+        }
     }
     if (method.as_str(), rest) == ("POST", "secrets/import") {
         // The environment of every Dokploy app goes into the vault; Dokploy is only read.
@@ -639,6 +715,24 @@ pub(crate) async fn call_as(
         );
     }
     let parts: Vec<&str> = rest.split('/').collect();
+    if let [id, word @ ("logs" | "delete" | "domains"), tail @ ..] = parts.as_slice() {
+        let Some(app) = apps.iter().find(|a| a.id == *id) else {
+            return problem(404, &format!("no app {id}"));
+        };
+        let hosts = match Hosts::load(&dir) {
+            Ok(hosts) => hosts.unwrap_or_default(),
+            Err(why) => return problem(500, &why),
+        };
+        let cx = one::Cx {
+            home,
+            state,
+            dir: &dir,
+            hosts: &hosts,
+            who,
+            now,
+        };
+        return one::route(&cx, app, method.as_str(), word, tail, query, body).await;
+    }
     if let [id, "env", tail @ ..] = parts.as_slice() {
         let Some(app) = apps.iter().find(|a| a.id == *id) else {
             return problem(
@@ -659,7 +753,26 @@ pub(crate) async fn call_as(
         return env::route(&cx, app, method.as_str(), tail, query, body).await;
     }
     let usage = traffic::Usage::load(state);
+    let hosts = Hosts::load(&dir).ok().flatten().unwrap_or_default();
+    let page = |app: &App| {
+        let cx = one::Cx {
+            home,
+            state,
+            dir: &dir,
+            hosts: &hosts,
+            who,
+            now,
+        };
+        one::page(&cx, app)
+    };
     match (method.as_str(), rest) {
+        ("GET", "feed") => {
+            let kept = events::read(state, 0, usize::MAX);
+            (
+                200,
+                feed::feed(&apps, now, &usage, &kept, since).to_string(),
+            )
+        }
         ("GET", "") => {
             let list: Vec<Value> = apps
                 .iter()
@@ -741,7 +854,7 @@ pub(crate) async fn call_as(
                 );
             };
             match m {
-                "GET" => (200, app.json(now, true, &usage).to_string()),
+                "GET" => (200, page(app).to_string()),
                 "PATCH" => {
                     let fields: Value = serde_json::from_str(body).unwrap_or(Value::Null);
                     let Some(fields) = fields.as_object().filter(|o| !o.is_empty()) else {
@@ -774,7 +887,7 @@ pub(crate) async fn call_as(
                         manifest: Some(m),
                         found: app.found.clone(),
                     };
-                    (200, now_app.json(now, true, &usage).to_string())
+                    (200, page(&now_app).to_string())
                 }
                 _ => problem(405, "GET or PATCH"),
             }
