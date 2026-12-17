@@ -48,15 +48,17 @@ pub(crate) fn wire(e: CoreError) -> WireErr {
 /// replayed `Subscribe` must subscribe the *new* connection, and a page is not worth a row. A
 /// `BlobPut` is not remembered either: the same bytes are the same blob, and a recorded hash could
 /// outlive the blob (retention sweeps what no item refers to), where running it again stores it.
-/// Nor is a `BoardApi` GET: it reads, and its answer (the accounts and their emails, up to 1 MiB
+/// Nor is a reveal of a secret (`apps::shows_a_value`): its answer is the value, which must not
+/// sit in the `ops` table. Nor is a `BoardApi` GET: it reads, and its answer (the accounts and their emails, up to 1 MiB
 /// each time the desktop polls) would sit in the `ops` table for a day for nothing. A POST or
 /// DELETE is, so a retry gets what the first try got (a new key's secret is shown once, and a
 /// second `POST /api/keys` would only say the name is taken). A `TaskOutput` reads too, every two
 /// seconds while its panel is open: its 8 KiB answers are not kept. The MCP requests answer with what
 /// is so now (a list, a fresh sign-in link): a retry asks again.
 pub(crate) fn mutates(req: &Req) -> bool {
-    if let Req::BoardApi { method, .. } = req {
-        return !method.eq_ignore_ascii_case("GET");
+    if let Req::BoardApi { method, path, .. } = req {
+        // The answer to a reveal is a secret's value: it is never kept, so a retry asks again.
+        return !method.eq_ignore_ascii_case("GET") && !crate::apps::shows_a_value(path);
     }
     !matches!(
         req,
@@ -721,6 +723,22 @@ async fn page(d: &Daemon, sid: Sid, before_seq: u64, limit: u16) -> Result<Resp,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_answer_to_a_reveal_is_never_kept_for_a_retry() {
+        let post = |path: &str| Req::BoardApi {
+            method: "POST".to_owned(),
+            path: path.to_owned(),
+            body: String::new(),
+        };
+        let kept = |path: &str| mutates(&post(path));
+        assert!(!kept("/api/apps/shop/env/TOKEN/reveal"));
+        assert!(!kept("/api/apps/vault/GROQ_KEY/reveal"));
+        assert!(!kept("/api/apps/vault/GROQ_KEY/reveal?x=1"));
+        // Every other change is: a retry gets what the first try got.
+        assert!(kept("/api/apps/shop/action") && kept("/api/apps/shop/env/TOKEN/flag"));
+        assert!(kept("/api/tasks/reveal"));
+    }
 
     #[test]
     fn a_codex_chat_takes_a_conversation_only_as_a_fork() {

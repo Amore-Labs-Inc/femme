@@ -64,6 +64,13 @@ pub(crate) fn is_ours(path: &str) -> bool {
     rest.is_some_and(|r| r.is_empty() || r.starts_with('/') || r.starts_with('?'))
 }
 
+/// Whether a call's answer is a secret's value (`…/reveal`): the daemon keeps no copy of such an
+/// answer, not even to replay a retried request.
+pub(crate) fn shows_a_value(path: &str) -> bool {
+    let route = path.split('?').next().unwrap_or("");
+    is_ours(path) && route.trim_end_matches('/').ends_with("/reveal")
+}
+
 /// The feature a call is a use of, for the usage log: a change, not a read.
 pub(crate) fn feature(method: &str, path: &str) -> Option<&'static str> {
     (is_ours(path) && !method.eq_ignore_ascii_case("GET")).then_some("apps: change")
