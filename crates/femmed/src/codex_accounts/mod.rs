@@ -7,6 +7,7 @@
 //! scratch home. The chat side reads [`CodexAccounts::active_tokens`] and watches
 //! [`CodexAccounts::generation`].
 
+mod login;
 mod refresh;
 mod remote;
 mod rotate;
@@ -123,6 +124,8 @@ pub(crate) struct State {
     pub(crate) usage: BTreeMap<u32, Cached>,
     /// A problem on the active account (`past every cap`), cleared when it is no longer true.
     pub(crate) problem: Option<String>,
+    /// The device sign-in in progress, or the last one's result.
+    pub(crate) login: Option<login::Flow>,
 }
 
 /// The daemon's Codex accounts. One per daemon, shared as an `Arc`.
@@ -300,7 +303,7 @@ impl CodexAccounts {
             "accounts": rows,
             "active": st.book.active,
             "rotate": st.book.rotate,
-            "login": null,
+            "login": login::view(&st),
         })
     }
 }

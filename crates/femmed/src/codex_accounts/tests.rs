@@ -422,3 +422,46 @@ async fn a_usage_limit_mid_turn_moves_the_box_and_returns_the_new_tokens_to_retr
     assert!(f.ca.load().book.find(1).unwrap().limited_until.is_some_and(|t| t > now()));
 }
 
+#[tokio::test]
+async fn a_finished_sign_in_adds_an_account_and_signing_in_again_replaces_that_login() {
+    let f = three_accounts();
+    let pending = f.root.join("pending-test");
+    store::make_dir(&pending).unwrap();
+    let new = login("acc-4", "rt-4", now() + DAY, "four@example.test", "2026-12-03T00:00:00Z");
+    store::write_private(&pending.join("auth.json"), &pretty(&new)).unwrap();
+    f.ca.capture(&pending).await.unwrap();
+    let view = f.ca.view();
+    assert_eq!(view["accounts"].as_array().unwrap().len(), 4);
+    assert_eq!(view["accounts"][3]["email"], "four@example.test");
+    assert_eq!(f.active(), Some(1), "a new account does not take the box");
+
+    // Account 2's own ChatGPT account signs in again: same number, new login, refused state cleared.
+    f.ca.load().revoked.insert(2);
+    let again = login("acc-2", "rt-2b", now() + DAY, "two@example.test", "2026-12-04T00:00:00Z");
+    store::write_private(&pending.join("auth.json"), &pretty(&again)).unwrap();
+    f.ca.capture(&pending).await.unwrap();
+    let view = f.ca.view();
+    assert_eq!(view["accounts"].as_array().unwrap().len(), 4);
+    assert_eq!(view["accounts"][1]["signed_in"], true);
+    assert_eq!(store::tokens_of(&f.stored(2)).unwrap().refresh_token, "rt-2b");
+}
+
+#[tokio::test]
+async fn signing_in_again_on_the_active_account_rewrites_the_boxs_login() {
+    let f = three_accounts();
+    let pending = f.root.join("pending-test");
+    store::make_dir(&pending).unwrap();
+    let again = login("acc-1", "rt-1b", now() + DAY, "one@example.test", "2026-12-05T00:00:00Z");
+    store::write_private(&pending.join("auth.json"), &pretty(&again)).unwrap();
+    let before = *f.ca.generation().borrow();
+    f.ca.capture(&pending).await.unwrap();
+    assert_eq!(f.home_auth()["tokens"]["refresh_token"], "rt-1b");
+    assert!(*f.ca.generation().borrow() > before);
+}
+
+#[tokio::test]
+async fn no_sign_in_means_no_login_in_the_view() {
+    let f = fixture();
+    f.ca.login_cancel();
+    assert_eq!(f.ca.view()["login"], json!(null));
+}

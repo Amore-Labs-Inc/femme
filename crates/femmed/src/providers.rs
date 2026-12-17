@@ -444,13 +444,13 @@ fn login_argv(id: &str) -> Option<&'static [&'static str]> {
 }
 
 /// The first `https://` link in `line`.
-fn link_in(line: &str) -> Option<String> {
+pub(crate) fn link_in(line: &str) -> Option<String> {
     let at = line.find("https://")?;
     Some(line[at..].split_whitespace().next()?.to_owned())
 }
 
 /// Codex's one-time code: a line that is only `XXXX-XXXXX`.
-fn code_in(line: &str) -> Option<String> {
+pub(crate) fn code_in(line: &str) -> Option<String> {
     let t = line.trim();
     let ok = t.len() >= 7
         && t.len() <= 12
@@ -583,7 +583,7 @@ async fn code(id: &'static str, code: &str) -> Result<Value, String> {
 }
 
 /// `s` without terminal colour codes.
-fn strip_ansi(s: &str) -> String {
+pub(crate) fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut it = s.chars().peekable();
     while let Some(c) = it.next() {
