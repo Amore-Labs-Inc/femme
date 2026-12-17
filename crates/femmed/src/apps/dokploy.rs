@@ -295,9 +295,138 @@ pub(crate) async fn act(host: &Host, key: &str, f: &Found, action: &str) -> Resu
     Ok(())
 }
 
+/// The route and body that delete the app. Only a compose takes its volumes with it there.
+fn delete_call(f: &Found, volumes: bool) -> (&'static str, Value) {
+    let mut body = named(f);
+    if f.compose {
+        body["deleteVolumes"] = json!(volumes);
+        ("compose.delete", body)
+    } else {
+        ("application.delete", body)
+    }
+}
+
+/// Deletes the app from the panel: its service, its domains and its record.
+pub(crate) async fn delete(host: &Host, key: &str, f: &Found, volumes: bool) -> Result<(), String> {
+    let (route, body) = delete_call(f, volumes);
+    post(host, key, route, &body).await.map(drop)
+}
+
+/// The named Docker volumes of an application, from what `one` answers.
+pub(crate) fn volumes(one: &Value) -> Vec<String> {
+    let mounts = one["mounts"].as_array().into_iter().flatten();
+    mounts
+        .filter(|m| m["type"] == "volume")
+        .filter_map(|m| m["volumeName"].as_str())
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The body that gives the app a domain, with a certificate. A compose says which service.
+fn domain_body(f: &Found, domain: &str, port: Option<u16>, service: &str) -> Value {
+    let mut body = named(f);
+    body["host"] = json!(domain);
+    body["https"] = json!(true);
+    body["certificateType"] = json!("letsencrypt");
+    body["domainType"] = json!(if f.compose { "compose" } else { "application" });
+    if let Some(port) = port {
+        body["port"] = json!(port);
+    }
+    if f.compose {
+        body["serviceName"] = json!(service);
+    }
+    body
+}
+
+/// Gives the app a domain.
+pub(crate) async fn add_domain(
+    host: &Host,
+    key: &str,
+    f: &Found,
+    domain: &str,
+    port: Option<u16>,
+    service: &str,
+) -> Result<(), String> {
+    post(
+        host,
+        key,
+        "domain.create",
+        &domain_body(f, domain, port, service),
+    )
+    .await
+    .map(drop)
+}
+
+/// Takes a domain from the app; false when it has no such domain.
+pub(crate) async fn remove_domain(
+    host: &Host,
+    key: &str,
+    f: &Found,
+    domain: &str,
+) -> Result<bool, String> {
+    let route = match f.compose {
+        true => format!("domain.byComposeId?composeId={}", f.dokploy_id),
+        false => format!("domain.byApplicationId?applicationId={}", f.dokploy_id),
+    };
+    let has = ask(host, key, &[route])
+        .await?
+        .pop()
+        .unwrap_or_else(|| Err("no answer".to_owned()))?;
+    let found = has.as_array().into_iter().flatten();
+    let Some(id) = found
+        .filter(|d| d["host"] == domain)
+        .find_map(|d| d["domainId"].as_str())
+    else {
+        return Ok(false);
+    };
+    post(host, key, "domain.delete", &json!({"domainId": id})).await?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deleting_and_domains_name_the_app_and_only_a_compose_takes_volumes() {
+        let app = Found {
+            dokploy_id: "a1".to_owned(),
+            ..Found::default()
+        };
+        let compose = Found {
+            dokploy_id: "c1".to_owned(),
+            compose: true,
+            ..Found::default()
+        };
+        assert_eq!(
+            delete_call(&app, true),
+            ("application.delete", json!({"applicationId": "a1"}))
+        );
+        assert_eq!(
+            delete_call(&compose, true),
+            (
+                "compose.delete",
+                json!({"composeId": "c1", "deleteVolumes": true})
+            )
+        );
+        let body = domain_body(&compose, "x.example.org", Some(8080), "web");
+        assert_eq!(
+            (
+                &body["composeId"],
+                &body["serviceName"],
+                &body["port"],
+                &body["domainType"]
+            ),
+            (&json!("c1"), &json!("web"), &json!(8080), &json!("compose"))
+        );
+        assert!(domain_body(&app, "x.example.org", None, "")
+            .get("port")
+            .is_none());
+        let one = json!({"mounts": [{"type": "volume", "volumeName": "data"},
+                                    {"type": "bind", "volumeName": ""}]});
+        assert_eq!(volumes(&one), vec!["data"]);
+    }
 
     #[test]
     fn the_key_goes_in_the_config_and_each_answer_is_read_with_its_status() {
