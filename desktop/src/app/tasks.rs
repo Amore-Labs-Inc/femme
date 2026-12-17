@@ -3,8 +3,9 @@
 //! of the strip like btw's and diffs' (no scrim, no modality) but runs the height of the window:
 //! filter chips, the tasks grouped by status, and a one-line input that adds one.
 //!
-//! Only the round tick of a row acts (it moves the task on: to do, in progress, done), and the
-//! `↗ output` link of a done one: the rest of a row is text to read.
+//! The round tick of a row marks the task done (a right click: back to not started) and the `↗ output` link
+//! of a done one opens it; a press anywhere else on a row opens the task: its notes (the board's
+//! `description`, saved when the task is left) and its comments, with a box to add one.
 
 mod model;
 
@@ -19,7 +20,7 @@ use gpui::{
     MouseDownEvent, ParentElement as _, Pixels, Render, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::resizable::HandleEdge;
 use gpui_component::resize_handle;
 
@@ -31,7 +32,7 @@ use crate::theme::{
     BODY_SIZE, FONT_MONO, FONT_UI, GUTTER, META_SIZE, TOP_BAR_H,
 };
 use crate::ui::{self, meta, Glyph};
-use model::{Board, Filter, Status, Task, Tone};
+use model::{Board, Comment, Filter, Status, Task, Tone};
 
 /// Width of the panel until its left edge is dragged.
 const CARD_W: Pixels = px(430.);
@@ -81,6 +82,11 @@ pub(crate) struct Tasks {
     /// The button's bounds, measured each frame, so a press on it does not count as "outside",
     /// and the panel can reach up to the top of the strip.
     button: Rc<Cell<Bounds<Pixels>>>,
+    /// The task shown in place of the list, by id.
+    opened: Option<String>,
+    /// The opened task's notes and the new-comment box, made with the input.
+    notes: Option<Entity<TextareaState>>,
+    reply: Option<Entity<TextareaState>>,
     _subs: Vec<Subscription>,
 }
 
@@ -95,7 +101,11 @@ impl Tasks {
                 return;
             }
             this.update(cx, |this, cx| {
-                if this.open {
+                // Esc in an opened task goes back to the list first.
+                if this.open && this.opened.is_some() {
+                    this.back(window, cx);
+                    cx.stop_propagation();
+                } else if this.open {
                     this.close(window, cx);
                     cx.stop_propagation();
                 }
@@ -113,6 +123,9 @@ impl Tasks {
             input: None,
             restore: None,
             button: Rc::new(Cell::new(Bounds::default())),
+            opened: None,
+            notes: None,
+            reply: None,
             _subs: subs,
         }
     }
@@ -135,6 +148,7 @@ impl Tasks {
         if !self.open {
             return;
         }
+        self.back(window, cx);
         self.open = false;
         if let Some(handle) = self.restore.take() {
             window.focus(&handle, cx);
@@ -158,8 +172,158 @@ impl Tasks {
         self._subs
             .push(cx.subscribe_in(&input, window, Self::on_input));
         self.input = Some(input.clone());
+        self.notes = Some(cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(3, 14)
+                .placeholder("notes…")
+        }));
+        let reply = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 4)
+                .placeholder("comment… (enter sends)")
+        });
+        self._subs
+            .push(cx.subscribe_in(&reply, window, Self::on_reply));
+        self.reply = Some(reply);
         self.sync_placeholder(window, cx);
         input
+    }
+
+    fn on_reply(
+        &mut self,
+        _: &Entity<TextareaState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let InputEvent::PressEnter { shift: false, .. } = event {
+            self.comment(window, cx);
+        }
+    }
+
+    /// The opened task, if it is still on the board.
+    fn opened_task(&self) -> Option<&Task> {
+        let id = self.opened.as_deref()?;
+        self.board.as_ref()?.tasks.iter().find(|t| t.id == id)
+    }
+
+    /// Shows task `id` in place of the list, its notes in the notes box.
+    fn show(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.back(window, cx);
+        self.opened = Some(id);
+        let notes = self
+            .opened_task()
+            .map(|t| t.notes.clone())
+            .unwrap_or_default();
+        if let Some(n) = &self.notes {
+            n.update(cx, |n, cx| n.set_value(notes, window, cx));
+        }
+        if let Some(r) = &self.reply {
+            r.update(cx, |r, cx| {
+                r.set_value("", window, cx);
+                r.focus(window, cx)
+            });
+        }
+        cx.notify();
+    }
+
+    /// Back to the list, saving the notes when they changed.
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.opened.is_none() {
+            return;
+        }
+        let typed = self
+            .notes
+            .as_ref()
+            .map(|n| n.read(cx).value().to_string())
+            .unwrap_or_default();
+        if let Some(task) = self.opened_task().cloned() {
+            if typed.trim_end() != task.notes.trim_end() {
+                self.save_notes(task, typed, window, cx);
+            }
+        }
+        self.opened = None;
+        cx.notify();
+    }
+
+    /// Sets `task`'s notes to `notes`: shown at once, put back with the reason when refused.
+    fn save_notes(
+        &mut self,
+        before: Task,
+        notes: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut now = before.clone();
+        now.notes = notes.clone();
+        if let Some(b) = self.board.as_mut() {
+            b.put(now);
+        }
+        let path = format!("{PATH}/{}", before.id);
+        self.call(
+            "PATCH",
+            path,
+            model::notes_body(&notes),
+            window,
+            cx,
+            move |this, answer, _, _| {
+                let Some(board) = this.board.as_mut() else {
+                    return;
+                };
+                match answer {
+                    Ok(body) => {
+                        if let Some(task) = model::parse_task_answer(&body) {
+                            board.put(task);
+                        }
+                        this.notice = None;
+                    }
+                    Err(why) => {
+                        board.put(before);
+                        this.notice = Some(format!("notes not saved: {why}"));
+                    }
+                }
+            },
+        );
+    }
+
+    /// Posts the comment box's text under the opened task.
+    fn comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(id), Some(reply)) = (self.opened.clone(), self.reply.clone()) else {
+            return;
+        };
+        let text = reply.read(cx).value().trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        reply.update(cx, |r, cx| r.set_value("", window, cx));
+        let path = format!("{PATH}/{id}/comments");
+        self.call(
+            "POST",
+            path,
+            model::comment_body(&text),
+            window,
+            cx,
+            move |this, answer, window, cx| match answer.map(|b| model::parse_comment_answer(&b)) {
+                Ok(Some(c)) => {
+                    if let Some(t) = this
+                        .board
+                        .as_mut()
+                        .and_then(|b| b.tasks.iter_mut().find(|t| t.id == id))
+                    {
+                        t.comments.push(c);
+                    }
+                    this.notice = None;
+                }
+                Ok(None) => this.notice = Some("the board's answer has no comment".into()),
+                Err(why) => {
+                    // Give the text back so nothing typed is lost.
+                    if let Some(r) = &this.reply {
+                        r.update(cx, |r, cx| r.set_value(text.clone(), window, cx));
+                    }
+                    this.notice = Some(why);
+                }
+            },
+        );
     }
 
     fn on_input(
@@ -258,9 +422,9 @@ impl Tasks {
         cx.notify();
     }
 
-    /// Moves task `id` to its next status: shown at once, then replaced by what the board answers,
-    /// or put back with the reason when it refuses.
-    fn tick(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Moves task `id` to `to`: shown at once, then replaced by what the board answers, or put
+    /// back with the reason when it refuses.
+    fn tick(&mut self, id: &str, to: Status, window: &mut Window, cx: &mut Context<Self>) {
         let Some(task) = self
             .board
             .as_mut()
@@ -268,8 +432,11 @@ impl Tasks {
         else {
             return;
         };
+        if task.status == to {
+            return;
+        }
         let before = task.clone();
-        task.status = task.status.next();
+        task.status = to;
         // Finished just now: it shows under done this week until the board says when.
         task.completed_at = None;
         let body = model::status_body(task.status);
@@ -394,12 +561,8 @@ impl Tasks {
     /// One task's row: the tick (the only control), the title, its marks and its date or output.
     fn row(&self, board: &Board, task: &Task, today: i64, cx: &mut Context<Self>) -> Stateful<Div> {
         let done = task.status == Status::Done;
-        let id = task.id.clone();
-        let tip = match task.status.next() {
-            Status::Todo => "back to to do",
-            Status::InProgress => "start it",
-            Status::Done => "mark done",
-        };
+        let (id, back_id) = (task.id.clone(), task.id.clone());
+        let tip = "click: done · right click: not started";
         let tick = div()
             .id(SharedString::from(format!("task-tick-{}", task.id)))
             .flex_none()
@@ -408,7 +571,16 @@ impl Tasks {
             .hover(|s| s.bg(hover()))
             .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip).build(window, cx))
             .child(Self::tick_mark(task.status))
-            .on_click(cx.listener(move |this, _, window, cx| this.tick(&id, window, cx)));
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.tick(&id, Status::Done, window, cx)
+            }))
+            .on_aux_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
+                if ev.is_right_click() {
+                    cx.stop_propagation();
+                    this.tick(&back_id, Status::Todo, window, cx)
+                }
+            }));
         let title = div()
             .min_w_0()
             .truncate()
@@ -436,7 +608,10 @@ impl Tasks {
                     .cursor_pointer()
                     .hover(|s| s.underline())
                     .child("↗ output")
-                    .on_click(move |_, _, cx| cx.open_url(&url))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        cx.open_url(&url)
+                    })
                     .into_any_element()
             })
         } else {
@@ -457,6 +632,8 @@ impl Tasks {
                     .into_any_element(),
             )
         };
+        let open_id = task.id.clone();
+        let said = !task.notes.trim().is_empty() || !task.comments.is_empty();
         div()
             .id(SharedString::from(format!("task-{}", task.id)))
             .flex()
@@ -466,13 +643,128 @@ impl Tasks {
             .px(px(6.))
             .border_b_1()
             .border_color(theme::border())
+            .cursor_pointer()
             .hover(|s| s.bg(accent_soft()))
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.show(open_id.clone(), window, cx)),
+            )
             .child(tick)
             .child(title)
             .when(task.recurring, |d| d.child(div().flex_none().child("↻")))
+            .when(said, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_color(muted())
+                        .child(match task.comments.len() {
+                            0 => "✎".to_owned(),
+                            n => format!("✎{n}"),
+                        }),
+                )
+            })
             .children(category)
             .child(div().flex_1())
             .children(right)
+    }
+
+    /// A ruled heading of the list or of an opened task.
+    fn heading(words: String) -> Div {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .px(px(6.))
+            .pt(px(10.))
+            .pb(px(2.))
+            .font_family(FONT_MONO)
+            .text_size(px(11.))
+            .text_color(ink())
+            .child(words)
+            .child(div().flex_1().h(px(1.)).bg(muted()))
+    }
+
+    /// One comment: who and when, then what it says.
+    fn comment_row(c: &Comment, now: i64) -> Div {
+        let when = c
+            .created_at
+            .as_deref()
+            .and_then(clock::parse_iso)
+            .map(|at| clock::ago(now - at))
+            .unwrap_or_default();
+        div()
+            .flex()
+            .flex_col()
+            .px(px(6.))
+            .py(px(4.))
+            .border_b_1()
+            .border_color(theme::border())
+            .child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(META_SIZE)
+                    .text_color(muted())
+                    .child(format!("{} · {when}", c.author)),
+            )
+            .child(div().child(c.body.clone()))
+    }
+
+    /// The opened task in place of the list: back, its title, its notes and its comments.
+    fn detail(&self, task: &Task, cx: &mut Context<Self>) -> Stateful<Div> {
+        let back = div()
+            .id("task-back")
+            .flex_none()
+            .px(px(4.))
+            .font_family(FONT_MONO)
+            .text_size(META_SIZE)
+            .cursor_pointer()
+            .hover(|s| s.bg(hover()))
+            .child("← tasks")
+            .on_click(cx.listener(|this, _, window, cx| this.back(window, cx)));
+        let now = clock::now();
+        let mut whose = vec![
+            task.assignee.clone(),
+            task.status.as_str().replace('_', " "),
+        ];
+        whose.extend(task.due_date.clone());
+        let notes = self.notes.as_ref().map(|n| {
+            ui::ruled(div())
+                .mx(px(6.))
+                .px(px(6.))
+                .py(px(4.))
+                .border_color(muted())
+                .child(
+                    Textarea::new(n)
+                        .appearance(false)
+                        .bordered(false)
+                        .text_size(BODY_SIZE),
+                )
+        });
+        div()
+            .id("task-detail")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(4.))
+            .pb(px(8.))
+            .child(div().flex().pt(px(6.)).child(back))
+            .child(
+                div()
+                    .px(px(6.))
+                    .pt(px(4.))
+                    .text_size(px(15.))
+                    .child(task.title.clone()),
+            )
+            .child(div().px(px(6.)).child(meta(whose.join(" · "))))
+            .child(Self::heading("NOTES · saved when you go back".into()))
+            .children(notes)
+            .child(Self::heading(format!("COMMENTS · {}", task.comments.len())))
+            .when(task.comments.is_empty(), |d| {
+                d.child(div().px(px(6.)).py(px(4.)).child(meta("none yet")))
+            })
+            .children(task.comments.iter().map(|c| Self::comment_row(c, now)))
     }
 
     /// The list under the chips: the groups with their ruled headings.
@@ -503,20 +795,11 @@ impl Tasks {
         }
         let mut body = body;
         for (group, tasks) in groups {
-            body = body.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(6.))
-                    .pt(px(10.))
-                    .pb(px(2.))
-                    .font_family(FONT_MONO)
-                    .text_size(px(11.))
-                    .text_color(ink())
-                    .child(format!("{} · {}", group.heading(), tasks.len()))
-                    .child(div().flex_1().h(px(1.)).bg(muted())),
-            );
+            body = body.child(Self::heading(format!(
+                "{} · {}",
+                group.heading(),
+                tasks.len()
+            )));
             for task in tasks {
                 body = body.child(self.row(&board, task, today, cx));
             }
@@ -579,6 +862,25 @@ impl Tasks {
                 gpui_component::tooltip::Tooltip::new("add the task").build(window, cx)
             })
             .on_click(cx.listener(|this, _, window, cx| this.add(window, cx)));
+        let opened = self.opened_task().cloned();
+        let main = match &opened {
+            Some(task) => self.detail(task, cx),
+            None => self.list(cx),
+        };
+        let send = ui::icon_button("task-send", Glyph::Plus)
+            .flex_none()
+            .tooltip(|window, cx| {
+                gpui_component::tooltip::Tooltip::new("add the comment").build(window, cx)
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.comment(window, cx)));
+        let reply = self.reply.as_ref().map(|r| {
+            div().flex_1().min_w_0().child(
+                Textarea::new(r)
+                    .appearance(false)
+                    .bordered(false)
+                    .text_size(BODY_SIZE),
+            )
+        });
         let input = self.input.as_ref().map(|input| {
             div().flex_1().min_w_0().child(
                 Input::new(input)
@@ -611,8 +913,8 @@ impl Tasks {
             }
         }))
         .child(bar)
-        .child(chips)
-        .child(self.list(cx))
+        .when(opened.is_none(), |d| d.child(chips))
+        .child(main)
         .children(notice.map(|n| div().flex_none().px(px(8.)).py(px(4.)).child(n)))
         .child(div().flex_none().h(px(1.)).bg(ink()))
         .child(
@@ -622,8 +924,10 @@ impl Tasks {
                 .items_center()
                 .gap(px(6.))
                 .p(px(6.))
-                .child(add)
-                .children(input),
+                .map(|d| match opened {
+                    Some(_) => d.child(send).children(reply),
+                    None => d.child(add).children(input),
+                }),
         )
         .child(self.grip(cx))
     }

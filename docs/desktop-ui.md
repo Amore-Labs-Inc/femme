@@ -230,8 +230,14 @@ Keep it current: when your module's public API changes, edit your section in the
     through when done), `↻` for a recurring task, its category, and at the right the due date
     (`today`, `tomorrow`, `yesterday`, a weekday within 6 days, else `22 Dec`; overdue in red,
     today in pink) or, for a done task with an output link, `↗ output`, which opens it.
-  - Only the tick acts: it moves the task on (to do, in progress, done, to do) with a `PATCH`,
-    shown at once and put back with the reason if the board refuses. The rest of the row is text.
+  - A click on the tick marks the task done, a right click puts it back to not started, each with
+    a `PATCH`, shown at once and put back with the reason if the board refuses. `✎` (with the
+    comment count, `✎2`) marks a task that has notes or comments.
+  - A click anywhere else on a row opens the task in place of the list: `← tasks` (or Esc) goes
+    back, then its title, whose · status · due, its notes (the board's `description`, an editable
+    box saved with a `PATCH` when you go back or close the panel) and its comments (who · how long
+    ago, then the text). The bottom input becomes a comment box: Enter or `+` posts it
+    (`POST …/comments`), Shift-Enter is a new line; a refused comment comes back into the box.
   - The input at the bottom (`new task for <key>…`) adds a task with Enter or `+`, for the person
     picked, or for you under `mine` and `all`.
 - **Mail and calendar**: the `@` and `⊞` buttons under the team board's open the user's Gmail and
