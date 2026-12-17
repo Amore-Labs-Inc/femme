@@ -70,3 +70,165 @@ variables (`env_changed`, `env_imported`, `env_drift`, `env_conflict`, `secret_r
 
 Read. Version 1 gives an app no way to act: deploying, stopping and deleting stay in FEMME's
 own panel.
+
+## Building an app
+
+An app with its own screen is a shared library (`libtown.so`). FEMME loads it, gives it a
+surface inside FEMME's window and the feed above, forwards the mouse and keyboard, and
+unloads nothing until FEMME quits. The library draws on its own thread, straight to the
+compositor, at the display's rate.
+
+Everything for writing one is in `femme-app/`, a cargo workspace of its own (Bevy is several
+hundred crates; it is never built by FEMME's own workspaces):
+
+| Folder | Crate | What it is |
+| --- | --- | --- |
+| `abi/` | `femme-app-abi` | The contract: seven C functions and their types. `abi/femme_app.h` is the same contract for an app not written in Rust. |
+| `sdk/` | `femme-app` | For the author: a Bevy app becomes a FEMME app in one line. |
+| `host/` | `femme-app-host` | For a host: loads a library, refuses another contract version, calls it. The runner uses it; FEMME's desktop will. |
+| `runner/` | `femme-app-run` | Opens an app in an ordinary window, with no FEMME. |
+| `examples/reference/` | `femme-app-reference` | The smallest complete app: copy from it. |
+| `sample-feed.json` | | A feed of made-up apps in every status, shaped exactly like the daemon's. |
+
+Status: the bed (this folder) is built and checked with the runner. Showing an app inside
+FEMME's desktop is the next step and is not built yet.
+
+### An app in three files
+
+`Cargo.toml`:
+
+```toml
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+femme-app = { path = "../femme-app/sdk" }
+bevy = { version = "0.20.1", default-features = false, features = [
+    "default_app", "3d_bevy_render", "ui_bevy_render", "picking", "default_font",
+] }
+```
+
+`src/lib.rs`:
+
+```rust
+use bevy::prelude::*;
+use femme_app::prelude::*;
+
+fn build(app: &mut App) {
+    app.add_systems(Startup, setup).add_systems(Update, redraw);
+}
+
+fn redraw(feed: Res<Feed>, mut changed: MessageReader<FeedChanged>) {
+    for change in changed.read() {
+        info!("{} apps, {} new events", feed.apps.len(), change.events.len());
+    }
+}
+
+femme_app::export!(build);
+```
+
+Build and run (from `femme-app/`, for the reference app):
+
+```sh
+cargo build --workspace
+cargo run -p femme-app-run -- target/debug/libfemme_app_reference.so
+```
+
+Always build with `--workspace` (or always with the same `-p` list): cargo compiles Bevy
+again for each different set of packages, ten minutes a time. The workspace's dev profile
+optimises Bevy fully, so a debug build runs at a real frame rate.
+
+### What the bed has done before `build` runs
+
+- Added Bevy's `DefaultPlugins` for the features in your `Cargo.toml`. Do not add them again.
+- Put Bevy's primary window on FEMME's surface: there is no winit, and no window of your
+  own to open. Leave Bevy's `bevy_winit` feature off (its `default_platform`, `3d`, `2d` and
+  `ui` feature sets turn it on: use the lists above instead). `Res<FemmeWindow>` is the
+  window entity; cameras and UI target it by default.
+- Filled `Res<Feed>` with the first feed, so startup systems can already read the apps.
+- Set the asset folder to `assets` next to the library (`FEMME_APP_ASSETS=<folder>` overrides
+  it while developing). Bevy's default, next to the executable, would be FEMME's folder.
+
+### What your systems get
+
+| You use | It is |
+| --- | --- |
+| `Res<Feed>` | The feed, typed: `apps` (each with `status()`, `name()`), the last 200 `events`. Unknown fields are ignored, missing and null ones are defaults. |
+| `MessageReader<FeedChanged>` | One message per feed that arrived, the first included, with the events it brought. |
+| `Res<Intents>` | `intents.open_app(id)`: ask FEMME to show that app's card. |
+| Bevy's own input | `ButtonInput<KeyCode>`, `ButtonInput<MouseButton>`, `AccumulatedMouseScroll`, `PinchGesture`, the window's cursor position, and picking (`On<PointerClick>`). FEMME's events arrive as these. |
+| `Res<Modifiers>` | Shift, Ctrl, Alt and Super as FEMME reported them with the last event. |
+
+Show a status as a colour and a word (`Status::label()`), never as a colour alone.
+
+Keys: `KeyCode` is the key's place on the keyboard. The runner sends the real place. FEMME's
+desktop only knows the letter a key types, so it will send the place that letter has on a US
+keyboard, and no place at all for a letter that keyboard lacks (`ş`). Movement on W, A, S, D
+then works on a US or Turkish-Q layout; read typed text from `KeyboardInput::text`, not from
+`KeyCode`.
+
+### The runner
+
+```
+femme-app-run <library> [--feed <file>] [--size WxH] [--scale f]
+              [--seconds n] [--cycles n] [--script]
+```
+
+- `--feed <file>`: your own feed instead of the sample. Edit the file while the app runs and
+  the app is handed the new feed.
+- `--scale 1.25`: tell the app the display scale is 1.25 on a monitor where it is not.
+- `--cycles 50 --seconds 2`: start and stop the app 50 times in one process; the memory in
+  use and the thread count are printed after every stop.
+- `--script`: send a fixed set of events (wheel, keys, clicks across the window) with no
+  one at the mouse.
+
+It prints every intent the app raises and every resize it forwards. Three variables help
+when measuring: `FEMME_APP_STATS=1` (a line a second: frames per second, size, input events),
+`FEMME_APP_SCREENSHOT=<file.png>` (one picture of the app's own frame after two seconds),
+`FEMME_APP_NO_VSYNC=1` (draw as fast as possible, to see how much room there is).
+
+### What an app may and may not do
+
+- **It reads the feed and raises intents.** Version 1 has one intent, "open app `<id>`". An
+  app cannot deploy, stop or delete anything, and cannot ask FEMME to.
+- **There is no secret to find.** The feed holds no variable, no name of one and no note.
+  An app is given nothing else: no token, no socket to the daemon.
+- **It must not end the process.** `std::process::exit`, an abort or a crash in native code
+  closes FEMME's window with it. A panic is caught: the screen closes and FEMME goes on.
+  Send Bevy's `AppExit` to close on purpose. Build with unwinding panics (the default).
+- **It runs on its own thread, one app per library at a time.** The functions FEMME calls
+  return at once; the work happens on the app's thread.
+- **It stays loaded.** Bevy's worker threads live as long as the process, so the library is
+  never unloaded and its GPU device is kept between runs. Closing the screen frees the
+  swapchain and everything the app made; a rebuilt library is picked up when FEMME restarts.
+- **Hidden means stopped.** FEMME stops the app when its screen is closed or hidden, and
+  starts it again from nothing when it is shown: keep no state you cannot rebuild from the feed.
+
+### Trust
+
+An app is native code inside FEMME's desktop process. There is no sandbox: it can read and
+do whatever FEMME can, and a crash in it is a crash of FEMME's window (chats live in the
+daemon, so the window is all that is lost). Loading a library is a decision to trust its
+author completely. That is right for your own apps and wrong for a stranger's.
+
+### The contract, for an app not written in Rust
+
+`femme-app/abi/femme_app.h` is complete and commented; `femme-app/abi/src/lib.rs` has the
+full text of every rule. In short:
+
+```c
+uint32_t  femme_app_abi(void);                 /* must equal FEMME_APP_ABI, or the library is refused */
+FemmeApp *femme_app_start(const FemmeSurface *surface, FemmeSize size,
+                          const uint8_t *feed_json, size_t feed_len);   /* NULL: did not start */
+void      femme_app_resize(FemmeApp *app, FemmeSize size);              /* physical pixels, scale */
+void      femme_app_input(FemmeApp *app, const FemmeInput *event);      /* pointer, wheel, pinch, keys, focus */
+void      femme_app_feed(FemmeApp *app, const uint8_t *feed_json, size_t feed_len);
+size_t    femme_app_intent(FemmeApp *app, uint8_t *buf, size_t cap);    /* 0: nothing asked */
+void      femme_app_stop(FemmeApp *app);       /* returns when the surface is no longer used */
+```
+
+FEMME calls all seven from its UI thread; the app draws on a thread of its own, on the
+Wayland `wl_surface` (or X11 window) in `FemmeSurface`, which stays valid from start until
+stop has returned. Text is UTF-8 with a length. An intent is one JSON object:
+`{"v":1,"kind":"open_app","app":"<id>"}`, or `{"v":1,"kind":"close","reason":"..."}` from an
+app that cannot go on.
