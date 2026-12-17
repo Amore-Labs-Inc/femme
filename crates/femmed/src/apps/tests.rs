@@ -106,6 +106,10 @@ fn a_manifest_finds_its_app_and_the_rest_get_ids_from_their_names() {
             named("tinkertech-platform-znnaq1", "platform"),
             named("yc-q4zlca", "YC Applications"),
             found("docker", "agentbox", "wilo-flume", "up"),
+            Found {
+                label: "Image: small web UI".to_owned(),
+                ..found("systemd", "agentbox", "imagegen", "up")
+            },
             found("aws-ec2", "aws:us-east-1", "bench", "stopped"),
             found("aws-ec2", "aws:us-east-2", "bench", "stopped"),
         ],
@@ -120,6 +124,8 @@ fn a_manifest_finds_its_app_and_the_rest_get_ids_from_their_names() {
             // Two machines with one name tag are both there.
             ("bench", false, true),
             ("bench-2", false, true),
+            // A unit is called by its name; its description is its title.
+            ("imagegen", false, true),
             ("mail-server", true, true),
             // The manifest `platform` names nothing that was found, and keeps its id.
             ("platform", true, false),
@@ -130,11 +136,11 @@ fn a_manifest_finds_its_app_and_the_rest_get_ids_from_their_names() {
     );
     let now = Utc::now();
     assert_eq!(
-        apps[3].json(now, false, &traffic::Usage::default())["status"],
+        apps[4].json(now, false, &traffic::Usage::default())["status"],
         "not found"
     );
     assert_eq!(
-        apps[6].json(now, true, &traffic::Usage::default())["title"],
+        apps[7].json(now, true, &traffic::Usage::default())["title"],
         "YC Applications"
     );
 }

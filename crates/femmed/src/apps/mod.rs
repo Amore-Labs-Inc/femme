@@ -310,10 +310,11 @@ fn join(manifests: Vec<Manifest>, found: Vec<Found>) -> Vec<App> {
         })
         .collect();
     for f in left.into_iter().flatten() {
-        let label = if f.label.is_empty() {
-            &f.name
-        } else {
-            &f.label
+        // Dokploy's own name for an app is the one people know; elsewhere the name is the id
+        // (a unit's description is its title, not its id).
+        let label = match f.kind.as_str() {
+            "dokploy" if !f.label.is_empty() => &f.label,
+            _ => &f.name,
         };
         let mut id = manifest::slug(label);
         if id.is_empty() || apps.iter().any(|a| a.id == id) {
