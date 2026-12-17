@@ -7,7 +7,8 @@ things are.
 
 This page describes what exists today: the registry, the log of what happens to the apps, their
 environment in the key vault, and acting on an app (deploy, restart, a command inside it, its
-logs). The desktop panel, the phone screen and deleting an app come next.
+logs, its domains), and deleting one, which is yours alone. The feed that a FEMME app with its
+own screen reads is in docs/femme-apps.md.
 
 ## Where apps are looked for
 
@@ -104,6 +105,9 @@ femmed apps exec <id> [--service S] [--user U] -- <command>
                                          a command inside its container, or on its host for a service
 femmed apps admin <id> -- <arguments>    its admin CLI (admin.cli of its manifest)
 femmed apps logs <id> [--tail N] [--since 1h] [-f] [--service S]
+femmed apps domains <id>                 a Dokploy app's domains
+femmed apps domains <id> add HOST [--port N] [--service S]   with a certificate
+femmed apps domains <id> rm HOST
 
 femmed apps secrets import               every Dokploy app's environment into the vault
 femmed apps env <id>                     its variables: names, and values that are not secrets
@@ -111,6 +115,7 @@ femmed apps env <id> set NAME            the value from stdin; or --from-key KEY
                                          --from app:NAME (another app's), --generate 32
                                          (--secret / --plain, --no-deploy)
 femmed apps env <id> rm NAME             (--no-deploy)
+femmed apps env <id> secret NAME         mark it a secret (the other way is yours, in the apps)
 femmed apps env <id> undo                the change before, put back
 femmed apps env <id> sync [--pull|--push]   settle a variable changed on both sides
 femmed apps env <id> run -- <command>    a command here with the app's variables
@@ -132,9 +137,32 @@ so they work while it is down.
 environment as saved); a compose is stopped and started. Outside Dokploy it is `docker restart`,
 `systemctl restart` or a reboot of the machine.
 
+A Docker app that is a Swarm service is scaled to nothing and back, or updated in place; a
+compose project or a lone container has its containers stopped, started or restarted.
+
 Two things are refused. FEMME never stops the machine it runs on. And a machine that carries
 other apps (the Dokploy host) is stopped or rebooted only by you, from the desktop or the phone:
 an agent's `femmed apps stop` on it answers why not.
+
+## Deleting an app
+
+There is no `femmed apps delete`, and no tool an agent has deletes. The desktop and the phone
+have a delete row on an app's page: it says what goes, and asks you to type a sentence with the
+app's name (`delete exposure-ai and its domains for good`). The route,
+`POST /api/apps/<id>/delete` with `{"confirm": "<the sentence>", "volumes": false}`, answers an
+enrolled desktop or phone and nothing else.
+
+- **A Dokploy app**: its service, its domains and its record in the panel. Its data (the
+  volumes) stays unless you tick the box.
+- **A Docker app** outside Dokploy: its containers, or the Swarm service.
+- **A machine** on AWS: terminated, its spot request cancelled first (AWS starts a machine
+  again whose request is left open). Disks that are not set to go with the machine stay.
+- **Not deleted from FEMME**: a systemd service (stop it), a machine that `hosts.toml` names
+  (it carries apps) and the machine FEMME runs on.
+
+The manifest moves to `_deleted/` in the manifests' folder. The app's variables leave the vault
+but stay sealed in `apps/secrets-deleted.json` for 30 days, so a wrong delete can be rebuilt by
+hand; after that they are dropped. The events say `deleted`, with the device that did it.
 
 ## Secrets
 
@@ -144,13 +172,14 @@ docs/keys.md). Dokploy is only read. From then on the vault is where you and the
 a variable, and Dokploy is told.
 
 - **Masked.** A variable is a secret when its name says so (`KEY`, `TOKEN`, `SECRET`,
-  `PASSWORD` and so on), when its value looks like one (a URL with a password in it, a long
+  `PASSWORD`, `HEADERS`, `CODE` and so on), when its value looks like one (a URL with a password in it, a long
   random string) or when you flag it; a `NEXT_PUBLIC_` name never is. `femmed apps env <id>`
   prints a secret as `•••• (secret, 43 chars)`; a plain one (`PORT`, `NEXT_PUBLIC_SITE_URL`) in
   full. No command and no route an agent can call answers a secret's value.
 - **Set without seeing.** An agent sets a value it never reads: `--generate 32`, `--from-key
   STRIPE_KEY` (a key of the vault), `--from other-app:NAME`, or stdin. A value taken that way is
-  a secret whatever its name is.
+  a secret whatever its name is. The first change to an app the vault does not know takes in
+  what Dokploy has for it first.
 - **Written back.** A change is written to Dokploy with what that app needs to pick it up: a
   restart, or a redeploy for a compose and for a build-time name (`NEXT_PUBLIC_`, `VITE_`,
   `PUBLIC_`). `--no-deploy` writes it and leaves the app as it runs. `undo` puts the values of
@@ -178,17 +207,24 @@ Each look is compared with the one before, and what changed is written down, num
 (`events.jsonl` in the state folder, the newest 5,000): `created`, `removed`, `up`, `down`,
 `stopped`, `error`, `deploying`, `deployed`, `deploy_failed`, `env_changed` (names only),
 `domain_changed`, and what was done through FEMME, with who did it: `env_imported`,
-`env_drift`, `env_conflict`, `secret_revealed`, and `action` (`restart by chat 01ABC`). A machine that could not be reached in a look says nothing about its apps in
+`env_drift`, `env_conflict`, `secret_revealed`, `deleted`, and `action` (`restart by chat 01ABC`). A machine that could not be reached in a look says nothing about its apps in
 that look, so an ssh hiccup is not a wave of `removed`. `GET /api/apps/events?since=<rev>&last=<n>`
 answers the events after a number.
 
 The apps ask the daemon the same things: `Req::BoardApi` with `GET /api/apps` (`?all=1`,
 `?fresh=1`), `GET` and `PATCH /api/apps/<id>`, `POST /api/apps/adopt`, `POST /api/apps/new`,
-`GET /api/apps/events`, `POST /api/apps/<id>/action` (`{"action": "restart"}`),
+`GET /api/apps/events` (`?since=<rev>&last=<n>&app=<id>`), `GET /api/apps/feed`
+(docs/femme-apps.md), `GET /api/apps/<id>/logs?tail=200` (the lines, scrubbed),
+`POST /api/apps/<id>/domains` (`{"host", "port", "service"}`) and
+`DELETE /api/apps/<id>/domains/<host>`, `POST /api/apps/<id>/delete`,
+`POST /api/apps/vault/<NAME>/reveal` (a key of the vault, to a device only),
+`POST /api/apps/<id>/action` (`{"action": "restart"}`),
 `POST /api/apps/secrets/import`, and under `/api/apps/<id>/env`: `GET`, `PUT`
 (`{"name", "value" | "from_key" | "from" | "generate", "secret", "deploy"}`), `DELETE /<NAME>`,
 `POST /undo`, `POST /sync` (`{"side": "pull" | "push"}`), `POST /<NAME>/reveal`,
-`POST /<NAME>/flag` (`{"secret": true}`). The daemon knows which device asks; the `femmed` CLI
+`POST /<NAME>/flag` (`{"secret": true}`). `GET /api/apps/<id>` also says which actions the app
+has (`actions`) and what deleting it would take (`delete`: the sentence, what goes, whether
+there is data to keep; `null` when FEMME does not delete it). The daemon knows which device asks; the `femmed` CLI
 counts as an agent.
 An older daemon answers that the path is not one of its own.
 
