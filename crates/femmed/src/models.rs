@@ -85,8 +85,10 @@ pub fn resolve(name: &str, effort: Option<&str>) -> Result<Spec, String> {
             label: name.trim().to_owned(),
             ..s
         });
-    } else if has("deepseek") {
+    } else if has("deepseek") || has("pi") {
         // The gateway's DeepSeek has no thinking levels: it runs as it is, whatever was asked.
+        // (`pi` alone is the harness by its name: a Claude chat's `/model deepseek` stays in
+        // Claude Code, `/model pi` moves it.)
         (
             Agent::Pi,
             Some("opengateway/deepseek/deepseek-v4.1-flash-ultrafast".to_owned()),
@@ -166,6 +168,7 @@ mod tests {
             of("inkling"),
             (Agent::Pi, Some("inkling/inkling-2-mini-sq-10".into()), None)
         );
+        assert_eq!(of("pi"), of("deepseek"));
         assert_eq!(of("antigravity").0, Agent::Antigravity);
         assert_eq!(of("subq").0, Agent::Opencode);
     }
