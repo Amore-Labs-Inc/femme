@@ -90,52 +90,103 @@ void main() {
     expect(modelStep('/model co'), isA<PickModel>());
   });
 
+  test(
+    'a chat ran unless its transcript surely says not: a swap would close it',
+    () {
+      var seq = 0;
+      Item row(ItemKind kind, {String? parent, int? at}) => Item(
+        sid: sid,
+        itemId: 'i${++seq}',
+        seq: at ?? seq,
+        rev: seq,
+        kind: kind,
+        status: ItemStatus.completed,
+        preview: '',
+        ts: 0,
+        parent: parent,
+      );
+      // not loaded yet: unknown, so ran
+      expect(chatRan(null), isTrue);
+      // loaded and empty: never ran
+      expect(chatRan(const [], older: true), isFalse);
+      expect(chatRan([row(ItemKind.userMessage)]), isTrue);
+      expect(chatRan([row(ItemKind.assistantMessage)]), isTrue);
+      // a moved chat: no context, but its messages are there
+      expect(chatRan([row(ItemKind.event), row(ItemKind.userMessage)]), isTrue);
+      // a context alone is enough
+      expect(chatRan(const [], context: true), isTrue);
+      // a subagent's message is not the chat's own; rows from seq 1 and no message: never ran
+      expect(
+        chatRan([
+          row(ItemKind.event, at: 1),
+          row(ItemKind.userMessage, parent: 'toolu_1', at: 2),
+        ]),
+        isFalse,
+      );
+      // rows without their start while older history may exist: a message may be older
+      expect(chatRan([row(ItemKind.toolCall, at: 40)]), isTrue);
+      expect(chatRan([row(ItemKind.toolCall, at: 40)], older: false), isFalse);
+    },
+  );
+
+  Future<(BoxStub, Link)> openChat(
+    WidgetTester tester,
+    Map<String, dynamic> session, {
+    List<Object> items = const [],
+  }) async {
+    S2C msg(Object json) =>
+        S2C.fromJson(jsonDecode(jsonEncode(json)) as Object);
+    SharedPreferences.setMockInitialValues({});
+    ChatController.resetCaches();
+    final prefs = await Prefs.load();
+    final box = BoxStub();
+    final store = Store()..attachRequester(box);
+    final link = Link(clientInstance: 1);
+    store.apply(
+      msg(
+        changes('Global', 10, [
+          {'Session': session},
+        ]),
+      ),
+    );
+    if (items.isNotEmpty) {
+      store.apply(msg(changes({'Session': sid}, 60, items)));
+    }
+    await tester.pumpWidget(
+      Femme(
+        store: store,
+        link: link,
+        prefs: prefs,
+        child: CupertinoApp(
+          theme: femmeTheme(Brightness.light),
+          home: const ChatScreen(sid: sid),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    return (box, link);
+  }
+
+  Future<void> pickCodex(WidgetTester tester) async {
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(Composer),
+        matching: find.byType(CupertinoTextField),
+      ),
+      '/model codex',
+    );
+    await tester.pump();
+    await tester.tap(find.text('model codex'));
+    await tester.pump();
+    await tester.pump();
+  }
+
   testWidgets(
     'picking codex in a chat that ran sends /model codex; a refusal shows why',
     (tester) async {
-      SharedPreferences.setMockInitialValues({});
-      ChatController.resetCaches();
-      final prefs = await Prefs.load();
-      final box = BoxStub();
-      final store = Store()..attachRequester(box);
-      final link = Link(clientInstance: 1);
-      store.apply(
-        S2C.fromJson(
-          jsonDecode(
-            jsonEncode(
-              changes('Global', 10, [
-                {'Session': sessionJson(status: 'Idle')},
-              ]),
-            ),
-          ) as Object,
-        ),
-      );
-      await tester.pumpWidget(
-        Femme(
-          store: store,
-          link: link,
-          prefs: prefs,
-          child: CupertinoApp(
-            theme: femmeTheme(Brightness.light),
-            home: const ChatScreen(sid: sid),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      final field = find.descendant(
-        of: find.byType(Composer),
-        matching: find.byType(CupertinoTextField),
-      );
+      final (box, link) = await openChat(tester, sessionJson(status: 'Idle'));
 
-      Future<void> pickCodex() async {
-        await tester.enterText(field, '/model codex');
-        await tester.pump();
-        await tester.tap(find.text('model codex'));
-        await tester.pump();
-        await tester.pump();
-      }
-
-      await pickCodex();
+      await pickCodex(tester);
       expect(box.prompts, ['/model codex']);
       expect(find.byKey(const ValueKey('toast')), findsNothing);
 
@@ -143,7 +194,7 @@ void main() {
         'Conflict',
         'a turn is running: wait for it to end or interrupt it',
       );
-      await pickCodex();
+      await pickCodex(tester);
       expect(box.prompts, ['/model codex', '/model codex']);
       expect(
         find.text(
@@ -153,6 +204,40 @@ void main() {
       );
 
       await tester.pump(const Duration(seconds: 4)); // the toast goes
+      await tester.pumpWidget(const SizedBox());
+      link.close();
+    },
+  );
+
+  testWidgets(
+    'a moved chat (no context, a turn in its transcript) moves again, never swapped',
+    (tester) async {
+      final session = sessionJson(status: 'Idle')
+        ..['agent'] = 'Pi'
+        ..['model'] = 'opengateway/deepseek/deepseek-v4.1-flash-ultrafast'
+        ..['context'] = null;
+      final (box, link) = await openChat(
+        tester,
+        session,
+        items: [
+          {
+            'Item': itemJson(
+              id: 'u1',
+              seq: 1,
+              kind: 'UserMessage',
+              body: jsonEncode({'text': 'fold the lessons'}),
+            ),
+          },
+          {'Item': itemJson(id: 'msg_1:0', seq: 2)},
+        ],
+      );
+
+      await pickCodex(tester);
+      // the move went to the store; a swap would have sent SessionCreate on the link instead
+      expect(box.prompts, ['/model codex']);
+      expect(find.byKey(const ValueKey('toast')), findsNothing);
+      expect(find.byType(ChatScreen), findsOneWidget);
+
       await tester.pumpWidget(const SizedBox());
       link.close();
     },

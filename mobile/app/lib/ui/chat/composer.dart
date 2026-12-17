@@ -189,10 +189,17 @@ class _ComposerState extends State<Composer> {
     _text.clear();
     final s = _session;
     if (needsNewChat(s?.agent, m)) {
-      // Another engine: a chat that ran moves to it with its history (the daemon refuses during
-      // a turn, and says why); one that never ran is swapped for a new chat on it in its folder.
+      // Another engine: a chat that ran ([chatRan], from its transcript) moves to it with its
+      // history (the daemon refuses during a turn, and says why); one that surely never ran is
+      // swapped for a new chat on it in its folder.
       if (s == null) return toast(context, 'no session');
-      if (s.context != null) {
+      final store = _store;
+      final ran = chatRan(
+        store.transcriptKnown(widget.sid) ? store.items(widget.sid) : null,
+        context: s.context != null,
+        older: store.hasOlder(widget.sid),
+      );
+      if (ran) {
         final err = await _sendText(movePrompt(m, effort), PromptHow.queue);
         if (err != null && mounted) {
           toast(context, 'could not move to ${m.label}: ${errorText(err)}');

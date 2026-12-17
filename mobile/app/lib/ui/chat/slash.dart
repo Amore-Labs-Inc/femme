@@ -82,10 +82,30 @@ const models = [
 ];
 
 /// Whether picking [m] in a chat on [agent] is more than a model switch: another engine, or any
-/// model from a chat that is not Claude's. A chat that has run then moves ([movePrompt]); one
-/// that never ran is swapped for a new chat ([freshChat]).
+/// model from a chat that is not Claude's. A chat that has run ([chatRan]) then moves
+/// ([movePrompt]); one that never ran is swapped for a new chat ([freshChat]).
 bool needsNewChat(Agent? agent, ModelChoice m) =>
     m.engine != null || agent != Agent.claude;
+
+/// Whether a chat has run, for that choice. Moving is safe (an empty chat just starts the engine
+/// with nothing to bring); swapping closes the chat, history and all. So it leans towards ran:
+/// [items] null (transcript not loaded yet), a top-level user or assistant message, a [context]
+/// reported, or rows whose start is not held while [older] history may exist. A chat that moved
+/// has no context (the old engine's numbers do not fit the new one): its transcript decides.
+bool chatRan(List<Item>? items, {bool context = false, bool older = true}) {
+  if (items == null || context) return true;
+  if (items.any(
+    (i) =>
+        i.parent == null &&
+        (i.kind == ItemKind.userMessage || i.kind == ItemKind.assistantMessage),
+  )) {
+    return true;
+  }
+  if (items.isEmpty) return false;
+  // seq counts from 1 in each session: without the first row a message may be older
+  final first = items.fold(items.first.seq, (a, i) => i.seq < a ? i.seq : a);
+  return first > 1 && older;
+}
 
 /// The one prompt that moves a chat that has run to [m], history and all: `/model <name>`, with
 /// [effort] after a Claude model. The daemon reads it between turns and refuses it during one.

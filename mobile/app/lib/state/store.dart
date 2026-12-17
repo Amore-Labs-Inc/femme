@@ -258,6 +258,10 @@ class Store extends ChangeNotifier {
 
   bool isSubscribed(String sid) => (_transcripts[sid]?.refs ?? 0) > 0;
 
+  /// Whether [sid]'s transcript has arrived: the box answers a subscribe with a first message,
+  /// an empty one for an empty chat, so before it what [items] holds says nothing.
+  bool transcriptKnown(String sid) => _transcripts[sid]?.rev != null;
+
   /// The session's items by seq, then its outbox entries as `Pending` user messages.
   List<Item> items(String sid) {
     _sweepOutbox();
