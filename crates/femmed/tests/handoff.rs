@@ -6,7 +6,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::{headless, pane_of, Box_};
+use common::{claude, headless, pane_of, Box_};
 use femme_proto::state::{Agent, Attention, Item, ItemKind, ItemStatus, Session, SessionStatus};
 use femme_proto::Sid;
 use femmed::core::{Core, CoreError, CreateSession, PaneRef};
@@ -368,4 +368,30 @@ async fn a_move_waits_for_the_turn_and_a_message_sent_meanwhile_is_the_new_engin
         "{users:?}"
     );
     d.close_session(sid).await.unwrap();
+}
+
+/// A terminal chat and a shell have no transcript to bring along: `/model <another engine>` is
+/// refused in words, and never typed into the terminal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_terminal_chat_and_a_shell_are_not_moved() {
+    let b = Box_::new();
+    let (d, _stop) = b.start(None).await;
+    let tui = d.create_session(claude(&b.home())).await.unwrap();
+    let shell = d
+        .create_session(CreateSession {
+            agent: Agent::Shell,
+            ..claude(&b.home())
+        })
+        .await
+        .unwrap();
+    for (s, agent) in [(&tui, Agent::Claude), (&shell, Agent::Shell)] {
+        let refused = d.prompt(&pane_of(s), "/model codex").await;
+        assert!(
+            matches!(&refused, Err(CoreError::Conflict(why)) if why.contains("terminal chat stays")),
+            "{agent:?}: {refused:?}"
+        );
+        assert_eq!(row(&d, s.sid).agent, agent);
+    }
+    d.close_session(tui.sid).await.unwrap();
+    d.close_session(shell.sid).await.unwrap();
 }

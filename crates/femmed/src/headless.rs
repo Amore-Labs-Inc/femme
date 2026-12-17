@@ -1134,15 +1134,23 @@ impl Actor {
     /// [`Actor::finish_move`] starts the other engine on the same conversation. A chat whose
     /// engine failed (nothing runs) moves at once.
     async fn move_to(&mut self, d: &Daemon, spec: crate::models::Spec) -> Result<(), CoreError> {
+        if self.machine.phase != Phase::Headless {
+            return Err(CoreError::Conflict(TERMINAL_STAYS.into()));
+        }
+        if self.moving.is_some() {
+            return Err(CoreError::Conflict(
+                "the chat is already moving to another engine".into(),
+            ));
+        }
         if self.replay_until.is_some()
-            || self.machine.phase != Phase::Headless
-            || self.moving.is_some()
             || self.switching
             || self.reconnecting
             || self.upgrading.is_some()
             || self.recompact.is_some()
         {
-            return Err(CoreError::Busy);
+            return Err(CoreError::Conflict(
+                "the chat is starting, restarting or compacting: try again when it is idle".into(),
+            ));
         }
         let row = d.session(self.sid)?;
         let mid_turn = self.driver.status() != AgentStatus::Idle
@@ -2630,6 +2638,11 @@ pub(crate) fn model_ask(agent: Agent, text: &str) -> Option<ModelAsk> {
 /// How long an engine that is being left has to end after its stdin closed, before it is
 /// signalled (and between signals).
 const MOVE_KILL: Duration = Duration::from_secs(3);
+
+/// Why a chat shown as a terminal is not moved: its conversation is on the terminal's screen, and
+/// FEMME has no transcript of it to hand to another engine.
+pub(crate) const TERMINAL_STAYS: &str = "a terminal chat stays on its engine: FEMME keeps no \
+    transcript of a terminal to bring along. Start a new chat on the other engine";
 
 /// Takes the history a moved chat's message carried ([`handoff::preamble`]) off the engine's
 /// echo of it: the transcript shows the message as it was typed, and the echo pairs with the row

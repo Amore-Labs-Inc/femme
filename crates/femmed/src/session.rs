@@ -940,6 +940,15 @@ impl Daemon {
         op: Option<OpId>,
     ) -> Result<(), CoreError> {
         let (mut s, p) = self.resolve(pane)?;
+        // `/model codex` in a shell or in a chat shown as a terminal: said, not typed into it
+        if (s.agent == Agent::Shell || s.mode != Mode::Headless)
+            && matches!(
+                headless::model_ask(s.agent, text),
+                Some(headless::ModelAsk::Move(_))
+            )
+        {
+            return Err(CoreError::Conflict(headless::TERMINAL_STAYS.into()));
+        }
         if s.agent == Agent::Shell || p.kind != PaneKind::Agent {
             return Err(CoreError::Busy);
         }
