@@ -44,17 +44,45 @@ impl Who {
     }
 }
 
+/// The actions an app of this kind has.
+pub(crate) fn offered(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "dokploy" => &ACTIONS,
+        "docker" | "systemd" | "aws-ec2" => &ACTIONS[2..],
+        _ => &[],
+    }
+}
+
 /// Whether a name can go in a command as it is.
-fn plain(name: &str) -> bool {
+pub(super) fn plain(name: &str) -> bool {
     let ok = |c: char| c.is_ascii_alphanumeric() || "._-@:".contains(c);
     !name.is_empty() && name.chars().all(ok) && !name.starts_with('-')
 }
 
 /// The EC2 instance this process runs on, or nothing off EC2.
-fn own_machine() -> Option<String> {
+pub(super) fn own_machine() -> Option<String> {
     let id = std::fs::read_to_string("/sys/devices/virtual/dmi/id/board_asset_tag").ok()?;
     let id = id.trim();
     id.starts_with("i-").then(|| id.to_owned())
+}
+
+/// Whether the machine is one `hosts.toml` names: it carries apps.
+pub(super) fn carries(hosts: &Hosts, f: &Found) -> bool {
+    let named = |(name, host): (&String, &Host)| *name == f.name || host.ssh == f.name;
+    hosts.host.iter().any(named)
+}
+
+/// A Docker app is a Swarm service, a compose project or one container. The line that runs
+/// `service_does` when it is the first, and `containers_do` with the ids of its containers
+/// when it is one of the others.
+pub(super) fn docker(name: &str, service_does: &str, containers_do: &str) -> String {
+    format!(
+        "if docker service inspect {name} >/dev/null 2>&1; then {service_does}; else \
+         ids=$(docker ps -aq --filter label=com.docker.compose.project={name}); \
+         [ -n \"$ids\" ] || ids=$(docker ps -aq --filter name='^/{name}$'); \
+         [ -n \"$ids\" ] || {{ echo 'no container of {name}' >&2; exit 1; }}; \
+         {containers_do} $ids; fi"
+    )
 }
 
 /// Why this machine may not be stopped or restarted by `who`, if it may not. `own` is the
@@ -66,11 +94,7 @@ fn refused(hosts: &Hosts, f: &Found, own: Option<&str>, who: &Who) -> Option<Str
             f.name
         ));
     }
-    let carries = hosts
-        .host
-        .iter()
-        .any(|(name, host)| *name == f.name || host.ssh == f.name);
-    (carries && !who.is_device()).then(|| {
+    (carries(hosts, f) && !who.is_device()).then(|| {
         format!(
             "{} hosts other apps: only the user stops it, from the desktop or the phone",
             f.name
@@ -95,7 +119,14 @@ fn command(m: &Manifest, f: &Found, system: bool, action: &str) -> Result<String
         }
     };
     match m.source.kind.as_str() {
-        "docker" => Ok(format!("docker {verb} {name}")),
+        "docker" => {
+            let service = match verb {
+                "restart" => format!("docker service update --force {name} >/dev/null"),
+                "stop" => format!("docker service scale {name}=0 >/dev/null"),
+                _ => format!("docker service scale {name}=1 >/dev/null"),
+            };
+            Ok(docker(name, &service, &format!("docker {verb}")))
+        }
         "systemd" if system => Ok(format!("sudo -n systemctl {verb} {name}")),
         "systemd" => Ok(format!("systemctl --user {verb} {name}")),
         "aws-ec2" => {
@@ -182,10 +213,20 @@ mod tests {
             let (m, f) = app(kind, host, "thing");
             command(&m, &f, system, action)
         };
-        assert_eq!(
-            cmd("docker", "box", false, "restart").unwrap(),
-            "docker restart thing"
-        );
+        // A Swarm service is updated in place; a compose project's or a lone container's
+        // containers are found, then restarted.
+        let docker = cmd("docker", "box", false, "restart").unwrap();
+        assert!(docker.starts_with(
+            "if docker service inspect thing >/dev/null 2>&1; then docker service update --force thing"
+        ));
+        assert!(docker.contains("label=com.docker.compose.project=thing"));
+        assert!(docker.ends_with("docker restart $ids; fi"), "{docker}");
+        assert!(cmd("docker", "box", false, "stop")
+            .unwrap()
+            .contains("scale thing=0"));
+        assert_eq!(offered("dokploy").len(), 5);
+        assert_eq!(offered("docker"), ["restart", "stop", "start"]);
+        assert!(offered("femme").is_empty());
         assert_eq!(
             cmd("systemd", "box", false, "stop").unwrap(),
             "systemctl --user stop thing"
