@@ -1029,9 +1029,22 @@ impl Composer {
             on
         };
         let made = net.update(cx, |n, cx| n.run_on(on, req, cx));
+        // a Codex model: the new Codex chat is told which (`/model astra high`)
+        let first = slash::after_fresh(row);
         cx.spawn(async move |_, cx| {
             if let Some(Resp::Session(new)) = made.await {
                 net.update(cx, |n, cx| {
+                    if let Some(text) = first {
+                        let how = PromptHow::Queue;
+                        let attachments = Vec::new();
+                        let req = Req::Prompt {
+                            sid: new,
+                            text,
+                            attachments,
+                            how,
+                        };
+                        n.run_on(on, req, cx).detach();
+                    }
                     n.set_current(Some(new), cx);
                     n.run(Req::SessionClose { sid }, cx).detach();
                 });
@@ -1076,7 +1089,9 @@ impl Composer {
         }
         // `/model`'s list: a Claude model asks for its effort next, then both are sent; DeepSeek
         // (no effort) switches at once
+        // a Codex model in a Codex chat: one prompt, `/model astra high`, switches both
         let send = match slash::model_and_effort(name) {
+            Some(_) if slash::is_codex(name) => Some((format!("/{name}"), None)),
             Some((model, effort)) => Some((model, Some(effort))),
             None => (name == "model deepseek").then(|| (format!("/{name}"), None)),
         };

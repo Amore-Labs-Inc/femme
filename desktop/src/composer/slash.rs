@@ -18,6 +18,10 @@ pub const MODELS: &[&str] = &[
     "model deepseek",
     "model antigravity",
     "model codex",
+    "model astra",
+    "model terra",
+    "model sol",
+    "model luna",
     "model subq",
     "model inkling",
 ];
@@ -30,6 +34,18 @@ const ENGINES: &[(&str, &str)] = &[
     ("subq", "subq savant"),
     ("inkling", "inkling 2 mini (uncensored)"),
 ];
+
+/// Codex's model families (`gpt-<version>-<family>`): the daemon takes `/model astra high` and
+/// picks the newest version Codex lists. In a Codex chat it switches in place, elsewhere it moves
+/// the chat to Codex.
+const CODEX: &[&str] = &["astra", "terra", "sol", "luna"];
+
+/// Whether a `/model` row (`model astra`, `model astra ultra`) is one of Codex's models.
+pub fn is_codex(row: &str) -> bool {
+    row.strip_prefix("model ")
+        .and_then(|r| r.split(' ').next())
+        .is_some_and(|n| CODEX.contains(&n))
+}
 
 /// Whether `/model <name>` takes no effort after it (DeepSeek and the other engines).
 fn no_effort(name: &str) -> bool {
@@ -44,6 +60,9 @@ pub fn needs_new_chat(agent: Agent, row: &str) -> bool {
         return false;
     };
     let name = name.split(' ').next().unwrap_or("");
+    if CODEX.contains(&name) {
+        return agent != Agent::Codex;
+    }
     agent != Agent::Claude || ENGINES.iter().any(|(n, _)| *n == name)
 }
 
@@ -62,6 +81,8 @@ pub fn fresh_chat(row: &str, cwd: &str) -> Option<Req> {
     let req = match name {
         "antigravity" => session::new_antigravity(cwd),
         "codex" => session::new_codex(cwd),
+        // the version is the daemon's to pick: the new chat is sent `/model` ([`after_fresh`])
+        n if CODEX.contains(&n) => session::new_codex(cwd),
         "subq" => session::new_subq(cwd),
         "inkling" => session::new_inkling(cwd),
         "deepseek" => session::new_deepseek(cwd),
@@ -79,6 +100,12 @@ pub fn fresh_chat(row: &str, cwd: &str) -> Option<Req> {
         }
     };
     Some(req)
+}
+
+/// The prompt a new chat from [`fresh_chat`] is sent first: a Codex model's `/model astra high`,
+/// since only the daemon knows which version is newest.
+pub fn after_fresh(row: &str) -> Option<String> {
+    is_codex(row).then(|| format!("/{row}"))
 }
 
 /// What picking a `/model` row of another engine ([`needs_new_chat`]) does.
@@ -123,6 +150,9 @@ pub fn label(row: &str) -> String {
         return row.to_owned();
     };
     let (m, effort) = rest.split_once(' ').unwrap_or((rest, ""));
+    if CODEX.contains(&m) {
+        return format!("model gpt {m} {effort}").trim_end().to_owned();
+    }
     if let Some((_, shown)) = ENGINES.iter().find(|(n, _)| *n == m) {
         return format!("model {shown}");
     }
@@ -136,6 +166,9 @@ pub fn label(row: &str) -> String {
 
 /// How hard a Claude model thinks (`/effort`), offered once its model is picked.
 pub const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+
+/// Codex's levels: Claude's and `ultra` above `max`.
+const CODEX_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max", "ultra"];
 
 /// A picked `model <name> <effort>` row: the two commands it sends, `/model <name>` then
 /// `/effort <effort>`.
@@ -157,21 +190,27 @@ pub fn matches(text: &str, names: &[String]) -> Vec<String> {
     if let Some(rest) = text.strip_prefix("/model ") {
         let words: Vec<&str> = rest.split(' ').collect();
         return match words[..] {
-            // a name being typed: the models
+            // a name being typed: the models, by what the menu shows too (`gpt`)
             [m] => {
                 let m = m.to_lowercase();
                 MODELS
                     .iter()
-                    .filter(|row| row["model ".len()..].contains(&m))
+                    .filter(|row| label(row)["model ".len()..].to_lowercase().contains(&m))
                     .map(|row| (*row).to_owned())
                     .collect()
             }
             // a Claude model picked, its effort being typed: the efforts
-            [m, e] if !no_effort(m) && MODELS.contains(&format!("model {m}").as_str()) => EFFORTS
-                .iter()
-                .filter(|x| x.starts_with(&e.to_lowercase()))
-                .map(|x| format!("model {m} {x}"))
-                .collect(),
+            [m, e] if !no_effort(m) && MODELS.contains(&format!("model {m}").as_str()) => {
+                if CODEX.contains(&m) {
+                    CODEX_EFFORTS
+                } else {
+                    EFFORTS
+                }
+            }
+            .iter()
+            .filter(|x| x.starts_with(&e.to_lowercase()))
+            .map(|x| format!("model {m} {x}"))
+            .collect(),
             _ => Vec::new(),
         };
     }
@@ -354,6 +393,44 @@ mod tests {
     }
 
     #[test]
+    fn codex_models_switch_in_a_codex_chat_and_move_any_other() {
+        let n = names(&["model"]);
+        assert_eq!(
+            matches("/model gpt", &n),
+            ["model astra", "model terra", "model sol", "model luna"]
+        );
+        assert_eq!(matches("/model astr", &n), ["model astra"]);
+        assert_eq!(
+            matches("/model luna ", &n).last().map(String::as_str),
+            Some("model luna ultra")
+        );
+        assert!(matches("/model opus u", &n).is_empty(), "ultra is Codex's");
+        assert_eq!(label("model astra"), "model gpt astra");
+        assert_eq!(label("model sol ultra"), "model gpt sol ultra");
+        assert!(!is_whole("model terra"), "it asks for its effort");
+        assert!(is_whole("model terra high"));
+        // a Codex chat switches in place, with one prompt
+        assert!(!needs_new_chat(Agent::Codex, "model astra ultra"));
+        assert!(is_codex("model astra ultra") && !is_codex("model codex"));
+        // any other chat moves to Codex on it, or a new Codex chat is told the model
+        assert!(needs_new_chat(Agent::Claude, "model astra ultra"));
+        assert!(needs_new_chat(Agent::Pi, "model sol low"));
+        assert_eq!(
+            engine_pick("model astra ultra", true, false, "/w"),
+            Some(Pick::Move("/model astra ultra".into()))
+        );
+        match engine_pick("model astra ultra", false, false, "/w") {
+            Some(Pick::Fresh(Req::SessionCreate { agent, .. })) => assert_eq!(agent, Agent::Codex),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            after_fresh("model astra ultra").as_deref(),
+            Some("/model astra ultra")
+        );
+        assert_eq!(after_fresh("model codex"), None);
+    }
+
+    #[test]
     fn enter_steers_a_working_session_and_commands_wait() {
         use PromptHow::*;
         assert_eq!(how_for(true, false, "also say banana"), Steer);
@@ -439,7 +516,7 @@ mod tests {
     fn model_and_a_space_offers_the_models() {
         let n = names(&["model", "review"]);
         assert_eq!(matches("/model ", &n), MODELS);
-        assert_eq!(matches("/model so", &n), ["model sonnet"]);
+        assert_eq!(matches("/model son", &n), ["model sonnet"]);
         assert_eq!(
             matches("/model opus ", &n),
             [
