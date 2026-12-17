@@ -3,7 +3,7 @@
 //!
 //! | call | what |
 //! |---|---|
-//! | `GET /api/providers` | every provider: `{id, name, used_for, how, signed_in, who}`, and the sign-in in progress |
+//! | `GET /api/providers` | every provider: `{id, name, used_for, how, signed_in, who}`, the sign-in in progress, and for Codex its `usage` |
 //! | `POST /api/providers/<id>/key` `{"key": ".."}` | stores an API key where that tool reads it |
 //! | `POST /api/providers/<id>/login` | starts a browser sign-in on the box: answers the link (and Codex's code) |
 //! | `POST /api/providers/<id>/code` `{"code": ".."}` | the code Google shows after an Antigravity sign-in |
@@ -176,7 +176,7 @@ pub(crate) async fn call(home: &Path, method: &str, path: &str, body: &str) -> (
 /// Every provider and whether it is signed in, with the sign-ins in progress.
 async fn list(home: &Path) -> Value {
     let checks = PROVIDERS.iter().map(|p| who(home, p));
-    let found = futures::future::join_all(checks).await;
+    let (found, codex_usage) = tokio::join!(futures::future::join_all(checks), codex_usage());
     let flows = flows();
     let flows = flows.lock().await;
     let rows: Vec<Value> = PROVIDERS
@@ -186,6 +186,9 @@ async fn list(home: &Path) -> Value {
             let flow = flows.get(p.id).map(
                 |f| json!({"url": f.url, "code": f.code, "state": f.state, "message": f.message}),
             );
+            let usage = (p.id == "codex" && signed_in)
+                .then(|| codex_usage.clone())
+                .flatten();
             json!({
                 "id": p.id,
                 "name": p.name,
@@ -194,6 +197,7 @@ async fn list(home: &Path) -> Value {
                 "signed_in": signed_in,
                 "who": who,
                 "login": flow,
+                "usage": usage,
             })
         })
         .collect();
@@ -251,6 +255,131 @@ fn codex_email(home: &Path) -> Option<String> {
         .ok()?;
     let v: Value = serde_json::from_slice(&raw).ok()?;
     v["email"].as_str().map(str::to_owned)
+}
+
+/// How long Codex's usage is kept before it is asked again: the card polls every 3 s while a
+/// sign-in waits, and each read starts a Codex process.
+const USAGE_FRESH: Duration = Duration::from_secs(60);
+/// How long the whole usage read may take.
+const USAGE_WAIT: Duration = Duration::from_secs(15);
+
+/// Codex's usage windows, `{plan, windows: [{label, used_percent, window_minutes, resets_at}]}`
+/// (`resets_at` in unix seconds), asked of `codex app-server` at most once a minute. `None` when
+/// it is signed out, is not installed or did not answer: the list goes on without it.
+async fn codex_usage() -> Option<Value> {
+    type Cached = Option<(std::time::Instant, Option<Value>)>;
+    static CACHE: tokio::sync::Mutex<Cached> = tokio::sync::Mutex::const_new(None);
+    // Held across the read, so a burst of list calls starts one process.
+    let mut cache = CACHE.lock().await;
+    if let Some((at, v)) = cache.as_ref() {
+        if at.elapsed() < USAGE_FRESH {
+            return v.clone();
+        }
+    }
+    let got = match tokio::time::timeout(USAGE_WAIT, read_rate_limits()).await {
+        Ok(Ok(v)) => usage_of(&v),
+        Ok(Err(e)) => {
+            tracing::debug!("providers: codex usage: {e}");
+            None
+        }
+        Err(_) => {
+            tracing::debug!("providers: codex usage timed out");
+            None
+        }
+    };
+    *cache = Some((std::time::Instant::now(), got.clone()));
+    got
+}
+
+/// Starts `codex app-server`, asks `account/rateLimits/read` and answers its result. The process
+/// is killed when this returns (or is dropped by the timeout). Only reads: nothing here signs in
+/// or out.
+async fn read_rate_limits() -> Result<Value, String> {
+    let mut child = Command::new("codex")
+        .arg("app-server")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("could not start codex: {e}"))?;
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+    let mut lines = BufReader::new(child.stdout.take().ok_or("no stdout")?).lines();
+    let send = |v: Value| format!("{v}\n");
+    let init = json!({"id": 1, "method": "initialize", "params": {
+        "clientInfo": {"name": "femme", "title": "FEMME", "version": env!("CARGO_PKG_VERSION")}}});
+    stdin
+        .write_all(send(init).as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut asked = false;
+    while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
+        let Ok(m) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if m.get("method").is_some() {
+            continue;
+        }
+        match m["id"].as_i64() {
+            Some(1) if !asked => {
+                asked = true;
+                let read = json!({"id": 2, "method": "account/rateLimits/read"});
+                let out = send(json!({"method": "initialized"})) + &send(read);
+                stdin
+                    .write_all(out.as_bytes())
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            Some(2) => {
+                let _ = child.start_kill();
+                return match m.get("result") {
+                    Some(r) => Ok(r.clone()),
+                    None => Err(m["error"]["message"]
+                        .as_str()
+                        .unwrap_or("no result")
+                        .to_owned()),
+                };
+            }
+            _ => {}
+        }
+    }
+    Err("codex app-server ended without an answer".into())
+}
+
+/// The card's usage from an `account/rateLimits/read` result: the `codex` bucket (else the
+/// single-bucket view), its windows that carry a percent, shortest first.
+fn usage_of(r: &Value) -> Option<Value> {
+    let snap = r["rateLimitsByLimitId"]
+        .get("codex")
+        .filter(|v| v.is_object())
+        .or_else(|| r.get("rateLimits").filter(|v| v.is_object()))?;
+    let windows: Vec<Value> = ["primary", "secondary"]
+        .iter()
+        .filter_map(|k| {
+            let w = snap.get(*k)?;
+            let used = w["usedPercent"].as_f64()?;
+            let mins = w["windowDurationMins"].as_i64();
+            Some(json!({
+                "label": mins.map(window_label),
+                "used_percent": used,
+                "window_minutes": mins,
+                "resets_at": w["resetsAt"].as_i64(),
+            }))
+        })
+        .collect();
+    if windows.is_empty() {
+        return None;
+    }
+    Some(json!({ "plan": snap["planType"].as_str(), "windows": windows }))
+}
+
+/// A window's length as the card labels it: `5h`, `7d`, `90m`.
+fn window_label(mins: i64) -> String {
+    match mins {
+        m if m >= 1440 && m % 1440 == 0 => format!("{}d", m / 1440),
+        m if m >= 60 && m % 60 == 0 => format!("{}h", m / 60),
+        m => format!("{m}m"),
+    }
 }
 
 fn opencode_auth(home: &Path) -> PathBuf {
@@ -487,6 +616,36 @@ mod tests {
         assert_eq!(strip_ansi("\u{1b}[94mhttps://x\u{1b}[0m"), "https://x");
         assert!(is_ours("/api/providers") && is_ours("/api/providers/codex/login"));
         assert!(!is_ours("/api/providersx") && !is_ours("/api/keys"));
+    }
+
+    #[test]
+    fn codex_rate_limits_become_the_cards_usage() {
+        let w = |p: i64, m: i64, at: i64| json!({"usedPercent": p, "windowDurationMins": m, "resetsAt": at});
+        let snap = json!({"limitId": "codex", "planType": "plus",
+            "primary": w(2, 300, 1797530628), "secondary": w(8, 10080, 1798055974),
+            "credits": {"hasCredits": false, "unlimited": false, "balance": "0"}});
+        let r = json!({"rateLimits": {"primary": w(50, 300, 1)},
+            "rateLimitsByLimitId": {"codex": snap}, "ordinaryUsageAllowed": true});
+        assert_eq!(
+            usage_of(&r).unwrap(),
+            json!({"plan": "plus", "windows": [
+                {"label": "5h", "used_percent": 2.0, "window_minutes": 300, "resets_at": 1797530628},
+                {"label": "7d", "used_percent": 8.0, "window_minutes": 10080, "resets_at": 1798055974},
+            ]})
+        );
+        // An older Codex: only the single-bucket view, a window with no length or reset.
+        let old = json!({"rateLimits": {"primary": {"usedPercent": 40}, "secondary": null}});
+        assert_eq!(
+            usage_of(&old).unwrap(),
+            json!({"plan": null, "windows": [
+                {"label": null, "used_percent": 40.0, "window_minutes": null, "resets_at": null}]})
+        );
+        assert_eq!(usage_of(&json!({"rateLimits": {"primary": null}})), None);
+        assert_eq!(usage_of(&json!({})), None);
+        assert_eq!(
+            [60, 90, 1440, 2880, 45].map(window_label),
+            ["1h", "90m", "1d", "2d", "45m"]
+        );
     }
 
     #[test]
