@@ -329,6 +329,11 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
             let (status, body) = crate::router::api::call(d, &method, &path, &body).await;
             Ok(Resp::BoardApi { status, body })
         }
+        // The model providers' sign-ins, for the accounts card.
+        Req::BoardApi { method, path, body } if crate::providers::is_ours(&path) => {
+            let (status, body) = crate::providers::call(&d.cfg.home, &method, &path, &body).await;
+            Ok(Resp::BoardApi { status, body })
+        }
         // Exposure's team board, asked with the key this machine keeps.
         Req::BoardApi { method, path, body } if crate::team::is_ours(&path) => {
             let (status, body) = crate::team::call(&d.cfg.home, &method, &path, &body).await;

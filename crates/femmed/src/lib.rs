@@ -27,6 +27,7 @@ pub mod holder_client;
 pub mod hub;
 mod mcp;
 mod models;
+mod providers;
 pub mod notify;
 pub mod router;
 pub mod guest;
