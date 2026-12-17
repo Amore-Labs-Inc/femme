@@ -130,6 +130,7 @@ context bar, permission mode, cwd, agent sid, close/end).
   restart's report).
 - Accounts: the active Claude account, its 5-hour and weekly bars, the cap; *switch* goes through
   the same `POST /api/accounts/switch` the desktop uses.
+<<<<<<< f4a0a8ed7949299c3b52ba7d348f6e884eabc00d
 - Apps (`docs/apps.md`; all of it over `Req::BoardApi`, paths under `/api/apps`): one row,
   `Apps  31 · 1▲`: the apps in use and how many of them are down, failing or out of reach.
   - The list: inset sections by organisation, then by where the rest runs (`host · Dokploy`,
@@ -158,6 +159,16 @@ context bar, permission mode, cwd, agent sid, close/end).
   `Req::Keys`, sent only after the box answered an apps route (a box that old would drop the
   connection on it); on such a box the section is hidden. Adding and removing stay on the desktop
   and in `femmed keys`.
+=======
+- Codex accounts (own card under the Claude one, same look; hidden when the box has no `codex`
+  key): numbered rows with the email, `in use` / `disabled` / `limited` chips, the 5 h and 7 d bars
+  from the `usage.windows`, a red line for `signed_in: false` (its problem text, `sign in again`),
+  per-account caps (50–99 %, empty = default, `rotate at 5h % 7d %`), *Switch*, *Disable/Enable*,
+  *Remove* (asks first; not for the active one), a rotation switch, and `+ Add Codex account`: the
+  device sign-in shows the link (open, copy), the one-time code (copy) and a cancel, and the card
+  reads `GET /api/accounts` every 2 s while the sign-in waits (10 s otherwise). Every action answers
+  with the accounts body, which replaces the card. The code and tokens are never logged or toasted.
+>>>>>>> fb360450346df5af5f6eb18aaa1e7a24ab1b96c9
 - PRs: the open ones (`Req::Prs`): title, branch, checks; `merge & deploy`, `fix with Claude`;
   the demo video plays in the lightbox.
 - Issues: the queue; `+` adds one (repo chip, title line, details, photos) — the board's flow.
