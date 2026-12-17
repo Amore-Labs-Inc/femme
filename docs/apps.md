@@ -104,6 +104,29 @@ The apps ask the daemon the same things: `Req::BoardApi` with `GET /api/apps` (`
 `GET /api/apps/events`.
 An older daemon answers that the path is not one of its own.
 
+## How agents know
+
+Every agent on the box reads a short fixed note at the start of each chat,
+`server/rules/femme.md`: FEMME runs here, its CLI is `femmed`, and the apps, keys, team board,
+other chats, mail and calendar live in FEMME. It names no app but mail, as the example. An agent
+finds the rest with `femmed apps` and `femmed apps show <id>`.
+
+`server/bootstrap.sh` writes it on every deploy, to the file each harness reads by itself:
+
+| Harness | File |
+| --- | --- |
+| Claude Code | `~/.claude/rules/femme.md` (a copy) |
+| Codex | `~/.codex/AGENTS.md` |
+| pi | `~/.pi/agent/AGENTS.md` |
+| opencode | `~/.config/opencode/AGENTS.md` |
+| Antigravity (`agy`) | `~/.gemini/GEMINI.md` |
+
+In the last four the note sits between `<!-- femme start -->` and `<!-- femme end -->`, and
+only those lines are rewritten: what else the file holds (Codex's RTK rule, the `pc` note in its
+own `femme pc` block) stays. A harness that is not installed is skipped. To change the text,
+edit `server/rules/femme.md` and push: the next deploy rewrites all five.
+`sh server/test/rules.sh` tests the function that keeps the blocks.
+
 ## Testing without the real machines
 
 `FEMME_APPS_SSH` names a program to run in place of `ssh`. The test
