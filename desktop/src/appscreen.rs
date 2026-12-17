@@ -92,7 +92,8 @@ enum State {
         library: AppLibrary,
         feed: String,
     },
-    Running(Running),
+    // Boxed: it is many times the size of the other states.
+    Running(Box<Running>),
     /// Not running, and why: it could not start, or it ended.
     Stopped {
         id: String,
@@ -372,7 +373,7 @@ impl AppScreen {
                 _ => cx.background_executor().timer(RETRY).await,
             }
         });
-        self.state = State::Running(Running {
+        self.state = State::Running(Box::new(Running {
             id,
             title,
             app,
@@ -381,7 +382,7 @@ impl AppScreen {
             rev: rev_of(&feed),
             _asking: asking,
             _feed: feeding,
-        });
+        }));
         if self.focus.is_focused(window) {
             self.send(FemmeInput::new(FEMME_INPUT_FOCUS_IN));
         }
