@@ -364,3 +364,200 @@ Future<String> boardCall(
   }
   return r.body;
 }
+
+// ---- Codex accounts ----------------------------------------------------------------------------
+
+/// The per-account cap a daemon that set none falls back to (the board's `CAP_DEFAULT`).
+const codexCapDefault = 95;
+
+/// A cap the user may set (50..99) or null for the default; anything else is refused.
+bool validCodexCap(int? v) => v == null || (v >= capMin && v <= capMax);
+
+/// Both caps of one account, as the user set them.
+bool validCodexCaps((int?, int?) v) =>
+    validCodexCap(v.$1) && validCodexCap(v.$2);
+
+/// A percentage kept in 0..100; NaN reads as 0 so a bar never breaks the layout.
+double clampPercent(num p) => p.isNaN ? 0 : p.clamp(0, 100).toDouble();
+
+/// The window label as the bars draw it: `5h` → `5 h`, `7d` → `7 d`.
+String codexWindowLabel(String label) =>
+    label.replaceAllMapped(RegExp(r'^(\d+)([a-z])$'), (m) => '${m[1]} ${m[2]}');
+
+/// Where a Codex sign-in stands: `waiting` until the board says done or failed (an unknown word
+/// counts as waiting, so nothing is shown as finished by mistake).
+enum CodexLoginState { waiting, done, failed }
+
+CodexLoginState codexLoginState(String? s) => switch (s) {
+  'done' => CodexLoginState.done,
+  'failed' => CodexLoginState.failed,
+  _ => CodexLoginState.waiting,
+};
+
+/// The device sign-in in progress: where to open, the one-time code, and how it is going.
+class CodexLogin {
+  const CodexLogin({
+    this.url,
+    this.code,
+    this.state = CodexLoginState.waiting,
+    this.message = '',
+  });
+  final String? url;
+
+  /// The code the sign-in page asks for. Shown in the app only, never logged.
+  final String? code;
+  final CodexLoginState state;
+  final String message;
+}
+
+/// One usage window of a Codex account (`5h` or `7d`), as the board reads it.
+Usage? _codexWindow(Object? windows, String label) {
+  if (windows is! List) return null;
+  for (final w in windows) {
+    if (w is! Map || w['label'] != label) continue;
+    final pct = w['used_percent'];
+    if (pct is! num) return null;
+    final at = w['resets_at'];
+    return Usage(
+      clampPercent(pct),
+      at is int ? DateTime.fromMillisecondsSinceEpoch(at * 1000) : null,
+      null,
+    );
+  }
+  return null;
+}
+
+int? _codexCapIn(Object? v) => v is int && validCodexCap(v) ? v : null;
+
+/// One Codex account row of `codex.accounts`.
+class CodexAccount {
+  const CodexAccount({
+    required this.number,
+    this.email,
+    this.plan,
+    this.active = false,
+    this.disabled = false,
+    this.signedIn = false,
+    this.problem,
+    this.fiveHour,
+    this.sevenDay,
+    this.usageAt,
+    this.caps = (codexCapDefault, codexCapDefault),
+    this.capSet = (null, null),
+    this.limited = false,
+  });
+  final int number;
+  final String? email;
+  final String? plan;
+  final bool active;
+  final bool disabled;
+
+  /// The tokens still work; false shows red with [problem] (`sign in again`).
+  final bool signedIn;
+  final String? problem;
+  final Usage? fiveHour;
+  final Usage? sevenDay;
+
+  /// When the windows were read.
+  final DateTime? usageAt;
+
+  /// The effective caps (five hour, weekly), the default where none was set.
+  final (int, int) caps;
+
+  /// What the user set; null is the default.
+  final (int?, int?) capSet;
+  final bool limited;
+
+  /// The title line: the email, or a numbered placeholder.
+  String get title => email ?? 'account $number';
+
+  static CodexAccount? fromJson(Object? a) {
+    if (a is! Map || a['number'] is! int) return null;
+    final caps = _obj(a, 'caps');
+    final set = _obj(a, 'cap_set');
+    final usage = _obj(a, 'usage');
+    final at = a['usage_at'];
+    final windows = usage?['windows'];
+    return CodexAccount(
+      number: a['number'] as int,
+      email: _text(a, 'email'),
+      plan: _text(a, 'plan'),
+      active: a['active'] == true,
+      disabled: a['disabled'] == true,
+      signedIn: a['signed_in'] == true,
+      problem: _text(a, 'problem'),
+      fiveHour: _codexWindow(windows, '5h'),
+      sevenDay: _codexWindow(windows, '7d'),
+      usageAt: at is int
+          ? DateTime.fromMillisecondsSinceEpoch(at * 1000)
+          : null,
+      caps: (
+        _codexCapIn(caps?['five_hour']) ?? codexCapDefault,
+        _codexCapIn(caps?['weekly']) ?? codexCapDefault,
+      ),
+      capSet: (_codexCapIn(set?['five_hour']), _codexCapIn(set?['weekly'])),
+      limited: a['limited'] == true,
+    );
+  }
+
+  /// The line under the bars: why the account is not usable, or what is holding it back.
+  (String, Level)? get note {
+    if (!signedIn) return (problem ?? 'sign in again', Level.bad);
+    final p = problem;
+    if (p != null) return (p, Level.warn);
+    return null;
+  }
+
+  /// `usage read 20m ago` past 15 minutes, `usage unknown` with no windows; null when fresh.
+  String? usageNote(DateTime now) {
+    if (fiveHour == null && sevenDay == null) return 'usage unknown';
+    final at = usageAt;
+    if (at == null || now.difference(at) <= staleAfter) return null;
+    return 'usage read ${agoText(now.difference(at))}';
+  }
+}
+
+/// The `codex` key of `GET /api/accounts` (and of every Codex action's answer): the accounts,
+/// the one in use, the rotation switch and the sign-in in progress. Null when the key is missing
+/// (a daemon that predates Codex accounts: no card).
+class CodexState {
+  const CodexState({
+    this.accounts = const [],
+    this.active,
+    this.rotate = false,
+    this.login,
+  });
+  final List<CodexAccount> accounts;
+  final int? active;
+  final bool rotate;
+  final CodexLogin? login;
+
+  static CodexState? fromBody(String body) {
+    final Object? v;
+    try {
+      v = jsonDecode(body);
+    } on FormatException {
+      return null;
+    }
+    final c = _obj(v, 'codex') ?? _obj(_obj(v, 'accounts'), 'codex');
+    if (c == null) return null;
+    final list = c['accounts'];
+    final login = _obj(c, 'login');
+    return CodexState(
+      accounts: [
+        if (list is List)
+          for (final a in list) ?CodexAccount.fromJson(a),
+      ],
+      active: c['active'] is int ? c['active'] as int : null,
+      rotate: c['rotate'] == true,
+      login: login == null
+          ? null
+          : CodexLogin(
+              url: _text(login, 'url'),
+              code: _text(login, 'code'),
+              state: codexLoginState(_text(login, 'state')),
+              message: _text(login, 'message') ?? '',
+            ),
+    );
+  }
+}
