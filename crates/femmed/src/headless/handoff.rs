@@ -27,6 +27,8 @@ use serde_json::Value;
 use crate::daemon::Daemon;
 use crate::session::{agent_label, find_on_path};
 
+pub(crate) mod write;
+
 /// One message of the conversation as the next engine reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Turn {
