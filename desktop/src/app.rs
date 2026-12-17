@@ -542,7 +542,7 @@ impl FemmeApp {
             Shown::of(&net.model, note_of(net))
         });
         Self {
-            dots: DotGrid::new(window.scale_factor(), cx),
+            dots: DotGrid::new(window.scale_factor(), Default::default(), cx),
             focus: cx.focus_handle(),
             centre_focus: cx.focus_handle(),
             right_focus,

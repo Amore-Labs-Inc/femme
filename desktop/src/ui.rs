@@ -11,13 +11,15 @@
 //! *pressed* turns it neon and, for a button, drops the hard shadow and moves the box by the same 2 px;
 //! *disabled* greys label and border and removes the shadow, the hover and the pointer.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    div, fill, point, px, relative, size, App, Bounds, Corners, Div, Element, ElementId,
-    FontWeight, GlobalElementId, Image, ImageFormat, InspectorElementId, InteractiveElement as _,
-    IntoElement, LayoutId, ParentElement as _, Pixels, RenderImage, Rgba, SharedString, Stateful,
-    StatefulInteractiveElement as _, Style, Styled, Window,
+    div, fill, point, px, relative, size, App, Bounds, ContentMask, Corners, Div, Element,
+    ElementId, FontWeight, GlobalElementId, Image, ImageFormat, InspectorElementId,
+    InteractiveElement as _, IntoElement, LayoutId, ParentElement as _, Pixels, RenderImage, Rgba,
+    SharedString, Stateful, StatefulInteractiveElement as _, Style, Styled, Window,
 };
 
 use crate::theme::{
@@ -634,12 +636,42 @@ pub struct DotGrid {
     light: Arc<RenderImage>,
     /// The same dots recoloured for the dark desk, made once alongside it.
     dark: Arc<RenderImage>,
+    /// A rectangle the desk leaves unpainted: an app's own screen shows through it.
+    hole: Hole,
+}
+
+/// A rectangle of the window that FEMME leaves unpainted so that an app's own screen, which is
+/// under the window, shows through it ([`crate::appscreen`]). `None` almost always. Shared by the
+/// desk, which is the one thing painted everywhere, and the screen, which knows the rectangle.
+pub type Hole = Rc<Cell<Option<Bounds<Pixels>>>>;
+
+/// What is left of `all` around `hole`: the full-width bands above and below it, then the two
+/// beside it. With no hole, or one outside `all`, that is `all` itself.
+fn around(all: Bounds<Pixels>, hole: Option<Bounds<Pixels>>) -> Vec<Bounds<Pixels>> {
+    // Two rectangles apart "intersect" in one of no size, or less.
+    let some = |b: &Bounds<Pixels>| b.size.width > px(0.) && b.size.height > px(0.);
+    let hole = hole.map(|h| h.intersect(&all)).filter(some);
+    let Some(hole) = hole else {
+        return vec![all];
+    };
+    let band = |left: Pixels, top: Pixels, right: Pixels, bottom: Pixels| {
+        Bounds::from_corners(point(left, top), point(right, bottom))
+    };
+    [
+        band(all.left(), all.top(), all.right(), hole.top()),
+        band(all.left(), hole.bottom(), all.right(), all.bottom()),
+        band(all.left(), hole.top(), hole.left(), hole.bottom()),
+        band(hole.right(), hole.top(), all.right(), hole.bottom()),
+    ]
+    .into_iter()
+    .filter(some)
+    .collect()
 }
 
 impl DotGrid {
     /// Decodes the embedded tile that matches `scale` (the window's scale factor), and derives the
     /// dark one from it.
-    pub fn new(scale: f32, cx: &App) -> Self {
+    pub fn new(scale: f32, hole: Hole, cx: &App) -> Self {
         let bytes: &[u8] = if scale > 1.5 {
             include_bytes!("../assets/dots-2x.png")
         } else {
@@ -649,7 +681,7 @@ impl DotGrid {
             .to_image_data(cx.svg_renderer())
             .expect("embedded dot tile is a valid PNG");
         let dark = dark_tile(&light);
-        Self { light, dark }
+        Self { light, dark, hole }
     }
 }
 
@@ -729,33 +761,41 @@ impl Element for DotGrid {
         window: &mut Window,
         _: &mut App,
     ) {
-        window.paint_quad(fill(bounds, desk()));
-        // low power: the flat desk alone (a full-window textured fill is a frame's biggest quad)
-        if crate::power::low() {
-            return;
-        }
         let tile_image = if theme::is_dark() {
             &self.dark
         } else {
             &self.light
         };
-        let t = px(DOT_TILE);
-        let mut y = bounds.origin.y;
-        while y < bounds.bottom() {
-            let mut x = bounds.origin.x;
-            while x < bounds.right() {
-                let tile = Bounds::new(point(x, y), size(t, t));
-                let _ = window.paint_image(
-                    tile,
-                    tile,
-                    Corners::default(),
-                    tile_image.clone(),
-                    0,
-                    false,
-                );
-                x += t;
-            }
-            y += t;
+        // One piece, the whole window, unless an app's screen has a hole in it.
+        for piece in around(bounds, self.hole.get()) {
+            window.with_content_mask(Some(ContentMask { bounds: piece }), |window| {
+                window.paint_quad(fill(piece, desk()));
+                // low power: the flat desk alone (a full-window textured fill is a frame's
+                // biggest quad)
+                if crate::power::low() {
+                    return;
+                }
+                let t = px(DOT_TILE);
+                let mut y = bounds.origin.y;
+                while y < bounds.bottom() {
+                    let mut x = bounds.origin.x;
+                    while x < bounds.right() {
+                        let tile = Bounds::new(point(x, y), size(t, t));
+                        if tile.intersects(&piece) {
+                            let _ = window.paint_image(
+                                tile,
+                                tile,
+                                Corners::default(),
+                                tile_image.clone(),
+                                0,
+                                false,
+                            );
+                        }
+                        x += t;
+                    }
+                    y += t;
+                }
+            });
         }
     }
 }
@@ -764,6 +804,28 @@ impl Element for DotGrid {
 mod tests {
     use super::*;
     use crate::theme::{contrast, DARK, LIGHT};
+
+    #[test]
+    fn the_desk_is_painted_around_a_hole() {
+        let rect =
+            |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+        let all = rect(0., 0., 1000., 800.);
+        assert_eq!(around(all, None), vec![all]);
+        // A hole outside the window is no hole.
+        assert_eq!(around(all, Some(rect(2000., 0., 10., 10.))), vec![all]);
+        let hole = rect(200., 100., 600., 500.);
+        let pieces = around(all, Some(hole));
+        assert_eq!(pieces.len(), 4);
+        let area = |b: &Bounds<Pixels>| f32::from(b.size.width) * f32::from(b.size.height);
+        // Nothing of the hole is painted, and nothing else is left out.
+        assert!(pieces.iter().all(|p| !p.intersects(&hole)));
+        assert_eq!(
+            pieces.iter().map(area).sum::<f32>(),
+            area(&all) - area(&hole)
+        );
+        // A hole against the window's edge leaves no empty band.
+        assert_eq!(around(all, Some(rect(0., 0., 1000., 300.))).len(), 1);
+    }
 
     const KINDS: [Kind; 5] = [
         Kind::Light,
