@@ -723,7 +723,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "femme-agents"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "femme-proto",
  "proptest",
@@ -736,11 +736,11 @@ dependencies = [
 
 [[package]]
 name = "femme-blink"
-version = "0.1.0"
+version = "0.7.0"
 
 [[package]]
 name = "femme-client"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "bytes",
  "femme-proto",
@@ -757,7 +757,7 @@ dependencies = [
 
 [[package]]
 name = "femme-holder"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -776,7 +776,7 @@ dependencies = [
 
 [[package]]
 name = "femme-proto"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "bitflags",
  "bytes",
@@ -791,7 +791,7 @@ dependencies = [
 
 [[package]]
 name = "femme-store"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "femme-proto",
  "postcard",
@@ -807,7 +807,7 @@ dependencies = [
 
 [[package]]
 name = "femme-term"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "alacritty_terminal",
  "femme-proto",
@@ -816,7 +816,7 @@ dependencies = [
 
 [[package]]
 name = "femme-transport"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -838,7 +838,7 @@ dependencies = [
 
 [[package]]
 name = "femmed"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "async-trait",

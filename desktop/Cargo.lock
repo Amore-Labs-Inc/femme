@@ -1870,11 +1870,11 @@ checksum = "3296eb97d869113eaf148a6bdf01884e90b3828ad7ae2340b0f93362fc158611"
 
 [[package]]
 name = "femme-blink"
-version = "0.1.0"
+version = "0.7.0"
 
 [[package]]
 name = "femme-client"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "bytes",
  "femme-proto",
@@ -1886,7 +1886,7 @@ dependencies = [
 
 [[package]]
 name = "femme-desktop"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1919,7 +1919,7 @@ dependencies = [
 
 [[package]]
 name = "femme-proto"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "bitflags 2.13.2",
  "bytes",
@@ -1932,14 +1932,14 @@ dependencies = [
 
 [[package]]
 name = "femme-term"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "femme-proto",
 ]
 
 [[package]]
 name = "femme-transport"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "async-trait",
  "bytes",
