@@ -179,7 +179,14 @@ impl Server {
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({"tools": match self.guest {
                 Some(_) => guest_tools(),
-                None => tools(),
+                None => {
+                    // The user's own server also has the apps (never a guest's).
+                    let mut all = tools();
+                    if let Some(list) = all.as_array_mut() {
+                        list.extend(crate::apps::mcp::tools());
+                    }
+                    all
+                }
             }})),
             "tools/call" => {
                 let name = params["name"].as_str().unwrap_or("");
@@ -223,6 +230,12 @@ impl Server {
     /// Runs tool `name` with arguments `a`; the answer is what the agent reads.
     pub(crate) async fn call(&self, name: &str, a: &Value) -> anyhow::Result<String> {
         let s = |k: &str| a[k].as_str().filter(|v| !v.is_empty()).map(str::to_owned);
+        if self.guest.is_none() {
+            let cfg = config::Config::load();
+            if let Some(got) = crate::apps::mcp::call(&cfg.home, &cfg.state_dir, name, a).await {
+                return got.map_err(|why| anyhow::anyhow!(why));
+            }
+        }
         match name {
             "ask" if self.guest.is_some() => {
                 let text = s("text").ok_or_else(|| anyhow::anyhow!("text is required"))?;
