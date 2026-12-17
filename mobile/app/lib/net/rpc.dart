@@ -208,6 +208,9 @@ abstract final class Req {
     'BlobPut': {'name': name, 'data': data},
   };
   static const Object caps = 'Caps';
+
+  /// The key vault's list (`docs/keys.md`): names and what each is for, never a value.
+  static const Object vaultKeys = {'Keys': 'List'};
   static Object setCap(int account, {int? fiveHour, int? weekly}) => {
     'SetCap': {'account': account, 'five_hour': fiveHour, 'weekly': weekly},
   };
@@ -381,6 +384,9 @@ class Resp {
   List<String> get commands => (_m['names'] as List).cast<String>();
   List<Pr> get prs => listOf(value, Pr.fromJson);
   bool get prAutoFix => value as bool;
+
+  /// `Resp::Keys`: the vault's keys as raw rows (`name`, `about`, `added` in ms).
+  List<Object?> get vaultKeys => value as List<Object?>;
 
   /// The text of the prompt a `TakeBack` brought back; null when it only interrupted.
   String? get takenBack => variant == 'TakenBack' ? _m['text'] as String : null;

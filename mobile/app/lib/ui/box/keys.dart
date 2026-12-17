@@ -2,6 +2,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
 
 import '../../net/rpc.dart';
+import '../../state/apps.dart';
 import '../../state/box.dart';
 import '../../state/box_flows.dart';
 import '../femme.dart';
@@ -9,6 +10,7 @@ import '../theme.dart';
 import '../widgets.dart';
 import 'github.dart';
 import 'poll.dart';
+import 'reveal.dart';
 
 /// The board's API keys: list, add (the secret shown once), connect GitHub, revoke.
 class KeysSection extends StatefulWidget {
@@ -278,6 +280,126 @@ class _NewKeySheetState extends State<_NewKeySheet> {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// The key vault (`femmed keys`, `docs/keys.md`): each key's name and what it is for. The eye
+/// asks the phone to check who holds it, then the box for the value, which stays on screen for
+/// 30 seconds ([SecretHolder]). Hidden on a box too old to show a value.
+class VaultKeysSection extends StatefulWidget {
+  const VaultKeysSection({super.key, this.auth = const LocalDeviceAuth()});
+  final DeviceAuth auth;
+
+  @override
+  State<VaultKeysSection> createState() => _VaultKeysSectionState();
+}
+
+class _VaultKeysSectionState extends State<VaultKeysSection>
+    with Polling, SecretHolder {
+  List<VaultKey>? _keys;
+  String? _error;
+
+  /// The box answered an apps route, so it knows the vault's request too. Until then the request
+  /// is not sent: a box that does not know a request drops the connection (D2 in
+  /// `docs/00_STATE.md`), and the apps routes came after the vault's.
+  bool _known = false;
+  bool _old = false;
+
+  @override
+  Duration get every => const Duration(seconds: 30);
+
+  @override
+  Future<void> poll() async {
+    final link = Femme.of(context).link;
+    try {
+      if (!_known) {
+        await boardCall(link.req, 'GET', '/api/apps/events?last=1');
+        _known = true;
+      }
+      final keys = parseVaultKeys((await link.req(Req.vaultKeys)).vaultKeys);
+      if (mounted) {
+        setState(() {
+          _keys = keys;
+          _error = null;
+          _old = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _old = !_known && appsTooOld(e);
+          _error = describeAppsError(e);
+        });
+      }
+    }
+  }
+
+  Widget _row(VaultKey k, Color muted) {
+    final shown = hold.valueOf(k.name) != null;
+    return Padding(
+      key: ValueKey('vault-${k.name}'),
+      padding: const EdgeInsets.fromLTRB(20, 8, 4, 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SelectText(
+                  k.name,
+                  style: monoStyle.copyWith(fontWeight: FontWeight.w700),
+                ),
+                if (k.about.isNotEmpty)
+                  Text(k.about, style: TextStyle(fontSize: 13, color: muted)),
+                if (shown)
+                  RevealedValue(hold: hold, name: k.name)
+                else
+                  Text(
+                    secretMask,
+                    style: TextStyle(fontSize: 13, color: muted),
+                  ),
+              ],
+            ),
+          ),
+          if (!shown)
+            RevealButton(
+              name: k.name,
+              onPressed: () => reveal(
+                auth: widget.auth,
+                name: k.name,
+                path: vaultRevealPath(k.name),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_old) return const SizedBox.shrink();
+    final muted = FemmeColors.mutedC.resolveFrom(context);
+    final keys = _keys;
+    return CupertinoListSection.insetGrouped(
+      header: const Text('Key vault'),
+      footer: sectionFooter(
+        context,
+        'Keys agents use by name. A value is shown for 30 seconds, after the phone checked it is you.',
+      ),
+      children: [
+        if (keys == null && _error == null)
+          const CupertinoListTile(title: CupertinoActivityIndicator()),
+        if (_error != null)
+          CupertinoListTile(
+            title: Text(_error!, maxLines: 2, style: TextStyle(color: muted)),
+          ),
+        if (keys != null && keys.isEmpty)
+          CupertinoListTile(
+            title: Text('no keys in the vault', style: TextStyle(color: muted)),
+          ),
+        for (final k in keys ?? const <VaultKey>[]) _row(k, muted),
+      ],
     );
   }
 }

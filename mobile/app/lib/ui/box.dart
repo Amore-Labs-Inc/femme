@@ -27,6 +27,7 @@ class BoxTab extends StatelessWidget {
         SliverToBoxAdapter(child: PrsSection()),
         SliverToBoxAdapter(child: AccountsSection()),
         SliverToBoxAdapter(child: KeysSection()),
+        SliverToBoxAdapter(child: VaultKeysSection()),
         SliverToBoxAdapter(child: AppsSection()),
         SliverToBoxAdapter(child: ProvidersSection()),
         SliverToBoxAdapter(child: IssuesSection()),
