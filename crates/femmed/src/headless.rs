@@ -1886,17 +1886,27 @@ impl Actor {
         }
         // the work the refused compaction interrupted goes on, then what was sent meanwhile
         let done = next.is_none() || sent.is_err();
+        // Working only while a prompt is out: a last step that sent nothing leaves the chat idle
+        let mut busy = false;
         if done && r.resume {
-            if let Err(e) = self.driver.prompt(RESUME, PromptHow::Queue, &mut self.out) {
-                tracing::warn!(sid = %self.sid, %e, "the turn was not resumed after its compaction");
+            match self.driver.prompt(RESUME, PromptHow::Queue, &mut self.out) {
+                Ok(()) => busy = true,
+                Err(e) => {
+                    tracing::warn!(sid = %self.sid, %e, "the turn was not resumed after its compaction")
+                }
             }
         } else if let Some(step) = next {
+            busy = sent.is_ok();
             r.step = step;
             self.recompact = Some(r);
         }
         self.flush().await;
         self.update(d, None, |s| {
-            s.status = SessionStatus::Working;
+            s.status = if busy {
+                SessionStatus::Working
+            } else {
+                SessionStatus::Idle
+            };
             s.attention = Attention::None;
         });
         self.commit(d, Vec::new()).await;
@@ -5215,11 +5225,14 @@ mod tests {
         let typed = "/compact keep the plan";
         rig.a.prompt(&rig.d, typed, how, None).await.unwrap();
         assert!(is_compact(typed) && !is_compact("/compacted") && !is_compact("compact"));
-        for _ in 0..3 {
-            rig.a.recompact_step(&rig.d).await;
-        }
+        // (the prompt ran the Haiku step already) the step that sends the typed command: Working
+        rig.a.recompact_step(&rig.d).await;
+        assert_eq!(rig.d.session(SID).unwrap().status, SessionStatus::Working);
+        // its last step sends nothing: the chat is idle, not Working forever
+        rig.a.recompact_step(&rig.d).await;
         assert!(rig.a.recompact.is_none());
         assert_eq!(held(&rig)[4..], ["/effort xhigh", typed]);
+        assert_eq!(rig.d.session(SID).unwrap().status, SessionStatus::Idle);
     }
 
     /// A rig whose chat may be restarted for a new Claude Code at once (no quiet time asked): its
