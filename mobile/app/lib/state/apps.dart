@@ -27,26 +27,18 @@ class AppInfo {
     required this.id,
     this.title = '',
     this.org = '',
-    this.kind = '',
     this.source = '',
     this.where = '',
-    this.name = '',
-    this.project = '',
     this.status = '',
     this.inUse = false,
-    this.evidence = '',
     this.domains = const [],
-    this.created,
     this.lastDeploy,
     this.deployState = '',
     this.envVars = 0,
     this.adminCli = false,
     this.detailed = false,
     this.adminCommand = '',
-    this.envNames = const [],
     this.notes = '',
-    this.github = '',
-    this.image = '',
     this.actions = const [],
     this.delete,
   });
@@ -56,7 +48,6 @@ class AppInfo {
 
   /// Whose it is (`Exposure`); empty for most apps.
   final String org;
-  final String kind;
 
   /// `dokploy`, `docker`, `systemd`, `aws-ec2` or `femme`.
   final String source;
@@ -64,18 +55,10 @@ class AppInfo {
   /// The host's name, or an AWS region for a machine.
   final String where;
 
-  /// What the host calls it (a Dokploy service, a unit, a container).
-  final String name;
-  final String project;
-
   /// `up`, `down`, `stopped`, `error`, `deploying`, `scheduled`, `unreachable` or empty.
   final String status;
   final bool inUse;
-
-  /// Why it counts as in use (`deployed today`).
-  final String evidence;
   final List<String> domains;
-  final DateTime? created;
   final DateTime? lastDeploy;
   final String deployState;
   final int envVars;
@@ -88,12 +71,9 @@ class AppInfo {
 
   /// The admin program (`admin.cli`); empty when the app has none.
   final String adminCommand;
-  final List<String> envNames;
 
   /// The text agents read about this app.
   final String notes;
-  final String github;
-  final String image;
 
   /// `deploy`, `redeploy`, `restart`, `stop`, `start`: the ones this app has.
   final List<String> actions;
@@ -134,7 +114,6 @@ AppInfo? _app(Object? v, {required bool detailed}) {
   if (id.isEmpty) return null;
   final admin = v['admin'];
   final cli = admin is Map ? _s(admin['cli']) : '';
-  final repo = v['repo'];
   final del = v['delete'];
   final sentence = del is Map ? _s(del['sentence']) : '';
   final envVars = v['env_vars'];
@@ -142,26 +121,18 @@ AppInfo? _app(Object? v, {required bool detailed}) {
     id: id,
     title: _s(v['title']),
     org: _s(v['org']).trim(),
-    kind: _s(v['kind']),
     source: _s(v['source']),
     where: _s(v['where']),
-    name: _s(v['name']),
-    project: _s(v['project']),
     status: _s(v['status']),
     inUse: v['in_use'] == true,
-    evidence: _s(v['evidence']),
     domains: _strings(v['domains']),
-    created: _time(v['created']),
     lastDeploy: _time(v['last_deploy']),
     deployState: _s(v['deploy_state']),
     envVars: envVars is int ? envVars : 0,
     adminCli: v['admin_cli'] == true,
     detailed: detailed,
     adminCommand: cli == 'none' ? '' : cli,
-    envNames: _strings(v['env_names']),
     notes: _s(v['notes']),
-    github: repo is Map ? _s(repo['github']) : '',
-    image: _s(v['image']),
     actions: _strings(v['actions']),
     // A delete without its sentence cannot be confirmed, so it is not offered.
     delete: del is Map && sentence.isNotEmpty

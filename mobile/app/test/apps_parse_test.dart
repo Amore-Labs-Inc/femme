@@ -76,8 +76,6 @@ void main() {
     expect(a.actions, ['deploy', 'restart', 'stop']);
     expect(a.adminCommand, '');
     expect(a.notes, 'Ask before a deploy on Fridays.');
-    expect(a.github, 'acme/shop');
-    expect(a.envNames.length, 3);
     final d = a.delete!;
     expect(d.sentence, 'delete shop and its domains for good');
     expect(d.what.length, 3);
