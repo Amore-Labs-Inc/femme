@@ -155,6 +155,36 @@ through Vulkan on lavapipe (`libvulkan_lvp.so`).
   (special:femme shown), `03-desktop-after.png` (special hidden again, desktop unchanged), with
   `01-monitors.txt`, `01-workspaces.txt`, `02-clients.txt`, `02-clients.json`.
 
+## The 2026-12-17 run (Omarchy 4.6.1, Hyprland 0.57.2, Mesa 26.3.1)
+
+A second box, for an app's own screen inside FEMME (docs/desktop-ui.md): c6a.4xlarge with an
+80 GB disk, because Bevy and the desktop were built on it. What was new, and is in the scripts
+or below now:
+
+- Omarchy's pacman hook refuses a plain `pacman` once the `omarchy` package is in
+  (`OMARCHY_ALLOW_DIRECT_PACMAN=1` is its own way past), and two builds of one font conflict
+  (`--ask 4`): both are in `10-packages.sh`.
+- The stable snapshot held an older kernel than the AMI was running, so the running kernel's
+  modules left the disk and `modprobe vkms` failed. `10-packages.sh` puts the running kernel's
+  package back from archive.archlinux.org. The same goes for `uinput`, below.
+- **Real pointer input**: `ydotool` (extra) with `sudo modprobe uinput` and
+  `sudo setsid -f ydotoold --socket-path=/tmp/.ydotool_socket --socket-perm=0666`; Hyprland
+  takes its device like a mouse. Move with `hyprctl dispatch 'hl.dsp.cursor.move({ x = X, y = Y })'`
+  (exact), click with `YDOTOOL_SOCKET=/tmp/.ydotool_socket ydotool click 0xC0`, wheel with
+  `ydotool mousemove -w -- 0 1`. Keys: `wtype`.
+- **The session locks itself** after a few idle minutes (Omarchy's idle service: the display goes
+  off, `grim` hangs, then a lock screen). `hyprctl dispatch 'hl.dsp.dpms({ action = "on" })'`
+  wakes the display; the lock screen wants the user's password, so give `arch` a throwaway one
+  (`sudo chpasswd`) and type it with `wtype`. A one-pixel `ydotool mousemove` every 40 seconds
+  keeps it awake.
+- Never leave a background process on the ssh call's stdin (`< /dev/null`, `setsid -f`), and
+  never `pkill -f` a word that is also in your own command line: both hang or kill the call.
+- Building there: `rustup default <the repo's toolchain>`, then `cargo build --workspace` in
+  `femme-app/` (5 minutes on 16 cores), `cargo build` in `desktop/` (2 minutes),
+  `cargo build -p femmed -p femme-holder` at the root (2 minutes). `rsync` the tree without
+  `target`, and `touch` a changed file before building: rsync keeps the sender's times, and
+  cargo then thinks an older edit is already built.
+
 ## Problems met, and what this box does differently from a laptop
 
 - **No GPU, no `/dev/dri`.** Aquamarine's headless backend alone cannot start: its GBM allocator needs a DRM
