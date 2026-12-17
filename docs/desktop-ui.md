@@ -305,11 +305,17 @@ Keep it current: when your module's public API changes, edit your section in the
     domains as links (`+N`), its action buttons as the daemon lists them (`stop` asks again:
     `stop? click again`), `logs`, `open screen` (a stub for now: the native app host is not built),
     and the admin command line or a muted `no admin CLI`. Then ENV (Dokploy apps only; the heading
-    counts the variables and says `conflict: N`, `pushing…` or `in sync`, with `undo`): each name,
-    a plain value or `••••••••`, a state word when it is not synced, `eye` (the value for 30 s with
-    `copy` and `hide`, then it is dropped from memory: `apps/secret.rs`) and `edit` (a masked box for
-    a secret, never filled with its value; `[x] secret`, `save`, `save + apply` which restarts or
-    redeploys, `remove` on a second click); `+ add variable`. Then DOMAINS, NOTES (agents read them;
+    counts the variables and says `conflict: N`, `pushing…` or `in sync`, with `undo`; while there
+    are conflicts a row under it offers `take Dokploy's` and `keep the vault's`, `env/sync` pull or
+    push): each name, a plain value or `••••••••`, a state word when it is not synced, `eye` (the
+    value for 30 s with `copy` and `hide`, then it is dropped from memory: `apps/secret.rs`; a copied
+    value is cleared from the clipboard 30 s later if it is still there) and `edit` (a masked box for
+    a secret, never filled with its value; `save`, `save + apply` which restarts or redeploys,
+    `make secret` / `make plain` (`env/<NAME>/flag`; plain asks again, since it shows the value),
+    `remove` on a second click); `+ add variable` (with a `[x] secret` box). Then DOMAINS, each a
+    link; a Dokploy app has `remove` per domain (on a second click) and `+ add domain` (host,
+    optional port; when the daemon asks which service of a compose app gets it, the services show as
+    choices and the domain goes again with the one picked). Then NOTES (agents read them;
     `edit`, `save` with a `PATCH`), the last 20 EVENTS, the last 200 log lines in a scrolling block
     when `logs` is on, and at the bottom, apart, `delete…`: what goes, `also delete its data
     (volumes)` when there is any, and a field to type the sentence shown; `delete` works only when
