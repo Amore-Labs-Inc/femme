@@ -15,6 +15,10 @@ Requests it serves:
   session/load          -> a known session: its history replayed as session/update notifications
                            (user_message_chunk, agent_message_chunk), then the result. Unknown:
                            error -32002 "Session not found: <id>"
+  session/fork          -> a copy of session `sessionId` under a fresh uuid, answered like
+                           session/new (the real agy 1.5.29 copies a session of its store from
+                           any process; this fake takes every id for one). An id that starts with
+                           "missing": error -32602 "session not found: <id>"
   session/set_model     -> {} and a config_option_update; an id not in the list: error -32602
                            "Unknown model ID: <id>"
   session/set_mode      -> {} and a current_mode_update
@@ -37,6 +41,7 @@ Prompts (the whole text, trimmed, lowercase, decides):
           text, stopReason end_turn; the next prompt completes that call (in_progress, completed)
           and is answered "echo: <text>" like any other
   think   an agent_thought_chunk, then the reply "echo: think"
+  whose   the reply "fork of <session id>" in a session made by session/fork, else "no fork"
   perm    a session/request_permission request (Allow/Deny) for a run_command call, as agy asks
           without --dangerously-skip-permissions; allowed: the call completes and the reply is
           "allowed"; denied or cancelled: the call fails and the reply is "denied"
@@ -79,6 +84,7 @@ used = [0]
 cancel = threading.Event()
 running = [None]  # the prompt thread
 asks = {}  # session id -> pending ask_question call id
+forks = {}  # session id -> the session it was forked from
 replies = {}  # our request id -> response
 replied = threading.Condition()
 next_req = [0]
@@ -228,6 +234,8 @@ def run_prompt(rid, sid, text):
     elif t == "think":
         chunk(sid, "agent_thought_chunk", "Thinking about it.\n\n")
         chunk(sid, "agent_message_chunk", "echo: think")
+    elif t == "whose":
+        chunk(sid, "agent_message_chunk", "fork of %s" % forks[sid] if sid in forks else "no fork")
     elif t == "perm":
         c = call_id()
         args = {"CommandLine": "echo hi", "WaitMsBeforeAsync": 5000, "toolSummary": "Run echo hi"}
@@ -288,7 +296,7 @@ def handle(v):
             "agentCapabilities": {
                 "loadSession": True,
                 "promptCapabilities": {"image": True, "audio": False, "embeddedContext": True},
-                "sessionCapabilities": {"resume": {}, "close": {}, "load": {}, "list": {}},
+                "sessionCapabilities": {"resume": {}, "close": {}, "load": {}, "list": {}, "fork": {}},
             },
             "agentInfo": {"name": "Antigravity ACP Server", "version": "fake"},
             "authMethods": [],
@@ -299,6 +307,13 @@ def handle(v):
         result(rid, session_result(sid))
         update(sid, {"sessionUpdate": "available_commands_update", "availableCommands": COMMANDS})
         update(sid, {"sessionUpdate": "usage_update", "used": 0, "size": 1048576})
+    elif method == "session/fork":
+        if str(sid).startswith("missing"):
+            return error(rid, -32602, "session not found: %s" % sid)
+        new = str(uuid.uuid4())
+        sessions.add(new)
+        forks[new] = sid
+        result(rid, session_result(new))
     elif method == "session/resume":
         if sid not in sessions:
             return error(rid, -32603, "Failed to read session %s; retry, or load it with session/load" % sid)

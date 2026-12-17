@@ -94,8 +94,10 @@ const STDERR_MAX: usize = 4096;
 pub(crate) struct Saved {
     answers: Vec<(String, Answer)>,
     held: Vec<HeldPrompt>,
-    /// The session began as a fork: the conversation it copies and the id of the copy. While the
-    /// copy has no transcript on disk (no turn of its own yet) a new process forks again.
+    /// The session began as a fork: the conversation it copies and the id of the copy (empty
+    /// where the engine gives the copy its id: Codex, Antigravity, opencode). A new process
+    /// forks (again) while the copy is not there: for Claude Code and pi, while the copy has no
+    /// file of its own; for the others, while the row has no conversation.
     #[serde(default)]
     fork_from: Option<(String, String)>,
     /// The Claude Code the agent's process runs ([`Actor::version`]).
@@ -362,6 +364,8 @@ pub(crate) async fn start(
     saved: Saved,
 ) -> Result<(), String> {
     let parent = saved.fork_from.as_ref().map(|(parent, _)| parent.clone());
+    // a fork of another engine's chat was given that chat's transcript (`fork::copy_transcript`)
+    let copied = parent.is_some() && s.agent != Agent::Claude;
     let mut a = Actor::new(d, s, holder.clone(), 0, 0, saved);
     let events = holder.subscribe();
     let up = async {
@@ -374,7 +378,7 @@ pub(crate) async fn start(
     }
     // a resumed conversation: what it holds, before the stream adds to it. A fork's own file
     // comes with its first turn: until then what it holds is what the original does.
-    if let Some(uuid) = parent.as_ref().or(s.agent_sid.as_ref()) {
+    if let Some(uuid) = parent.as_ref().or(s.agent_sid.as_ref()).filter(|_| !copied) {
         if s.agent == Agent::Pi {
             pi_convs::backfill(d, s.id, uuid);
         } else {
@@ -1201,6 +1205,8 @@ impl Actor {
         let (from, to) = (self.agent, spec.agent);
         let items = handoff::items(d, self.sid);
         let last = items.last().map_or(0, |(i, _)| i.seq);
+        // a chat that moves is no fork still to be made: its history comes from the transcript
+        self.saved.fork_from = None;
         self.saved.engines.retain(|e| e.agent != from);
         self.saved.engines.push(handoff::Engine {
             agent: from,
@@ -2161,11 +2167,22 @@ impl Actor {
         }
         // A fork with no turn of its own has no transcript to resume: it is forked (again) from
         // the original, under the id its row carries. Once it has one, or after a `/clear` gave
-        // it another conversation, it resumes like any session.
-        let fork_from = match (&self.saved.fork_from, &resume) {
-            (Some((parent, copy)), Some(id))
-                if id == copy && backfill::find(&d.cfg.home, copy).is_none() =>
+        // it another conversation, it resumes like any session. pi writes the copy's file when
+        // it starts; the other engines give the copy its id, so theirs is still to be made
+        // while the row has none.
+        let home = &d.cfg.home;
+        let fork_from = match (&self.saved.fork_from, &resume, self.agent) {
+            (Some((parent, copy)), Some(id), Agent::Claude)
+                if id == copy && backfill::find(home, copy).is_none() =>
             {
+                Some(parent.clone())
+            }
+            (Some((parent, copy)), Some(id), Agent::Pi)
+                if id == copy && pi_convs::find(home, copy).is_none() =>
+            {
+                Some(parent.clone())
+            }
+            (Some((parent, _)), None, Agent::Codex | Agent::Antigravity | Agent::Opencode) => {
                 Some(parent.clone())
             }
             _ => None,

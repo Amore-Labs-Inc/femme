@@ -651,11 +651,9 @@ impl Daemon {
             _ => (PaneKind::Agent, SessionStatus::Starting),
         };
         let fork = match req.resume.as_deref().filter(|_| req.fork) {
-            Some(parent) if headless && req.agent == Agent::Claude => {
-                Some(self.plan_fork(parent, &req)?)
-            }
+            Some(parent) if headless => Some(self.plan_fork(parent, &req)?),
             _ if req.fork => {
-                let why = "only a headless Claude session forks a conversation";
+                let why = "a fork is a chat of its own: a terminal or a shell cannot start as one";
                 return Err(CoreError::Bad(why.into()));
             }
             _ => None,
@@ -674,11 +672,15 @@ impl Daemon {
             }
         }
         let saved = match (&fork, &req.resume) {
-            (Some(f), Some(parent)) => headless::Saved::forked(parent.clone(), f.copy.clone()),
+            (Some(f), Some(parent)) => {
+                headless::Saved::forked(parent.clone(), f.copy.clone().unwrap_or_default())
+            }
             _ => headless::Saved::default(),
         };
+        // the chat whose transcript the copy starts with
+        let copied = fork.as_ref().and_then(|f| f.from.clone());
         let (label, agent_sid, mut model, mut effort) = match fork {
-            Some(f) => (Some(f.label), Some(f.copy), f.model, f.effort),
+            Some(f) => (Some(f.label), f.copy, f.model, f.effort),
             None => (
                 req.label.clone(),
                 req.resume.clone().filter(|_| headless),
@@ -749,6 +751,9 @@ impl Daemon {
             Ok((s, p))
         })?;
         let sid = session.id;
+        if let Some(from) = &copied {
+            headless::fork::copy_transcript(self, from, sid);
+        }
         let started = async {
             let holder = self
                 .sessions
@@ -801,13 +806,26 @@ impl Daemon {
         Ok(())
     }
 
-    /// What a fork of conversation `parent` starts as: an id of its own, the label that says
-    /// whose copy it is, and the model and effort of the session that holds the original (none
-    /// does, as for a conversation of a terminal: the model its transcript last ran on).
+    /// What a fork of conversation `parent` starts as: the label that says whose copy it is, and
+    /// the model and effort of the session that holds the original (none does, as for a Claude
+    /// conversation of a terminal: the model its transcript last ran on).
+    ///
+    /// Every engine copies a conversation itself ([`femme_agents::Launch::fork_from`]). Claude
+    /// Code and pi make the copy under an id given to them, planned here; Codex, Antigravity and
+    /// opencode give it one, which the copy's row gets when its agent has started. Claude Code's
+    /// copy shows the history its file holds; the others' start with the chat's transcript
+    /// ([`headless::fork::copy_transcript`]), so only a chat of theirs is forked.
     fn plan_fork(&self, parent: &str, req: &CreateSession) -> Result<Fork, CoreError> {
-        if headless::backfill::find(&self.cfg.home, parent).is_none() {
-            let why = "nothing to fork: that conversation has no transcript yet";
-            return Err(CoreError::Bad(why.into()));
+        let nothing =
+            || CoreError::Bad("nothing to fork: that conversation has no transcript yet".into());
+        match req.agent {
+            Agent::Claude if headless::backfill::find(&self.cfg.home, parent).is_none() => {
+                return Err(nothing());
+            }
+            Agent::Pi if headless::pi_convs::find(&self.cfg.home, parent).is_none() => {
+                return Err(nothing());
+            }
+            _ => {}
         }
         let all = self
             .store
@@ -815,11 +833,17 @@ impl Daemon {
             .map_err(core_err)?;
         let (open, closed): (Vec<Session>, Vec<Session>) =
             all.into_iter().partition(|s| s.closed.is_none());
-        let holds = |s: &&Session| s.agent_sid.as_deref() == Some(parent);
+        let holds = |s: &&Session| s.agent == req.agent && s.agent_sid.as_deref() == Some(parent);
         let row = open
             .iter()
             .find(holds)
             .or_else(|| closed.iter().find(holds));
+        let from = match (req.agent, row) {
+            (Agent::Claude, _) => None,
+            (_, Some(s)) if s.mode == Mode::Headless => Some(s.clone()),
+            (_, Some(_)) => return Err(CoreError::Conflict(headless::fork::TERMINAL.into())),
+            (_, None) => return Err(nothing()),
+        };
         let label = match &req.label {
             Some(l) => l.clone(),
             None => headless::fork::label(row, &req.cwd, &open),
@@ -829,15 +853,16 @@ impl Daemon {
             None => headless::backfill::last_run(&self.cfg.home, parent),
         };
         Ok(Fork {
-            copy: femme_agents::uuid_v4(),
+            copy: matches!(req.agent, Agent::Claude | Agent::Pi).then(femme_agents::uuid_v4),
             label,
             model: model.or_else(|| req.model.clone()),
             effort,
+            from,
         })
     }
 
-    /// `/fork [prompt]` typed in headless Claude chat `s`: a copy of its conversation as a chat
-    /// of its own (same folder, model and effort), given `first` when there is one. The chat
+    /// `/fork [prompt]` typed in headless chat `s`: a copy of its conversation as a chat of its
+    /// own (same engine, folder, model and effort), given `first` when there is one. The chat
     /// itself only gets a row that says so.
     async fn fork_chat(&self, s: &Session, first: &str) -> Result<(), CoreError> {
         let Some(conv) = s.agent_sid.clone() else {
@@ -849,7 +874,7 @@ impl Daemon {
                 effort: None,
                 parent: None,
                 cwd: s.cwd.clone(),
-                agent: Agent::Claude,
+                agent: s.agent,
                 mode: Mode::Headless,
                 label: None,
                 name: None,
@@ -957,6 +982,9 @@ impl Daemon {
             if let Some(q) = headless::btw::question(text) {
                 return headless::btw::ask(self, &s, q);
             }
+        }
+        // every engine's chat forks; none of the others has a `/fork` of its own to take it
+        if s.mode == Mode::Headless {
             if let Some(first) = headless::fork::prompt(text) {
                 return self.fork_chat(&s, first).await;
             }
@@ -1046,11 +1074,15 @@ impl Daemon {
 
 /// A fork about to be made ([`Daemon::plan_fork`]).
 struct Fork {
-    /// The copy's conversation id (Claude's `--session-id`).
-    copy: String,
+    /// The copy's conversation id, where the daemon picks it (Claude's `--session-id`, pi's);
+    /// `None` where the engine does.
+    copy: Option<String>,
     label: String,
     model: Option<String>,
     effort: Option<String>,
+    /// The chat whose transcript the copy starts with (not Claude's: its copy reads the
+    /// conversation's own file).
+    from: Option<Session>,
 }
 
 /// Whether reconcile stops a live holder: only one whose session this store knows (a row, open or

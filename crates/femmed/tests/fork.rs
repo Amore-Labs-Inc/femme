@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use common::{headless, pane_of, wait_for, Box_};
-use femme_proto::state::{Item, ItemKind, Session, SessionStatus};
+use femme_proto::state::{Agent, Item, ItemKind, Mode, Session, SessionStatus};
 use femme_proto::Sid;
 use femme_store::{items, sessions};
 use femmed::core::{Core, CoreError, CreateSession, SessionInfo};
@@ -232,4 +232,124 @@ async fn a_fork_command_makes_the_copy_prompts_it_and_leaves_a_note() {
     assert_eq!(row(&d, parent.sid).status, SessionStatus::Idle);
     d.close_session(copy.id).await.unwrap();
     d.close_session(parent.sid).await.unwrap();
+}
+
+/// A chat of `agent` in the box's home.
+fn chat_of(b: &Box_, agent: Agent) -> CreateSession {
+    CreateSession {
+        agent,
+        ..headless(&b.home())
+    }
+}
+
+async fn turn(d: &Daemon, s: &SessionInfo, text: &str, reply: &str) {
+    d.prompt(&pane_of(s), text).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !said(d, s.sid).contains(&(ItemKind::AssistantMessage, reply.to_owned())) {
+        assert!(
+            Instant::now() < deadline,
+            "no {reply:?} in {:?}",
+            said(d, s.sid)
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    idle(d, s.sid).await;
+}
+
+/// Every engine forks, not only Claude Code: an Antigravity chat's copy is a chat on the same
+/// engine whose agent was asked for a copy of the original's session (`session/fork`), under
+/// an id the agent gave it. It starts with the original's transcript, and the original is as it
+/// was. A `/fork` typed in the chat makes one too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_of_another_engine_forks_through_its_agent_and_starts_with_the_transcript() {
+    let b = Box_::new();
+    let (d, _stop) = b.start(None).await;
+    let orig = d
+        .create_session(chat_of(&b, Agent::Antigravity))
+        .await
+        .unwrap();
+    idle(&d, orig.sid).await;
+    turn(&d, &orig, "remember kiwi", "echo: remember kiwi").await;
+    let title = row(&d, orig.sid).label.expect("the chat's title");
+    let before = said(&d, orig.sid);
+    let conv = row(&d, orig.sid).agent_sid.unwrap();
+
+    let req = CreateSession {
+        label: None,
+        resume: Some(conv.clone()),
+        fork: true,
+        ..chat_of(&b, Agent::Antigravity)
+    };
+    let copy = d.create_session(req).await.unwrap();
+    idle(&d, copy.sid).await;
+    let r = row(&d, copy.sid);
+    assert_eq!(
+        (r.agent, r.mode, r.label),
+        (
+            Agent::Antigravity,
+            Mode::Headless,
+            Some(format!("{title} · fork"))
+        )
+    );
+    // an id of its own, from the agent
+    let own = r.agent_sid.clone().unwrap();
+    assert_ne!(own, conv);
+    // the original's transcript, then whose copy it is
+    let has = said(&d, copy.sid);
+    assert_eq!(has[..before.len()], before[..], "{has:?}");
+    assert_eq!(
+        has[before.len()],
+        (ItemKind::Event, format!("Forked from {title}"))
+    );
+    // the agent made the copy from the original's session
+    turn(&d, &copy, "whose", &format!("fork of {conv}")).await;
+    // the original: nothing of the copy's, and not a fork itself
+    assert_eq!(said(&d, orig.sid), before);
+    turn(&d, &orig, "whose", "no fork").await;
+    assert_eq!(row(&d, orig.sid).agent_sid.as_deref(), Some(conv.as_str()));
+
+    // typed in the chat: a second copy, named after the first, and a row here that says so
+    d.prompt(&pane_of(&orig), "/fork").await.unwrap();
+    let all = d.store.read(|c| sessions::list_sessions(c, false)).unwrap();
+    let second = all
+        .iter()
+        .find(|s| s.label == Some(format!("{title} · fork 2")))
+        .expect("the typed fork");
+    assert_eq!(second.agent, Agent::Antigravity);
+    assert!(
+        said(&d, orig.sid).contains(&(ItemKind::Event, format!("forked into {title} · fork 2")))
+    );
+    for sid in [orig.sid, copy.sid, second.id] {
+        d.close_session(sid).await.unwrap();
+    }
+}
+
+/// What cannot be forked says why: a conversation no chat holds (the other engines' copies
+/// start with a chat's transcript), and a shell.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fork_of_nothing_and_of_a_shell_are_refused() {
+    let b = Box_::new();
+    let (d, _stop) = b.start(None).await;
+    let unknown = CreateSession {
+        resume: Some("no-such-session".into()),
+        fork: true,
+        ..chat_of(&b, Agent::Antigravity)
+    };
+    let refused = d.create_session(unknown).await;
+    assert!(
+        matches!(&refused, Err(CoreError::Bad(why)) if why.contains("nothing to fork")),
+        "{:?}",
+        refused.map(|s| s.sid)
+    );
+    let shell = CreateSession {
+        resume: Some("x".into()),
+        fork: true,
+        ..chat_of(&b, Agent::Shell)
+    };
+    let refused = d.create_session(shell).await;
+    assert!(
+        matches!(&refused, Err(CoreError::Bad(why)) if why.contains("a terminal or a shell")),
+        "{:?}",
+        refused.map(|s| s.sid)
+    );
 }
