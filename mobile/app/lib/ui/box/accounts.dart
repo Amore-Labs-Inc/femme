@@ -303,9 +303,9 @@ class _AccountTile extends StatelessWidget {
                       ),
             ],
           ),
-          if (a.fiveHour != null) _Bar('5 h', a.fiveHour!, now),
-          if (a.sevenDay != null) _Bar('7 d', a.sevenDay!, now),
-          for (final s in a.scoped) _Bar(s.name!.toLowerCase(), s, now),
+          if (a.fiveHour != null) UsageBar('5 h', a.fiveHour!, now),
+          if (a.sevenDay != null) UsageBar('7 d', a.sevenDay!, now),
+          for (final s in a.scoped) UsageBar(s.name!.toLowerCase(), s, now),
           if (a.note(now) case final note? when note.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 4),
@@ -356,8 +356,10 @@ class _AccountTile extends StatelessWidget {
   }
 }
 
-class _Bar extends StatelessWidget {
-  const _Bar(this.label, this.usage, this.now);
+/// One usage window: its label (`5 h`), the track, and `71% · 2d 5h`. Claude's accounts and the
+/// model providers (Codex) draw theirs with it.
+class UsageBar extends StatelessWidget {
+  const UsageBar(this.label, this.usage, this.now, {super.key});
   final String label;
   final Usage usage;
   final DateTime now;

@@ -276,7 +276,8 @@ Now (needs-you cards with single and multi-select answers), Chats, Chat (markdow
 questions, permission prompts, attachments with video posters, slash commands, history), Terminal
 (read, keys, mouse reporting), Files (folder pages with iOS swipe-back, viewer, hex, media), Box
 (link round-trip, PRs with merge and auto-fix, accounts with add-account and the scheduler line,
-API keys with the GitHub device flow, model providers (sign-ins and keys), issues, a red dot on the tab when a sign-in ends soon), Me
+API keys with the GitHub device flow, model providers (sign-ins and keys; Codex's plan and its 5 h / 7 d windows drawn with the same
+usage bars as a Claude account, nothing when signed out or unread), issues, a red dot on the tab when a sign-in ends soon), Me
 (pairing, appearance). The outbox survives app restarts.
 
 Verified natively: the Linux desktop build against the live box; CI installs the release APK on

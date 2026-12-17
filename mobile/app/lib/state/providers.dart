@@ -36,6 +36,7 @@ class Provider {
     required this.signedIn,
     this.who,
     this.login,
+    this.usage,
   });
 
   final String id;
@@ -47,6 +48,52 @@ class Provider {
   final bool signedIn;
   final String? who;
   final ProviderLogin? login;
+
+  /// The plan's usage windows (Codex); null when signed out or the read failed.
+  final ProviderUsage? usage;
+}
+
+/// A provider's usage (`usage` in `GET /api/providers`): its plan and the rate-limit windows,
+/// each drawn as a Claude account's bar is.
+class ProviderUsage {
+  const ProviderUsage({this.plan, this.windows = const []});
+
+  /// `plus`, `pro`…; null when the daemon does not know it.
+  final String? plan;
+
+  /// The label as the phone shows it (`5 h`) and the window's use.
+  final List<(String, Usage)> windows;
+}
+
+/// `5h` → `5 h`, `90m` → `90 m`, as the Claude bars are labelled; anything else as it is.
+String usageLabel(String raw) {
+  final m = RegExp(r'^(\d+)\s*([a-z]+)$').firstMatch(raw.trim());
+  return m == null ? raw.trim() : '${m[1]} ${m[2]}';
+}
+
+/// The `usage` object, or null when it is absent or not an object. A window missing its label
+/// or its percentage is dropped; never throws.
+ProviderUsage? parseProviderUsage(Object? u) {
+  if (u is! Map) return null;
+  final windows = <(String, Usage)>[];
+  final list = u['windows'];
+  if (list is List) {
+    for (final w in list.whereType<Map>()) {
+      final label = w['label'];
+      final pct = w['used_percent'];
+      if (label is! String || label.trim().isEmpty || pct is! num) continue;
+      final at = w['resets_at'];
+      final resets = at is num && at.isFinite && at.abs() < 8.64e12
+          ? DateTime.fromMillisecondsSinceEpoch((at * 1000).round())
+          : null;
+      windows.add((usageLabel(label), Usage(pct.toDouble(), resets, null)));
+    }
+  }
+  final plan = u['plan'];
+  return ProviderUsage(
+    plan: plan is String && plan.trim().isNotEmpty ? plan.trim() : null,
+    windows: windows,
+  );
 }
 
 /// The daemon's `GET /api/providers` answer. Throws [FormatException] on anything else.
@@ -74,6 +121,7 @@ List<Provider> parseProviders(String body) {
                 message: s(p['login']['message']),
               )
             : null,
+        usage: parseProviderUsage(p['usage']),
       ),
   ];
 }

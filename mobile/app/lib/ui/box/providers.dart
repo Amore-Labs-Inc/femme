@@ -8,6 +8,7 @@ import '../../state/providers.dart';
 import '../femme.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'accounts.dart';
 import 'poll.dart';
 
 /// The model providers the box's chats run on (OpenAI for Codex, Google Antigravity, the opencode
@@ -148,6 +149,8 @@ class _ProvidersSectionState extends State<ProvidersSection> with Polling {
                     ? null
                     : const TextStyle(color: CupertinoColors.systemRed),
               ),
+              if (p.usage?.plan case final plan?)
+                TextSpan(text: ' · $plan plan'),
             ],
           ),
           maxLines: 2,
@@ -155,6 +158,16 @@ class _ProvidersSectionState extends State<ProvidersSection> with Polling {
         ),
         trailing: _action(p),
       ),
+      if (p.usage case final u? when u.windows.isNotEmpty)
+        _Line(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final (label, use) in u.windows)
+                UsageBar(label, use, DateTime.now()),
+            ],
+          ),
+        ),
       if (_editing == p.id)
         _Line(
           child: Row(
