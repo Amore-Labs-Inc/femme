@@ -278,9 +278,11 @@ fn pi_dir(home: &Path, cwd: &str) -> PathBuf {
     home.join(".pi/agent/sessions").join(format!("--{slug}--"))
 }
 
-/// An entry id as pi makes them: eight hex digits.
+/// An entry id as pi makes them: eight hex digits. The end of a uuid: its start is the time,
+/// the same for every entry written in one go (and an entry that is its own parent hangs pi).
 fn pi_id() -> String {
-    femme_agents::uuid_v4()[..8].to_owned()
+    let u = femme_agents::uuid_v4();
+    u[u.len() - 8..].to_owned()
 }
 
 /// A model as the session row has it (`opengateway/deepseek/deepseek-v4.1`) in pi's two parts:
@@ -471,6 +473,9 @@ mod tests {
         assert_eq!(l[1]["provider"], "inkling");
         assert_eq!(l[1]["modelId"], "inkling-2-mini-sq-10");
         assert_eq!(l[2]["parentId"], l[1]["id"]);
+        let ids: std::collections::HashSet<&str> =
+            l[1..].iter().map(|e| e["id"].as_str().unwrap()).collect();
+        assert_eq!(ids.len(), 3, "every entry has an id of its own");
         assert_eq!(l[2]["message"]["role"], "user");
         assert_eq!(
             l[2]["message"]["content"][0]["text"],
