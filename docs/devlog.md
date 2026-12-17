@@ -4,6 +4,8 @@ What changed in FEMME, version by version, newest first. It is put together from
 history (1,300 commits from 19 October to 17 December 2026), bundled by what was being built
 rather than by day.
 
+The box serves this file as a page at `/devlog`, with no sign-in.
+
 **How versions are numbered.** FEMME is `0.x`: it ships from `main` many times a day and the
 wire between the apps and the daemon still grows, so nothing here promises a stable interface
 (that would be `1.0`). The middle number goes up when a bundle of work like the ones below is

@@ -909,6 +909,13 @@ async fn pages_and_the_sign_in_gate() {
         (logo.header("content-type"), logo.body.as_slice()),
         ("image/svg+xml", LOGO)
     );
+    // and the devlog, made from docs/devlog.md
+    let r = h.get("/devlog").send().await;
+    assert_eq!(
+        (r.status, r.header("content-type")),
+        (200, "text/html; charset=utf-8")
+    );
+    assert!(r.text().contains("<h1>Devlog</h1>") && r.text().contains("<h2>0.7 "));
     // Everything else: pages go to the sign-in page, the API says 401.
     let r = h.get("/").send().await;
     assert_eq!((r.status, r.header("location")), (302, "/login"));

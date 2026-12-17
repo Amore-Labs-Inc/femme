@@ -27,6 +27,7 @@
   .wrap { max-width: 760px; margin: 0 auto; padding: 16px; }
   .nav { background: var(--paper); border-bottom: 1.2px solid var(--ink); position: sticky; top: 0; z-index: 4; }
   .nav .wrap { display: flex; align-items: center; gap: 12px; padding-block: 6px; }
+  .nav a { font: 12px/1.4 var(--mono); letter-spacing: .05em; color: var(--muted); }
   /* The logo: a Vice City sunset and the wordmark in Kaushan Script, a free stand-in for Vice City's Rage Italic. */
   h1 { flex: 1; margin: 0; display: flex; align-items: center; gap: 10px; font: 400 34px/1.1 "Kaushan Script", cursive;
        color: var(--neon); text-shadow: 2px 2px 0 var(--ink); letter-spacing: .03em; }
@@ -166,6 +167,7 @@
 <header class="nav">
   <div class="wrap">
     <h1><img src="/logo.svg" alt="">FEMME</h1>
+    <a href="/devlog">devlog</a>
     <button id="me-open" class="round" aria-label="Accounts" title="Accounts">⋯</button>
   </div>
 </header>

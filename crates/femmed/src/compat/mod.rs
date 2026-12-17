@@ -12,6 +12,7 @@
 
 mod accounts;
 mod agents;
+mod devlog;
 mod issues;
 mod keys;
 mod login;
@@ -261,9 +262,11 @@ async fn route(app: &Arc<App>, req: &mut Req, parts: &[&str]) -> Response {
         return err(415, "expected application/json");
     }
 
-    // Public routes: the sign-in flow, and the daemon's own hook door (loopback only).
+    // Public routes: the sign-in flow, the devlog, and the daemon's own hook door (loopback
+    // only).
     match (m, parts) {
         ("GET", ["login"]) | ("GET", ["magic", _]) => return html(LOGIN),
+        ("GET", ["devlog"]) => return html(&devlog::page()),
         ("GET", ["logo.svg"]) => return typed(LOGO.to_vec(), "image/svg+xml"),
         ("POST", ["api", "login"]) => return request_link(app, req).await,
         ("POST", ["api", "magic"]) => return use_link(app, req).await,
