@@ -165,6 +165,8 @@ class _ComposerState extends State<Composer> {
     if (_session?.agent == Agent.shell) {
       return toast(context, 'this is a shell: use the terminal');
     }
+    // `/model` alone opens its picker
+    if (text.trim() == '/model' && _files.isEmpty) return _modelSheet();
     final how = interrupt
         ? PromptHow.interruptThenSend
         : text.startsWith('/') || !_working
@@ -210,6 +212,9 @@ class _ComposerState extends State<Composer> {
       final nav = Navigator.of(context);
       try {
         final sid = (await link.req(freshChat(m, s.cwd, effort))).session;
+        // a Codex model: the new Codex chat is told which (`/model astra high`)
+        final first = afterFresh(m, effort);
+        if (first != null) await link.req(Req.prompt(sid, first));
         await link.req(Req.sessionClose(widget.sid));
         await nav.pushReplacement(
           CupertinoPageRoute<void>(builder: (_) => ChatScreen(sid: sid)),
@@ -222,6 +227,69 @@ class _ComposerState extends State<Composer> {
     for (final p in modelPrompts(m, effort)) {
       await _sendText(p, PromptHow.queue);
     }
+  }
+
+  /// `/model`'s picker: the engines' models under their names, the chat's own ticked, then the
+  /// efforts of one that takes them (Codex's end at `ultra`). The pick goes to [_pickModel].
+  Future<void> _modelSheet() async {
+    _text.clear();
+    ChatController.saveDraft(widget.sid, '');
+    final s = _session;
+    final now = currentModel(s?.agent, s?.model);
+    final m = await showCupertinoModalPopup<ModelChoice>(
+      context: context,
+      builder: (ctx) => CupertinoActionSheet(
+        title: const Text('Model'),
+        actions: [
+          for (final g in const ['Claude', 'Codex', 'Others']) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+              child: Text(
+                g,
+                style: TextStyle(
+                  fontSize: 13,
+                  color: CupertinoColors.secondaryLabel.resolveFrom(ctx),
+                ),
+              ),
+            ),
+            for (final c in models.where((c) => c.group == g))
+              CupertinoActionSheetAction(
+                key: ValueKey('model-${c.name}'),
+                isDefaultAction: c == now,
+                onPressed: () => Navigator.pop(ctx, c),
+                child: Text(c == now ? '${c.label}  ✓' : c.label),
+              ),
+          ],
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('Cancel'),
+        ),
+      ),
+    );
+    if (m == null || !mounted) return;
+    if (!m.takesEffort) return _pickModel(m, null);
+    final mine = m == now ? s?.effort : null;
+    final e = await showCupertinoModalPopup<String>(
+      context: context,
+      builder: (ctx) => CupertinoActionSheet(
+        title: Text('${m.label}: how hard it thinks'),
+        actions: [
+          for (final e in m.efforts)
+            CupertinoActionSheetAction(
+              key: ValueKey('effort-$e'),
+              isDefaultAction: e == mine,
+              onPressed: () => Navigator.pop(ctx, e),
+              child: Text(e == mine ? '$e  ✓' : e),
+            ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('Cancel'),
+        ),
+      ),
+    );
+    if (e != null && mounted) await _pickModel(m, e);
   }
 
   Future<void> _interrupt() async {
@@ -296,9 +364,10 @@ class _ComposerState extends State<Composer> {
         for (final m in choices)
           (
             'model ${m.label}',
-            m.claude ? 'then pick an effort' : 'switches now',
-            () =>
-                m.claude ? _setText('/model ${m.name} ') : _pickModel(m, null),
+            m.takesEffort ? 'then pick an effort' : 'switches now',
+            () => m.takesEffort
+                ? _setText('/model ${m.name} ')
+                : _pickModel(m, null),
           ),
       ],
       PickEffort(:final model, :final choices) => [
@@ -307,7 +376,7 @@ class _ComposerState extends State<Composer> {
       ],
       null => [
         for (final n in matchSlash(text, ChatScope.of(context).commands))
-          ('/$n', null, () => _setText(n == 'model' ? '/model ' : '/$n ')),
+          ('/$n', null, () => n == 'model' ? _modelSheet() : _setText('/$n ')),
       ],
     };
     if (rows.isEmpty) return const SizedBox.shrink();

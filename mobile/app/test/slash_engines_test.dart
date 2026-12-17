@@ -90,6 +90,34 @@ void main() {
     expect(modelStep('/model co'), isA<PickModel>());
   });
 
+  test('Codex models switch a Codex chat in place and move any other', () {
+    final astra = m('astra');
+    expect(astra.label, 'gpt astra');
+    expect(astra.efforts.last, 'ultra');
+    expect(m('opus').efforts.contains('ultra'), isFalse);
+    expect(needsNewChat(Agent.codex, astra), isFalse);
+    expect(needsNewChat(Agent.claude, astra), isTrue);
+    expect(needsNewChat(Agent.pi, astra), isTrue);
+    // one prompt in a Codex chat; the same one moves another chat
+    expect(modelPrompts(astra, 'ultra'), ['/model astra ultra']);
+    expect(movePrompt(astra, 'ultra'), '/model astra ultra');
+    // a new Codex chat for a chat that never ran, then told the model
+    final fresh =
+        (freshChat(astra, '/w', 'high') as Map)['SessionCreate'] as Map;
+    expect(fresh['agent'], 'Codex');
+    expect(afterFresh(astra, 'high'), '/model astra high');
+    expect(afterFresh(m('codex'), null), isNull);
+    expect((modelStep('/model luna ') as PickEffort).choices.last, 'ultra');
+    expect(currentModel(Agent.codex, 'gpt-6.1-terra')?.name, 'terra');
+    expect(currentModel(Agent.codex, null)?.name, 'codex');
+    expect(currentModel(Agent.claude, 'claude-opus-5-5')?.name, 'opus');
+    expect({for (final c in models) c.group}.toList(), [
+      'Claude',
+      'Others',
+      'Codex',
+    ]);
+  });
+
   test(
     'a chat ran unless its transcript surely says not: a swap would close it',
     () {
@@ -204,6 +232,38 @@ void main() {
       );
 
       await tester.pump(const Duration(seconds: 4)); // the toast goes
+      await tester.pumpWidget(const SizedBox());
+      link.close();
+    },
+  );
+
+  testWidgets(
+    '/model opens the picker; a Codex model in a Codex chat is one prompt',
+    (tester) async {
+      final session = sessionJson(status: 'Idle')
+        ..['agent'] = 'Codex'
+        ..['model'] = 'gpt-6.1-terra';
+      final (box, link) = await openChat(tester, session);
+
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(Composer),
+          matching: find.byType(CupertinoTextField),
+        ),
+        '/model',
+      );
+      await tester.pump();
+      await tester.tap(find.byIcon(CupertinoIcons.arrow_up_circle_fill));
+      await tester.pumpAndSettle();
+      // grouped by engine, the chat's own model ticked
+      expect(find.text('Codex'), findsOneWidget);
+      expect(find.text('gpt terra  ✓'), findsOneWidget);
+      await tester.tap(find.text('gpt astra'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('ultra'));
+      await tester.pumpAndSettle();
+      expect(box.prompts, ['/model astra ultra']);
+
       await tester.pumpWidget(const SizedBox());
       link.close();
     },

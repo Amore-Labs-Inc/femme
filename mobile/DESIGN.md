@@ -333,8 +333,13 @@ first, then the latest worked on (the session row's `rev`, one counter over the 
 newest. The `+` asks `New chat` (a Claude chat at once, in the box's home or the folder's), `New
 chat in a folder…` (the folder sheet) or `Previous chat…` (the box's Claude Code conversations and
 pi sessions no chat holds, newest first, searchable; a tap goes on with it in its folder, a copy
-while a terminal has it open). `/model` lists codex, antigravity, subq savant and inkling beside
-Claude's models and deepseek; another engine, or any model in a non-Claude chat, swaps a chat
+while a terminal has it open). `/model` (sent alone, or picked from the `/` list) opens an action
+sheet grouped by engine, the chat's own model ticked: Claude (opus, sonnet, haiku, fable), Codex
+(codex, gpt astra, terra, sol, luna), others (deepseek, antigravity, subq savant, inkling); Claude's
+and Codex's models then ask their effort in a second sheet (Codex adds `ultra`). A Codex model in a
+Codex chat switches in place with one prompt, `/model astra high` (the daemon picks the newest
+version Codex lists), and a new Codex chat that replaces one that never ran is sent it first.
+Another engine, a Codex model outside a Codex chat, or any model in another non-Claude chat, swaps a chat
 that has not run a turn for a new one on it in the same folder, and moves one that has: the app
 sends the prompt `/model codex` (`/model opus high`) and the daemon carries the chat over with its
 history, as the same chat, under a line `Moved to codex` (`docs/desktop-ui.md`, "Moving a chat to

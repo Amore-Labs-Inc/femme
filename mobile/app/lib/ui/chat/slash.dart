@@ -32,6 +32,7 @@ class ModelChoice {
     this.label, {
     this.claude = true,
     this.engine,
+    this.codex = false,
   });
   final String name;
   final String id;
@@ -44,9 +45,39 @@ class ModelChoice {
   /// that engine, with its history, and swaps one that never ran for a new chat; null for what a
   /// Claude chat switches to.
   final Agent? engine;
+
+  /// One of Codex's models (`gpt-<version>-<family>`): `/model astra high` switches a Codex chat
+  /// in place (the daemon picks the newest version Codex lists) and moves any other to Codex.
+  final bool codex;
+
+  /// Whether an effort is picked next: Claude's models, and Codex's (with `ultra`).
+  bool get takesEffort => claude || codex;
+
+  /// The efforts it takes.
+  List<String> get efforts => codex
+      ? codexEfforts
+      : claude
+      ? _efforts
+      : const [];
+
+  /// Which group of the picker it is in.
+  String get group => claude
+      ? 'Claude'
+      : codex || engine == Agent.codex
+      ? 'Codex'
+      : 'Others';
 }
 
-const models = [
+ModelChoice _codex(String family) => ModelChoice(
+  family,
+  '',
+  'gpt $family',
+  claude: false,
+  engine: Agent.codex,
+  codex: true,
+);
+
+final models = [
   ModelChoice('opus', 'claude-opus-5-5', 'opus 5.5'),
   ModelChoice('sonnet', 'claude-sonnet-5-5', 'sonnet 5.5'),
   ModelChoice('haiku', 'claude-haiku-5-5', 'haiku 5.5'),
@@ -58,6 +89,9 @@ const models = [
     claude: false,
   ),
   ModelChoice('codex', '', 'codex', claude: false, engine: Agent.codex),
+  ...[
+    for (final f in ['astra', 'terra', 'sol', 'luna']) _codex(f),
+  ],
   ModelChoice(
     'antigravity',
     '',
@@ -85,7 +119,7 @@ const models = [
 /// model from a chat that is not Claude's. A chat that has run ([chatRan]) then moves
 /// ([movePrompt]); one that never ran is swapped for a new chat ([freshChat]).
 bool needsNewChat(Agent? agent, ModelChoice m) =>
-    m.engine != null || agent != Agent.claude;
+    m.codex ? agent != Agent.codex : m.engine != null || agent != Agent.claude;
 
 /// Whether a chat has run, for that choice. Moving is safe (an empty chat just starts the engine
 /// with nothing to bring); swapping closes the chat, history and all. So it leans towards ran:
@@ -109,9 +143,15 @@ bool chatRan(List<Item>? items, {bool context = false, bool older = true}) {
 
 /// The one prompt that moves a chat that has run to [m], history and all: `/model <name>`, with
 /// [effort] after a Claude model. The daemon reads it between turns and refuses it during one.
-String movePrompt(ModelChoice m, String? effort) => m.claude && effort != null
+String movePrompt(ModelChoice m, String? effort) =>
+    m.takesEffort && effort != null
     ? '/model ${m.name} $effort'
     : '/model ${m.name}';
+
+/// The prompt a new chat from [freshChat] is sent first: a Codex model's `/model astra high`,
+/// since only the daemon knows which version is newest.
+String? afterFresh(ModelChoice m, String? effort) =>
+    m.codex ? movePrompt(m, effort) : null;
 
 /// The `SessionCreate` of the chat that runs [m] in [cwd], with [effort] for a Claude model.
 Object freshChat(ModelChoice m, String cwd, String? effort) =>
@@ -135,7 +175,35 @@ Object freshChat(ModelChoice m, String cwd, String? effort) =>
       _ => Req.sessionCreate(cwd: cwd, model: m.id, effort: effort),
     };
 
-const efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
+const _efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+/// Codex's levels: Claude's and `ultra` above `max`.
+const codexEfforts = [..._efforts, 'ultra'];
+
+/// The model the chat runs on now, to mark in the picker: Claude's by its id, Codex's by its
+/// family (`gpt-6.1-terra`), the other engines by what they are.
+ModelChoice? currentModel(Agent? agent, String? model) {
+  final id = (model ?? '').toLowerCase();
+  ModelChoice? named(String n) => models.firstWhere((c) => c.name == n);
+  ModelChoice? find(bool Function(ModelChoice) f) {
+    for (final c in models) {
+      if (f(c)) return c;
+    }
+    return null;
+  }
+
+  return switch (agent) {
+    Agent.claude when id.contains('deepseek') => named('deepseek'),
+    Agent.claude => find((c) => c.claude && id.contains(c.name)),
+    Agent.codex =>
+      find((c) => c.codex && id.contains(c.name)) ?? named('codex'),
+    Agent.antigravity => named('antigravity'),
+    Agent.opencode when id.contains('subq') => named('subq'),
+    Agent.pi when id.contains('inkling') => named('inkling'),
+    Agent.pi when id.contains('deepseek') => named('deepseek'),
+    _ => null,
+  };
+}
 
 /// What the `/model` picker shows for [text]: models after `/model `, efforts after
 /// `/model <claude model> `; null when the text is not in the picker.
@@ -168,11 +236,11 @@ ModelStep? modelStep(String text) {
     return m.isEmpty ? null : PickModel(m);
   }
   if (parts.length == 2) {
-    final model = models.where((c) => c.name == parts[0] && c.claude);
+    final model = models.where((c) => c.name == parts[0] && c.takesEffort);
     if (model.isEmpty) return null;
     final w = parts[1].toLowerCase();
     final e = [
-      for (final x in efforts)
+      for (final x in model.first.efforts)
         if (x.startsWith(w)) x,
     ];
     return e.isEmpty ? null : PickEffort(model.first, e);
@@ -181,7 +249,7 @@ ModelStep? modelStep(String text) {
 }
 
 /// The prompts a finished `/model` pick sends, in order.
-List<String> modelPrompts(ModelChoice m, String? effort) => [
-  '/model ${m.id}',
-  if (m.claude && effort != null) '/effort $effort',
-];
+/// A Codex model is one prompt, `/model astra high`, that the daemon switches in place.
+List<String> modelPrompts(ModelChoice m, String? effort) => m.codex
+    ? [movePrompt(m, effort)]
+    : ['/model ${m.id}', if (m.claude && effort != null) '/effort $effort'];
