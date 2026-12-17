@@ -380,13 +380,11 @@ impl Composer {
         )
     }
 
-    /// The selected session's context window, when it is a Claude session that reported one.
+    /// The selected session's context window, when its agent reported one (Claude, Codex, and the
+    /// ACP engines' `usage_update`).
     fn xp(&self, cx: &App) -> Option<Xp> {
         let (net, sid) = self.net.as_ref().zip(self.session)?;
-        let session = net.read(cx).model.sessions.get(&sid)?;
-        (session.agent == Agent::Claude)
-            .then_some(session.context)
-            .flatten()
+        net.read(cx).model.sessions.get(&sid)?.context
     }
 
     /// Shift+Tab or a click on the pill: `Req::CyclePermission`, which steps the session to the next
