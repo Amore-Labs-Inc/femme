@@ -13,6 +13,7 @@ import '../../net/models.dart' hide Row;
 import '../../net/rpc.dart';
 import '../../state/chat.dart';
 import '../../state/store.dart';
+import '../chat.dart' show ChatScreen;
 import '../femme.dart';
 import '../theme.dart';
 import 'attached.dart';
@@ -181,6 +182,29 @@ class _ComposerState extends State<Composer> {
   Future<void> _pickModel(ModelChoice m, String? effort) async {
     HapticFeedback.lightImpact();
     _text.clear();
+    final s = _session;
+    if (needsNewChat(s?.agent, m)) {
+      // A chat keeps the engine it started on: one that never ran a turn is swapped for a new
+      // chat on that model in its folder; one that ran says so.
+      if (s == null || s.context != null) {
+        return toast(
+          context,
+          '${m.label} needs a chat of its own: start a new chat and pick it there',
+        );
+      }
+      final link = Femme.of(context).link;
+      final nav = Navigator.of(context);
+      try {
+        final sid = (await link.req(freshChat(m, s.cwd, effort))).session;
+        await link.req(Req.sessionClose(widget.sid));
+        await nav.pushReplacement(
+          CupertinoPageRoute<void>(builder: (_) => ChatScreen(sid: sid)),
+        );
+      } catch (e) {
+        if (mounted) toast(context, 'could not start ${m.label}: $e');
+      }
+      return;
+    }
     for (final p in modelPrompts(m, effort)) {
       await _sendText(p, PromptHow.queue);
     }

@@ -2,6 +2,9 @@
 /// picker that sends `/model <id>` then `/effort <e>`.
 library;
 
+import '../../net/models.dart';
+import '../../net/rpc.dart';
+
 /// The command names matching [text] while it is `/word` with no space: prefix matches in
 /// alphabetical order, then substring matches, at most [max]. Empty when [text] is not a
 /// command being typed.
@@ -23,13 +26,23 @@ List<String> matchSlash(String text, Iterable<String> names, {int max = 8}) {
 }
 
 class ModelChoice {
-  const ModelChoice(this.name, this.id, this.label, {this.claude = true});
+  const ModelChoice(
+    this.name,
+    this.id,
+    this.label, {
+    this.claude = true,
+    this.engine,
+  });
   final String name;
   final String id;
   final String label;
 
   /// A Claude model takes an effort next; others switch at once.
   final bool claude;
+
+  /// Another engine (antigravity, opencode, pi, codex): a chat of its own runs it, so picking it
+  /// swaps a chat that has not run yet for a new one; null for what a Claude chat switches to.
+  final Agent? engine;
 }
 
 const models = [
@@ -43,7 +56,56 @@ const models = [
     'deepseek v4.1 flash',
     claude: false,
   ),
+  ModelChoice('codex', '', 'codex', claude: false, engine: Agent.codex),
+  ModelChoice(
+    'antigravity',
+    '',
+    'antigravity',
+    claude: false,
+    engine: Agent.antigravity,
+  ),
+  ModelChoice(
+    'subq',
+    'subq/subq-savant-1.4',
+    'subq savant',
+    claude: false,
+    engine: Agent.opencode,
+  ),
+  ModelChoice(
+    'inkling',
+    'inkling/inkling-2-mini-sq-10',
+    'inkling 2 mini (uncensored)',
+    claude: false,
+    engine: Agent.pi,
+  ),
 ];
+
+/// Whether picking [m] in a chat on [agent] needs a chat of its own: another engine, or any model
+/// from a chat that is not Claude's.
+bool needsNewChat(Agent? agent, ModelChoice m) =>
+    m.engine != null || agent != Agent.claude;
+
+/// The `SessionCreate` of the chat that runs [m] in [cwd], with [effort] for a Claude model.
+Object freshChat(ModelChoice m, String cwd, String? effort) =>
+    switch (m.engine) {
+      Agent.codex => Req.sessionCreate(cwd: cwd, agent: Agent.codex),
+      Agent.antigravity => Req.sessionCreate(
+        cwd: cwd,
+        agent: Agent.antigravity,
+      ),
+      Agent.opencode => Req.sessionCreate(
+        cwd: cwd,
+        agent: Agent.opencode,
+        model: m.id,
+      ),
+      Agent.pi => Req.sessionCreate(cwd: cwd, agent: Agent.pi, model: m.id),
+      _ when m.name == 'deepseek' => Req.sessionCreate(
+        cwd: cwd,
+        agent: Agent.pi,
+        model: 'opengateway/${m.id}',
+      ),
+      _ => Req.sessionCreate(cwd: cwd, model: m.id, effort: effort),
+    };
 
 const efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
 

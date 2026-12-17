@@ -50,6 +50,10 @@ void main() {
       'haiku',
       'fable',
       'deepseek',
+      'codex',
+      'antigravity',
+      'subq',
+      'inkling',
     ]);
     final e = modelStep('/model opus ');
     expect((e as PickEffort).choices, [
@@ -65,7 +69,7 @@ void main() {
       '/model claude-opus-5-5',
       '/effort high',
     ]);
-    expect(modelPrompts(models.last, null), [
+    expect(modelPrompts(models[4], null), [
       '/model deepseek/deepseek-v4.1-flash-ultrafast',
     ]);
   });
