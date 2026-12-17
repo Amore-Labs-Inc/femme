@@ -251,6 +251,59 @@ pub enum Command {
         #[command(subcommand)]
         cmd: Option<KeysCmd>,
     },
+    /// The user's apps, wherever they run: with no more words, the ones in use in the last 30
+    /// days (id, status, where, why it counts, its domain). `femmed apps show <id>` is one app.
+    Apps {
+        /// Also list the apps that are not in use.
+        #[arg(long)]
+        all: bool,
+        /// Look at the machines now, not at what was found in the last minute.
+        #[arg(long)]
+        fresh: bool,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+        #[command(subcommand)]
+        cmd: Option<AppsCmd>,
+    },
+}
+
+/// What `femmed apps` does besides listing.
+#[derive(Debug, Subcommand)]
+pub enum AppsCmd {
+    /// One app: where it runs, its domains, the names of its environment variables, its admin
+    /// CLI if it has one, and the notes kept about it.
+    Show {
+        id: String,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// The notes kept about an app, for whoever works on it next. With no more words, prints
+    /// them.
+    Notes {
+        id: String,
+        /// Replaces the notes.
+        #[arg(long, conflicts_with = "append")]
+        set: Option<String>,
+        /// Adds a line to the notes.
+        #[arg(long)]
+        append: Option<String>,
+    },
+    /// Changes fields of an app's manifest: `femmed apps edit stalwart admin.cli=stalwart-cli`.
+    Edit {
+        id: String,
+        /// `field=value`: title, org, group, kind, admin.cli, admin.where, admin.service,
+        /// repo.path, repo.github, health.url, source.type, source.host, source.name.
+        #[arg(required = true)]
+        fields: Vec<String>,
+    },
+    /// Writes an empty manifest for an app discovery does not find.
+    New { id: String },
+    /// Writes a manifest for every app that was found and has none.
+    Adopt,
+    /// What discovery could not reach or match.
+    Doctor,
 }
 
 /// What `femmed keys` does besides listing.
@@ -786,6 +839,34 @@ pub async fn run(cli: Cli) -> ExitCode {
                 }
                 Err(m) => {
                     eprintln!("femmed keys: {m}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Command::Apps {
+            all,
+            fresh,
+            json,
+            cmd,
+        } => {
+            use crate::apps::Ask;
+            let ask = match cmd {
+                None => Ask::List { all, fresh, json },
+                Some(AppsCmd::Show { id, json }) => Ask::Show { id, json },
+                Some(AppsCmd::Notes { id, set, append }) => Ask::Notes { id, set, append },
+                Some(AppsCmd::Edit { id, fields }) => Ask::Edit { id, fields },
+                Some(AppsCmd::New { id }) => Ask::New { id },
+                Some(AppsCmd::Adopt) => Ask::Adopt,
+                Some(AppsCmd::Doctor) => Ask::Doctor,
+            };
+            let cfg = Config::load();
+            match crate::apps::cli(&cfg.home, &cfg.state_dir, ask).await {
+                Ok(text) => {
+                    println!("{text}");
+                    ExitCode::SUCCESS
+                }
+                Err(why) => {
+                    eprintln!("femmed apps: {why}");
                     ExitCode::FAILURE
                 }
             }

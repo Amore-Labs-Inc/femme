@@ -339,6 +339,12 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
             let (status, body) = crate::team::call(&d.cfg.home, &method, &path, &body).await;
             Ok(Resp::BoardApi { status, body })
         }
+        // The user's apps, wherever they run (`apps/`).
+        Req::BoardApi { method, path, body } if crate::apps::is_ours(&path) => {
+            let (home, state) = (&d.cfg.home, &d.cfg.state_dir);
+            let (status, body) = crate::apps::call(home, state, &method, &path, &body).await;
+            Ok(Resp::BoardApi { status, body })
+        }
         Req::BoardApi { method, path, body } => {
             super::board::call(&d.cfg, &method, &path, body).await
         }

@@ -11,6 +11,7 @@
 //! their pipes, one actor per session; [`takeover`] is the switch between the two; [`worker`] is
 //! the scheduler's loop; [`front`] is the desktop's way in (QUIC, and the unix socket behind `femmed proxy`).
 
+pub mod apps;
 pub mod cli;
 pub mod compat;
 pub mod config;

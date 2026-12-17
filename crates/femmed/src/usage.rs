@@ -89,6 +89,13 @@ pub(crate) fn features(req: &Req) -> Vec<String> {
                 .into_iter()
                 .collect()
         }
+        // The apps: the same.
+        Req::BoardApi { method, path, .. } if crate::apps::is_ours(path) => {
+            crate::apps::feature(method, path)
+                .map(str::to_owned)
+                .into_iter()
+                .collect()
+        }
         // The router's paths: a rating is the person's act, a suggestion is asked while they type.
         Req::BoardApi { method, path, .. } if crate::router::api::is_ours(path) => {
             crate::router::api::feature(method, path)
