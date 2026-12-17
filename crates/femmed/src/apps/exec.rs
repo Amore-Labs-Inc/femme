@@ -216,10 +216,11 @@ pub(crate) fn run(
 }
 
 /// Every secret FEMME knows, for the scrubber: the vault's keys and the apps' secret variables.
-pub(crate) fn known_secrets(state: &Path) -> Vec<(String, String)> {
-    let mut all = crate::keys::all_values(state).unwrap_or_default();
-    all.extend(super::secrets::all_values(state).unwrap_or_default());
-    all
+pub(crate) fn known_secrets(state: &Path) -> Result<Vec<(String, String)>, String> {
+    let why = |e: std::io::Error| format!("the secrets cannot be opened, so nothing is run: {e}");
+    let mut all = crate::keys::all_values(state).map_err(why)?;
+    all.extend(super::secrets::all_values(state).map_err(why)?);
+    Ok(all)
 }
 
 #[cfg(test)]

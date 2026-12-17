@@ -169,7 +169,6 @@ impl Scrubber {
     }
 
     /// All at once.
-    #[cfg(test)]
     pub(crate) fn all(secrets: &[(String, String)], text: &[u8]) -> Vec<u8> {
         let mut s = Scrubber::new(secrets);
         let mut out = s.feed(text);

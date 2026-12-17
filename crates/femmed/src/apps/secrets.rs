@@ -156,7 +156,7 @@ pub(crate) fn valid_name(name: &str) -> bool {
 // ---- Classification ---------------------------------------------------------------------------
 
 /// Words that make a name secret wherever they are in it.
-const SECRET_WORDS: [&str; 11] = [
+const SECRET_WORDS: [&str; 17] = [
     "KEY",
     "SECRET",
     "TOKEN",
@@ -168,6 +168,14 @@ const SECRET_WORDS: [&str; 11] = [
     "DSN",
     "AUTH",
     "SIGNATURE",
+    // Where a token hides under another name: request headers, a webhook's address, a code
+    // that lets someone in.
+    "HEADERS",
+    "COOKIE",
+    "WEBHOOK",
+    "SALT",
+    "SESSION",
+    "CODE",
 ];
 
 /// Prefixes of names a build puts into the page sent to every browser: public by design.
@@ -513,16 +521,9 @@ fn read(state: &Path) -> io::Result<File> {
 /// processes (the daemon and `femmed apps` commands).
 static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// One app, opened for a change.
-struct Open {
-    vars: BTreeMap<String, Plain>,
-    layout: Option<String>,
-    last_change: Vec<String>,
-}
-
-/// Runs `f` on app `app`, opened, and writes the result back, holding both locks throughout.
-fn change<T>(state: &Path, app: &str, f: impl FnOnce(&mut Open) -> T) -> io::Result<T> {
-    let _turn = WRITING.lock().unwrap_or_else(|p| p.into_inner());
+/// Both locks, held until dropped.
+fn locked(state: &Path) -> io::Result<(std::sync::MutexGuard<'static, ()>, fs::File)> {
+    let turn = WRITING.lock().unwrap_or_else(|p| p.into_inner());
     let dir = state.join("apps");
     fs::create_dir_all(&dir)?;
     let lock = fs::OpenOptions::new()
@@ -532,6 +533,71 @@ fn change<T>(state: &Path, app: &str, f: impl FnOnce(&mut Open) -> T) -> io::Res
         .mode(0o600)
         .open(dir.join("secrets.lock"))?;
     lock.lock()?;
+    Ok((turn, lock))
+}
+
+/// What a deleted app's variables are kept as: still sealed, with when it was deleted.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Retired {
+    at_ms: i64,
+    env: AppEnv,
+}
+
+/// How long a deleted app's variables are kept, so a wrong delete can be put back by hand.
+const RETIRED_MS: i64 = 30 * 24 * 3600 * 1000;
+
+fn retired_file(state: &Path) -> PathBuf {
+    state.join("apps/secrets-deleted.json")
+}
+
+fn read_retired(state: &Path) -> BTreeMap<String, Retired> {
+    let text = fs::read_to_string(retired_file(state)).unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+/// Takes a deleted app's variables out of the store. They stay sealed, as they were, in
+/// `secrets-deleted.json` for 30 days and are dropped by `purge` after that.
+pub(crate) fn retire(state: &Path, app: &str, now_ms: i64) -> io::Result<()> {
+    let _held = locked(state)?;
+    let mut whole = read(state)?;
+    let Some(env) = whole.apps.remove(app) else {
+        return Ok(());
+    };
+    let mut gone = read_retired(state);
+    gone.insert(app.to_owned(), Retired { at_ms: now_ms, env });
+    let text = serde_json::to_vec_pretty(&gone).map_err(io::Error::other)?;
+    keys::write_private(&retired_file(state), &text)?;
+    let text = serde_json::to_vec_pretty(&whole).map_err(io::Error::other)?;
+    keys::write_private(&file(state), &text)
+}
+
+/// Drops the variables of apps deleted more than 30 days ago; answers how many apps.
+pub(crate) fn purge(state: &Path, now_ms: i64) -> io::Result<usize> {
+    if !retired_file(state).exists() {
+        return Ok(0);
+    }
+    let _held = locked(state)?;
+    let mut gone = read_retired(state);
+    let before = gone.len();
+    gone.retain(|_, r| now_ms - r.at_ms < RETIRED_MS);
+    if gone.len() < before {
+        let text = serde_json::to_vec_pretty(&gone).map_err(io::Error::other)?;
+        keys::write_private(&retired_file(state), &text)?;
+    }
+    Ok(before - gone.len())
+}
+
+/// One app, opened for a change.
+struct Open {
+    vars: BTreeMap<String, Plain>,
+    layout: Option<String>,
+    last_change: Vec<String>,
+}
+
+/// Runs `f` on app `app`, opened, and writes the result back, holding both locks throughout.
+fn change<T>(state: &Path, app: &str, f: impl FnOnce(&mut Open) -> T) -> io::Result<T> {
+    let _held = locked(state)?;
     let mut whole = read(state)?;
     let key = keys::master(state, true)?;
     let env = whole.apps.remove(app).unwrap_or_default();
