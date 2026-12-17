@@ -1,2 +1,4 @@
 # A made-up token in a unit test (valid_token), not a real credential.
 d48367768e8687b95169e24402d2828535841769:board/src/main.rs:github-pat:1400
+# Fake keys in the router's redaction test (credentials_are_redacted), not real credentials.
+23be3be170612499f2a2da7f842112345db0b7bd:crates/femmed/src/router/jev.rs:generic-api-key:122
