@@ -7,17 +7,22 @@
 //! the interface goes.
 
 mod args;
+mod chrome;
+mod inside;
 mod keys;
 mod script;
 
 use args::Args;
 use femme_app_abi::*;
+use femme_app_host::wayland::Layer;
 use femme_app_host::{AppLibrary, Intent, RunningApp};
+use inside::Inside;
 use script::{Script, Step};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::ptr::NonNull;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
@@ -34,6 +39,10 @@ const SAMPLE_FEED: &str = include_str!("../../sample-feed.json");
 /// How often the runner asks for intents and looks at its timers. FEMME asks every frame of
 /// its own; a few times a second is all the interface requires.
 const TICK: Duration = Duration::from_millis(50);
+
+/// With `--inside --script`: when the app's rectangle moves and changes size inside the
+/// window, to see that the app follows.
+const REARRANGE_AT: Duration = Duration::from_secs(6);
 
 // Everything the runner says goes to stderr, a line at a time: stdout is buffered when it is
 // redirected to a file, and a log that arrives late is no use for watching a run.
@@ -139,7 +148,11 @@ struct Runner {
     // Before `window`: fields drop in this order, and the app must stop while the surface
     // it draws on still exists.
     app: Option<RunningApp>,
-    window: Option<Window>,
+    /// With `--inside`: the app's rectangle and the runner's own drawing around it. After
+    /// `app` (the app draws on it) and before `window` (it is a part of the window).
+    inside: Option<Inside>,
+    rearranged: bool,
+    window: Option<Arc<Window>>,
     /// When the app now running was started.
     started: Instant,
     /// Which start this is, from 1.
@@ -160,6 +173,8 @@ impl Runner {
             library,
             feed,
             app: None,
+            inside: None,
+            rearranged: false,
             window: None,
             started: Instant::now(),
             cycle: 0,
@@ -172,6 +187,9 @@ impl Runner {
     }
 
     fn size(&self, window: &Window) -> FemmeSize {
+        if let Some(inside) = &self.inside {
+            return inside.size(self.args.scale);
+        }
         let pixels = window.inner_size();
         FemmeSize {
             width: pixels.width,
@@ -185,7 +203,11 @@ impl Runner {
         let Some(window) = &self.window else {
             return false;
         };
-        let surface = match surface_of(window) {
+        let surface = match &self.inside {
+            Some(inside) => Ok(inside.surface()),
+            None => surface_of(window),
+        };
+        let surface = match surface {
             Ok(surface) => surface,
             Err(why) => {
                 say!("{why}");
@@ -201,6 +223,7 @@ impl Runner {
                 self.started = Instant::now();
                 self.told = Some(size);
                 self.script = self.args.script.then(Script::new);
+                self.rearranged = false;
                 say!(
                     "started (cycle {}/{}): {}x{} px at scale {}, feed of {} bytes",
                     self.cycle,
@@ -236,6 +259,9 @@ impl Runner {
 
     /// Tells the app the window's size now, if it is not the size it was last told.
     fn resized(&mut self) {
+        if let Some(inside) = &mut self.inside {
+            inside.arrange();
+        }
         let (Some(app), Some(window)) = (&self.app, &self.window) else {
             return;
         };
@@ -268,6 +294,15 @@ impl Runner {
 
     /// The work that is not an answer to a window event: intents, timers, the feed file.
     fn tick(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(inside) = &mut self.inside {
+            inside.pump();
+            if self.args.script && !self.rearranged && self.started.elapsed() >= REARRANGE_AT {
+                self.rearranged = true;
+                say!("script: moving the app's rectangle inside the window");
+                inside.next_layout();
+                self.resized();
+            }
+        }
         let Some(app) = &self.app else {
             return;
         };
@@ -312,7 +347,8 @@ impl Runner {
         let Some(window) = &self.window else {
             return;
         };
-        let pixels = window.inner_size();
+        // Positions are fractions of what the app draws on: the window, or its rectangle.
+        let pixels = self.size(window);
         let at = |x: f32, y: f32| (x * pixels.width as f32, y * pixels.height as f32);
         match step {
             Step::Focus => self.send(self.event(FEMME_INPUT_FOCUS_IN)),
@@ -378,16 +414,34 @@ impl ApplicationHandler for Runner {
             .to_string_lossy();
         let attributes = Window::default_attributes()
             .with_title(format!("femme-app-run: {name}"))
-            .with_inner_size(LogicalSize::new(self.args.size.0, self.args.size.1));
-        match event_loop.create_window(attributes) {
-            Ok(window) => self.window = Some(window),
+            .with_inner_size(LogicalSize::new(self.args.size.0, self.args.size.1))
+            // For the app to show from under the window, the window must be allowed to be
+            // see-through at all: otherwise it is declared opaque to the compositor.
+            .with_transparent(self.args.inside == Some(Layer::Below));
+        let window = match event_loop.create_window(attributes) {
+            Ok(window) => Arc::new(window),
             Err(e) => {
                 say!("could not open a window: {e}");
                 self.failed = true;
                 event_loop.exit();
                 return;
             }
+        };
+        if let Some(layer) = self.args.inside {
+            match Inside::new(window.clone(), layer) {
+                Ok(inside) => {
+                    say!("inside: the app is {}", inside.describe());
+                    self.inside = Some(inside);
+                }
+                Err(why) => {
+                    say!("{why}");
+                    self.failed = true;
+                    event_loop.exit();
+                    return;
+                }
+            }
         }
+        self.window = Some(window);
         if !self.start() {
             self.failed = true;
             event_loop.exit();
@@ -397,6 +451,11 @@ impl ApplicationHandler for Runner {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::RedrawRequested => {
+                if let Some(inside) = &mut self.inside {
+                    inside.paint();
+                }
+            }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resized(),
             WindowEvent::Focused(focused) => {
                 let kind = if focused {
@@ -420,8 +479,19 @@ impl ApplicationHandler for Runner {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let PhysicalPosition { x, y } = position;
-                self.pointer = (x as f32, y as f32);
-                self.send(self.event(FEMME_INPUT_POINTER_MOVE));
+                // Inside a rectangle the app's positions start at the rectangle's corner,
+                // and the pointer over the rest of the window is not over the app.
+                let at = match &self.inside {
+                    Some(inside) => inside.to_app(x, y),
+                    None => Some((x as f32, y as f32)),
+                };
+                match at {
+                    Some(at) => {
+                        self.pointer = at;
+                        self.send(self.event(FEMME_INPUT_POINTER_MOVE));
+                    }
+                    None => self.send(self.event(FEMME_INPUT_POINTER_LEAVE)),
+                }
             }
             WindowEvent::CursorLeft { .. } => self.send(self.event(FEMME_INPUT_POINTER_LEAVE)),
             WindowEvent::MouseInput { state, button, .. } => {
@@ -491,6 +561,7 @@ impl ApplicationHandler for Runner {
     fn exiting(&mut self, _: &ActiveEventLoop) {
         // Before the window goes: the app must let go of the surface first.
         self.stop();
+        self.inside = None;
     }
 }
 

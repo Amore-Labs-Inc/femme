@@ -10,5 +10,9 @@ publish.workspace = true
 # the interface to whatever library it is given.
 [dependencies]
 femme-app-abi.workspace = true
-femme-app-host.workspace = true
+femme-app-host = { workspace = true, features = ["wayland"] }
 winit = "0.30"
+# Only for `--inside`, where the runner draws its own window as FEMME's desktop does, with a
+# wgpu of its own next to the one inside the app. The same major version as the desktop's.
+wgpu = { version = "30", default-features = false, features = ["std", "vulkan", "wgsl"] }
+pollster = "0.4"

@@ -1,5 +1,6 @@
 //! The runner's command line.
 
+use femme_app_host::wayland::Layer;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -20,6 +21,10 @@ usage: femme-app-run <library> [options]
   --script         send the app a fixed set of input events through the interface
                    (move, wheel, a key, clicks across the window) and ask for a resize:
                    a check that needs no hands
+  --inside <below|above>
+                   show the app in a rectangle of the runner's window, the way FEMME does
+                   (Wayland only): the runner draws the rest of the window itself. `below`
+                   puts the app under the window, seen through a hole; `above` over it
 ";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -31,6 +36,7 @@ pub struct Args {
     pub seconds: Option<Duration>,
     pub cycles: u32,
     pub script: bool,
+    pub inside: Option<Layer>,
 }
 
 impl Args {
@@ -44,6 +50,7 @@ impl Args {
         let mut seconds = None;
         let mut cycles = 1;
         let mut script = false;
+        let mut inside = None;
 
         while let Some(arg) = args.next() {
             let mut value = |name: &str| args.next().ok_or(format!("{name} needs a value"));
@@ -68,6 +75,13 @@ impl Args {
                         .ok_or("--cycles needs a whole number, 1 or more")?;
                 }
                 "--script" => script = true,
+                "--inside" => {
+                    inside = Some(match value("--inside")?.as_str() {
+                        "below" => Layer::Below,
+                        "above" => Layer::Above,
+                        other => return Err(format!("--inside wants below or above, not {other}")),
+                    });
+                }
                 option if option.starts_with('-') => {
                     return Err(format!("unknown option {option}\n\n{USAGE}"))
                 }
@@ -88,6 +102,7 @@ impl Args {
             seconds,
             cycles,
             script,
+            inside,
         })
     }
 }
