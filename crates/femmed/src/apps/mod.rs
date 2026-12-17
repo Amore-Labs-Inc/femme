@@ -1,7 +1,7 @@
 //! FEMME Apps: every app the user runs, wherever it runs, for the apps and for agents.
 //!
 //! An app is a manifest (`manifest.rs`: what a person knows about it) joined with what
-//! discovery finds (`found.rs`: Dokploy, Docker). `hosts.toml` in the manifests' folder names
+//! discovery finds (`found.rs`: Dokploy, Docker, systemd, AWS; Caddy for the domains). `hosts.toml` in the manifests' folder names
 //! the machines; without it nothing is looked for and no command runs anywhere.
 //!
 //! | who | how |
@@ -11,13 +11,19 @@
 //!
 //! "In use" is `Found::evidence`: made or deployed in the last 30 days, or up with traffic.
 
+mod aws;
+mod caddy;
 mod cli;
 mod docker;
 mod dokploy;
+mod events;
 mod found;
 mod host;
 mod manifest;
+mod systemd;
+mod traffic;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -31,7 +37,13 @@ use manifest::Manifest;
 
 const PREFIX: &str = "/api/apps";
 /// How long what was found is answered again without looking.
-const FRESH_SECS: i64 = 60;
+const FRESH_SECS: i64 = 180;
+/// How often the daemon looks (`poll`): often enough that an ask finds a fresh look kept.
+const POLL: std::time::Duration = std::time::Duration::from_secs(120);
+/// Below this many bytes in 30 days an app has only been asked whether it is alive.
+const RX_FLOOR: u64 = 1_000_000;
+/// Ids that are routes.
+const ROUTES: [&str; 4] = ["adopt", "new", "events", "feed"];
 
 /// Whether a `BoardApi` call is for the apps.
 pub(crate) fn is_ours(path: &str) -> bool {
@@ -101,34 +113,59 @@ async fn discover(hosts: &Hosts, state: &Path) -> Snapshot {
     let mut jobs = Vec::new();
     for (name, host) in &hosts.host {
         jobs.push(async move {
-            let (mut found, mut problems, mut docker_read) = (Vec::new(), Vec::new(), false);
-            if !host.dokploy.is_empty() {
-                let key = crate::keys::get(state, &host.dokploy_key);
-                match key {
-                    Ok(Some(key)) => match dokploy::discover(name, host, &key).await {
-                        Ok(apps) => found.extend(apps),
-                        Err(e) => problems.push(format!("{name}: Dokploy: {e}")),
-                    },
-                    _ => problems.push(format!(
-                        "{name}: Dokploy: no key {:?} in the vault (`femmed keys add`)",
+            // The sources of one machine are asked side by side.
+            let panel = async {
+                if host.dokploy.is_empty() {
+                    return None;
+                }
+                Some(match crate::keys::get(state, &host.dokploy_key) {
+                    Ok(Some(key)) => dokploy::discover(name, host, &key).await,
+                    _ => Err(format!(
+                        "no key {:?} in the vault (`femmed keys add`)",
                         host.dokploy_key
                     )),
+                })
+            };
+            let containers = async {
+                match host.docker {
+                    Some(false) => None,
+                    _ => Some(docker::discover(name, host).await),
+                }
+            };
+            let sites = async {
+                match host.caddy {
+                    Some(false) => Vec::new(),
+                    _ => caddy::sites(host).await,
+                }
+            };
+            let units = async {
+                match host.services {
+                    Some(false) => None,
+                    _ => Some(systemd::discover(name, host).await),
+                }
+            };
+            let (panel, containers, units, sites) = tokio::join!(panel, containers, units, sites);
+            let (mut found, mut problems) = (Vec::new(), Vec::new());
+            let docker_read = matches!(containers, Some(Ok(_)));
+            for (source, got) in [
+                ("Dokploy", panel),
+                ("Docker", containers),
+                ("systemd", units),
+            ] {
+                match got {
+                    Some(Ok(apps)) => found.extend(apps),
+                    Some(Err(e)) => problems.push(format!("{name}: {source}: {e}")),
+                    None => {}
                 }
             }
-            if host.docker != Some(false) {
-                match docker::discover(name, host).await {
-                    Ok(apps) => {
-                        found.extend(apps);
-                        docker_read = true;
-                    }
-                    Err(e) => problems.push(format!("{name}: Docker: {e}")),
-                }
-            }
+            caddy::apply(&mut found, name, &sites);
             (name.clone(), found, problems, docker_read)
         });
     }
-    let (mut found, mut problems, mut listed) = (Vec::new(), Vec::new(), Vec::new());
-    for (name, f, p, docker_read) in futures::future::join_all(jobs).await {
+    let (per_host, (machines, aws_problems)) =
+        tokio::join!(futures::future::join_all(jobs), aws::discover(&hosts.aws));
+    let (mut found, mut problems, mut listed) = (machines, aws_problems, Vec::new());
+    for (name, f, p, docker_read) in per_host {
         found.extend(f);
         problems.extend(p);
         if docker_read {
@@ -139,6 +176,67 @@ async fn discover(hosts: &Hosts, state: &Path) -> Snapshot {
         at: Utc::now().to_rfc3339(),
         found: fold(found, &listed),
         problems,
+    }
+}
+
+/// One look at a time, across the daemon and every `femmed apps`: the lock is held until the
+/// file is dropped. Nothing when it cannot be had (then the look goes on without it).
+async fn turn(state: &Path) -> Option<std::fs::File> {
+    let path = state.join("apps/look.lock");
+    std::fs::create_dir_all(path.parent()?).ok()?;
+    let file = std::fs::File::create(&path).ok()?;
+    for _ in 0..300 {
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            Err(std::fs::TryLockError::Error(_)) => return None,
+        }
+    }
+    None
+}
+
+/// What a new look adds to what is kept: the events since the look before, and the day's
+/// traffic.
+fn log(home: &Path, state: &Path, before: Option<&Snapshot>, now: &Snapshot) {
+    let (manifests, _) = manifest::load_all(&manifest::dir(home));
+    let by_id = |found: &[Found]| -> BTreeMap<String, Found> {
+        join(manifests.clone(), found.to_vec())
+            .into_iter()
+            .filter_map(|a| Some((a.id, a.found?)))
+            .collect()
+    };
+    // A problem starts with the machine it is about (`darkosxl: …`, `aws eu-north-1: …`).
+    let unread: Vec<String> = now
+        .problems
+        .iter()
+        .filter_map(|p| p.split(": ").next())
+        .map(|host| host.replacen("aws ", "aws:", 1))
+        .collect();
+    if let Some(before) = before {
+        let happened = events::diff(&by_id(&before.found), &by_id(&now.found), &unread);
+        if let Err(e) = events::append(state, &now.at, happened) {
+            tracing::warn!("apps: the events were not kept: {e}");
+        }
+    }
+    let mut usage = traffic::Usage::load(state);
+    usage.sample(now.at.get(..10).unwrap_or(""), &now.found);
+    if let Err(e) = usage.save(state) {
+        tracing::warn!("apps: the traffic was not kept: {e}");
+    }
+}
+
+/// The daemon's part: looks every two minutes, so that what happens to an app is noticed and
+/// an ask finds a fresh look kept. Without a hosts file it does nothing.
+pub async fn poll(home: PathBuf, state: PathBuf) {
+    loop {
+        if manifest::dir(&home).join("hosts.toml").exists() {
+            if let Err(why) = snapshot(&home, &state, true).await {
+                tracing::warn!("apps: {why}");
+            }
+        }
+        tokio::time::sleep(POLL).await;
     }
 }
 
@@ -153,16 +251,23 @@ async fn snapshot(home: &Path, state: &Path, fresh: bool) -> Result<Snapshot, St
             ..Snapshot::default()
         });
     };
+    let kept = || -> Option<Snapshot> {
+        let text = std::fs::read_to_string(cache(state)).ok()?;
+        serde_json::from_str(&text).ok()
+    };
+    let at = |s: &Snapshot| found::time(&s.at);
+    let young = |s: &Snapshot| at(s).is_some_and(|t| (Utc::now() - t).num_seconds() < FRESH_SECS);
     if !fresh {
-        let kept: Option<Snapshot> = std::fs::read_to_string(cache(state))
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok());
-        let young = |s: &Snapshot| {
-            found::time(&s.at).is_some_and(|t| (Utc::now() - t).num_seconds() < FRESH_SECS)
-        };
-        if let Some(kept) = kept.filter(young) {
+        if let Some(kept) = kept().filter(young) {
             return Ok(kept);
         }
+    }
+    let asked = Utc::now();
+    let _turn = turn(state).await;
+    let before = kept();
+    // Another look ended while this one waited for its turn: that one is fresh.
+    if let Some(theirs) = before.clone().filter(|s| at(s).is_some_and(|t| t > asked)) {
+        return Ok(theirs);
     }
     let now = discover(&hosts, state).await;
     let path = cache(state);
@@ -173,6 +278,7 @@ async fn snapshot(home: &Path, state: &Path, fresh: bool) -> Result<Snapshot, St
     if std::fs::write(&tmp, serde_json::to_vec(&now).unwrap_or_default()).is_ok() {
         let _ = std::fs::rename(&tmp, &path);
     }
+    log(home, state, before.as_ref(), &now);
     Ok(now)
 }
 
@@ -213,8 +319,16 @@ fn join(manifests: Vec<Manifest>, found: Vec<Found>) -> Vec<App> {
         if id.is_empty() || apps.iter().any(|a| a.id == id) {
             id = manifest::slug(&f.name);
         }
-        if id.is_empty() || apps.iter().any(|a| a.id == id) {
+        if id.is_empty() {
             continue;
+        }
+        // Two machines may carry one name tag: the second is `name-2`.
+        let taken = |id: &str| apps.iter().any(|a| a.id == id);
+        if taken(&id) {
+            let Some(n) = (2..100).find(|n| !taken(&format!("{id}-{n}"))) else {
+                continue;
+            };
+            id = format!("{id}-{n}");
         }
         apps.push(App {
             id,
@@ -254,11 +368,17 @@ impl App {
     }
 
     /// The app as the apps and `--json` get it. `full` adds what only one app's page shows.
-    fn json(&self, now: DateTime<Utc>, full: bool) -> Value {
+    fn json(&self, now: DateTime<Utc>, full: bool, usage: &traffic::Usage) -> Value {
         let m = self.manifest();
         let none = Found::default();
         let f = self.found.as_ref().unwrap_or(&none);
-        let evidence = f.evidence(now);
+        let since = (now - chrono::Duration::days(found::WINDOW_DAYS)).format("%Y-%m-%d");
+        let rx_30d = usage.received(&traffic::key(f), &since.to_string());
+        // Made, deployed or up with traffic; else what it received over the 30 days.
+        let evidence = f.evidence(now).or_else(|| {
+            let text = format!("{} received in the last 30 days", found::bytes(rx_30d));
+            (rx_30d >= RX_FLOOR).then_some(text)
+        });
         let mut v = json!({
             "id": self.id, "title": m.title, "org": m.org, "group": m.group, "kind": m.kind,
             "source": m.source.kind, "where": m.source.host, "name": m.source.name,
@@ -268,7 +388,8 @@ impl App {
             "domains": f.domains, "admin_cli": m.has_admin_cli(),
             "has_manifest": self.manifest.is_some(), "has_screen": !m.screen.lib.is_empty(),
             "created": f.created, "last_deploy": f.last_deploy, "deploy_state": f.deploy_state,
-            "env_vars": f.env_names.len(), "rx_bytes": f.rx_bytes, "mem_bytes": f.mem_bytes,
+            "env_vars": f.env_names.len(), "rx_bytes": f.rx_bytes, "rx_30d": rx_30d,
+            "mem_bytes": f.mem_bytes,
         });
         if full {
             v["env_names"] = json!(f.env_names);
@@ -333,15 +454,27 @@ pub(crate) async fn call(
     let method = method.to_ascii_uppercase();
     let dir = manifest::dir(home);
     let now = Utc::now();
+    if (method.as_str(), rest) == ("GET", "events") {
+        let number = |name: &str| {
+            let value = query
+                .split('&')
+                .find_map(|q| q.strip_prefix(name)?.strip_prefix('='));
+            value.and_then(|v| v.parse::<u64>().ok())
+        };
+        let last = number("last").map_or(usize::MAX, |n| n as usize);
+        let events = events::read(state, number("since").unwrap_or(0), last);
+        return (200, json!({"events": events}).to_string());
+    }
     let (apps, snap) = match all(home, state, has("fresh=1")).await {
         Ok(got) => got,
         Err(why) => return problem(500, &why),
     };
+    let usage = traffic::Usage::load(state);
     match (method.as_str(), rest) {
         ("GET", "") => {
             let list: Vec<Value> = apps
                 .iter()
-                .map(|a| a.json(now, false))
+                .map(|a| a.json(now, false, &usage))
                 .filter(|a| has("all=1") || a["in_use"] == true)
                 .collect();
             let body = json!({"at": snap.at, "apps": list, "problems": snap.problems});
@@ -365,6 +498,12 @@ pub(crate) async fn call(
                 .as_str()
                 .unwrap_or("")
                 .to_owned();
+            if ROUTES.contains(&id.as_str()) {
+                return problem(
+                    400,
+                    &format!("{id} is a word of the apps' routes, not an id"),
+                );
+            }
             if apps.iter().any(|a| a.id == id) {
                 return problem(409, &format!("there is an app {id} already"));
             }
@@ -384,7 +523,7 @@ pub(crate) async fn call(
                 );
             };
             match m {
-                "GET" => (200, app.json(now, true).to_string()),
+                "GET" => (200, app.json(now, true, &usage).to_string()),
                 "PATCH" => {
                     let fields: Value = serde_json::from_str(body).unwrap_or(Value::Null);
                     let Some(fields) = fields.as_object().filter(|o| !o.is_empty()) else {
@@ -417,7 +556,7 @@ pub(crate) async fn call(
                         manifest: Some(m),
                         found: app.found.clone(),
                     };
-                    (200, now_app.json(now, true).to_string())
+                    (200, now_app.json(now, true, &usage).to_string())
                 }
                 _ => problem(405, "GET or PATCH"),
             }

@@ -42,6 +42,8 @@ pub(crate) struct Host {
     pub dokploy_key: String,
     /// `false` leaves its Docker containers out.
     pub docker: Option<bool>,
+    /// `false` leaves its systemd services out.
+    pub services: Option<bool>,
     /// The systemd user units on it that are apps.
     pub units: Vec<String>,
     /// The systemd system units on it that are apps.

@@ -304,6 +304,15 @@ pub enum AppsCmd {
     Adopt,
     /// What discovery could not reach or match.
     Doctor,
+    /// What happened to the apps lately: deployed, down, up, made, removed, env changed.
+    Events {
+        /// How many of the newest to print.
+        #[arg(long, default_value_t = 30)]
+        last: usize,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// What `femmed keys` does besides listing.
@@ -436,6 +445,7 @@ async fn serve_daemon() -> anyhow::Result<()> {
     tokio::spawn(crate::router::learn::daily(cfg.clone()));
     // guests' chats compact themselves when quiet
     tokio::spawn(crate::guest::compactor(cfg.clone()));
+    tokio::spawn(crate::apps::poll(cfg.home.clone(), cfg.state_dir.clone()));
     crate::serve_with(daemon, cfg, Some(front.gate())).await
 }
 
@@ -858,6 +868,7 @@ pub async fn run(cli: Cli) -> ExitCode {
                 Some(AppsCmd::New { id }) => Ask::New { id },
                 Some(AppsCmd::Adopt) => Ask::Adopt,
                 Some(AppsCmd::Doctor) => Ask::Doctor,
+                Some(AppsCmd::Events { last, json }) => Ask::Events { last, json },
             };
             let cfg = Config::load();
             match crate::apps::cli(&cfg.home, &cfg.state_dir, ask).await {

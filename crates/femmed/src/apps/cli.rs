@@ -31,6 +31,10 @@ pub(crate) enum Ask {
     },
     Adopt,
     Doctor,
+    Events {
+        last: usize,
+        json: bool,
+    },
 }
 
 /// A call's JSON, or why there is none.
@@ -255,6 +259,35 @@ pub(crate) async fn cli(home: &Path, state: &Path, ask: Ask) -> Result<String, S
                     manifest::dir(home).display(),
                     ids.join("\n")
                 ),
+            })
+        }
+        Ask::Events { last, json } => {
+            let got = json_of(
+                home,
+                state,
+                "GET",
+                &format!("/events?last={last}"),
+                &Value::Null,
+            )
+            .await?;
+            if json {
+                return Ok(pretty(&got));
+            }
+            let events: Vec<String> = got["events"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|e| {
+                    let s = |k: &str| e[k].as_str().unwrap_or("");
+                    let when = s("ts").get(..16).unwrap_or("").replace('T', " ");
+                    format!("{when}  {}  {}  {}", s("app"), s("kind"), s("detail"))
+                        .trim_end()
+                        .to_owned()
+                })
+                .collect();
+            Ok(match events.is_empty() {
+                true => "nothing happened yet".to_owned(),
+                false => events.join("\n"),
             })
         }
         Ask::Doctor => {

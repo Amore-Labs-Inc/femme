@@ -106,6 +106,8 @@ fn a_manifest_finds_its_app_and_the_rest_get_ids_from_their_names() {
             named("tinkertech-platform-znnaq1", "platform"),
             named("yc-q4zlca", "YC Applications"),
             found("docker", "agentbox", "wilo-flume", "up"),
+            found("aws-ec2", "aws:us-east-1", "bench", "stopped"),
+            found("aws-ec2", "aws:us-east-2", "bench", "stopped"),
         ],
     );
     let ids: Vec<(&str, bool, bool)> = apps
@@ -115,6 +117,9 @@ fn a_manifest_finds_its_app_and_the_rest_get_ids_from_their_names() {
     assert_eq!(
         ids,
         vec![
+            // Two machines with one name tag are both there.
+            ("bench", false, true),
+            ("bench-2", false, true),
             ("mail-server", true, true),
             // The manifest `platform` names nothing that was found, and keeps its id.
             ("platform", true, false),
@@ -124,8 +129,14 @@ fn a_manifest_finds_its_app_and_the_rest_get_ids_from_their_names() {
         ]
     );
     let now = Utc::now();
-    assert_eq!(apps[1].json(now, false)["status"], "not found");
-    assert_eq!(apps[4].json(now, true)["title"], "YC Applications");
+    assert_eq!(
+        apps[3].json(now, false, &traffic::Usage::default())["status"],
+        "not found"
+    );
+    assert_eq!(
+        apps[6].json(now, true, &traffic::Usage::default())["title"],
+        "YC Applications"
+    );
 }
 
 /// A home with a hosts file that looks nowhere, and a fresh look kept in the state folder.
@@ -134,7 +145,11 @@ fn kept(name: &str, apps: &[Found]) -> (PathBuf, PathBuf) {
     let (home, state) = (root.join("home"), root.join("state"));
     let dir = manifest::dir(&home);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("hosts.toml"), "[host.box]\ndocker = false\n").unwrap();
+    std::fs::write(
+        dir.join("hosts.toml"),
+        "[host.box]\ndocker = false\nservices = false\ncaddy = false\n",
+    )
+    .unwrap();
     std::fs::create_dir_all(state.join("apps")).unwrap();
     let snap = Snapshot {
         at: Utc::now().to_rfc3339(),
@@ -311,7 +326,7 @@ async fn a_look_asks_the_panel_and_docker_over_ssh_and_no_value_is_kept() {
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(
         dir.join("hosts.toml"),
-        "[host.prod]\nssh = \"prod\"\ndokploy = \"http://127.0.0.1:3000\"\ndokploy_key = \"FAKE_DOKPLOY\"\n",
+        "[host.prod]\nssh = \"prod\"\ndokploy = \"http://127.0.0.1:3000\"\ndokploy_key = \"FAKE_DOKPLOY\"\nservices = false\ncaddy = false\n",
     )
     .unwrap();
     crate::keys::apply(
@@ -368,5 +383,61 @@ async fn a_look_asks_the_panel_and_docker_over_ssh_and_no_value_is_kept() {
     assert!(
         kept.contains("TOKEN") && !kept.contains("s3cr3t-value") && !kept.contains("panel-key-123")
     );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn a_second_look_writes_down_what_happened_and_the_days_traffic() {
+    let root = scratch("log");
+    let (home, state) = (root.join("home"), root.join("state"));
+    let mut web = found("docker", "box", "web", "up");
+    web.rx_bytes = Some(1_000);
+    let look = |at: &str, f: &Found| Snapshot {
+        at: at.to_owned(),
+        found: vec![f.clone()],
+        problems: Vec::new(),
+    };
+    let first = look("2026-12-17T09:00:00+00:00", &web);
+    log(&home, &state, None, &first);
+    assert!(
+        events::read(&state, 0, 10).is_empty(),
+        "the first look says nothing"
+    );
+    let mut later = web.clone();
+    later.status = "stopped".to_owned();
+    later.rx_bytes = Some(4_000);
+    log(
+        &home,
+        &state,
+        Some(&first),
+        &look("2026-12-17T09:02:00+00:00", &later),
+    );
+
+    let (status, body) = call(&home, &state, "GET", "/api/apps/events?since=0&last=5", "").await;
+    let got: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(got["events"][0]["app"], "web");
+    assert_eq!(got["events"][0]["kind"], "stopped");
+    let text = cli(
+        &home,
+        &state,
+        Ask::Events {
+            last: 5,
+            json: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(text, "2026-12-17 09:02  web  stopped  was up");
+    let usage = traffic::Usage::load(&state);
+    assert_eq!(usage.received(&traffic::key(&web), "2026-12-17"), 3_000);
+    // A machine that could not be read this time: its apps are not called removed.
+    let unread = Snapshot {
+        at: "2026-12-17T09:04:00+00:00".to_owned(),
+        found: Vec::new(),
+        problems: vec!["box: Docker: no answer in 45 s".to_owned()],
+    };
+    log(&home, &state, Some(&first), &unread);
+    assert_eq!(events::read(&state, 0, 10).len(), 1);
     let _ = std::fs::remove_dir_all(root);
 }
