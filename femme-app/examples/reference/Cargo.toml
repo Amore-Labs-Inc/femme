@@ -1,0 +1,24 @@
+[package]
+name = "femme-app-reference"
+description = "The smallest FEMME app with its own screen: it proves the bed, it is not a game"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# A FEMME app is a shared library FEMME loads.
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+femme-app.workspace = true
+# What a 3D app with labels and clicking needs: Bevy's "3d" and "ui" sets without their
+# "default_platform" half (winit, gamepads, the clipboard), which an app inside FEMME has no
+# use for. The game can start from this list.
+bevy = { workspace = true, features = [
+    "default_app",
+    "3d_bevy_render",
+    "ui_bevy_render",
+    "picking",
+    "default_font",
+] }
