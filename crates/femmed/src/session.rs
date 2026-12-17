@@ -838,10 +838,14 @@ impl Daemon {
             .iter()
             .find(holds)
             .or_else(|| closed.iter().find(holds));
+        // A terminal chat is refused whatever its engine, Claude's included: a fork is a chat of
+        // FEMME's, and a terminal's conversation is not one (the same rule as /model).
         let from = match (req.agent, row) {
+            (_, Some(s)) if s.mode != Mode::Headless => {
+                return Err(CoreError::Conflict(headless::fork::TERMINAL.into()));
+            }
             (Agent::Claude, _) => None,
-            (_, Some(s)) if s.mode == Mode::Headless => Some(s.clone()),
-            (_, Some(_)) => return Err(CoreError::Conflict(headless::fork::TERMINAL.into())),
+            (_, Some(s)) => Some(s.clone()),
             (_, None) => return Err(nothing()),
         };
         let label = match &req.label {
