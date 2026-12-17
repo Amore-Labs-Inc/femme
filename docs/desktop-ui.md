@@ -64,40 +64,18 @@ Keep it current: when your module's public API changes, edit your section in the
   directory on femme at once (on this laptop when only `femmed local` is up).
   `previous chat…` lists past chats (below). The model is picked in the chat with `/model`
   (`composer/slash.rs`): opus, sonnet, haiku, fable (each then asks its effort), deepseek,
-<<<<<<< 19a89ad8137807d2c6239f5fe008289d0eb797e3
-<<<<<<< 134d8a784aca6cd9012ccadabb6e09721d53443a
   antigravity, codex, subq savant, inkling 2 mini (uncensored). A Claude chat switches between
-  Claude's models and deepseek itself. Another engine (antigravity, codex, subq savant, inkling), or any model
-  picked in a non-Claude chat, needs a chat of its own: a chat that has not run a turn yet (no prompt
-  sent yet) is closed and a new one on that model opens in its folder on its box (inkling's on this
-  laptop, whatever box the chat was on: the Local models switch serves it there); one that
-=======
-=======
->>>>>>> 7d7e625
-  antigravity, subq savant, inkling 2 mini (uncensored), codex. A Claude chat switches between
-  Claude's models and deepseek itself. Another engine (antigravity, subq savant, inkling, codex), or any model
-  picked in a non-Claude chat, needs a chat of its own: a chat that has not run a turn yet (no
-  context reported) is closed and a new one on that model opens in its folder on its box; one that
->>>>>>> 217c981
-  has run says so under the input and is left as it is. In a Claude chat `/model maker/model`
+  Claude's models and deepseek itself. Another engine (antigravity, codex, subq savant, inkling),
+  or any model picked in a non-Claude chat, moves the chat to that engine with its history
+  (below); a chat that has not run a turn yet (no prompt sent yet) is instead closed and a new one
+  on that model opens in its folder on its box (inkling's on this laptop, whatever box the chat
+  was on: the Local models switch serves it there). In a Claude chat `/model maker/model`
   typed whole switches Claude Code to any OpenGateway model. `codex` is a headless Codex chat
   (`codex app-server`, `crates/femme-agents/src/codex.rs`) on the model and ChatGPT login Codex has
   on that machine. `subq savant` is a
   headless opencode chat (`opencode acp`, `crates/femme-agents/src/opencode.rs`) on
   `subq/subq-savant-1.4`, with the key opencode has on that machine. Inkling is pi's `inkling`
-<<<<<<< 19a89ad8137807d2c6239f5fe008289d0eb797e3
-<<<<<<< 134d8a784aca6cd9012ccadabb6e09721d53443a
   provider, the Local models switch's server on the laptop (Strata or llama.cpp).
-=======
-  provider, a llama.cpp server on the laptop. `codex` is a headless Codex chat (`codex
-  app-server`, `crates/femme-agents/src/codex.rs`) on the model Codex starts with, under that
-  machine's Codex sign-in (accounts page, `OpenAI`).
->>>>>>> 217c981
-=======
-  provider, a llama.cpp server on the laptop. `codex` is a headless Codex chat (`codex
-  app-server`, `crates/femme-agents/src/codex.rs`) on the model Codex starts with, under that
-  machine's Codex sign-in (accounts page, `OpenAI`).
->>>>>>> 7d7e625
   `antigravity`
   starts a headless chat on Google's Antigravity CLI (`agy acp --dangerously-skip-permissions`, the
   Agent Client Protocol over stdio; `crates/femme-agents/src/agy.rs`) on the model agy starts with:
@@ -134,6 +112,27 @@ Keep it current: when your module's public API changes, edit your section in the
   (`FEMME_UPGRADE_IDLE_SECS`) with nothing a restart would lose (no turn, question, background
   task, goal, wakeup, scheduled task or held message), its process starts again on the same
   conversation, model and effort, and a row says `Claude Code 2.1.330 → 2.1.331`.
+- **Moving a chat to another engine.** `/model <engine>` in a chat that has run turns (picked from
+  the menu or typed: `codex`, `antigravity`, `subq`, `inkling`, `pi`, and from a chat on another
+  engine `opus high`, `deepseek`, ...) moves that chat there: it stays one row in the sidebar,
+  with its title and folder, the transcript goes on under a line `Moved to codex`, and the tile
+  changes to the new maker. Nothing new goes over the wire: the app sends the prompt `/model
+  codex` and the daemon does the rest (`crates/femmed/src/headless/handoff.rs`), so a typed one
+  works the same. It happens between turns: while a turn runs the line under the input says to
+  wait for it or interrupt it. The new engine is given what was said, from FEMME's own transcript:
+  the user's and the agent's messages whole, each past tool call as a short note in the agent's
+  text (its input, the start of its output). Claude Code, pi and Codex get it as a conversation
+  file in their own format and resume it, so the model reads real past turns; Antigravity and
+  opencode keep theirs in a store nothing else may write, so the history rides in front of the
+  chat's next message (the transcript shows the message as typed). A history too big for the
+  engine's window comes along as a summary of its older part (made on Claude's small model, as
+  a compaction is) and the newest turns as they were said; the `Moved to` line then says so.
+  Moving back to an engine the chat ran on before goes on with that engine's own conversation,
+  which is told what was said since. A message sent while the chat moves is the new engine's
+  first. An engine that does not start leaves the chat failed with the reason; `/model` moves it
+  on from there too. inkling is served on this laptop only: picked in a chat on the box it says
+  so instead. Known limits: Codex's own TUI shows none of the history FEMME wrote for it (the
+  model has it), and thinking, pictures and subagents' transcripts do not come along.
 - **Spawned chats**: inside a chat, `femmed spawn --model "<name>" [--model ...] [--effort <level>]
   [--cwd <dir>] "<task>"` starts one headless chat per model on the task and prints `<id> <name>`
   for each. A name is as it is said (`opus 5.5 max`, `subq savant`, `gemini 4 neon`, `deepseek`;
