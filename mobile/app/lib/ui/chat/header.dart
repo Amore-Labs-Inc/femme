@@ -10,6 +10,7 @@ import '../../net/rpc.dart';
 import '../../state/chat.dart';
 import '../femme.dart';
 import '../files.dart';
+import '../new_chat.dart';
 import '../session_info.dart';
 import '../terminal.dart';
 import '../widgets.dart';
@@ -128,9 +129,26 @@ class SubtitleStrip extends StatelessWidget {
   }
 }
 
+/// The request that forks [s]: a copy of its conversation as a chat of its own, on the same
+/// engine and in the same folder. Null when it cannot be forked: a shell, a terminal, or a chat
+/// whose engine has not named its conversation yet.
+Object? forkOf(Session s) {
+  final sid = s.agentSid;
+  if (s.agent == Agent.shell || s.mode != Mode.headless) return null;
+  if (sid == null || sid.isEmpty) return null;
+  return Req.sessionCreate(
+    cwd: s.cwd,
+    agent: s.agent,
+    resume: sid,
+    fork: true,
+  );
+}
+
 Future<void> showChatMenu(BuildContext context, String sid) async {
   final f = Femme.of(context);
   final foreground = hasForegroundTask(f.store.items(sid), (i) => i.bodyJson);
+  final s = f.store.sessions[sid];
+  final canFork = s != null && forkOf(s) != null;
   final pick = await showCupertinoModalPopup<String>(
     context: context,
     builder: (ctx) => CupertinoActionSheet(
@@ -145,6 +163,7 @@ Future<void> showChatMenu(BuildContext context, String sid) async {
           ('files', 'Files'),
           ('info', 'Session info'),
           ('rename', 'Rename'),
+          if (canFork) ('fork', 'Fork'),
           if (canMute(context)) ('mute', muteLabel(context, sid)),
         ])
           CupertinoActionSheetAction(
@@ -178,11 +197,19 @@ Future<void> showChatMenu(BuildContext context, String sid) async {
       showSessionInfo(context, sid);
     case 'rename':
       renameChat(context, sid);
+    case 'fork':
+      if (s != null) forkChat(context, s);
     case 'mute':
       toggleMute(context, sid);
     case 'close':
       closeChat(context, sid);
   }
+}
+
+/// Starts the fork of [s] and opens it; the chat itself goes on as it was.
+Future<void> forkChat(BuildContext context, Session s) async {
+  final create = forkOf(s);
+  if (create != null) await startChat(context, create);
 }
 
 /// Moves every foreground task of the chat to the background (`Background` with no call id);
