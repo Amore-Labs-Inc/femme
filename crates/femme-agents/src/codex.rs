@@ -642,6 +642,13 @@ impl CodexDriver {
         });
         for turn in r["thread"]["turns"].as_array().into_iter().flatten() {
             for item in turn["items"].as_array().into_iter().flatten() {
+                // A thread kept in Codex's older rollout layout (one FEMME wrote for a chat moved
+                // here is) comes back with its messages numbered (`item-1`, `item-2`, ...), not
+                // under the ids they had live: the transcript holds them already, and under
+                // these ids they would be stored a second time.
+                if item["id"].as_str().is_some_and(numbered) {
+                    continue;
+                }
                 self.item_completed(item, ev);
             }
         }
@@ -1426,6 +1433,12 @@ fn text_body(kind: ItemKind, text: String) -> Value {
         }),
         _ => body(&items::AssistantMessage { text }),
     }
+}
+
+/// An item id that is only its place in a resumed thread's history (`item-12`).
+fn numbered(id: &str) -> bool {
+    id.strip_prefix("item-")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// A Codex `ThreadItem` in FEMME terms; `None` without an `id`.

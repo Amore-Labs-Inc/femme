@@ -634,6 +634,39 @@ fn synthetic_approval_request_is_a_question() {
     );
 }
 
+/// Codex 0.163 resuming a thread in its older rollout layout (seen live, 2026-12-17): the
+/// messages come back as `item-<n>`, a tool call under its own id.
+#[test]
+fn synthetic_a_resumed_threads_numbered_history_is_not_reported_again() {
+    let (mut d, mut out) = (CodexDriver::new(), Out::default());
+    let l = Launch {
+        cwd: "/w".into(),
+        resume: Some("t1".into()),
+        ..Launch::default()
+    };
+    d.on_start(&l, &mut out);
+    let mut off = 0;
+    feed(&mut d, &mut off, json!({"id": 1, "result": {}}));
+    let turns = json!([{"id": "turn-a", "items": [
+        {"type": "userMessage", "id": "item-1", "content": [{"type": "text", "text": "hi"}]},
+        {"type": "agentMessage", "id": "msg_live", "text": "kept"},
+        {"type": "agentMessage", "id": "item-2", "text": "hello"},
+    ]}]);
+    let (ev, _) = feed(
+        &mut d,
+        &mut off,
+        json!({"id": 2, "result": {"thread": {"id": "t1", "turns": turns}, "model": "m"}}),
+    );
+    let ids: Vec<&str> = ev
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::ItemCompleted { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids, ["msg_live"]);
+}
+
 #[test]
 fn synthetic_failed_resume_starts_a_new_thread() {
     let (mut d, mut out) = (CodexDriver::new(), Out::default());
