@@ -279,3 +279,14 @@ fn a_compose_app_asks_which_service() {
     assert_eq!(services_asked("only Dokploy apps have domains"), None);
     assert_eq!(services_asked("which service gets it? one of: "), None);
 }
+
+#[test]
+fn a_write_says_how_the_app_took_it() {
+    let b = r#"{"written": ["A"], "pulled": [], "applied": "restart"}"#;
+    assert_eq!(parse_applied(b).as_deref(), Some("restart"));
+    assert_eq!(
+        parse_applied(r#"{"written": ["A"], "applied": null}"#),
+        None
+    );
+    assert_eq!(parse_applied("junk"), None);
+}

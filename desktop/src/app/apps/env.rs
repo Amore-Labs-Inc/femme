@@ -261,7 +261,7 @@ impl Apps {
             window,
             cx,
             move |this, answer, window, cx| match answer {
-                Ok(_) => {
+                Ok(body) => {
                     if let Some(o) = this.opened_as(&id) {
                         // The typed value leaves memory with its field.
                         o.edit = None;
@@ -270,10 +270,10 @@ impl Apps {
                         app: id.clone(),
                         name: name.clone(),
                     });
-                    let how = if deploy {
-                        "saved, the app takes it"
-                    } else {
-                        "saved"
+                    let how = match model::parse_applied(&body) {
+                        Some(a) => format!("saved, then {a}"),
+                        None if deploy => "saved; the app was not restarted".to_owned(),
+                        None => "saved".to_owned(),
                     };
                     this.note = Some(Note::Said(format!("{name}: {how}")));
                     this.load_env(&id, window, cx);
@@ -421,19 +421,14 @@ impl Apps {
                 let armed = self.opened.as_ref().is_some_and(|o| {
                     self.armed.as_deref() == Some(format!("rm-var:{}:{name}", o.id).as_str())
                 });
+                // Short when armed: a longer label wraps the row and moves the button away
+                // from under the pointer before the second click.
                 buttons = buttons.child(
-                    small_button(
-                        "env-remove",
-                        if armed {
-                            "remove? click again"
-                        } else {
-                            "remove"
-                        },
-                    )
-                    .when(armed, |b| b.text_color(bad()))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.remove_var(name.clone(), window, cx)
-                    })),
+                    small_button("env-remove", if armed { "remove?" } else { "remove" })
+                        .when(armed, |b| b.text_color(bad()))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.remove_var(name.clone(), window, cx)
+                        })),
                 );
             }
         }

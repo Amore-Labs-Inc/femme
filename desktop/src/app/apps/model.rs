@@ -301,6 +301,17 @@ pub(crate) fn parse_revealed(body: &str) -> Result<String, String> {
         .ok_or_else(|| "the daemon's answer has no value".into())
 }
 
+/// How a written variable reached the app (`applied` of a PUT …/env): `restart`, `redeploy`, or
+/// `None` when it was not applied.
+pub(crate) fn parse_applied(body: &str) -> Option<String> {
+    serde_json::from_str::<Value>(body)
+        .ok()?
+        .get("applied")?
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
 /// What an action says it did (`{"done": "…"}`).
 pub(crate) fn parse_done(body: &str) -> String {
     serde_json::from_str::<Value>(body)
