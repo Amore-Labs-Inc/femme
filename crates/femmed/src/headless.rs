@@ -1166,14 +1166,14 @@ impl Actor {
         if self.live {
             self.holder.agent_close_stdin().await.map_err(holder_err)?;
         }
-        self.moving = Some((spec, Instant::now() + MOVE_KILL));
+        // nothing runs: the timer moves it at once (not here: a long history is summarized first,
+        // and the client's request does not wait for that)
+        let wait = if self.live { MOVE_KILL } else { Duration::ZERO };
+        self.moving = Some((spec, Instant::now() + wait));
         self.update(d, None, |s| {
             s.status = SessionStatus::Starting;
             s.attention = Attention::None;
         });
-        if !self.live {
-            self.finish_move(d).await;
-        }
         Ok(())
     }
 
@@ -1220,7 +1220,19 @@ impl Actor {
             .clone()
             .or_else(|| back.as_ref().and_then(|b| b.effort.clone()));
         let budget = handoff::budget(to, model.as_deref());
-        let (turns, summarized) = handoff::fit(d, &s.cwd, handoff::turns(&new), budget).await;
+        let turns = handoff::turns(&new);
+        if !handoff::fits(&turns, budget) {
+            let secs = handoff::SUMMARY_MAX.as_secs();
+            self.event(
+                d,
+                &format!(
+                    "Moving to {}: the conversation is long, its older part is being summarized \
+                     ({secs} seconds at most)",
+                    spec.label
+                ),
+            );
+        }
+        let (turns, brought) = handoff::fit(d, &s.cwd, turns, budget).await;
         let given = handoff::write::give(
             &d.cfg.home,
             &s.cwd,
@@ -1264,9 +1276,16 @@ impl Actor {
             s.attention = Attention::None;
         });
         let mut note = format!("Moved to {}", spec.label);
-        if summarized {
-            note += ": the older part of the conversation came along as a summary";
-        }
+        note += match brought {
+            handoff::Brought::Whole => "",
+            handoff::Brought::Summary => {
+                ": the older part of the conversation came along as a summary"
+            }
+            handoff::Brought::Cut => {
+                ": the conversation was too long to bring along whole and no summary of its \
+                 older part could be made, so that part is left out"
+            }
+        };
         self.event(d, &note);
         tracing::info!(sid = %self.sid, ?from, ?to, back = back.is_some(), turns = turns.len(), "chat moved to another engine");
         match self.spawn_process(d, resume).await {
@@ -1410,11 +1429,16 @@ impl Actor {
             self.upgrade_at = Some(now + upgrade_every(&d.cfg));
             self.upgrade_check(d).await;
         }
-        if let Some((_, kill_at)) = self.moving.as_mut().filter(|(_, t)| *t <= now) {
-            // an engine that does not end when its stdin closes
-            *kill_at = now + MOVE_KILL;
-            if let Err(e) = self.holder.signal(Target::Agent, SIGTERM).await {
-                tracing::debug!(sid = %self.sid, %e, "move: the agent was not signalled");
+        if self.moving.as_ref().is_some_and(|(_, t)| *t <= now) {
+            if !self.live {
+                // no process to wait for (its engine had failed)
+                self.finish_move(d).await;
+            } else if let Some((_, kill_at)) = self.moving.as_mut() {
+                // an engine that does not end when its stdin closes
+                *kill_at = now + MOVE_KILL;
+                if let Err(e) = self.holder.signal(Target::Agent, SIGTERM).await {
+                    tracing::debug!(sid = %self.sid, %e, "move: the agent was not signalled");
+                }
             }
         }
     }

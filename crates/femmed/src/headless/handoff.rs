@@ -234,7 +234,7 @@ pub(crate) fn budget(agent: Agent, model: Option<&str>) -> usize {
 /// be summarized) and the newest (kept as said, starting with a user's turn when there is one).
 /// All of it is "newest" when it fits `budget`. A single turn bigger than the half is cut.
 pub(crate) fn split(mut turns: Vec<Turn>, budget: usize) -> (Vec<Turn>, Vec<Turn>) {
-    if size(&turns) <= budget {
+    if fits(&turns, budget) {
         return (Vec::new(), turns);
     }
     let half = budget / 2;
@@ -262,18 +262,24 @@ pub(crate) fn split(mut turns: Vec<Turn>, budget: usize) -> (Vec<Turn>, Vec<Turn
     (turns, recent)
 }
 
-/// What the summarizer is asked, before the conversation.
-const SUMMARIZE: &str = "Below is the older part of a conversation between a user and a coding \
-agent, which is being handed to another agent that cannot read it. Write the summary that agent \
-needs to go on: what the user wants and has decided, facts and names they gave (keep them \
-exact), what was done (files, commands, results), what is unfinished, and anything the user \
-asked to remember. Plain text, no preamble, at most 800 words.";
+/// What the summarizer is asked, before the conversation (`{part}`: which piece of it this is,
+/// `{words}`: how long its answer may be).
+const SUMMARIZE: &str = "Below is {part} of a conversation between a user and a coding agent, \
+which is being handed to another agent that cannot read it. Write the summary that agent needs to \
+go on: what the user wants and has decided, facts and names they gave (keep them exact), what was \
+done (files, commands, results), what is unfinished, and anything the user asked to remember. \
+Plain text, no preamble, at most {words} words.";
 
-/// The most of the older part one summarizing call reads; a longer one is folded in pieces.
-const CHUNK: usize = 240_000;
-/// Pieces summarized at most: older ones are left out.
-// ponytail: a chat with more than ~2 MB of older text loses its oldest part from the summary
-const CHUNKS: usize = 8;
+/// The most of the older part one summarizing call reads: under Haiku's window whatever the
+/// text (a token is 2.5 bytes of it at the least).
+const CHUNK: usize = 360_000;
+/// Pieces summarized at most, all at once: older ones are left out.
+// ponytail: a chat with more than ~2 MB of older text (the longest here had 1.9 MB at 34,000
+// items) loses its oldest part from the summary; summarize without the tool notes if one does
+const CHUNKS: usize = 6;
+/// The longest the summary step takes: its pieces are summarized side by side, and one that is
+/// not done by then is left out.
+pub(crate) const SUMMARY_MAX: Duration = Duration::from_secs(120);
 
 /// `text` in pieces of at most `max` bytes, cut at a line when one is near.
 fn pieces(text: &str, max: usize) -> Vec<&str> {
@@ -296,9 +302,43 @@ fn pieces(text: &str, max: usize) -> Vec<&str> {
     out
 }
 
-/// A summary of `older` by Claude's small model (as the daemon compacts a chat), `None` when it
-/// could not be made: no `claude`, or it failed or took too long.
-async fn summarize(d: &Daemon, cwd: &str, older: &[Turn]) -> Option<String> {
+/// What the summarizer is asked for piece `i` (from 0) of `n`, with `words` to answer in.
+fn ask_for(i: usize, n: usize, words: usize, piece: &str) -> String {
+    let part = if n == 1 {
+        "the older part".to_owned()
+    } else {
+        format!("part {} of {n} of the older part", i + 1)
+    };
+    let ask = SUMMARIZE
+        .replace("{part}", &part)
+        .replace("{words}", &words.to_string());
+    format!("{ask}\n\n--- the conversation ---\n\n{piece}")
+}
+
+/// The pieces' summaries as one text, oldest first; `None` when none was made.
+fn joined(parts: Vec<Option<String>>) -> Option<String> {
+    let n = parts.len();
+    if parts.iter().all(Option::is_none) {
+        return None;
+    }
+    if n == 1 {
+        return parts.into_iter().next().flatten();
+    }
+    let mut out = String::new();
+    for (i, p) in parts.into_iter().enumerate() {
+        out += &format!("Part {} of {n}:\n", i + 1);
+        out += p
+            .as_deref()
+            .map_or("(no summary of this part could be made)", str::trim);
+        out += "\n\n";
+    }
+    Some(out)
+}
+
+/// A summary of `older` in at most `max` bytes by Claude's small model (as the daemon compacts a
+/// chat), `None` when it could not be made: no `claude`, or it failed or took too long. A long
+/// one is summarized in pieces side by side, so the step takes [`SUMMARY_MAX`] at most.
+async fn summarize(d: &Daemon, cwd: &str, older: &[Turn], max: usize) -> Option<String> {
     let path = d.sessions.path(&d.cfg);
     let claude = find_on_path("claude", &path)?;
     let env = d.sessions.child_env(&d.cfg, &path);
@@ -307,15 +347,11 @@ async fn summarize(d: &Daemon, cwd: &str, older: &[Turn]) -> Option<String> {
     if all.len() > CHUNKS {
         all.drain(..all.len() - CHUNKS);
     }
-    let mut summary = String::new();
-    for piece in all {
-        let mut ask = SUMMARIZE.to_owned();
-        if !summary.is_empty() {
-            ask += "\n\nA summary of what came before this part (fold it into yours):\n";
-            ask += &summary;
-        }
-        ask += "\n\n--- the conversation ---\n\n";
-        ask += piece;
+    let n = all.len();
+    // a word is some seven bytes
+    let words = (max / 7 / n.max(1)).clamp(100, 800);
+    let runs = all.into_iter().enumerate().map(|(i, piece)| {
+        let ask = ask_for(i, n, words, piece);
         let mut cmd = tokio::process::Command::new(&claude);
         cmd.args([
             "-p",
@@ -330,20 +366,19 @@ async fn summarize(d: &Daemon, cwd: &str, older: &[Turn]) -> Option<String> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-        let run = async {
+        let run = async move {
             use tokio::io::AsyncWriteExt as _;
             let mut child = cmd.spawn().ok()?;
             let mut stdin = child.stdin.take()?;
             stdin.write_all(ask.as_bytes()).await.ok()?;
             drop(stdin);
             let out = child.wait_with_output().await.ok()?;
-            super::btw::answer_of(&out.stdout)
+            super::btw::answer_of(&out.stdout).filter(|s| !s.trim().is_empty())
         };
-        summary = tokio::time::timeout(Duration::from_secs(180), run)
-            .await
-            .ok()??;
-    }
-    Some(summary).filter(|s| !s.trim().is_empty())
+        async move { tokio::time::timeout(SUMMARY_MAX, run).await.ok().flatten() }
+    });
+    let summary = joined(futures::future::join_all(runs).await)?;
+    Some(cut(&summary, max))
 }
 
 /// The turns the summary stands in for: said by the user, taken by the agent.
@@ -362,25 +397,44 @@ fn summary_turns(summary: Option<String>, left_out: usize) -> [Turn; 2] {
     [Turn::user(text), Turn::agent("Understood.")]
 }
 
+/// How much of the conversation a moved chat brought along.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Brought {
+    /// All of it, as it was said.
+    Whole,
+    /// Its newest turns as said, the older part as a summary.
+    Summary,
+    /// Its newest turns only: no summary of the older part could be made.
+    Cut,
+}
+
+/// Whether `turns` go to an engine with `budget` whole ([`fit`] summarizes nothing).
+pub(crate) fn fits(turns: &[Turn], budget: usize) -> bool {
+    size(turns) <= budget
+}
+
 /// `turns` as the engine can take them: whole when they fit its window, else a summary of the
-/// older part and the newest turns as they were said (and `true`).
+/// older part (in a quarter of `budget` at most) and the newest turns as they were said.
 pub(crate) async fn fit(
     d: &Daemon,
     cwd: &str,
     turns: Vec<Turn>,
     budget: usize,
-) -> (Vec<Turn>, bool) {
+) -> (Vec<Turn>, Brought) {
     let (older, recent) = split(turns, budget);
     if older.is_empty() {
-        return (recent, false);
+        return (recent, Brought::Whole);
     }
-    let summary = summarize(d, cwd, &older).await;
-    if summary.is_none() {
+    let summary = summarize(d, cwd, &older, budget / 4).await;
+    let brought = if summary.is_some() {
+        Brought::Summary
+    } else {
         tracing::warn!("hand-off: the older part was not summarized, it is left out");
-    }
+        Brought::Cut
+    };
     let mut out = summary_turns(summary, older.len()).to_vec();
     out.extend(recent);
-    (out, true)
+    (out, brought)
 }
 
 /// What a moved chat's history opens with: the engine is told where the turns come from, and
@@ -570,6 +624,34 @@ mod tests {
         assert_eq!(pieces(text, 11), vec!["aaaa\nbbbb\n", "cccc\n"]);
         assert_eq!(pieces(text, 100), vec![text]);
         assert_eq!(pieces("ééé", 3), vec!["é", "é", "é"]);
+    }
+
+    #[test]
+    fn a_long_older_part_is_asked_for_in_parts_and_their_summaries_are_joined_in_order() {
+        let one = ask_for(0, 1, 800, "User:\nhi");
+        assert!(
+            one.starts_with("Below is the older part of a conversation"),
+            "{one}"
+        );
+        assert!(
+            one.contains("at most 800 words") && one.ends_with("User:\nhi"),
+            "{one}"
+        );
+        let third = ask_for(2, 6, 150, "x");
+        assert!(
+            third.starts_with("Below is part 3 of 6 of the older part"),
+            "{third}"
+        );
+        assert!(third.contains("at most 150 words"), "{third}");
+
+        assert_eq!(joined(vec![Some("all of it".into())]).unwrap(), "all of it");
+        assert_eq!(
+            joined(vec![Some("first".into()), None, Some(" third\n".into())]).unwrap(),
+            "Part 1 of 3:\nfirst\n\nPart 2 of 3:\n(no summary of this part could be made)\n\n\
+             Part 3 of 3:\nthird\n\n"
+        );
+        assert_eq!(joined(vec![None, None]), None);
+        assert_eq!(joined(vec![None]), None);
     }
 
     #[test]
