@@ -136,12 +136,7 @@ Object? forkOf(Session s) {
   final sid = s.agentSid;
   if (s.agent == Agent.shell || s.mode != Mode.headless) return null;
   if (sid == null || sid.isEmpty) return null;
-  return Req.sessionCreate(
-    cwd: s.cwd,
-    agent: s.agent,
-    resume: sid,
-    fork: true,
-  );
+  return Req.sessionCreate(cwd: s.cwd, agent: s.agent, resume: sid, fork: true);
 }
 
 Future<void> showChatMenu(BuildContext context, String sid) async {

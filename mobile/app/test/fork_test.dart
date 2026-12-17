@@ -18,13 +18,7 @@ Session chat({
 
 void main() {
   test('every engine forks its own conversation, as a headless chat', () {
-    for (final agent in [
-      'Claude',
-      'Codex',
-      'Pi',
-      'Antigravity',
-      'Opencode',
-    ]) {
+    for (final agent in ['Claude', 'Codex', 'Pi', 'Antigravity', 'Opencode']) {
       final req = forkOf(chat(agent: agent));
       expect(req, isNotNull, reason: agent);
       final body = (req! as Map)['SessionCreate'] as Map;
@@ -35,11 +29,14 @@ void main() {
     }
   });
 
-  test('a shell, a terminal chat, and a chat with no engine id cannot fork', () {
-    expect(forkOf(chat(agent: 'Shell')), isNull);
-    expect(forkOf(chat(mode: 'Tui')), isNull);
-    expect(forkOf(chat(mode: 'Tui', agent: 'Opencode')), isNull);
-    expect(forkOf(chat(agentSid: null)), isNull);
-    expect(forkOf(chat(agentSid: '')), isNull);
-  });
+  test(
+    'a shell, a terminal chat, and a chat with no engine id cannot fork',
+    () {
+      expect(forkOf(chat(agent: 'Shell')), isNull);
+      expect(forkOf(chat(mode: 'Tui')), isNull);
+      expect(forkOf(chat(mode: 'Tui', agent: 'Opencode')), isNull);
+      expect(forkOf(chat(agentSid: null)), isNull);
+      expect(forkOf(chat(agentSid: '')), isNull);
+    },
+  );
 }
