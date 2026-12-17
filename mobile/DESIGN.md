@@ -328,3 +328,12 @@ runs of the Linux build: zero exceptions.
 `Scope::Attention` is not built on purpose: Now subscribes only to the blocked sessions (a
 handful at a time), which is one small stream per open question; a merged scope would save
 nothing a phone can feel. Build it when a box has hundreds of blocked sessions at once.
+**Chats, new chat and /model** (2026-12-17, as on the desktop): the Chats tab lists working chats
+first, then the latest worked on (the session row's `rev`, one counter over the box), then the
+newest. The `+` asks `New chat` (a Claude chat at once, in the box's home or the folder's), `New
+chat in a folder…` (the folder sheet) or `Previous chat…` (the box's Claude Code conversations and
+pi sessions no chat holds, newest first, searchable; a tap goes on with it in its folder, a copy
+while a terminal has it open). `/model` lists codex, antigravity, subq savant and inkling beside
+Claude's models and deepseek; another engine, or any model in a non-Claude chat, swaps a chat
+that has not run a turn for a new one on it in the same folder, and says so in one that has.
+Antigravity and opencode chats are known to the app (they read as shells before).
