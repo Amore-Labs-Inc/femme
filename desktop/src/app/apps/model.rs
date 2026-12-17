@@ -341,6 +341,19 @@ pub(crate) fn mark(status: &str) -> Mark {
     Mark { glyph, word, tone }
 }
 
+/// The mark of app `a`. A FEMME app runs inside FEMME, on no machine: it has no state to be up
+/// or down in, so it is called what it is, with no mark that would suggest either.
+pub(crate) fn mark_of(a: &App) -> Mark {
+    if a.source == "femme" && a.status.is_empty() {
+        return Mark {
+            glyph: "",
+            word: "FEMME app".to_owned(),
+            tone: Tone::Unknown,
+        };
+    }
+    mark(&a.status)
+}
+
 /// The heading an app is listed under: its organisation, else where it runs and how.
 pub(crate) fn group_name(a: &App) -> String {
     if !a.org.is_empty() {
@@ -415,8 +428,8 @@ pub(crate) fn grouped<'a>(
 
 /// The line under an opened app's title: `● up · web1 · deployed 1d ago`.
 pub(crate) fn status_line(a: &App, now: i64) -> String {
-    let m = mark(&a.status);
-    let mut parts = vec![format!("{} {}", m.glyph, m.word)];
+    let m = mark_of(a);
+    let mut parts = vec![format!("{} {}", m.glyph, m.word).trim().to_owned()];
     if !a.place.is_empty() {
         parts.push(a.place.clone());
     }

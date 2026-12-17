@@ -290,3 +290,22 @@ fn a_write_says_how_the_app_took_it() {
     );
     assert_eq!(parse_applied("junk"), None);
 }
+
+#[test]
+fn a_femme_app_is_called_that_and_not_unknown() {
+    let town = App {
+        source: "femme".into(),
+        ..Default::default()
+    };
+    let m = mark_of(&town);
+    assert_eq!((m.glyph, m.word.as_str()), ("", "FEMME app"));
+    assert!(status_line(&town, 0).starts_with("FEMME app"));
+    // Anything else with no status is still unknown, and a FEMME app with one shows it.
+    assert_eq!(mark_of(&App::default()).word, "unknown");
+    let up = App {
+        source: "femme".into(),
+        status: "up".into(),
+        ..Default::default()
+    };
+    assert_eq!(mark_of(&up).word, "up");
+}
