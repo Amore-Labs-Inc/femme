@@ -6,7 +6,7 @@
 # `host` by path: they are tiny and pull in no Bevy.
 [workspace]
 resolver = "2"
-members = ["abi", "host", "sdk"]
+members = ["abi", "host", "sdk", "runner"]
 
 [workspace.package]
 version = "0.1.0"
