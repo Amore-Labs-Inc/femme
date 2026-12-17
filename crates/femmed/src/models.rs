@@ -26,7 +26,7 @@ const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// The names `resolve` knows, for the error that says so.
 pub const KNOWN: &str = "opus, fable, sonnet, haiku (Claude Code); subq savant (opencode); \
-gemini 4 neon, carbon, hydrogen (Antigravity); deepseek (pi); codex";
+gemini 4 neon, carbon, hydrogen (Antigravity); deepseek, inkling (pi); codex";
 
 fn effort_word(w: &str) -> Option<&'static str> {
     match w {
@@ -92,6 +92,13 @@ pub fn resolve(name: &str, effort: Option<&str>) -> Result<Spec, String> {
             Some("opengateway/deepseek/deepseek-v4.1-flash-ultrafast".to_owned()),
             None,
         )
+    } else if has("inkling") {
+        // the local model, where one is served (the laptop): pi's `inkling` provider
+        (
+            Agent::Pi,
+            Some("inkling/inkling-2-mini-sq-10".to_owned()),
+            None,
+        )
     } else if has("opus") {
         claude("claude-opus-5-5")
     } else if has("fable") {
@@ -150,6 +157,17 @@ mod tests {
                 None
             )
         );
+    }
+
+    #[test]
+    fn the_engines_the_model_menu_names() {
+        assert_eq!(of("codex"), (Agent::Codex, None, None));
+        assert_eq!(
+            of("inkling"),
+            (Agent::Pi, Some("inkling/inkling-2-mini-sq-10".into()), None)
+        );
+        assert_eq!(of("antigravity").0, Agent::Antigravity);
+        assert_eq!(of("subq").0, Agent::Opencode);
     }
 
     #[test]
