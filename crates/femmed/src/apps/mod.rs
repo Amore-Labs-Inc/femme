@@ -425,3 +425,6 @@ pub(crate) async fn call(
         _ => problem(404, "not an apps route"),
     }
 }
+
+#[cfg(test)]
+mod tests;
