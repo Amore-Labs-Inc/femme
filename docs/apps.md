@@ -5,8 +5,9 @@ whether anything used it in the last 30 days. The same list serves you (`femmed 
 panel in the desktop and a screen on the phone) and every agent, so nobody has to be told where
 things are.
 
-This page describes what exists today: the registry, its read side and the log of what happens
-to the apps. Changing an app (environment variables, deploys, exec) comes next.
+This page describes what exists today: the registry, the log of what happens to the apps, their
+environment in the key vault, and acting on an app (deploy, restart, a command inside it, its
+logs). The desktop panel, the phone screen and deleting an app come next.
 
 ## Where apps are looked for
 
@@ -23,6 +24,7 @@ dokploy_key = "DOKPLOY_API_KEY"     # the key in the vault (docs/keys.md) the pa
 units = ["extra-unit"]              # more systemd user units than the ones in ~/.config/systemd/user
 system_units = ["caddy"]            # systemd system units that are apps
 caddy = true                        # read its Caddyfile for the domains (the default)
+caddy_log = "/var/log/caddy/access.log"   # its access log, for request counts (see In use)
 
 [aws]
 regions = ["eu-central-1", "eu-north-1"]
@@ -52,6 +54,7 @@ never a value.
 
 An app counts as in use when one of these holds, and the list says which:
 
+- it was asked for over the web in the last 30 days (the count of requests, see below),
 - it was deployed in the last 30 days,
 - it was made in the last 30 days,
 - it ran in the last 30 days (a machine that is stopped now, a service a timer starts),
@@ -60,6 +63,12 @@ An app counts as in use when one of these holds, and the list says which:
   received since the look before to the day's sum (`usage.json` in the state folder, 45 days).
 
 `femmed apps` lists the apps in use; `--all` adds the rest.
+
+Requests are counted from the proxies' access logs, where a host names one: `traefik_log` (the
+JSON access log of Dokploy's Traefik) or `caddy_log` (Caddy's). Each look takes the log, empties
+it and adds the count per site to the day's sum, so the log never grows; a site's count goes to
+the app that has that domain. The logs are set to keep the site, the status and the time only:
+no address, no path, no header. Counting starts the day the logs are switched on.
 
 ## Manifests
 
@@ -88,20 +97,99 @@ femmed apps new <id>                     a manifest for an app discovery does no
 femmed apps adopt                        a manifest for every app found that has none
 femmed apps doctor                       what could not be reached or matched
 femmed apps events [--last N] [--json]   what happened lately: deployed, down, up, made, removed
+
+femmed apps deploy|redeploy <id>         a Dokploy app: fetch and build, or build what it has
+femmed apps restart|stop|start <id>      a Dokploy app, a container, a service, a machine
+femmed apps exec <id> [--service S] [--user U] -- <command>
+                                         a command inside its container, or on its host for a service
+femmed apps admin <id> -- <arguments>    its admin CLI (admin.cli of its manifest)
+femmed apps logs <id> [--tail N] [--since 1h] [-f] [--service S]
+
+femmed apps secrets import               every Dokploy app's environment into the vault
+femmed apps env <id>                     its variables: names, and values that are not secrets
+femmed apps env <id> set NAME            the value from stdin; or --from-key KEY (a vault key),
+                                         --from app:NAME (another app's), --generate 32
+                                         (--secret / --plain, --no-deploy)
+femmed apps env <id> rm NAME             (--no-deploy)
+femmed apps env <id> undo                the change before, put back
+femmed apps env <id> sync [--pull|--push]   settle a variable changed on both sides
+femmed apps env <id> run -- <command>    a command here with the app's variables
 ```
+
+## Acting on an app
+
+`exec` goes into the app's running container (`docker exec`, as root unless `--user`); for a
+compose app `--service` picks which. For a service on a host it runs the line there. One word
+after `--` is a shell line, several are a program and its arguments. `admin` is the same with
+the program the manifest names (`admin.cli`, in `admin.service`, on the host when
+`admin.where = "host"`); an app with `admin.cli = "none"` answers that it has none. Everything
+these three print passes through the scrub: each secret FEMME holds (the vault's keys and every
+app's secret variables) comes out as `[ITS_NAME]`, in plain, base64, hex, percent and
+JSON-escaped form. `exec`, `admin` and `logs` run in the `femmed` you typed, not in the daemon,
+so they work while it is down.
+
+`restart` of a Dokploy application is the panel's reload (the service starts again with the
+environment as saved); a compose is stopped and started. Outside Dokploy it is `docker restart`,
+`systemctl restart` or a reboot of the machine.
+
+Two things are refused. FEMME never stops the machine it runs on. And a machine that carries
+other apps (the Dokploy host) is stopped or rebooted only by you, from the desktop or the phone:
+an agent's `femmed apps stop` on it answers why not.
+
+## Secrets
+
+`femmed apps secrets import` reads every Dokploy app's environment and seals it in the vault
+(`apps/secrets.json` in the state folder, the same key and cipher as `femmed keys`,
+docs/keys.md). Dokploy is only read. From then on the vault is where you and the agents change
+a variable, and Dokploy is told.
+
+- **Masked.** A variable is a secret when its name says so (`KEY`, `TOKEN`, `SECRET`,
+  `PASSWORD` and so on), when its value looks like one (a URL with a password in it, a long
+  random string) or when you flag it; a `NEXT_PUBLIC_` name never is. `femmed apps env <id>`
+  prints a secret as `•••• (secret, 43 chars)`; a plain one (`PORT`, `NEXT_PUBLIC_SITE_URL`) in
+  full. No command and no route an agent can call answers a secret's value.
+- **Set without seeing.** An agent sets a value it never reads: `--generate 32`, `--from-key
+  STRIPE_KEY` (a key of the vault), `--from other-app:NAME`, or stdin. A value taken that way is
+  a secret whatever its name is.
+- **Written back.** A change is written to Dokploy with what that app needs to pick it up: a
+  restart, or a redeploy for a compose and for a build-time name (`NEXT_PUBLIC_`, `VITE_`,
+  `PUBLIC_`). `--no-deploy` writes it and leaves the app as it runs. `undo` puts the values of
+  before the last change back, the same way.
+- **Both ways.** Each look compares Dokploy's environment with the vault's and with what both
+  held last time. A variable changed only in Dokploy's panel is taken into the vault
+  (`env_drift` in the events); one changed only in the vault is written at the next push. One
+  changed on both sides waits (`env_conflict`): `femmed apps env <id> sync --pull` takes
+  Dokploy's, `--push` the vault's.
+- **Shown to you only.** `POST /api/apps/<id>/env/<NAME>/reveal` answers the value to an
+  enrolled desktop or phone and to nothing else, and writes `secret_revealed` in the events.
+  Making a secret plain is the same thing and has the same rule.
+- **Used.** `femmed apps env <id> run -- <command>` runs a command on this machine with the
+  app's variables in its environment, its output scrubbed like `femmed keys run`.
+
+What this does not do: agents on the box run as you, so `ssh` to a host and `docker inspect`
+there print an app's environment with no scrub in the way, and Dokploy keeps its own copy of
+every value. Masking stops a secret landing in a transcript by accident; it is not a wall.
+The scrub replaces values it holds: a secret that an app prints cut in pieces, or one FEMME
+was never given, passes.
 
 ## Events
 
 Each look is compared with the one before, and what changed is written down, numbered
 (`events.jsonl` in the state folder, the newest 5,000): `created`, `removed`, `up`, `down`,
 `stopped`, `error`, `deploying`, `deployed`, `deploy_failed`, `env_changed` (names only),
-`domain_changed`. A machine that could not be reached in a look says nothing about its apps in
+`domain_changed`, and what was done through FEMME, with who did it: `env_imported`,
+`env_drift`, `env_conflict`, `secret_revealed`, and `action` (`restart by chat 01ABC`). A machine that could not be reached in a look says nothing about its apps in
 that look, so an ssh hiccup is not a wave of `removed`. `GET /api/apps/events?since=<rev>&last=<n>`
 answers the events after a number.
 
 The apps ask the daemon the same things: `Req::BoardApi` with `GET /api/apps` (`?all=1`,
 `?fresh=1`), `GET` and `PATCH /api/apps/<id>`, `POST /api/apps/adopt`, `POST /api/apps/new`,
-`GET /api/apps/events`.
+`GET /api/apps/events`, `POST /api/apps/<id>/action` (`{"action": "restart"}`),
+`POST /api/apps/secrets/import`, and under `/api/apps/<id>/env`: `GET`, `PUT`
+(`{"name", "value" | "from_key" | "from" | "generate", "secret", "deploy"}`), `DELETE /<NAME>`,
+`POST /undo`, `POST /sync` (`{"side": "pull" | "push"}`), `POST /<NAME>/reveal`,
+`POST /<NAME>/flag` (`{"secret": true}`). The daemon knows which device asks; the `femmed` CLI
+counts as an agent.
 An older daemon answers that the path is not one of its own.
 
 ## How agents know
@@ -131,6 +219,8 @@ edit `server/rules/femme.md` and push: the next deploy rewrites all five.
 
 `FEMME_APPS_SSH` names a program to run in place of `ssh`. The test
 `a_look_asks_the_panel_and_docker_over_ssh_and_no_value_is_kept` (`crates/femmed/src/apps/tests.rs`)
-uses a script that answers as the panel and Docker would. For a look at the real machines that
+uses a script that answers as the panel and Docker would;
+`secrets_go_into_the_vault_are_masked_written_back_and_shown_only_to_the_user` uses one that
+remembers what is saved to it. For a look at the real machines that
 touches no live state, run the built `femmed apps` with `HOME` and `FEMME_STATE` pointed at
 scratch folders that hold a `hosts.toml` and the panel's key.
