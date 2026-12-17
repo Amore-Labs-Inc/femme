@@ -667,6 +667,73 @@ fn synthetic_a_resumed_threads_numbered_history_is_not_reported_again() {
     assert_eq!(ids, ["msg_live"]);
 }
 
+/// A fork is Codex's own `thread/fork`: the original's id, the chat's model and effort said
+/// again (a fork takes neither over), no history asked for. The copy's id is the answer's.
+#[test]
+fn synthetic_a_fork_is_thread_fork_with_the_model_and_effort_said_again() {
+    let (mut d, mut out) = (CodexDriver::new(), Out::default());
+    let l = Launch {
+        cwd: "/w".into(),
+        model: Some("gpt-6.3-astra".into()),
+        effort: Some("ultra".into()),
+        fork_from: Some("t1".into()),
+        ..Launch::default()
+    };
+    d.on_start(&l, &mut out);
+    d.prompt("hi", PromptHow::Queue, &mut out).unwrap();
+    written(&mut out);
+    let mut off = 0;
+    let (_, w) = feed(&mut d, &mut off, json!({"id": 1, "result": {}}));
+    assert_eq!(w[1]["method"], "thread/fork");
+    assert_eq!(
+        w[1]["params"],
+        json!({"threadId": "t1", "cwd": "/w", "approvalPolicy": "never", "sandbox": "danger-full-access",
+               "model": "gpt-6.3-astra", "excludeTurns": true, "config": {"model_reasoning_effort": "ultra"}})
+    );
+    let thread = json!({"id": "t2", "forkedFromId": "t1", "turns": []});
+    let (ev, w) = feed(
+        &mut d,
+        &mut off,
+        json!({"id": w[1]["id"], "result": {"thread": thread, "model": "gpt-6.3-astra"}}),
+    );
+    assert_eq!(
+        ev[0],
+        AgentEvent::Started {
+            agent_sid: "t2".into(),
+            model: Some("gpt-6.3-astra".into()),
+        }
+    );
+    // the waiting prompt runs on the copy, at the chat's effort
+    assert_eq!(
+        (
+            w[0]["method"].as_str(),
+            &w[0]["params"]["threadId"],
+            &w[0]["params"]["effort"]
+        ),
+        (Some("turn/start"), &json!("t2"), &json!("ultra"))
+    );
+    // a fork that fails says so and starts no other thread in its place
+    let (mut d, mut out) = (CodexDriver::new(), Out::default());
+    d.on_start(&l, &mut out);
+    written(&mut out);
+    let mut off = 0;
+    let (_, w) = feed(&mut d, &mut off, json!({"id": 1, "result": {}}));
+    let (ev, w) = feed(
+        &mut d,
+        &mut off,
+        json!({"id": w[1]["id"], "error": {"code": -32600, "message": "no rollout found"}}),
+    );
+    assert!(matches!(
+        &ev[0],
+        AgentEvent::ItemCompleted {
+            kind: ItemKind::Event,
+            status: ItemStatus::Failed,
+            ..
+        }
+    ));
+    assert!(w.is_empty(), "{w:?}");
+}
+
 #[test]
 fn synthetic_failed_resume_starts_a_new_thread() {
     let (mut d, mut out) = (CodexDriver::new(), Out::default());

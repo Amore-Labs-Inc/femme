@@ -120,6 +120,7 @@ pub const SENT: &[&str] = &[
     "initialized",
     "thread/start",
     "thread/resume",
+    "thread/fork",
     "turn/start",
     "turn/steer",
     "turn/interrupt",
@@ -399,12 +400,25 @@ impl CodexDriver {
         self.inited = true;
         out.line(&json!({"method": "initialized"}));
         let mut p = self.thread_params();
-        let method = match self.launch.resume.clone() {
-            Some(t) => {
+        let method = match (self.launch.fork_from.clone(), self.launch.resume.clone()) {
+            // A copy of another thread, which goes on untouched. Codex gives the copy an id of
+            // its own (`Started` says which) and neither the model nor the effort of the
+            // original: the model goes in the thread's parameters, the effort as the thread's
+            // setting (the fork takes no `effort`) and with every turn. Its history is not asked
+            // for: the daemon copied the chat's transcript.
+            (Some(source), _) => {
+                p["threadId"] = json!(source);
+                p["excludeTurns"] = json!(true);
+                if let Some(e) = self.launch.effort.as_deref().filter(|e| !e.is_empty()) {
+                    p["config"] = json!({"model_reasoning_effort": e});
+                }
+                "thread/fork"
+            }
+            (None, Some(t)) => {
                 p["threadId"] = json!(t);
                 "thread/resume"
             }
-            None => "thread/start",
+            (None, None) => "thread/start",
         };
         self.send(out, method, Some(p), Pending::Thread(method));
         if std::mem::take(&mut self.want_limits) {
