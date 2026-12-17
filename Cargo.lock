@@ -840,6 +840,7 @@ dependencies = [
 name = "femmed"
 version = "0.7.0"
 dependencies = [
+ "aho-corasick",
  "anyhow",
  "async-trait",
  "axum",
