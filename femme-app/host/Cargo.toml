@@ -11,3 +11,13 @@ publish.workspace = true
 femme-app-abi.workspace = true
 libloading = "0.9"
 serde_json.workspace = true
+# Only with the `wayland` feature. "system" is the real libwayland underneath: the region
+# shares the toolkit's connection by pointer, which the pure-Rust backend cannot do.
+wayland-backend = { version = "0.3", features = ["client_system"], optional = true }
+wayland-client = { version = "0.31", features = ["system"], optional = true }
+wayland-protocols = { version = "0.32", features = ["client"], optional = true }
+
+[features]
+# A region inside the host's own Wayland window for the app to draw on (`wayland::Region`).
+# Off by default, so a host that gives the app a whole window pulls in no Wayland crates.
+wayland = ["dep:wayland-backend", "dep:wayland-client", "dep:wayland-protocols"]

@@ -30,6 +30,9 @@ use std::sync::Arc;
 
 pub use femme_app_abi as abi;
 
+#[cfg(feature = "wayland")]
+pub mod wayland;
+
 /// Why a library could not be used.
 #[derive(Debug)]
 pub enum LoadError {
