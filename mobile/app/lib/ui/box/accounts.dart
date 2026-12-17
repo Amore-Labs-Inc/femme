@@ -10,6 +10,7 @@ import '../femme.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'add_account.dart';
+import 'codex_accounts.dart';
 import 'poll.dart';
 import 'prs.dart';
 
@@ -165,48 +166,57 @@ class _AccountsSectionState extends State<AccountsSection> with Polling {
     final muted = FemmeColors.mutedC.resolveFrom(context);
     final accounts = _accounts;
     final now = DateTime.now();
-    return CupertinoListSection.insetGrouped(
-      header: const Text('Accounts'),
-      footer: _meta == null && !_capsKnown
-          ? null
-          : sectionFooter(
-              context,
-              [
-                if (_meta != null) '${schedulerLine(_meta!)}.',
-                if (_capsKnown)
-                  'Caps: the box moves on when an account reaches them '
-                      '($capMin–$capMax %, empty = box default'
-                      '${_defaultCap == null ? '' : ' $_defaultCap %'}).',
-              ].join('\n'),
-            ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (accounts == null && _error == null)
-          const CupertinoListTile(title: CupertinoActivityIndicator()),
-        if (_error != null)
-          CupertinoListTile(
-            title: Text(_error!, style: TextStyle(color: muted)),
-          ),
-        for (final a in accounts ?? const <Account>[])
-          _AccountTile(
-            account: a,
-            now: now,
-            switching: _switching == a.number,
-            onSwitch: a.active || _switching != null ? null : () => _switch(a),
-            caps: _capsKnown ? _capOf(a.number) : null,
-            defaultCap: _defaultCap,
-            onCap: (v) => _setCap(a.number, v),
-          ),
-        if (accounts != null)
-          CupertinoListTile(
-            leading: const Icon(CupertinoIcons.add_circled),
-            title: Text(
-              _loginLink == null
-                  ? 'Add Claude account'
-                  : 'Finish adding the account',
-            ),
-            onTap: _switching == null ? _add : null,
-          ),
-        if (_aws != null) _AwsTile(_aws!),
+        CupertinoListSection.insetGrouped(
+          header: const Text('Accounts'),
+          footer: _meta == null && !_capsKnown
+              ? null
+              : sectionFooter(
+                  context,
+                  [
+                    if (_meta != null) '${schedulerLine(_meta!)}.',
+                    if (_capsKnown)
+                      'Caps: the box moves on when an account reaches them '
+                          '($capMin–$capMax %, empty = box default'
+                          '${_defaultCap == null ? '' : ' $_defaultCap %'}).',
+                  ].join('\n'),
+                ),
+          children: [
+            if (accounts == null && _error == null)
+              const CupertinoListTile(title: CupertinoActivityIndicator()),
+            if (_error != null)
+              CupertinoListTile(
+                title: Text(_error!, style: TextStyle(color: muted)),
+              ),
+            for (final a in accounts ?? const <Account>[])
+              _AccountTile(
+                account: a,
+                now: now,
+                switching: _switching == a.number,
+                onSwitch: a.active || _switching != null
+                    ? null
+                    : () => _switch(a),
+                caps: _capsKnown ? _capOf(a.number) : null,
+                defaultCap: _defaultCap,
+                onCap: (v) => _setCap(a.number, v),
+              ),
+            if (accounts != null)
+              CupertinoListTile(
+                leading: const Icon(CupertinoIcons.add_circled),
+                title: Text(
+                  _loginLink == null
+                      ? 'Add Claude account'
+                      : 'Finish adding the account',
+                ),
+                onTap: _switching == null ? _add : null,
+              ),
+            if (_aws != null) _AwsTile(_aws!),
+          ],
+        ),
+        // Codex's card sits below Claude's (its own sign-in, caps and usage).
+        const CodexAccountsSection(),
       ],
     );
   }
