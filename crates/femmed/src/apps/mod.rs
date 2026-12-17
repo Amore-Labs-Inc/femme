@@ -11,15 +11,22 @@
 //!
 //! "In use" is `Found::evidence`: made or deployed in the last 30 days, or up with traffic.
 
+mod act;
 mod aws;
 mod caddy;
 mod cli;
 mod docker;
 mod dokploy;
+mod env;
 mod events;
+mod exec;
 mod found;
 mod host;
 mod manifest;
+mod requests;
+pub(crate) mod scrub;
+pub(crate) mod secrets;
+mod sync;
 mod systemd;
 mod traffic;
 
@@ -30,7 +37,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+pub(crate) use act::Who;
 pub(crate) use cli::{cli, Ask};
+pub(crate) use exec::What;
 use found::Found;
 use host::Hosts;
 use manifest::Manifest;
@@ -43,7 +52,7 @@ const POLL: std::time::Duration = std::time::Duration::from_secs(120);
 /// Below this many bytes in 30 days an app has only been asked whether it is alive.
 const RX_FLOOR: u64 = 1_000_000;
 /// Ids that are routes.
-const ROUTES: [&str; 4] = ["adopt", "new", "events", "feed"];
+const ROUTES: [&str; 5] = ["adopt", "new", "events", "feed", "secrets"];
 
 /// Whether a `BoardApi` call is for the apps.
 pub(crate) fn is_ours(path: &str) -> bool {
@@ -66,6 +75,9 @@ struct Snapshot {
     at: String,
     found: Vec<Found>,
     problems: Vec<String>,
+    /// The requests each site got since the look before, from the hosts' access logs.
+    #[serde(default)]
+    requests: BTreeMap<String, u64>,
 }
 
 fn cache(state: &Path) -> PathBuf {
@@ -108,8 +120,12 @@ fn fold(found: Vec<Found>, listed: &[String]) -> Vec<Found> {
     apps
 }
 
+/// A Dokploy app's environment text as the panel has it now: (host, name, text). It goes to the
+/// vault (`sync.rs`) and is never kept with what was found.
+type Env = (String, String, String);
+
 /// Looks at every source of every host now.
-async fn discover(hosts: &Hosts, state: &Path) -> Snapshot {
+async fn discover(hosts: &Hosts, state: &Path) -> (Snapshot, Vec<Env>) {
     let mut jobs = Vec::new();
     for (name, host) in &hosts.host {
         jobs.push(async move {
@@ -144,14 +160,22 @@ async fn discover(hosts: &Hosts, state: &Path) -> Snapshot {
                     _ => Some(systemd::discover(name, host).await),
                 }
             };
-            let (panel, containers, units, sites) = tokio::join!(panel, containers, units, sites);
-            let (mut found, mut problems) = (Vec::new(), Vec::new());
+            let hits = requests::collect(host);
+            let (panel, containers, units, sites, hits) =
+                tokio::join!(panel, containers, units, sites, hits);
+            let (mut found, mut problems, mut envs) = (Vec::new(), Vec::new(), Vec::new());
             let docker_read = matches!(containers, Some(Ok(_)));
-            for (source, got) in [
-                ("Dokploy", panel),
-                ("Docker", containers),
-                ("systemd", units),
-            ] {
+            match panel {
+                Some(Ok(apps)) => {
+                    for (f, env) in apps {
+                        envs.push((f.host.clone(), f.name.clone(), env));
+                        found.push(f);
+                    }
+                }
+                Some(Err(e)) => problems.push(format!("{name}: Dokploy: {e}")),
+                None => {}
+            }
+            for (source, got) in [("Docker", containers), ("systemd", units)] {
                 match got {
                     Some(Ok(apps)) => found.extend(apps),
                     Some(Err(e)) => problems.push(format!("{name}: {source}: {e}")),
@@ -159,24 +183,36 @@ async fn discover(hosts: &Hosts, state: &Path) -> Snapshot {
                 }
             }
             caddy::apply(&mut found, name, &sites);
-            (name.clone(), found, problems, docker_read)
+            let hits = hits.unwrap_or_else(|e| {
+                problems.push(format!("{name}: access log: {e}"));
+                BTreeMap::new()
+            });
+            (name.clone(), found, problems, docker_read, hits, envs)
         });
     }
     let (per_host, (machines, aws_problems)) =
         tokio::join!(futures::future::join_all(jobs), aws::discover(&hosts.aws));
     let (mut found, mut problems, mut listed) = (machines, aws_problems, Vec::new());
-    for (name, f, p, docker_read) in per_host {
+    let mut requests: BTreeMap<String, u64> = BTreeMap::new();
+    let mut envs = Vec::new();
+    for (name, f, p, docker_read, hits, e) in per_host {
         found.extend(f);
         problems.extend(p);
+        envs.extend(e);
+        for (site, n) in hits {
+            *requests.entry(site).or_default() += n;
+        }
         if docker_read {
             listed.push(name);
         }
     }
-    Snapshot {
+    let snapshot = Snapshot {
         at: Utc::now().to_rfc3339(),
         found: fold(found, &listed),
         problems,
-    }
+        requests,
+    };
+    (snapshot, envs)
 }
 
 /// One look at a time, across the daemon and every `femmed apps`: the lock is held until the
@@ -199,7 +235,14 @@ async fn turn(state: &Path) -> Option<std::fs::File> {
 
 /// What a new look adds to what is kept: the events since the look before, and the day's
 /// traffic.
-fn log(home: &Path, state: &Path, before: Option<&Snapshot>, now: &Snapshot) {
+fn log(
+    home: &Path,
+    state: &Path,
+    before: Option<&Snapshot>,
+    now: &Snapshot,
+    envs: &[Env],
+    import: bool,
+) {
     let (manifests, _) = manifest::load_all(&manifest::dir(home));
     let by_id = |found: &[Found]| -> BTreeMap<String, Found> {
         join(manifests.clone(), found.to_vec())
@@ -214,14 +257,28 @@ fn log(home: &Path, state: &Path, before: Option<&Snapshot>, now: &Snapshot) {
         .filter_map(|p| p.split(": ").next())
         .map(|host| host.replacen("aws ", "aws:", 1))
         .collect();
-    if let Some(before) = before {
-        let happened = events::diff(&by_id(&before.found), &by_id(&now.found), &unread);
-        if let Err(e) = events::append(state, &now.at, happened) {
-            tracing::warn!("apps: the events were not kept: {e}");
-        }
+    let apps = by_id(&now.found);
+    let mut happened = match before {
+        Some(before) => events::diff(&by_id(&before.found), &apps, &unread),
+        None => Vec::new(),
+    };
+    // What Dokploy has for each app's environment, by the app's id, for the vault.
+    let theirs: Vec<(String, String)> = envs
+        .iter()
+        .filter_map(|(host, name, text)| {
+            let own = |f: &Found| f.kind == "dokploy" && f.host == *host && f.name == *name;
+            let id = apps.iter().find(|(_, f)| own(f))?.0;
+            Some((id.clone(), text.clone()))
+        })
+        .collect();
+    happened.extend(sync::take_in(state, &theirs, import));
+    if let Err(e) = events::append(state, &now.at, happened) {
+        tracing::warn!("apps: the events were not kept: {e}");
     }
     let mut usage = traffic::Usage::load(state);
-    usage.sample(now.at.get(..10).unwrap_or(""), &now.found);
+    let day = now.at.get(..10).unwrap_or("");
+    usage.sample(day, &now.found);
+    usage.hits(day, &now.requests);
     if let Err(e) = usage.save(state) {
         tracing::warn!("apps: the traffic was not kept: {e}");
     }
@@ -232,7 +289,7 @@ fn log(home: &Path, state: &Path, before: Option<&Snapshot>, now: &Snapshot) {
 pub async fn poll(home: PathBuf, state: PathBuf) {
     loop {
         if manifest::dir(&home).join("hosts.toml").exists() {
-            if let Err(why) = snapshot(&home, &state, true).await {
+            if let Err(why) = snapshot(&home, &state, true, false).await {
                 tracing::warn!("apps: {why}");
             }
         }
@@ -241,7 +298,14 @@ pub async fn poll(home: PathBuf, state: PathBuf) {
 }
 
 /// What was found: the last look if it is fresh enough, else a new one (kept for the next ask).
-async fn snapshot(home: &Path, state: &Path, fresh: bool) -> Result<Snapshot, String> {
+/// `import` (a fresh look only) also takes into the vault the environment of the Dokploy apps
+/// it does not hold yet.
+async fn snapshot(
+    home: &Path,
+    state: &Path,
+    fresh: bool,
+    import: bool,
+) -> Result<Snapshot, String> {
     let Some(hosts) = Hosts::load(&manifest::dir(home))? else {
         return Ok(Snapshot {
             problems: vec![format!(
@@ -266,10 +330,11 @@ async fn snapshot(home: &Path, state: &Path, fresh: bool) -> Result<Snapshot, St
     let _turn = turn(state).await;
     let before = kept();
     // Another look ended while this one waited for its turn: that one is fresh.
-    if let Some(theirs) = before.clone().filter(|s| at(s).is_some_and(|t| t > asked)) {
+    let newer = |s: &Snapshot| !import && at(s).is_some_and(|t| t > asked);
+    if let Some(theirs) = before.clone().filter(newer) {
         return Ok(theirs);
     }
-    let now = discover(&hosts, state).await;
+    let (now, envs) = discover(&hosts, state).await;
     let path = cache(state);
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -278,7 +343,7 @@ async fn snapshot(home: &Path, state: &Path, fresh: bool) -> Result<Snapshot, St
     if std::fs::write(&tmp, serde_json::to_vec(&now).unwrap_or_default()).is_ok() {
         let _ = std::fs::rename(&tmp, &path);
     }
-    log(home, state, before.as_ref(), &now);
+    log(home, state, before.as_ref(), &now, &envs, import);
     Ok(now)
 }
 
@@ -375,8 +440,12 @@ impl App {
         let f = self.found.as_ref().unwrap_or(&none);
         let since = (now - chrono::Duration::days(found::WINDOW_DAYS)).format("%Y-%m-%d");
         let rx_30d = usage.received(&traffic::key(f), &since.to_string());
-        // Made, deployed or up with traffic; else what it received over the 30 days.
-        let evidence = f.evidence(now).or_else(|| {
+        let requests_30d = usage.requested(&f.domains, &since.to_string());
+        // Requests are what "in use" means; without a count: made, deployed, ran or up with
+        // traffic; else what it received over the 30 days.
+        let asked = format!("{requests_30d} requests in the last 30 days");
+        let counted = (requests_30d > 0).then_some(asked);
+        let evidence = counted.or_else(|| f.evidence(now)).or_else(|| {
             let text = format!("{} received in the last 30 days", found::bytes(rx_30d));
             (rx_30d >= RX_FLOOR).then_some(text)
         });
@@ -389,7 +458,7 @@ impl App {
             "domains": f.domains, "admin_cli": m.has_admin_cli(),
             "has_manifest": self.manifest.is_some(), "has_screen": !m.screen.lib.is_empty(),
             "created": f.created, "last_deploy": f.last_deploy, "deploy_state": f.deploy_state,
-            "env_vars": f.env_names.len(), "rx_bytes": f.rx_bytes, "rx_30d": rx_30d,
+            "env_vars": f.env_names.len(), "rx_bytes": f.rx_bytes, "rx_30d": rx_30d, "requests_30d": requests_30d,
             "mem_bytes": f.mem_bytes,
         });
         if full {
@@ -409,7 +478,7 @@ impl App {
 
 /// Every app, and what the look could not reach.
 async fn all(home: &Path, state: &Path, fresh: bool) -> Result<(Vec<App>, Snapshot), String> {
-    let snap = snapshot(home, state, fresh).await?;
+    let snap = snapshot(home, state, fresh, false).await?;
     let (manifests, wrong) = manifest::load_all(&manifest::dir(home));
     let mut snap_out = snap.clone();
     snap_out.problems.extend(wrong);
@@ -441,10 +510,92 @@ async fn record(dir: &Path, what: &str) {
         .await;
 }
 
-/// Answers a call.
+/// `femmed apps exec`, `admin` and `logs`: runs it where the app runs and prints what comes
+/// back as it comes, without the secrets FEMME knows. Answers the command's own exit status.
+pub(crate) async fn run_in(
+    home: &Path,
+    state: &Path,
+    id: &str,
+    service: &str,
+    what: What,
+) -> std::process::ExitCode {
+    let ready = async {
+        let (apps, _) = all(home, state, false).await?;
+        let app = apps.iter().find(|a| a.id == id);
+        let m = app
+            .ok_or(format!("no app {id} (`femmed apps --all` lists them)"))?
+            .manifest();
+        let hosts = Hosts::load(&manifest::dir(home))?.unwrap_or_default();
+        // An admin CLI that is a script of this machine runs here, whatever the app's host.
+        let here = matches!(what, What::Admin { .. }) && m.admin.place == "local";
+        let host = match hosts.host.get(&m.source.host) {
+            _ if here => host::Host::default(),
+            Some(host) => host.clone(),
+            None => {
+                return Err(format!(
+                    "{id} is on {:?}, which hosts.toml does not name",
+                    m.source.host
+                ))
+            }
+        };
+        let system = host.system_units.contains(&m.source.name);
+        Ok((exec::script(&m, system, service, &what)?, host))
+    };
+    match ready.await {
+        Ok((script, host)) => exec::run(&host, &script, &[], &exec::known_secrets(state)),
+        Err(why) => {
+            eprintln!("femmed apps: {why}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+/// `femmed apps env <id> run -- <command>`: runs a command on this machine with the app's
+/// variables in its environment, and prints what it writes without the secrets.
+pub(crate) fn env_run(state: &Path, id: &str, cmd: &[String]) -> std::process::ExitCode {
+    let vars = match env::all_of(state, id) {
+        Ok(vars) if !vars.is_empty() => vars,
+        Ok(_) => {
+            eprintln!("femmed apps: the vault has no environment for {id}");
+            return std::process::ExitCode::FAILURE;
+        }
+        Err(e) => {
+            eprintln!("femmed apps: {e}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    let line = match cmd {
+        [one] => one.clone(),
+        many => many
+            .iter()
+            .map(|w| format!("'{}'", w.replace('\'', "'\\''")))
+            .collect::<Vec<_>>()
+            .join(" "),
+    };
+    exec::run(
+        &host::Host::default(),
+        &line,
+        &vars,
+        &exec::known_secrets(state),
+    )
+}
+
+/// Answers a call made on this machine (`femmed apps`, a test).
 pub(crate) async fn call(
     home: &Path,
     state: &Path,
+    method: &str,
+    path: &str,
+    body: &str,
+) -> (u16, String) {
+    call_as(home, state, &Who::here(), method, path, body).await
+}
+
+/// Answers a call. `who` asks: some things only the user does, from their own devices.
+pub(crate) async fn call_as(
+    home: &Path,
+    state: &Path,
+    who: &Who,
     method: &str,
     path: &str,
     body: &str,
@@ -466,10 +617,47 @@ pub(crate) async fn call(
         let events = events::read(state, number("since").unwrap_or(0), last);
         return (200, json!({"events": events}).to_string());
     }
+    if (method.as_str(), rest) == ("POST", "secrets/import") {
+        // The environment of every Dokploy app goes into the vault; Dokploy is only read.
+        if let Err(why) = snapshot(home, state, true, true).await {
+            return problem(500, &why);
+        }
+    }
     let (apps, snap) = match all(home, state, has("fresh=1")).await {
         Ok(got) => got,
         Err(why) => return problem(500, &why),
     };
+    if (method.as_str(), rest) == ("POST", "secrets/import") {
+        let held: Vec<&str> = apps
+            .iter()
+            .filter(|a| sync::imported(state, &a.id))
+            .map(|a| a.id.as_str())
+            .collect();
+        return (
+            200,
+            json!({"imported": held, "problems": snap.problems}).to_string(),
+        );
+    }
+    let parts: Vec<&str> = rest.split('/').collect();
+    if let [id, "env", tail @ ..] = parts.as_slice() {
+        let Some(app) = apps.iter().find(|a| a.id == *id) else {
+            return problem(
+                404,
+                &format!("no app {id} (`femmed apps --all` lists them)"),
+            );
+        };
+        let hosts = match Hosts::load(&dir) {
+            Ok(hosts) => hosts.unwrap_or_default(),
+            Err(why) => return problem(500, &why),
+        };
+        let cx = env::Ctx {
+            state,
+            hosts: &hosts,
+            who,
+            at: now.to_rfc3339(),
+        };
+        return env::route(&cx, app, method.as_str(), tail, query, body).await;
+    }
     let usage = traffic::Usage::load(state);
     match (method.as_str(), rest) {
         ("GET", "") => {
@@ -512,6 +700,35 @@ pub(crate) async fn call(
                 Ok(()) => {
                     record(&dir, &format!("new {id}")).await;
                     (201, json!({"id": id}).to_string())
+                }
+                Err(why) => problem(400, &why),
+            }
+        }
+        ("POST", path) if path.ends_with("/action") => {
+            let id = path.trim_end_matches("/action");
+            let Some(app) = apps.iter().find(|a| a.id == id) else {
+                return problem(404, &format!("no app {id}"));
+            };
+            let asked: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+            let action = asked["action"].as_str().unwrap_or("");
+            let Some(found) = &app.found else {
+                return problem(409, &format!("{id} was not found where its manifest says"));
+            };
+            let hosts = match Hosts::load(&dir) {
+                Ok(hosts) => hosts.unwrap_or_default(),
+                Err(why) => return problem(500, &why),
+            };
+            match act::act(&hosts, state, &app.manifest(), found, action, who).await {
+                Ok(done) => {
+                    let what = (
+                        id.to_owned(),
+                        "action".to_owned(),
+                        format!("{action} by {}", who.name()),
+                    );
+                    if let Err(e) = events::append(state, &now.to_rfc3339(), vec![what]) {
+                        tracing::warn!("apps: the action was not written down: {e}");
+                    }
+                    (200, json!({"done": done}).to_string())
                 }
                 Err(why) => problem(400, &why),
             }

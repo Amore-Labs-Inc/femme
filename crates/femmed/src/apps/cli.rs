@@ -35,6 +35,89 @@ pub(crate) enum Ask {
         last: usize,
         json: bool,
     },
+    Act {
+        id: String,
+        action: &'static str,
+    },
+    /// The app's variables: names, and values only where they are not secrets.
+    Env {
+        id: String,
+    },
+    /// Sets a variable; `how` says where the value comes from and how it is applied.
+    EnvSet {
+        id: String,
+        how: Value,
+    },
+    EnvRm {
+        id: String,
+        name: String,
+        deploy: bool,
+    },
+    EnvUndo {
+        id: String,
+    },
+    /// Writes the vault's changes; `side` first settles what changed on both sides.
+    EnvSync {
+        id: String,
+        side: Option<&'static str>,
+    },
+    Import,
+}
+
+/// What a push answered, as a line.
+fn pushed(done: &Value) -> String {
+    let list = |k: &str| -> Vec<&str> {
+        let items = done[k].as_array().into_iter().flatten();
+        items.filter_map(Value::as_str).collect()
+    };
+    let (written, pulled) = (list("written"), list("pulled"));
+    let mut parts = Vec::new();
+    if !written.is_empty() {
+        let how = done["applied"].as_str().unwrap_or("not applied yet");
+        parts.push(format!(
+            "written to Dokploy: {} ({how})",
+            written.join(", ")
+        ));
+    }
+    if !pulled.is_empty() {
+        parts.push(format!("taken from Dokploy: {}", pulled.join(", ")));
+    }
+    if parts.is_empty() {
+        parts.push("nothing to write: the vault and Dokploy agree".to_owned());
+    }
+    parts.join("\n")
+}
+
+/// An app's variables as lines: name, value or a mask, and whether Dokploy has it.
+fn variables(got: &Value) -> String {
+    let empty = Vec::new();
+    let vars = got["vars"].as_array().unwrap_or(&empty);
+    if got["imported"] != true {
+        return "its environment is not in the vault yet: `femmed apps secrets import`".to_owned();
+    }
+    let wide = vars
+        .iter()
+        .map(|v| v["name"].as_str().unwrap_or("").len())
+        .max()
+        .unwrap_or(0);
+    let lines: Vec<String> = vars
+        .iter()
+        .map(|v| {
+            let shown = match v["value"].as_str() {
+                Some(value) => value.to_owned(),
+                None => format!("•••• (secret, {} chars)", v["len"]),
+            };
+            let state = match v["state"].as_str().unwrap_or("") {
+                "synced" => String::new(),
+                other => format!("  [{other}]"),
+            };
+            format!(
+                "{:<wide$}  {shown}{state}",
+                v["name"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    lines.join("\n")
 }
 
 /// A call's JSON, or why there is none.
@@ -289,6 +372,49 @@ pub(crate) async fn cli(home: &Path, state: &Path, ask: Ask) -> Result<String, S
                 true => "nothing happened yet".to_owned(),
                 false => events.join("\n"),
             })
+        }
+        Ask::Act { id, action } => {
+            let body = json!({"action": action});
+            let done = json_of(home, state, "POST", &format!("/{id}/action"), &body).await?;
+            Ok(done["done"].as_str().unwrap_or("done").to_owned())
+        }
+        Ask::Env { id } => {
+            let got = json_of(home, state, "GET", &format!("/{id}/env"), &Value::Null).await?;
+            Ok(variables(&got))
+        }
+        Ask::EnvSet { id, how } => {
+            let done = json_of(home, state, "PUT", &format!("/{id}/env"), &how).await?;
+            Ok(pushed(&done))
+        }
+        Ask::EnvRm { id, name, deploy } => {
+            let path = format!("/{id}/env/{name}{}", if deploy { "" } else { "?deploy=0" });
+            let done = json_of(home, state, "DELETE", &path, &Value::Null).await?;
+            Ok(pushed(&done))
+        }
+        Ask::EnvUndo { id } => {
+            let done = json_of(
+                home,
+                state,
+                "POST",
+                &format!("/{id}/env/undo"),
+                &Value::Null,
+            )
+            .await?;
+            Ok(pushed(&done))
+        }
+        Ask::EnvSync { id, side } => {
+            let body = side.map_or(Value::Null, |side| json!({"side": side}));
+            let done = json_of(home, state, "POST", &format!("/{id}/env/sync"), &body).await?;
+            Ok(pushed(&done))
+        }
+        Ask::Import => {
+            let got = json_of(home, state, "POST", "/secrets/import", &Value::Null).await?;
+            let n = got["imported"].as_array().map_or(0, Vec::len);
+            let mut out = vec![format!("the vault holds the environment of {n} apps")];
+            for p in got["problems"].as_array().into_iter().flatten() {
+                out.push(format!("! {}", p.as_str().unwrap_or("")));
+            }
+            Ok(out.join("\n"))
         }
         Ask::Doctor => {
             let list = json_of(home, state, "GET", "?all=1&fresh=1", &Value::Null).await?;
