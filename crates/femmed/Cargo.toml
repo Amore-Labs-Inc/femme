@@ -44,6 +44,8 @@ ring = "0.17"
 # Quiet hours of push registrations are the box's local time.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 base64 = "0.22"
+# The apps' manifests and `hosts.toml` (`apps/`).
+toml = "1.2"
 # `FsZip`: deflate only, through the zlib-rs backend flate2 already builds.
 zip = { version = "9.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 qrcode.workspace = true
