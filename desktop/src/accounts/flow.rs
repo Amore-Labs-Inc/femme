@@ -19,7 +19,7 @@ const REFRESH: u32 = 10;
 /// Seconds between two reads of the keys while a GitHub sign-in waits for its code to be entered.
 const POLL_GITHUB: u32 = 3;
 /// How long a cap box rests after a keystroke before its value is sent.
-const CAP_DEBOUNCE: Duration = Duration::from_millis(500);
+pub(super) const CAP_DEBOUNCE: Duration = Duration::from_millis(500);
 /// How often the closed card re-reads the accounts for the menu's sign-in dot.
 const WATCH: Duration = Duration::from_secs(10 * 60);
 
@@ -97,7 +97,7 @@ impl AccountsOverlay {
 
     /// [`call`](Self::call) for a board route: `done` gets the body of a 2xx answer, or the words of
     /// the failure.
-    fn board(
+    pub(super) fn board(
         &mut self,
         req: Req,
         cx: &mut Context<Self>,
@@ -234,7 +234,7 @@ impl AccountsOverlay {
     }
 
     /// Starts a button's request, unless another is out: nothing else is asked while it is.
-    fn begin(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn begin(&mut self, cx: &mut Context<Self>) -> bool {
         if self.busy {
             return false;
         }
@@ -247,7 +247,7 @@ impl AccountsOverlay {
 
     /// The answer to an account action: the account list as it is now, or why it was refused (and
     /// then the list as it is, as the page does).
-    fn acted(&mut self, body: Result<String, String>, cx: &mut Context<Self>) {
+    pub(super) fn acted(&mut self, body: Result<String, String>, cx: &mut Context<Self>) {
         self.busy = false;
         match body.and_then(|b| model::parse_accounts(&b)) {
             Ok(doc) => self.accounts = Load::Ready(doc),

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, App, AppContext as _, Context, Div, Entity, FontWeight, IntoElement,
+    div, px, App, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Task, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -116,6 +116,11 @@ fn signed(p: &Provider) -> String {
         (false, _, false) => "no key".into(),
     }
 }
+
+/// The OpenAI row's `manage accounts`: the card scrolls to its Codex accounts.
+pub struct ManageCodex;
+
+impl EventEmitter<ManageCodex> for Providers {}
 
 /// The section.
 pub struct Providers {
@@ -291,6 +296,11 @@ impl Providers {
                     },
                 ))
             };
+        // The OpenAI row's Codex accounts are managed on the accounts card: this scrolls there.
+        let manage = (p.id == "codex").then(|| {
+            small(format!("prov-manage-{id}"), "manage accounts", false)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(ManageCodex)))
+        });
         let mut row = div().flex().flex_col().gap(px(4.)).child(
             div()
                 .flex()
@@ -299,7 +309,8 @@ impl Providers {
                 .child(div().flex_none().child(p.name.clone()))
                 .child(meta(p.used_for.clone()).flex_1().min_w_0().truncate())
                 .child(meta(status(p)).when(!p.signed_in, |m| m.text_color(bad())))
-                .child(action),
+                .child(action)
+                .children(manage),
         );
         if p.signed_in && !p.usage.is_empty() {
             let now = clock::now();

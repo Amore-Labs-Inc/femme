@@ -21,7 +21,9 @@
 
 pub mod api;
 pub mod clock;
+mod codex;
 mod codex_model;
+mod codex_view;
 mod flow;
 pub mod model;
 pub mod providers;
@@ -33,12 +35,13 @@ use std::time::Duration;
 
 use gpui::{
     div, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    Render, Subscription, Task, Window,
+    Render, ScrollAnchor, ScrollHandle, Subscription, Task, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 
 use crate::net::Net;
 use model::{AccountList, AccountsDoc, Caps, Key, Meta};
+use providers::ManageCodex;
 use source::Source;
 use view::cap_text;
 
@@ -157,6 +160,8 @@ struct Todo {
     clear_code: bool,
     /// Empty the key form.
     clear_key: bool,
+    /// Scroll the card to the Codex accounts (the model providers' `manage accounts`).
+    scroll_codex: bool,
 }
 
 /// What a cap box lets through: up to two digits.
@@ -201,6 +206,15 @@ pub struct AccountsOverlay {
     ticks: u32,
     /// The model providers' sign-ins and keys.
     providers: Entity<providers::Providers>,
+    /// The Codex accounts' cap boxes, by account number.
+    codex_rows: HashMap<u32, CapRow>,
+    /// The Codex account whose `remove` was clicked once.
+    codex_removing: Option<u32>,
+    /// The card's scrolling body, and the anchor the Codex card scrolls to.
+    body_scroll: ScrollHandle,
+    codex_anchor: ScrollAnchor,
+    /// The model providers' `manage accounts` (see [`ManageCodex`]).
+    _manage: Subscription,
 }
 
 impl EventEmitter<Closed> for AccountsOverlay {}
@@ -216,8 +230,19 @@ impl AccountsOverlay {
     /// `FEMME_ACCOUNTS_FIXTURE` names, which wins; with neither it says there is no daemon).
     pub fn new(net: Option<Entity<Net>>, cx: &mut Context<Self>) -> Self {
         let providers = providers::make(Source::pick(net.clone()), cx);
+        let manage = cx.subscribe(&providers, |t: &mut Self, _, _: &ManageCodex, cx| {
+            t.todo.scroll_codex = true;
+            cx.notify();
+        });
+        let body_scroll = ScrollHandle::new();
+        let codex_anchor = ScrollAnchor::for_handle(body_scroll.clone());
         let mut this = Self {
             providers,
+            _manage: manage,
+            body_scroll,
+            codex_anchor,
+            codex_rows: HashMap::new(),
+            codex_removing: None,
             source: Source::pick(net),
             open: false,
             focus: cx.focus_handle(),
@@ -385,6 +410,7 @@ impl AccountsOverlay {
                 row.seen = Some(held);
             }
         }
+        self.sync_codex(window, cx);
     }
 
     fn make_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Fields {

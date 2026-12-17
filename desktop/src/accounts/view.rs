@@ -13,7 +13,7 @@ use gpui_component::input::{Input, InputState};
 use gpui_component::Sizable as _;
 
 use super::model::{Account, AccountList, Key, Level, Meta, Usage};
-use super::{clock, AccountsOverlay, CapStatus, Load};
+use super::{clock, AccountsOverlay, CapRow, CapStatus, Load};
 use crate::motion::Appear;
 use crate::theme::{
     self, bad, bar, hover, ink, muted, on_bar, panel, paper, pause, work, BODY_SIZE, FONT_MONO,
@@ -50,7 +50,7 @@ fn empty(text: impl Into<SharedString>, error: bool) -> Div {
 }
 
 /// The green bar on the left of the account in use (and of AWS when the CLI has an identity).
-fn active_bar() -> Div {
+pub(super) fn active_bar() -> Div {
     div()
         .absolute()
         .left_0()
@@ -89,7 +89,11 @@ pub(super) fn bar_row(label: &str, usage: &Usage, now: i64, cap: Option<u8>) -> 
 }
 
 /// A button of a card row: the pixel-font box of `ui::button`, short, dimmed while `off`.
-fn small(id: impl Into<ElementId>, label: impl Into<SharedString>, off: bool) -> Stateful<Div> {
+pub(super) fn small(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    off: bool,
+) -> Stateful<Div> {
     button(id, label).h(px(26.)).when(off, |b| b.opacity(0.5))
 }
 
@@ -123,6 +127,30 @@ fn field(state: &Entity<InputState>) -> Div {
             .bg(paper())
             .child(Input::new(state).appearance(false)),
     )
+}
+
+/// `rotate at  5h [__] %  7d [__] %`, with what the last save said: the two caps of one account
+/// (Claude's or Codex's), empty for the box's default.
+pub(super) fn cap_boxes(row: &CapRow) -> Div {
+    let status = match &row.status {
+        CapStatus::Idle => None,
+        CapStatus::Saving => Some(meta("saving")),
+        CapStatus::Saved => Some(meta("saved").text_color(work())),
+        CapStatus::Bad(why) => Some(meta(why.clone()).text_color(bad())),
+    };
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.))
+        .child(meta("rotate at"))
+        .child(meta("5h"))
+        .child(cap_box(&row.five))
+        .child(meta("%"))
+        .child(meta("7d"))
+        .child(cap_box(&row.week))
+        .child(meta("%"))
+        .children(status)
 }
 
 /// A cap box: two digits in a small ruled frame.
@@ -203,6 +231,7 @@ impl AccountsOverlay {
                     .id("accounts-body")
                     .max_h(body_max)
                     .overflow_y_scroll()
+                    .track_scroll(&self.body_scroll)
                     .child(
                         div()
                             .flex()
@@ -210,6 +239,7 @@ impl AccountsOverlay {
                             .gap(px(3.))
                             .p(px(3.))
                             .child(self.accounts_list(now, offset, cx))
+                            .children(self.codex_card(now, cx))
                             .children(self.aws_card())
                             .child(self.keys_card(now, cx))
                             .child(self.providers.clone())
@@ -340,28 +370,7 @@ impl AccountsOverlay {
 
     /// `rotate at  5h [__] %  7d [__] %`: the two caps of an account, empty for the box's default.
     fn caps_row(&self, number: u32) -> Option<Div> {
-        let row = self.rows.get(&number)?;
-        let status = match &row.status {
-            CapStatus::Idle => None,
-            CapStatus::Saving => Some(meta("saving")),
-            CapStatus::Saved => Some(meta("saved").text_color(work())),
-            CapStatus::Bad(why) => Some(meta(why.clone()).text_color(bad())),
-        };
-        Some(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(6.))
-                .child(meta("rotate at"))
-                .child(meta("5h"))
-                .child(cap_box(&row.five))
-                .child(meta("%"))
-                .child(meta("7d"))
-                .child(cap_box(&row.week))
-                .child(meta("%"))
-                .children(status),
-        )
+        self.rows.get(&number).map(cap_boxes)
     }
 
     /// AWS: who the box's CLI runs as.

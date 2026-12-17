@@ -274,6 +274,11 @@ mod tests {
                 json!({"account": 3, "five_hour": 80, "weekly": null})
             )
         );
+        // Both boxes empty: both are null, the default.
+        assert_eq!(
+            parts(codex_caps(3, None, None)).2,
+            json!({"account": 3, "five_hour": null, "weekly": null})
+        );
         assert_eq!(
             parts(codex_disable(3, true)).2,
             json!({"account": 3, "disabled": true})

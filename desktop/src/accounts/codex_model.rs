@@ -4,7 +4,7 @@
 //! missing or odd field is the same as an absent one; an entry without a number cannot be acted on
 //! and is dropped, as the Claude list does. A body without `codex` (an older daemon) has no card.
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::clock;
 use super::model::{self, Caps, Usage};
@@ -236,11 +236,6 @@ impl CodexLogin {
     }
 }
 
-/// The body of `POST /api/accounts/codex/caps`: both boxes, `null` for the default.
-pub fn caps_body(number: u32, five_hour: Option<u8>, weekly: Option<u8>) -> Value {
-    json!({"account": number, "five_hour": five_hour, "weekly": weekly})
-}
-
 /// Reads both cap boxes of an account: empty is the default, else 50 to 99 (see [`model::parse_cap`]).
 pub fn read_caps(five: &str, weekly: &str) -> Result<(Option<u8>, Option<u8>), String> {
     Ok((model::parse_cap(five)?, model::parse_cap(weekly)?))
@@ -248,6 +243,8 @@ pub fn read_caps(five: &str, weekly: &str) -> Result<(Option<u8>, Option<u8>), S
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     /// The Codex part of the fixture: the `accounts.codex` object.
@@ -429,18 +426,6 @@ mod tests {
         assert_eq!(read_caps("50", "99"), Ok((Some(50), Some(99))));
         assert!(read_caps("49", "").is_err());
         assert!(read_caps("", "100").is_err());
-    }
-
-    #[test]
-    fn a_cap_request_sends_null_for_the_default() {
-        assert_eq!(
-            caps_body(2, Some(80), None),
-            json!({"account": 2, "five_hour": 80, "weekly": null})
-        );
-        assert_eq!(
-            caps_body(1, None, None),
-            json!({"account": 1, "five_hour": null, "weekly": null})
-        );
     }
 
     #[test]
