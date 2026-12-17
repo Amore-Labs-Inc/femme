@@ -1,6 +1,6 @@
 [package]
 name = "femme-desktop"
-version = "0.1.0"
+version = "0.7.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "FEMME desktop client: gpui app with FEMME-skinned panes, transcript and terminal drawer."

@@ -415,7 +415,7 @@ fn column_surfaces() -> Div {
                             div().pr(px(4.)).pb(px(4.)).child(
                                 menu()
                                     .w(px(190.))
-                                    .child(menu_item("g-m-1").child("femme 0.1.0"))
+                                    .child(menu_item("g-m-1").child(format!("femme {}", crate::menu::VERSION)))
                                     .child(
                                         menu_item("g-m-2").bg(accent()).child("check for updates"),
                                     )
