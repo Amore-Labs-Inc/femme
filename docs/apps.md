@@ -79,6 +79,10 @@ the notes an agent needs. Every app has the same fields; `femmed apps new <id>` 
 template with what each field is for. A manifest names its app by `[source]` (`type`, `host`,
 `name`), so it survives a redeploy. No secret goes in a manifest.
 
+A FEMME app with its own screen (docs/femme-apps.md) is a manifest alone: `source.type = "femme"`
+and `[screen] lib` naming its library. It runs on no machine, so no look finds it; it is listed
+with the apps in use, and the desktop's apps card opens its screen.
+
 An app that was found and has no manifest still shows, under an id made from its name.
 `femmed apps adopt` writes a manifest for each of those. The folder is a git repository: every
 change `femmed` makes is a commit, so an agent's edit can be read and undone.

@@ -489,11 +489,20 @@ impl App {
             let text = format!("{} received in the last 30 days", found::bytes(rx_30d));
             (rx_30d >= RX_FLOOR).then_some(text)
         });
+        // A FEMME app (a screen the desktop shows) runs nowhere a look could find it: it is
+        // there because its manifest is, and it is listed with the apps in use.
+        let own = m.source.kind == "femme";
+        let evidence = evidence.or(own.then(|| "a FEMME app".to_owned()));
+        let status = match &self.found {
+            Some(f) => f.status.as_str(),
+            None if own => "",
+            None => "not found",
+        };
         let mut v = json!({
             "id": self.id, "title": m.title, "org": m.org, "group": m.group, "kind": m.kind,
             "source": m.source.kind, "where": m.source.host, "name": m.source.name,
             "project": f.project,
-            "status": if self.found.is_some() { f.status.as_str() } else { "not found" },
+            "status": status,
             "in_use": evidence.is_some(), "evidence": evidence,
             "domains": f.domains, "admin_cli": m.has_admin_cli(),
             "has_manifest": self.manifest.is_some(), "has_screen": !m.screen.lib.is_empty(),

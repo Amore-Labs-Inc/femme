@@ -298,6 +298,28 @@ async fn the_command_lists_shows_adopts_and_keeps_notes() {
         "{doctor}"
     );
     assert!(doctor.contains("! exposure-ai: its manifest names dokploy web-abc on darkosxl"));
+
+    // A FEMME app with its own screen runs on no machine: it is listed because it is written.
+    let fields = ["source.type=femme", "screen.lib=/opt/town/libtown.so"];
+    ask(Ask::Edit {
+        id: "town".to_owned(),
+        fields: fields.map(str::to_owned).to_vec(),
+    })
+    .await
+    .unwrap();
+    let used = Ask::List {
+        all: false,
+        fresh: false,
+        json: true,
+    };
+    let list: Value = serde_json::from_str(&ask(used).await.unwrap()).unwrap();
+    let town = &list["apps"][0];
+    assert_eq!((&town["id"], &town["status"]), (&json!("town"), &json!("")));
+    assert_eq!(
+        (&town["has_screen"], &town["evidence"]),
+        (&json!(true), &json!("a FEMME app"))
+    );
+    assert!(!ask(Ask::Doctor).await.unwrap().contains("! town"));
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
