@@ -47,6 +47,12 @@
     }
   },
   {
+    "Context": {
+      "used": 13193,
+      "window": 258400
+    }
+  },
+  {
     "RateLimit": {
       "kind": "monthly",
       "percent": 2.0,
@@ -98,6 +104,12 @@
     }
   },
   {
+    "Context": {
+      "used": 13276,
+      "window": 258400
+    }
+  },
+  {
     "ItemStarted": {
       "id": "msg_0ee69cbea11bf26c016ae86228c0cc81919c878d4d54e90b64",
       "kind": "AssistantMessage",
@@ -118,6 +130,12 @@
       "body": {
         "text": "blue"
       }
+    }
+  },
+  {
+    "Context": {
+      "used": 13326,
+      "window": 258400
     }
   },
   {

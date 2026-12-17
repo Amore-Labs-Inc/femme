@@ -74,6 +74,12 @@
     }
   },
   {
+    "Context": {
+      "used": 13193,
+      "window": 258400
+    }
+  },
+  {
     "RateLimit": {
       "kind": "monthly",
       "percent": 2.0,
@@ -101,6 +107,12 @@
       "body": {
         "text": "ok"
       }
+    }
+  },
+  {
+    "Context": {
+      "used": 13256,
+      "window": 258400
     }
   },
   {
@@ -160,6 +172,12 @@
       "body": {
         "text": "second"
       }
+    }
+  },
+  {
+    "Context": {
+      "used": 14129,
+      "window": 258400
     }
   },
   {

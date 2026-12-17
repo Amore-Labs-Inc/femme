@@ -53,6 +53,12 @@
     "Status": "Working"
   },
   {
+    "Context": {
+      "used": 13215,
+      "window": 258400
+    }
+  },
+  {
     "RateLimit": {
       "kind": "monthly",
       "percent": 1.0,
@@ -80,6 +86,12 @@
       "body": {
         "text": "Red"
       }
+    }
+  },
+  {
+    "Context": {
+      "used": 13300,
+      "window": 258400
     }
   },
   {

@@ -1078,6 +1078,14 @@ impl CodexDriver {
                     u.output = u.output.saturating_add(n("outputTokens"));
                     u.cache_read = u.cache_read.saturating_add(n("cachedInputTokens"));
                     u.cache_write = u.cache_write.saturating_add(n("cacheWriteInputTokens"));
+                    // the call's input (cached included) is the conversation so far
+                    if n("inputTokens") > 0 {
+                        ev.push(AgentEvent::Context {
+                            used: n("inputTokens"),
+                            window: p["tokenUsage"]["modelContextWindow"].as_u64(),
+                            compact_at: None,
+                        });
+                    }
                 }
             }
             "account/rateLimits/updated" => {

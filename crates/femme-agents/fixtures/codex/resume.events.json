@@ -25,6 +25,12 @@
       }
     }
   },
+  {
+    "Context": {
+      "used": 13178,
+      "window": 258400
+    }
+  },
   "TurnStarted",
   {
     "Status": "Working"
@@ -67,6 +73,12 @@
       "body": {
         "text": "ok"
       }
+    }
+  },
+  {
+    "Context": {
+      "used": 13207,
+      "window": 258400
     }
   },
   {
