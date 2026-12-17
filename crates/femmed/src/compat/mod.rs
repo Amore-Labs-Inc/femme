@@ -71,6 +71,8 @@ pub(crate) struct App {
     accounts: Mutex<Value>,
     /// Sign-ins waiting for their code: `claude`, `gh:<key name>`.
     logins: Mutex<HashMap<String, Login>>,
+    /// The daemon's Codex accounts (the same instance the chats use).
+    codex_accounts: Arc<crate::codex_accounts::CodexAccounts>,
     /// Key name -> why its last GitHub sign-in failed (shown until the next attempt).
     github_errors: Mutex<HashMap<String, String>>,
 }
@@ -125,6 +127,7 @@ pub(crate) fn build(core: Arc<dyn Core>, background: bool) -> (Router, Arc<App>)
     let app = app(core);
     if background {
         accounts::spawn_refresh(&app);
+        app.codex_accounts.spawn_rotation();
     }
     (
         Router::new().fallback(dispatch).with_state(app.clone()),
@@ -138,8 +141,10 @@ fn app(core: Arc<dyn Core>) -> Arc<App> {
         .ok()
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty());
+    let codex_accounts = core.codex_accounts();
     Arc::new(App {
         core,
+        codex_accounts,
         worker_token,
         links: Mutex::default(),
         last_mail: Mutex::default(),
@@ -337,6 +342,18 @@ async fn route(app: &Arc<App>, req: &mut Req, parts: &[&str]) -> Response {
         ("POST", ["api", "terminals", "upload"]) => terminals::upload(app, req).await,
         // Accounts: Claude's (cswap) with the usage of each, and the box's AWS CLI.
         ("GET", ["api", "accounts"]) => accounts::list(app).await,
+        // Codex's accounts: the same window's `codex` key; the DELETE of the sign-in is before the generic one below.
+        ("POST", ["api", "accounts", "codex", "switch"]) => accounts::codex_switch(app, req).await,
+        ("POST", ["api", "accounts", "codex", "caps"]) => accounts::codex_caps(app, req).await,
+        ("POST", ["api", "accounts", "codex", "disable"]) => {
+            accounts::codex_disable(app, req).await
+        }
+        ("POST", ["api", "accounts", "codex", "rotate"]) => accounts::codex_rotate(app, req).await,
+        ("POST", ["api", "accounts", "codex", "login"]) => accounts::codex_login(app).await,
+        ("DELETE", ["api", "accounts", "codex", "login"]) => {
+            accounts::codex_login_cancel(app).await
+        }
+        ("DELETE", ["api", "accounts", "codex", n]) => accounts::codex_remove(app, n).await,
         ("POST", ["api", "accounts", "switch"]) => accounts::switch(app, req).await,
         ("POST", ["api", "accounts", kind @ "claude", "login"]) => accounts::login(app, kind).await,
         ("POST", ["api", "accounts", kind @ "claude", "code"]) => {

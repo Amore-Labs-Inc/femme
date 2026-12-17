@@ -110,6 +110,9 @@ fn api_key_reaches_its_agents_only() {
         ("POST", "api/issues"),
         ("GET", "api/accounts"),
         ("POST", "api/accounts/switch"),
+        ("POST", "api/accounts/codex/switch"),
+        ("POST", "api/accounts/codex/login"),
+        ("DELETE", "api/accounts/codex/1"),
         ("POST", "api/accounts/claude/login"),
         ("POST", "api/terminals"),
         ("DELETE", "api/terminals/w2"),
@@ -2863,13 +2866,195 @@ esac"#,
 }
 
 #[tokio::test]
+async fn the_codex_accounts_answer_in_the_window_and_refuse_bad_requests() {
+    let h = setup();
+    // The box's own Codex login: it becomes account 1, the active one.
+    fs::create_dir_all(h.home.join(".codex")).unwrap();
+    let auth = crate::codex_accounts::tests::login(
+        "acc-1",
+        "rt-1",
+        crate::codex_accounts::now() + 86_400,
+        "one@example.test",
+        "2026-12-01T00:00:00Z",
+    );
+    fs::write(h.home.join(".codex/auth.json"), auth.to_string()).unwrap();
+    let cookie = h.cookie().await;
+    let window = |h: &Harness| h.get("/api/accounts").cookie(&cookie).send();
+
+    let v = window(&h).await.json();
+    assert_eq!(
+        (v["codex"]["active"].clone(), v["codex"]["rotate"].clone()),
+        (json!(1), json!(true))
+    );
+    let row = &v["codex"]["accounts"][0];
+    for key in [
+        "number",
+        "email",
+        "plan",
+        "active",
+        "disabled",
+        "signed_in",
+        "problem",
+        "usage",
+        "usage_at",
+        "caps",
+        "cap_set",
+        "limited",
+    ] {
+        assert!(row.get(key).is_some(), "row has {key}: {row}");
+    }
+    assert_eq!(
+        (row["email"].as_str(), row["signed_in"].clone()),
+        (Some("one@example.test"), json!(true))
+    );
+    assert!(!v.to_string().contains("rt-1"), "no token in the window");
+
+    // Switch: a number must be a number, and the account must exist.
+    for body in [
+        r#"{"account":"x"}"#,
+        r#"{"account":0}"#,
+        r#"{"account":-1}"#,
+        r#"{}"#,
+    ] {
+        let r = h
+            .post("/api/accounts/codex/switch", body)
+            .cookie(&cookie)
+            .send()
+            .await;
+        assert_eq!(r.status, 400, "{body}");
+    }
+    let r = h
+        .post("/api/accounts/codex/switch", r#"{"account":9}"#)
+        .cookie(&cookie)
+        .send()
+        .await;
+    assert_eq!(
+        (r.status, r.json()["error"].as_str()),
+        (400, Some("no account 9"))
+    );
+    // The active one is a no-op.
+    let r = h
+        .post("/api/accounts/codex/switch", r#"{"account":1}"#)
+        .cookie(&cookie)
+        .send()
+        .await;
+    assert_eq!(r.status, 200);
+
+    // Caps: 50 to 99 or null; a key left out keeps its cap.
+    for body in [
+        r#"{"account":1,"five_hour":49}"#,
+        r#"{"account":1,"weekly":100}"#,
+        r#"{"account":1,"weekly":"90"}"#,
+    ] {
+        let r = h
+            .post("/api/accounts/codex/caps", body)
+            .cookie(&cookie)
+            .send()
+            .await;
+        assert_eq!(r.status, 400, "{body}");
+    }
+    let r = h
+        .post(
+            "/api/accounts/codex/caps",
+            r#"{"account":1,"five_hour":90}"#,
+        )
+        .cookie(&cookie)
+        .send()
+        .await;
+    assert_eq!(r.status, 200);
+    let row = window(&h).await.json()["codex"]["accounts"][0].clone();
+    assert_eq!(
+        (
+            row["caps"]["five_hour"].clone(),
+            row["caps"]["weekly"].clone()
+        ),
+        (json!(90), json!(95))
+    );
+    assert_eq!(row["cap_set"]["five_hour"], 90);
+
+    // Disable needs a flag; rotation needs a flag.
+    let r = h
+        .post("/api/accounts/codex/disable", r#"{"account":1}"#)
+        .cookie(&cookie)
+        .send()
+        .await;
+    assert_eq!(r.status, 400);
+    let r = h
+        .post("/api/accounts/codex/rotate", r#"{"on":"yes"}"#)
+        .cookie(&cookie)
+        .send()
+        .await;
+    assert_eq!(r.status, 400);
+    let r = h
+        .post("/api/accounts/codex/rotate", r#"{"on":false}"#)
+        .cookie(&cookie)
+        .send()
+        .await;
+    assert_eq!(r.status, 200);
+    assert_eq!(window(&h).await.json()["codex"]["rotate"], false);
+
+    // Removing: the active account is refused (409); a bad or unknown number is a 400.
+    assert_eq!(
+        h.delete("/api/accounts/codex/1")
+            .cookie(&cookie)
+            .send()
+            .await
+            .status,
+        409
+    );
+    assert_eq!(
+        h.delete("/api/accounts/codex/abc")
+            .cookie(&cookie)
+            .send()
+            .await
+            .status,
+        400
+    );
+    let r = h
+        .delete("/api/accounts/codex/9")
+        .cookie(&cookie)
+        .send()
+        .await;
+    assert_eq!(
+        (r.status, r.json()["error"].as_str()),
+        (400, Some("no account 9"))
+    );
+
+    // Cancelling a sign-in that is not running is fine; the window says there is none.
+    let r = h
+        .delete("/api/accounts/codex/login")
+        .cookie(&cookie)
+        .send()
+        .await;
+    assert_eq!(
+        (r.status, r.json()["codex"]["login"].clone()),
+        (200, json!(null))
+    );
+
+    // Keys do not drive the Codex routes either.
+    let key = h.key("k").await;
+    let r = h
+        .post("/api/accounts/codex/rotate", r#"{"on":true}"#)
+        .bearer(&key)
+        .send()
+        .await;
+    assert_eq!(r.status, 403);
+}
+
+#[tokio::test]
 async fn the_accounts_window_shows_cswap_and_aws() {
     let h = setup();
     fake_account_tools(&h);
     let cookie = h.cookie().await;
     // Before the first refresh there is only the (empty) login list; a page load never waits on cswap or aws.
     let r = h.get("/api/accounts").cookie(&cookie).send().await;
-    assert_eq!((r.status, r.json()), (200, json!({"login": {}})));
+    assert_eq!(
+        (r.status, r.json()),
+        (
+            200,
+            json!({"login": {}, "codex": {"accounts": [], "active": null, "rotate": true, "login": null}})
+        )
+    );
     assert!(h.tool_log().is_empty());
     accounts::refresh(&h.app).await;
     let v = h.get("/api/accounts").cookie(&cookie).send().await.json();

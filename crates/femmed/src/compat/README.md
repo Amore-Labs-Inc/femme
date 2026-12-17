@@ -55,6 +55,8 @@ Errors are `{"error": "..."}`; a `CoreError` maps NotFound 404, Busy/Conflict 40
 | POST | `/api/accounts/switch` | owner | `accounts::switch` |
 | POST | `/api/accounts/claude/login`, `/claude/code` | owner | `accounts::login`, `accounts::code` |
 | DELETE | `/api/accounts/{kind}/login` | owner | `accounts::cancel` |
+| POST | `/api/accounts/codex/switch`, `/caps`, `/disable`, `/rotate`, `/login` | owner | `accounts::codex_switch`, `codex_caps`, `codex_disable`, `codex_rotate`, `codex_login` |
+| DELETE | `/api/accounts/codex/login`, `/api/accounts/codex/{account}` | owner | `accounts::codex_login_cancel`, `codex_remove` |
 
 Pane ids are the board's: `w<handle>:p<no>`, with an `instinct~` prefix for sessions opened
 through `/api/agents` (`CreateSession.name` set, machine tag `instinct`). Timestamps in the JSON are

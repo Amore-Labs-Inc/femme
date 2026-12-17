@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use super::login::{discard, Login};
 use super::util::{last_line, lock, now, sign_in_code, text, tool};
 use super::{blocking, err, ok, App, Req, LINK_SECS};
+use crate::codex_accounts::{parse_cap, CodexError};
 use crate::config::Config;
 
 /// Runs cswap without a shell. `config` points it at another Claude config dir (a new login).
@@ -73,13 +74,14 @@ pub(super) fn account_status(cfg: &Config) -> Value {
     json!({"cswap": cswap_list(cfg), "aws": aws})
 }
 
-/// The cached status plus the sign-in links of the logins in progress.
+/// The cached status plus the sign-in links of the logins in progress, and Codex's accounts under `codex`.
 pub(super) fn accounts_json(app: &App) -> Value {
     let mut v = lock(&app.accounts).clone();
     v["login"] = lock(&app.logins)
         .iter()
         .filter_map(|(k, l)| Some((k.clone(), Value::from(l.url()?))))
         .collect();
+    v["codex"] = app.codex_accounts.view();
     v
 }
 
@@ -201,4 +203,103 @@ pub(super) async fn cancel(app: &Arc<App>, kind: &str) -> Response {
     let old = lock(&app.logins).remove(kind);
     discard(old).await;
     ok(accounts_json(app))
+}
+
+// ---- Codex's accounts: the same window, its `codex` key and these routes -----------------------
+
+fn codex_err(e: CodexError) -> Response {
+    err(e.status(), e.message())
+}
+
+/// The account number a request names: a whole number, as a JSON number or as digits.
+fn codex_number(input: &Value) -> Result<u32, Response> {
+    let n = match &input["account"] {
+        Value::Number(n) => n.as_u64(),
+        Value::String(s) => s.parse::<u64>().ok(),
+        _ => None,
+    };
+    n.and_then(|n| u32::try_from(n).ok())
+        .filter(|n| *n > 0)
+        .ok_or_else(|| err(400, "account must be a number"))
+}
+
+/// The answer of a Codex route: the window again, or the refusal.
+fn codex_answer(app: &App, done: Result<(), CodexError>) -> Response {
+    match done {
+        Ok(()) => ok(accounts_json(app)),
+        Err(e) => codex_err(e),
+    }
+}
+
+pub(super) async fn codex_switch(app: &Arc<App>, req: &mut Req) -> Response {
+    let input = match req.json_or_400().await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let n = match codex_number(&input) {
+        Ok(n) => n,
+        Err(r) => return r,
+    };
+    codex_answer(app, app.codex_accounts.switch(n).await)
+}
+
+/// `five_hour` and `weekly` are each a cap (50 to 99) or `null` for the default; a key left out keeps its cap.
+pub(super) async fn codex_caps(app: &Arc<App>, req: &mut Req) -> Response {
+    let input = match req.json_or_400().await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let n = match codex_number(&input) {
+        Ok(n) => n,
+        Err(r) => return r,
+    };
+    let cap = |key: &str| input.get(key).map(parse_cap).transpose();
+    let (five, weekly) = match (cap("five_hour"), cap("weekly")) {
+        (Ok(f), Ok(w)) => (f, w),
+        (Err(e), _) | (_, Err(e)) => return codex_err(e),
+    };
+    codex_answer(app, app.codex_accounts.set_caps(n, five, weekly).await)
+}
+
+pub(super) async fn codex_disable(app: &Arc<App>, req: &mut Req) -> Response {
+    let input = match req.json_or_400().await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let n = match codex_number(&input) {
+        Ok(n) => n,
+        Err(r) => return r,
+    };
+    let Some(disabled) = input["disabled"].as_bool() else {
+        return err(400, "disabled must be true or false");
+    };
+    codex_answer(app, app.codex_accounts.set_disabled(n, disabled).await)
+}
+
+pub(super) async fn codex_rotate(app: &Arc<App>, req: &mut Req) -> Response {
+    let input = match req.json_or_400().await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Some(on) = input["on"].as_bool() else {
+        return err(400, "on must be true or false");
+    };
+    codex_answer(app, app.codex_accounts.set_rotate(on).await)
+}
+
+/// Starts a device sign-in; answers once its link and code are out.
+pub(super) async fn codex_login(app: &Arc<App>) -> Response {
+    codex_answer(app, app.codex_accounts.login_start().await)
+}
+
+pub(super) async fn codex_login_cancel(app: &Arc<App>) -> Response {
+    app.codex_accounts.login_cancel();
+    ok(accounts_json(app))
+}
+
+pub(super) async fn codex_remove(app: &Arc<App>, n: &str) -> Response {
+    let Ok(n) = n.parse::<u32>() else {
+        return err(400, "account must be a number");
+    };
+    codex_answer(app, app.codex_accounts.remove(n).await)
 }
