@@ -84,6 +84,9 @@ pub enum Centre {
     /// A terminal pane fills it: a shell, or an agent running its own TUI (it streams no
     /// transcript, the pane is all there is to see).
     Terminal(Sid),
+    /// An app's own screen, by the app's id ([`crate::appscreen`]). No session decides this
+    /// one: the person opened the screen, and it covers the session until it is closed.
+    App(String),
 }
 
 /// The session on show: what the modules below the shell are told about it.
@@ -156,6 +159,15 @@ impl Shown {
             return self.clone();
         }
         next
+    }
+
+    /// What the centre shows when app `screen`'s own screen is open: that screen, whatever
+    /// the session; with none open, what the session makes of it.
+    pub fn centre_with(&self, screen: Option<&str>) -> Centre {
+        match screen {
+            Some(app) => Centre::App(app.to_owned()),
+            None => self.centre.clone(),
+        }
     }
 
     /// The session whose transcript is on show, if any.
@@ -518,6 +530,15 @@ mod tests {
             live,
             note: note.into(),
         }
+    }
+
+    #[test]
+    fn an_app_s_screen_covers_the_session_until_it_is_closed() {
+        let shown = Shown::no_daemon();
+        assert_eq!(shown.centre_with(Some("town")), Centre::App("town".into()));
+        assert_eq!(shown.centre_with(None), Centre::Card(Card::NoDaemon));
+        // The session under it is untouched: it is what comes back.
+        assert_eq!(shown.centre, Centre::Card(Card::NoDaemon));
     }
 
     #[test]

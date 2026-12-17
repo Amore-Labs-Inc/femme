@@ -38,6 +38,7 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::Root;
 
 use crate::accounts::AccountsOverlay;
+use crate::appscreen::{AppScreen, ScreenEvent};
 #[cfg(feature = "bench")]
 use crate::bench::{Bench, BenchConfig, PaneStats};
 use crate::board::{Board, BoardEvent};
@@ -65,6 +66,7 @@ mod apps;
 pub(crate) mod btw;
 mod diffs;
 mod right;
+mod screen;
 mod split;
 mod tasks;
 mod gpanel;
@@ -359,6 +361,8 @@ pub struct FemmeApp {
     calendar: Entity<calendar::Calendar>,
     /// The apps button and its panel, under the calendar's: the apps FEMME knows and the key vault.
     apps: Entity<apps::Apps>,
+    /// An app's own screen: while one is open it has the centre ([`Centre::App`]).
+    screen: Entity<AppScreen>,
     /// The drawing board: a layer over the whole window, empty while it is closed.
     board: Entity<Board>,
     /// A picture opened over the whole window (a click on a transcript thumbnail).
@@ -427,6 +431,9 @@ impl FemmeApp {
         let mail = cx.new(|cx| mail::Mail::new(google.clone(), cx));
         let calendar = cx.new(|cx| calendar::Calendar::new(google, cx));
         let apps = cx.new(|cx| apps::Apps::new(net.clone(), cx));
+        // An app's own screen in the centre, and the hole the desk leaves for it.
+        let hole = crate::ui::Hole::default();
+        let screen = cx.new(|cx| AppScreen::new(net.clone(), hole.clone(), window, cx));
         composer.update(cx, |c, _| c.set_transcript(transcript.clone()));
         let board = cx.new(Board::new);
         let lightbox = crate::lightbox::Lightbox::install(cx);
@@ -454,7 +461,9 @@ impl FemmeApp {
             cx.subscribe_in(&menu, window, |t, _, ev: &MenuEvent, window, cx| {
                 t.on_menu(*ev, window, cx)
             }),
-            cx.subscribe_in(&sidebar, window, |t, _, ev: &OpenSession, _, cx| {
+            cx.subscribe_in(&sidebar, window, |t, _, ev: &OpenSession, window, cx| {
+                // Picking a session, even the one under it, leaves an app's screen.
+                t.screen.update(cx, |s, cx| s.close(window, cx));
                 t.open_session(ev.0, cx)
             }),
             // The column's width is the sidebar's to say: collapsing it resizes the frame.
@@ -482,6 +491,13 @@ impl FemmeApp {
             cx.subscribe_in(&board, window, |t, _, ev: &BoardEvent, window, cx| {
                 t.on_board(ev, window, cx)
             }),
+            cx.subscribe_in(&apps, window, |t, _, ev: &apps::OpenScreen, window, cx| {
+                t.open_screen(ev.0.clone(), window, cx)
+            }),
+            cx.subscribe_in(&screen, window, |t, _, ev: &ScreenEvent, window, cx| {
+                t.on_screen(ev, window, cx)
+            }),
+            cx.observe(&screen, |_, _, cx| cx.notify()),
             cx.observe_in(&terminal, window, |t, _, window, cx| {
                 t.terminal_changed(window, cx)
             }),
@@ -542,7 +558,7 @@ impl FemmeApp {
             Shown::of(&net.model, note_of(net))
         });
         Self {
-            dots: DotGrid::new(window.scale_factor(), Default::default(), cx),
+            dots: DotGrid::new(window.scale_factor(), hole, cx),
             focus: cx.focus_handle(),
             centre_focus: cx.focus_handle(),
             right_focus,
@@ -563,6 +579,7 @@ impl FemmeApp {
             mail,
             calendar,
             apps,
+            screen,
             board,
             lightbox,
             eyecare,
@@ -620,6 +637,8 @@ impl FemmeApp {
                 self.want_focus = true;
             }
             if old.sid != sid {
+                // Another session was asked for: an app's screen gives the centre back to it.
+                self.screen.update(cx, |s, cx| s.close(window, cx));
                 self.sidebar.update(cx, |s, cx| s.set_selected(sid, cx));
                 self.terminal.update(cx, |t, cx| t.set_session(sid, cx));
                 new_session = sid.is_some();
@@ -663,7 +682,8 @@ impl FemmeApp {
     /// centre has nothing to type into yet (a card, a terminal that is not attached): `want_focus`
     /// stays set, and the panel's next change retries.
     fn focus_centre(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let handle = match self.shown.centre.clone() {
+        let handle = match self.centre_now(cx) {
+            Centre::App(_) => Some(self.screen.focus_handle(cx)),
             Centre::Transcript(_) => Some(self.composer.focus_handle(cx)),
             Centre::Terminal(sid) => self
                 .terminal
@@ -1002,7 +1022,11 @@ impl FemmeApp {
     /// The centre: a transcript over its composer, a terminal, or a card.
     fn centre_body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let full = StyleRefinement::default().size_full();
-        match &self.shown.centre {
+        match &self.centre_now(cx) {
+            // No fill of its own: the screen leaves its rectangle unpainted for the app.
+            Centre::App(_) => ruled(div().size_full().overflow_hidden())
+                .child(self.screen.clone())
+                .into_any_element(),
             Centre::Transcript(_) => div()
                 .size_full()
                 .flex()

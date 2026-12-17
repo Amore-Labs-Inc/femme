@@ -13,6 +13,7 @@
 
 mod delete;
 mod detail;
+pub(crate) use detail::OpenScreen;
 mod domains;
 mod env;
 mod keys;
@@ -389,7 +390,7 @@ impl Apps {
 
     /// One app's row: mark and word, the id, where it runs, and `›` (the only control).
     fn row(&self, a: &App, cx: &mut Context<Self>) -> Stateful<Div> {
-        let m = model::mark(&a.status);
+        let m = model::mark_of(a);
         let id = a.id.clone();
         let place = if a.source == "femme" {
             "FEMME".to_owned()
@@ -416,8 +417,11 @@ impl Apps {
             .when(a.has_screen, |d| {
                 let sid = a.id.clone();
                 d.child(
-                    small_button(format!("app-screen-{}", a.id), "open screen")
-                        .on_click(cx.listener(move |_, _, _, _| detail::open_app_screen(&sid))),
+                    small_button(format!("app-screen-{}", a.id), "open screen").on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.open_screen(sid.clone(), window, cx)
+                        }),
+                    ),
                 )
             })
             .child(

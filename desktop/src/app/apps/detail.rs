@@ -68,10 +68,25 @@ impl Opened {
     }
 }
 
-/// Opens app `id`'s own screen. The native-app host that would show it is not built yet, so this
-/// only says so in the log.
-pub(super) fn open_app_screen(id: &str) {
-    eprintln!("femme-desktop: open screen for app {id}: the native app host is not built yet");
+/// Asks the shell to show this app's own screen in the centre ([`crate::appscreen`]).
+pub(crate) struct OpenScreen(pub String);
+
+impl gpui::EventEmitter<OpenScreen> for Apps {}
+
+impl Apps {
+    /// `open screen`: the shell shows app `id`'s screen, and the card gets out of its way.
+    pub(super) fn open_screen(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(OpenScreen(id));
+        self.close(window, cx);
+    }
+
+    /// Opens the card on app `id`: what an app's screen asks for with its "open app" intent.
+    pub(crate) fn show(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open {
+            self.open(window, cx);
+        }
+        self.show_app(id, window, cx);
+    }
 }
 
 impl Apps {
@@ -319,10 +334,9 @@ impl Apps {
         );
         if d.app.has_screen {
             let id = o.id.clone();
-            row = row.child(
-                small_button("app-open-screen", "open screen")
-                    .on_click(move |_, _, _| open_app_screen(&id)),
-            );
+            row = row.child(small_button("app-open-screen", "open screen").on_click(
+                cx.listener(move |this, _, window, cx| this.open_screen(id.clone(), window, cx)),
+            ));
         }
         row
     }
@@ -431,7 +445,7 @@ impl Apps {
                     .items_center()
                     .gap(px(6.))
                     .px(px(6.))
-                    .child(status_mark(&model::mark(&a.status)))
+                    .child(status_mark(&model::mark_of(a)))
                     .child(
                         div()
                             .min_w_0()
