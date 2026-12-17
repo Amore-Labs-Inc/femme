@@ -94,6 +94,9 @@ abstract final class Req {
     String? name,
     String? prompt,
     String? model,
+    String? effort,
+    String? resume,
+    bool fork = false,
   }) => {
     'SessionCreate': {
       'cwd': cwd,
@@ -103,7 +106,20 @@ abstract final class Req {
       'name': name,
       'prompt': prompt,
       'model': model,
+      'effort': ?effort,
+      'resume': ?resume,
+      if (fork) 'fork': true,
     },
+  };
+
+  /// The box's Claude Code conversations no chat holds, newest first.
+  static Object conversations({int limit = 200}) => {
+    'Conversations': {'limit': limit},
+  };
+
+  /// The box's pi sessions (deepseek, inkling) no chat holds.
+  static Object piConversations({int limit = 200}) => {
+    'PiConversations': {'limit': limit},
   };
   static Object sessionClose(String sid) => {
     'SessionClose': {'sid': sid},
@@ -296,6 +312,27 @@ class AccountCap {
   );
 }
 
+/// A past conversation on the box (`rpc::Conversation`): a Claude Code one, or a pi session.
+class Conversation {
+  const Conversation(this.uuid, this.cwd, this.title, this.modified, this.open);
+  final String uuid;
+  final String cwd;
+  final String title;
+
+  /// Unix ms.
+  final int modified;
+
+  /// A terminal still has it open: it is opened as a copy.
+  final bool open;
+  factory Conversation.fromJson(Json j) => Conversation(
+    j['uuid'] as String,
+    j['cwd'] as String? ?? '',
+    j['title'] as String? ?? '',
+    (j['modified'] as num?)?.toInt() ?? 0,
+    j['open'] as bool? ?? false,
+  );
+}
+
 /// `rpc::ErrCode` + message: what a failed request throws.
 class FemmeError implements Exception {
   const FemmeError(this.code, this.msg);
@@ -338,6 +375,7 @@ class Resp {
       (status: _m['status'] as int, body: _m['body'] as String);
   List<int> get blobHash => bytesFromJson(value);
   List<AccountCap> get caps => listOf(value, AccountCap.fromJson);
+  List<Conversation> get conversations => listOf(value, Conversation.fromJson);
   ({String version, String? deployed}) get serverInfo =>
       (version: _m['version'] as String, deployed: _m['deployed'] as String?);
   List<String> get commands => (_m['names'] as List).cast<String>();
