@@ -161,6 +161,7 @@ fn kept(name: &str, apps: &[Found]) -> (PathBuf, PathBuf) {
         at: Utc::now().to_rfc3339(),
         found: apps.to_vec(),
         problems: Vec::new(),
+        ..Snapshot::default()
     };
     std::fs::write(cache(&state), serde_json::to_vec(&snap).unwrap()).unwrap();
     (home, state)
@@ -402,9 +403,10 @@ async fn a_second_look_writes_down_what_happened_and_the_days_traffic() {
         at: at.to_owned(),
         found: vec![f.clone()],
         problems: Vec::new(),
+        ..Snapshot::default()
     };
     let first = look("2026-12-17T09:00:00+00:00", &web);
-    log(&home, &state, None, &first);
+    log(&home, &state, None, &first, &[], false);
     assert!(
         events::read(&state, 0, 10).is_empty(),
         "the first look says nothing"
@@ -417,6 +419,8 @@ async fn a_second_look_writes_down_what_happened_and_the_days_traffic() {
         &state,
         Some(&first),
         &look("2026-12-17T09:02:00+00:00", &later),
+        &[],
+        false,
     );
 
     let (status, body) = call(&home, &state, "GET", "/api/apps/events?since=0&last=5", "").await;
@@ -442,8 +446,201 @@ async fn a_second_look_writes_down_what_happened_and_the_days_traffic() {
         at: "2026-12-17T09:04:00+00:00".to_owned(),
         found: Vec::new(),
         problems: vec!["box: Docker: no answer in 45 s".to_owned()],
+        ..Snapshot::default()
     };
-    log(&home, &state, Some(&first), &unread);
+    log(&home, &state, Some(&first), &unread, &[], false);
     assert_eq!(events::read(&state, 0, 10).len(), 1);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A fake `ssh` that is a Dokploy panel with one app and remembers what is saved to it, plus
+/// Docker with that app's container. Python, so the test is skipped where there is none.
+const FAKE_PANEL: &str = r#"#!/usr/bin/env python3
+import json, os, re, sys
+here = os.path.dirname(os.path.abspath(__file__))
+MARK = "--femme-apps-next--"
+script = sys.argv[-1]
+def load(name, default):
+    try:
+        return open(os.path.join(here, name)).read()
+    except OSError:
+        return default
+def unquote(s):
+    return re.sub(r'\\(.)', lambda m: m.group(1), s)
+if "docker" in script:
+    print('{"Names":"shop-abc.1.x","Image":"shop-abc:latest","State":"running","CreatedAt":"2020-01-02 00:00:00 +0000 UTC","Labels":"com.docker.swarm.service.name=shop-abc","Ports":""}')
+    print("--femme-apps-stats--")
+    print('{"Name":"shop-abc.1.x","NetIO":"12MB / 3MB","MemUsage":"50MiB / 1GiB"}')
+    sys.exit(0)
+if "curl" not in script:
+    sys.exit(0)
+cfg = sys.stdin.read()
+if "panel-key-123" not in cfg:
+    sys.exit(9)
+body = None
+m = re.search(r'^data-raw = "(.*)"$', cfg, re.M)
+if m:
+    body = json.loads(unquote(m.group(1)))
+for url in re.findall(r'^url = "(.*)"$', cfg, re.M):
+    route = url.split("/api/")[1]
+    env = load("env", "TOKEN=s3cr3t-value-one\nPORT=3000\n")
+    if route == "project.all":
+        out = [{"name": "P", "environments": [{"applications": [{"applicationId": "a1"}], "compose": []}]}]
+    elif route.startswith("application.one"):
+        out = {"applicationId": "a1", "name": "shop", "appName": "shop-abc", "applicationStatus": "done",
+               "createdAt": "2020-01-01T00:00:00Z", "env": env, "buildArgs": "B=1", "buildSecrets": None,
+               "createEnvFile": True, "domains": [], "deployments": []}
+    elif route == "application.saveEnvironment":
+        assert body["applicationId"] == "a1" and body["buildArgs"] == "B=1"
+        open(os.path.join(here, "env"), "w").write(body["env"])
+        out = True
+    else:
+        open(os.path.join(here, "acts"), "a").write(route + "\n")
+        out = True
+    print(json.dumps(out)); print(200); print(MARK)
+"#;
+
+#[tokio::test]
+async fn secrets_go_into_the_vault_are_masked_written_back_and_shown_only_to_the_user() {
+    if std::process::Command::new("python3")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let root = scratch("secrets");
+    let (home, state) = (root.join("home"), root.join("state"));
+    let dir = manifest::dir(&home);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        dir.join("hosts.toml"),
+        "[host.prod]\nssh = \"prod\"\ndokploy = \"http://127.0.0.1:3000\"\ndokploy_key = \"FAKE_DOKPLOY\"\nservices = false\ncaddy = false\n",
+    )
+    .unwrap();
+    let key = KeyOp::Put {
+        name: "FAKE_DOKPLOY".to_owned(),
+        about: String::new(),
+        value: "panel-key-123".to_owned(),
+    };
+    crate::keys::apply(&state, key).unwrap();
+    let fake = root.join("ssh");
+    std::fs::write(&fake, FAKE_PANEL).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::env::set_var("FEMME_APPS_SSH", &fake);
+    let ask = |ask| cli(&home, &state, ask);
+    let id = || "shop".to_owned();
+
+    // Before the import nothing of it is in the vault, and nothing can be set.
+    let before = ask(Ask::Env { id: id() }).await.unwrap();
+    assert!(before.contains("not in the vault yet"), "{before}");
+    let imported = ask(Ask::Import).await.unwrap();
+    assert_eq!(imported, "the vault holds the environment of 1 apps");
+    let list = ask(Ask::Env { id: id() }).await.unwrap();
+    assert_eq!(list, "PORT   3000\nTOKEN  •••• (secret, 16 chars)");
+
+    // A new value is written to the panel and the app is restarted with it.
+    let how = json!({"name": "TOKEN", "value": "s3cr3t-value-two", "deploy": true});
+    let set = ask(Ask::EnvSet { id: id(), how }).await.unwrap();
+    assert_eq!(set, "written to Dokploy: TOKEN (restart)");
+    assert_eq!(
+        std::fs::read_to_string(root.join("env")).unwrap(),
+        "TOKEN=s3cr3t-value-two\nPORT=3000\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("acts")).unwrap(),
+        "application.reload\n"
+    );
+    // A build-time variable builds the app again; a generated one is a secret.
+    let how = json!({"name": "NEXT_PUBLIC_SITE", "value": "https://shop.example"});
+    assert!(ask(Ask::EnvSet { id: id(), how })
+        .await
+        .unwrap()
+        .ends_with("(redeploy)"));
+    let how = json!({"name": "SESSION", "generate": 32, "deploy": false});
+    assert!(ask(Ask::EnvSet { id: id(), how })
+        .await
+        .unwrap()
+        .ends_with("(not applied yet)"));
+    let list = ask(Ask::Env { id: id() }).await.unwrap();
+    assert!(
+        list.contains("NEXT_PUBLIC_SITE  https://shop.example")
+            && list.contains("SESSION           •••• (secret, 43 chars)"),
+        "{list}"
+    );
+    assert!(!list.contains("s3cr3t"));
+
+    // Undo puts the first value back, in the vault and in the panel.
+    let how = json!({"name": "TOKEN", "value": "s3cr3t-value-bad"});
+    ask(Ask::EnvSet { id: id(), how }).await.unwrap();
+    ask(Ask::EnvUndo { id: id() }).await.unwrap();
+    assert!(std::fs::read_to_string(root.join("env"))
+        .unwrap()
+        .starts_with("TOKEN=s3cr3t-value-two\n"));
+
+    // A value is shown to the user's own device only; so is making a secret plain.
+    let reveal = "/api/apps/shop/env/TOKEN/reveal";
+    let agent = Who::Local("chat 01ABC".to_owned());
+    let (status, body) = call_as(&home, &state, &agent, "POST", reveal, "").await;
+    assert_eq!(status, 403);
+    assert!(!body.contains("s3cr3t"));
+    let desk = Who::Device("desk".to_owned());
+    let (status, body) = call_as(&home, &state, &desk, "POST", reveal, "").await;
+    assert_eq!(
+        (status, body.as_str()),
+        (200, "{\"value\":\"s3cr3t-value-two\"}")
+    );
+    let flag = "/api/apps/shop/env/TOKEN/flag";
+    let plain = "{\"secret\":false}";
+    assert_eq!(
+        call_as(&home, &state, &agent, "POST", flag, plain).await.0,
+        403
+    );
+    let how = json!({"name": "TOKEN", "value": "x", "secret": false});
+    assert!(ask(Ask::EnvSet { id: id(), how })
+        .await
+        .unwrap_err()
+        .contains("only the user"));
+    // A copy of a secret is a secret, whatever its name; an agent cannot say otherwise.
+    let how = json!({"name": "COPY", "from": "shop:TOKEN", "deploy": false});
+    ask(Ask::EnvSet { id: id(), how }).await.unwrap();
+    let list = ask(Ask::Env { id: id() }).await.unwrap();
+    assert!(
+        list.contains("COPY              •••• (secret, 16 chars)"),
+        "{list}"
+    );
+    let how = json!({"name": "COPY2", "from": "shop:TOKEN", "secret": false});
+    assert!(ask(Ask::EnvSet { id: id(), how })
+        .await
+        .unwrap_err()
+        .contains("only the user"));
+    assert_eq!(
+        call_as(&home, &state, &desk, "POST", flag, plain).await.0,
+        200
+    );
+
+    // What was done is written down by name, never by value; nothing on disk is in the clear.
+    let events = ask(Ask::Events {
+        last: 50,
+        json: false,
+    })
+    .await
+    .unwrap();
+    assert!(
+        events.contains("shop  env_imported  2 variables"),
+        "{events}"
+    );
+    assert!(
+        events.contains("shop  env_changed  set TOKEN by ")
+            && events.contains("secret_revealed  TOKEN by desk")
+    );
+    for file in ["apps/secrets.json", "apps/events.jsonl", "apps/found.json"] {
+        let kept = std::fs::read_to_string(state.join(file)).unwrap();
+        assert!(
+            !kept.contains("s3cr3t") && !kept.contains("panel-key-123"),
+            "{file}"
+        );
+    }
     let _ = std::fs::remove_dir_all(root);
 }
