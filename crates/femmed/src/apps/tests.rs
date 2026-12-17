@@ -467,6 +467,9 @@ def load(name, default):
         return default
 def unquote(s):
     return re.sub(r'\\(.)', lambda m: m.group(1), s)
+if " logs " in script:
+    print("boot ok, token " + load("env", "").split("\n")[0].split("=")[1])
+    sys.exit(0)
 if "docker" in script:
     print('{"Names":"shop-abc.1.x","Image":"shop-abc:latest","State":"running","CreatedAt":"2020-01-02 00:00:00 +0000 UTC","Labels":"com.docker.swarm.service.name=shop-abc","Ports":""}')
     print("--femme-apps-stats--")
@@ -635,7 +638,92 @@ async fn secrets_go_into_the_vault_are_masked_written_back_and_shown_only_to_the
         events.contains("shop  env_changed  set TOKEN by ")
             && events.contains("secret_revealed  TOKEN by desk")
     );
-    for file in ["apps/secrets.json", "apps/events.jsonl", "apps/found.json"] {
+
+    // The logs come back without the secret.
+    let secret = json!({"secret": true}).to_string();
+    assert_eq!(
+        call_as(&home, &state, &agent, "POST", flag, &secret)
+            .await
+            .0,
+        200
+    );
+    let logs = "/api/apps/shop/logs?tail=5";
+    let (status, body) = call_as(&home, &state, &agent, "GET", logs, "").await;
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body.contains("boot ok, token [") && !body.contains("s3cr3t"),
+        "{body}"
+    );
+
+    // The feed tells an app's state and what happened, and names no variable.
+    let (_, body) = call_as(&home, &state, &agent, "GET", "/api/apps/feed?all=1", "").await;
+    let feed: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (&feed["v"], &feed["apps"][0]["id"]),
+        (&json!(1), &json!("shop"))
+    );
+    assert_eq!(
+        feed["rev"],
+        feed["events"].as_array().unwrap().last().unwrap()["rev"]
+    );
+    assert!(
+        !body.contains("TOKEN") && !body.contains("s3cr3t"),
+        "{body}"
+    );
+    let after = format!("/api/apps/feed?since={}&wait=1", feed["rev"]);
+    let (_, body) = call_as(&home, &state, &agent, "GET", &after, "").await;
+    let later: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(later["events"], json!([]));
+
+    // Its page says what can be done to it and what deleting it takes.
+    let (_, body) = call_as(&home, &state, &agent, "GET", "/api/apps/shop", "").await;
+    let page: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        page["actions"],
+        json!(["deploy", "redeploy", "restart", "stop", "start"])
+    );
+    assert_eq!(page["delete"]["sentence"], "delete shop for good");
+    // Deleting is the user's, with the sentence typed; the variables stay sealed, aside.
+    let del = "/api/apps/shop/delete";
+    let typed = json!({"confirm": "delete shop for good"}).to_string();
+    assert_eq!(
+        call_as(&home, &state, &agent, "POST", del, &typed).await.0,
+        403
+    );
+    let wrong = json!({"confirm": "delete shop"}).to_string();
+    assert_eq!(
+        call_as(&home, &state, &desk, "POST", del, &wrong).await.0,
+        400
+    );
+    assert!(!std::fs::read_to_string(root.join("acts"))
+        .unwrap()
+        .contains("delete"));
+    let (status, body) = call_as(&home, &state, &desk, "POST", del, &typed).await;
+    assert_eq!(
+        (status, body.as_str()),
+        (200, "{\"done\":\"deleted shop\"}")
+    );
+    assert!(std::fs::read_to_string(root.join("acts"))
+        .unwrap()
+        .ends_with("application.delete\n"));
+    let gone = ask(Ask::Env { id: id() }).await.unwrap();
+    assert!(gone.contains("not in the vault yet"), "{gone}");
+    let events = ask(Ask::Events {
+        last: 50,
+        json: false,
+    })
+    .await
+    .unwrap();
+    assert!(
+        events.contains("shop  deleted  its data kept by desk"),
+        "{events}"
+    );
+    for file in [
+        "apps/secrets.json",
+        "apps/events.jsonl",
+        "apps/found.json",
+        "apps/secrets-deleted.json",
+    ] {
         let kept = std::fs::read_to_string(state.join(file)).unwrap();
         assert!(
             !kept.contains("s3cr3t") && !kept.contains("panel-key-123"),
