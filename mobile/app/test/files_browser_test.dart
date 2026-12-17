@@ -15,7 +15,7 @@ FakeBox box() => FakeBox(
       FsEntry('notes.txt', false, 11),
       FsEntry('src', true, 0),
       FsEntry('.env', false, 4),
-      FsEntry('huge.bin', false, 20 << 20),
+      FsEntry('huge.bin', false, 200 << 20),
       FsEntry('blob', false, 3),
       FsEntry('mid.txt', false, 3 << 20),
     ],
@@ -44,7 +44,7 @@ void main() {
     expect(find.text('proj'), findsOneWidget);
     expect(find.text('src'), findsOneWidget);
     expect(find.text('12 B'), findsOneWidget);
-    expect(find.text('20.0 MiB'), findsOneWidget);
+    expect(find.text('200.0 MiB'), findsOneWidget);
     expect(b.listed, ['']);
 
     await t.tap(find.text('src'));
