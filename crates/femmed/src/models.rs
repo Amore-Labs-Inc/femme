@@ -33,7 +33,18 @@ gemini 4 neon, carbon, hydrogen (Antigravity); deepseek, inkling (pi); codex, as
 const CODEX_FAMILIES: [&str; 5] = ["astra", "terra", "sol", "luna", "reserve"];
 
 /// The models Codex last listed (`~/.codex/models_cache.json`): each slug with its levels.
+/// Asked of `codex debug models` first (0.04 s): the cache file is rewritten by whichever Codex
+/// ran last, and an older one lists fewer models.
 fn codex_cache() -> Vec<(String, Vec<String>)> {
+    if let Ok(out) = std::process::Command::new("codex")
+        .args(["debug", "models"])
+        .output()
+    {
+        let listed = codex_models(&String::from_utf8_lossy(&out.stdout));
+        if !listed.is_empty() {
+            return listed;
+        }
+    }
     let home = std::env::var("CODEX_HOME")
         .unwrap_or_else(|_| format!("{}/.codex", std::env::var("HOME").unwrap_or_default()));
     std::fs::read_to_string(format!("{home}/models_cache.json"))
@@ -76,12 +87,13 @@ fn codex_newest(family: &str, models: &[(String, Vec<String>)]) -> Option<String
 }
 
 /// The Codex model and effort for the words said: a family with its version (`astra 6.3`,
-/// `gpt-6-astra`), else the family's newest Codex knows, else Codex's default. "ultra",
-/// "highest" or "maximum" is Codex's top level (`ultra`), or `max` on a model without it.
+/// `gpt-6-astra`), else the family's newest Codex knows, else Codex's default. `special` is a
+/// level above the common five: `ultra` (said "ultra", "highest" or "maximum"; `max` on a model
+/// without it), or `persistent` (6.3 Astra's: it keeps working until the task is done).
 fn codex(
     words: &[&str],
     effort: Option<&'static str>,
-    top: bool,
+    special: Option<&str>,
     models: &[(String, Vec<String>)],
 ) -> Result<(Option<String>, Option<String>), String> {
     let model = match CODEX_FAMILIES.iter().find(|f| words.contains(f)) {
@@ -98,14 +110,23 @@ fn codex(
             })
         }
     };
-    let effort = if top {
-        let has_ultra = model
+    // an unlisted model (a version Codex has not said) is taken to have the level
+    let has = |level: &str| {
+        model
             .as_ref()
             .and_then(|m| models.iter().find(|(s, _)| s == m))
-            .is_none_or(|(_, levels)| levels.iter().any(|l| l == "ultra"));
-        Some(if has_ultra { "ultra" } else { "max" }.to_owned())
-    } else {
-        effort.map(str::to_owned)
+            .is_none_or(|(_, levels)| levels.iter().any(|l| l == level))
+    };
+    let effort = match special {
+        Some("persistent") if has("persistent") => Some("persistent".to_owned()),
+        Some("persistent") => {
+            return Err(format!(
+                "persistent: {} has no persistent level (6.3 Astra has)",
+                model.as_deref().unwrap_or("Codex's default model")
+            ))
+        }
+        Some(_) => Some(if has("ultra") { "ultra" } else { "max" }.to_owned()),
+        None => effort.map(str::to_owned),
     };
     Ok((model, effort))
 }
@@ -130,7 +151,12 @@ pub fn resolve(name: &str, effort: Option<&str>) -> Result<Spec, String> {
     let has = |w: &str| words.contains(&w);
     let said = words.iter().rev().find_map(|w| effort_word(w));
     let given = effort.map(|e| e.trim().to_lowercase());
-    let effort = match effort.map(str::trim).filter(|e| !e.is_empty()) {
+    // Codex's own top levels, given apart, are read in its branch
+    let codex_level = |e: &str| e == "persistent";
+    let effort = match effort
+        .map(str::trim)
+        .filter(|e| !e.is_empty() && !codex_level(&e.to_lowercase()))
+    {
         Some(e) => Some(
             effort_word(&e.to_lowercase())
                 .ok_or_else(|| format!("{e}: not an effort (low, medium, high, xhigh, max)"))?,
@@ -195,10 +221,15 @@ pub fn resolve(name: &str, effort: Option<&str>) -> Result<Spec, String> {
     } else if has("claude") {
         claude("claude-opus-5-5")
     } else if has("codex") || has("gpt") || has("openai") || CODEX_FAMILIES.iter().any(|f| has(f)) {
-        let top = ["ultra", "highest", "maximum"]
-            .iter()
-            .any(|w| has(w) || given.as_deref() == Some(*w));
-        let (model, effort) = codex(&words, effort, top, &codex_cache())?;
+        let said = |w: &str| has(w) || given.as_deref() == Some(w);
+        let special = if said("persistent") {
+            Some("persistent")
+        } else if ["ultra", "highest", "maximum"].iter().any(|w| said(w)) {
+            Some("ultra")
+        } else {
+            None
+        };
+        let (model, effort) = codex(&words, effort, special, &codex_cache())?;
         (Agent::Codex, model, effort)
     } else {
         return Err(format!("{name}: not a model I can start. Known: {KNOWN}"));
@@ -288,6 +319,7 @@ mod tests {
         let cache = codex_models(
             r#"{"models": [
                 {"slug": "gpt-6-astra", "supported_reasoning_levels": [{"effort": "max"}, {"effort": "ultra"}]},
+                {"slug": "gpt-6.3-astra", "supported_reasoning_levels": [{"effort": "ultra"}, {"effort": "persistent"}]},
                 {"slug": "gpt-6.1-terra", "supported_reasoning_levels": []},
                 {"slug": "gpt-5.6-luna", "supported_reasoning_levels": [{"effort": "max"}]},
                 {"slug": "gpt-6-luna", "supported_reasoning_levels": [{"effort": "max"}]},
@@ -300,7 +332,7 @@ mod tests {
                 .split(|c: char| !(c.is_alphanumeric() || c == '.'))
                 .filter(|w| !w.is_empty())
                 .collect();
-            codex(&words, None, top, &cache)
+            codex(&words, None, top.then_some("ultra"), &cache)
         };
         assert_eq!(
             c("codex astra 6.3", true).unwrap(),
@@ -311,7 +343,7 @@ mod tests {
             (Some("gpt-6-astra".into()), None)
         );
         assert_eq!(
-            c("astra", true).unwrap(),
+            c("astra 6", true).unwrap(),
             (Some("gpt-6-astra".into()), Some("ultra".into()))
         );
         // the newest, by version, and `max` where the model has no `ultra`
@@ -324,6 +356,16 @@ mod tests {
             "a family Codex does not list needs its version"
         );
         assert_eq!(c("codex", false).unwrap(), (None, None));
+        // 6.3 Astra's persistent level, and only where the model has it
+        let p = |name: &str| {
+            let words: Vec<&str> = name.split(' ').collect();
+            codex(&words, None, Some("persistent"), &cache)
+        };
+        assert_eq!(
+            p("astra").unwrap(),
+            (Some("gpt-6.3-astra".into()), Some("persistent".into()))
+        );
+        assert!(p("astra 6").is_err());
         // through `resolve`: the engine, and "ultra" kept for Codex
         let s = resolve("codex astra 6.3 ultra", None).unwrap();
         assert_eq!(
