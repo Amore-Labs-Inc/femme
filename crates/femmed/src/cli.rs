@@ -914,20 +914,36 @@ pub async fn run(cli: Cli) -> ExitCode {
 /// `femmed open`: asks the daemon, over the socket `femmed proxy` connects to, for a headless Claude
 /// session in `cwd` (default: here, or the resumed conversation's folder) and returns its id. The
 /// desktop lists the session like any other. `fork`: a copy of the resumed conversation, or, with
-/// none named, of the one this process runs in (the Claude above it: "fork yourself").
+/// none named, of the one this process runs in ("fork yourself"): the Claude above it, else the
+/// FEMME chat it runs in, whatever engine runs that (the copy is a chat on the same engine).
 async fn open(
     cwd: Option<String>,
     resume: Option<String>,
     fork: bool,
     prompt: Option<String>,
 ) -> anyhow::Result<String> {
+    let mut agent = Agent::Claude;
+    // the folder of a chat of another engine: its conversation is no file to read it from
+    let mut chat_cwd = None;
     let resume = match resume {
-        None if fork => Some(own_conversation(&home_dir()?).ok_or_else(|| {
-            anyhow::anyhow!("--fork: no --resume <uuid>, and no Claude above this process to copy")
-        })?),
+        None if fork => match own_conversation(&home_dir()?) {
+            Some(uuid) => Some(uuid),
+            None => {
+                let own = crate::spawn::own_chat().await.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "--fork: no --resume <uuid>, and this process runs in no chat to copy"
+                    )
+                })?;
+                agent = own.agent;
+                chat_cwd = Some(own.cwd);
+                Some(own.agent_sid.ok_or_else(|| {
+                    anyhow::anyhow!("--fork: this chat has no conversation to copy yet")
+                })?)
+            }
+        },
         r => r,
     };
-    let cwd = match (cwd, &resume) {
+    let cwd = match (cwd.or(chat_cwd), &resume) {
         (Some(cwd), _) => cwd,
         (None, Some(uuid)) => {
             let home = Config::load().home;
@@ -948,7 +964,7 @@ async fn open(
     let client = femme_client::Client::start(cfg);
     let req = Req::SessionCreate {
         cwd,
-        agent: Agent::Claude,
+        agent,
         mode: Mode::Headless,
         label: None,
         name: None,

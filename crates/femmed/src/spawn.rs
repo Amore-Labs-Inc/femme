@@ -43,6 +43,13 @@ async fn own_sid(client: &Client) -> Option<Sid> {
     std::env::var("FEMME_SID").ok()?.parse().ok()
 }
 
+/// The row of the chat this process runs in, when it runs in one.
+pub(crate) async fn own_chat() -> Option<Session> {
+    let srv = crate::mcp::connect("femmed open").await.ok()?;
+    let sid = own_sid(&srv.client).await?;
+    srv.session(sid).await
+}
+
 /// Starts one chat per name in `names` on `task`, and prints `<id> <name>` for each. Every name
 /// is resolved before any chat starts, so a misspelt one starts nothing.
 pub async fn spawn(
@@ -133,7 +140,10 @@ fn signed(handle: &str, label: Option<&str>, text: &str) -> String {
 }
 
 /// What `wait` says of a chat that needs no more waiting, `None` while it works.
-pub(crate) fn verdict(status: SessionStatus, last: Option<(ItemKind, ItemStatus)>) -> Option<&'static str> {
+pub(crate) fn verdict(
+    status: SessionStatus,
+    last: Option<(ItemKind, ItemStatus)>,
+) -> Option<&'static str> {
     match status {
         SessionStatus::Blocked => Some("waiting on a question for the user"),
         SessionStatus::Paused => Some("paused"),
