@@ -188,6 +188,7 @@ impl FemmeApp {
             .child(self.tasks.clone())
             .child(self.mail.clone())
             .child(self.calendar.clone())
+            .child(self.apps.clone())
     }
 
     /// The right-hand panel, floating over the centre's right edge so that opening it never

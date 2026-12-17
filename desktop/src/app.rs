@@ -61,6 +61,7 @@ use crate::theme::{ink, muted, neon, surface, BODY_SIZE, FONT_PIXEL, FONT_UI, GU
 use crate::transcript::{select, Transcript};
 use crate::ui::{self, ruled, DotGrid};
 
+mod apps;
 pub(crate) mod btw;
 mod diffs;
 mod right;
@@ -356,6 +357,8 @@ pub struct FemmeApp {
     mail: Entity<mail::Mail>,
     /// The calendar button and its panel, under mail's: the week ahead of every account.
     calendar: Entity<calendar::Calendar>,
+    /// The apps button and its panel, under the calendar's: the apps FEMME knows and the key vault.
+    apps: Entity<apps::Apps>,
     /// The drawing board: a layer over the whole window, empty while it is closed.
     board: Entity<Board>,
     /// A picture opened over the whole window (a click on a transcript thumbnail).
@@ -423,6 +426,7 @@ impl FemmeApp {
         let google = crate::google::Source::pick(net.clone());
         let mail = cx.new(|cx| mail::Mail::new(google.clone(), cx));
         let calendar = cx.new(|cx| calendar::Calendar::new(google, cx));
+        let apps = cx.new(|cx| apps::Apps::new(net.clone(), cx));
         composer.update(cx, |c, _| c.set_transcript(transcript.clone()));
         let board = cx.new(Board::new);
         let lightbox = crate::lightbox::Lightbox::install(cx);
@@ -558,6 +562,7 @@ impl FemmeApp {
             tasks,
             mail,
             calendar,
+            apps,
             board,
             lightbox,
             eyecare,

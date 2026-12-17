@@ -400,11 +400,13 @@ pub enum Glyph {
     Mail,
     /// `⊞` the calendar button under mail's: a grid of days.
     Calendar,
+    /// `▦` the apps button under the calendar's: a filled grid, the apps and the key vault.
+    Apps,
 }
 
 impl Glyph {
     /// Every glyph, in the order the style sheet shows them.
-    pub const ALL: [Glyph; 16] = [
+    pub const ALL: [Glyph; 17] = [
         Glyph::Right,
         Glyph::Down,
         Glyph::Back,
@@ -421,6 +423,7 @@ impl Glyph {
         Glyph::Tasks,
         Glyph::Mail,
         Glyph::Calendar,
+        Glyph::Apps,
     ];
 
     /// The glyph's name, for tooltips and the style sheet.
@@ -442,6 +445,7 @@ impl Glyph {
             Glyph::Tasks => "tasks",
             Glyph::Mail => "mail",
             Glyph::Calendar => "calendar",
+            Glyph::Apps => "apps",
         }
     }
 
@@ -465,6 +469,7 @@ impl Glyph {
             Glyph::Tasks => ("▤", FONT_MONO, true, 18., -0.5),
             Glyph::Mail => ("@", FONT_PIXEL, false, 24., -1.),
             Glyph::Calendar => ("⊞", FONT_MONO, true, 18., -0.5),
+            Glyph::Apps => ("▦", FONT_MONO, true, 18., -0.5),
         };
         GlyphSpec {
             text,
