@@ -75,8 +75,8 @@ use serde_json::{json, Map, Value};
 use crate::common::{drop_held, held, hold, parse, preview, raw_text, set_status, Offsets};
 use crate::items::{self, body};
 use crate::{
-    AgentEvent, AgentStatus, Attach, Driver, DropReason, Error, HeldPrompt, Launch, Out, Spawn,
-    StopReason,
+    AgentEvent, AgentStatus, Attach, ChatgptTokens, Driver, DropReason, Error, HeldPrompt, Launch,
+    Out, Spawn, StopReason,
 };
 
 /// Program looked up on PATH.
@@ -126,6 +126,7 @@ pub const SENT: &[&str] = &[
     "turn/interrupt",
     "thread/loaded/list",
     "account/rateLimits/read",
+    "account/login/start",
 ];
 
 /// Server notifications and requests that produce events.
@@ -185,6 +186,16 @@ pub const IGNORED: &[&str] = &[
     "fs/changed",
 ];
 
+/// Codex says the account is out of usage: `codexErrorInfo` is `usageLimitExceeded` (a string, or
+/// an object with that key).
+fn usage_limit(err: &Value) -> bool {
+    match &err["codexErrorInfo"] {
+        Value::String(s) => s == "usageLimitExceeded",
+        Value::Object(o) => o.contains_key("usageLimitExceeded"),
+        _ => false,
+    }
+}
+
 /// A request we sent and whose response is still due.
 #[derive(Debug, Clone)]
 enum Pending {
@@ -199,6 +210,8 @@ enum Pending {
     Interrupt,
     LoadedList,
     RateLimits,
+    /// `account/login/start` with the tokens of an account switch: a refusal is a notice.
+    Account,
 }
 
 /// One question of a server request.
@@ -291,6 +304,9 @@ pub struct CodexDriver {
     open: BTreeMap<String, Open>,
     /// Last `(percent, resets_at)` per rate-limit kind: updates repeat after every model call.
     limits: BTreeMap<String, (f32, Option<i64>)>,
+    /// The account the process runs on (the last [`Driver::set_account`]): what the server's
+    /// `account/chatgptAuthTokens/refresh` is answered with.
+    account: Option<ChatgptTokens>,
     status: AgentStatus,
 }
 
@@ -424,6 +440,22 @@ impl CodexDriver {
         if std::mem::take(&mut self.want_limits) {
             self.send(out, "account/rateLimits/read", None, Pending::RateLimits);
         }
+    }
+
+    /// Answers `account/chatgptAuthTokens/refresh` with the account's tokens, or refuses when this
+    /// chat was never given one.
+    fn answer_tokens(&self, out: &mut Out, rpc_id: &Value) {
+        let reply = match &self.account {
+            Some(t) => json!({"id": rpc_id, "result": {
+                "accessToken": t.access_token,
+                "chatgptAccountId": t.account_id,
+                "chatgptPlanType": t.plan,
+            }}),
+            None => json!({"id": rpc_id, "error": {
+                "code": -32001, "message": "femme has no account for this chat",
+            }}),
+        };
+        out.line(&reply);
     }
 
     /// Answer a server request we do not serve, so the agent does not wait for it forever.
@@ -562,6 +594,12 @@ impl CodexDriver {
                     self.flush(out);
                 }
                 Some(Pending::Interrupt) => {}
+                Some(Pending::Account) => Self::notice(
+                    format!("o{offset}"),
+                    true,
+                    format!("codex could not switch the account: {msg}"),
+                    ev,
+                ),
                 Some(Pending::LoadedList) => {
                     self.resolving = false;
                     Self::notice(
@@ -578,6 +616,7 @@ impl CodexDriver {
         let r = &v["result"];
         match req {
             Some(Pending::Init) => self.after_init(out),
+            Some(Pending::Account) => {}
             Some(Pending::TurnStart { model, .. }) => {
                 self.turn_start_inflight = false;
                 if let Some(m) = model {
@@ -683,6 +722,12 @@ impl CodexDriver {
     ) {
         let p = &v["params"];
         let rpc_id = v["id"].clone();
+        if method == "account/chatgptAuthTokens/refresh" {
+            // The tokens the daemon gave last (`set_account`), answered at once: the server
+            // allows a few seconds. The daemon pushes fresh ones whenever they change.
+            self.answer_tokens(out, &rpc_id);
+            return;
+        }
         if self.asks.iter().any(|a| a.rpc_id == rpc_id) {
             return;
         }
@@ -1133,6 +1178,9 @@ impl CodexDriver {
                     } else {
                         msg.to_owned()
                     };
+                    if usage_limit(&p["error"]) {
+                        ev.push(AgentEvent::UsageLimit);
+                    }
                     Self::notice(format!("o{offset}"), !retry, text, ev);
                 }
             }
@@ -1210,7 +1258,7 @@ impl Driver for CodexDriver {
         self.launch = l.clone();
         let params = json!({
             "clientInfo": {"name": "femme", "title": "FEMME", "version": env!("CARGO_PKG_VERSION")},
-            "capabilities": {"optOutNotificationMethods": OPT_OUT},
+            "capabilities": {"optOutNotificationMethods": OPT_OUT, "experimentalApi": true},
         });
         self.send(out, "initialize", Some(params), Pending::Init);
     }
@@ -1367,6 +1415,26 @@ impl Driver for CodexDriver {
 
     fn set_effort(&mut self, effort: &str) {
         self.launch.effort = Some(effort.to_owned());
+    }
+
+    /// `account/login/start` with the tokens: the process carries on under that account from its
+    /// next request, no restart. The reply is accepted silently; a refusal is a notice.
+    fn set_account(&mut self, t: &ChatgptTokens, out: &mut Out) -> Result<(), Error> {
+        if self.exited {
+            return Err(Error::State("codex has exited"));
+        }
+        if !self.inited {
+            return Err(Error::State("codex has not answered initialize yet"));
+        }
+        self.account = Some(t.clone());
+        let params = json!({
+            "type": "chatgptAuthTokens",
+            "accessToken": t.access_token,
+            "chatgptAccountId": t.account_id,
+            "chatgptPlanType": t.plan,
+        });
+        self.send(out, "account/login/start", Some(params), Pending::Account);
+        Ok(())
     }
 
     fn resume_offset(&self) -> u64 {

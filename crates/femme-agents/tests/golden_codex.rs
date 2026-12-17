@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use common::{fixture_dir, golden, replay, spool_lines};
 use femme_agents::codex::{self, CodexDriver};
 use femme_agents::{AgentEvent, AgentStatus, Driver, Error, Launch, Out, StopReason};
+use femme_agents::ChatgptTokens;
 use femme_proto::rpc::{Answer, PromptHow};
 use femme_proto::state::{ItemKind, ItemStatus};
 use proptest::prelude::*;
@@ -1074,4 +1075,115 @@ proptest! {
         }
         prop_assert!(out.stdin.is_empty());
     }
+}
+
+fn tokens() -> ChatgptTokens {
+    ChatgptTokens {
+        access_token: "AT-secret".into(),
+        account_id: "acc-2".into(),
+        plan: Some("plus".into()),
+    }
+}
+
+/// A driver whose `initialize` was answered: the account calls are allowed from here.
+fn inited() -> (CodexDriver, Out, u64) {
+    let (mut d, mut out) = (CodexDriver::new(), Out::default());
+    d.on_start(
+        &Launch {
+            cwd: "/w".into(),
+            ..Launch::default()
+        },
+        &mut out,
+    );
+    let init = written(&mut out);
+    let mut off = 0;
+    feed(&mut d, &mut off, json!({"id": init[0]["id"], "result": {}}));
+    (d, out, off)
+}
+
+#[test]
+fn initialize_asks_for_the_experimental_api_the_account_switch_needs() {
+    let (mut d, mut out) = (CodexDriver::new(), Out::default());
+    d.on_start(
+        &Launch {
+            cwd: "/w".into(),
+            ..Launch::default()
+        },
+        &mut out,
+    );
+    let w = written(&mut out);
+    assert_eq!(w[0]["method"], "initialize");
+    assert_eq!(w[0]["params"]["capabilities"]["experimentalApi"], true);
+    assert_eq!(
+        w[0]["params"]["capabilities"]["optOutNotificationMethods"],
+        json!(codex::OPT_OUT)
+    );
+}
+
+#[test]
+fn a_switch_logs_the_process_in_with_the_tokens_and_a_refusal_leaves_no_token() {
+    let (mut d, mut out) = (CodexDriver::new(), Out::default());
+    assert!(d.set_account(&tokens(), &mut out).is_err(), "before initialize");
+    let (mut d, mut out, mut off) = inited();
+    d.set_account(&tokens(), &mut out).unwrap();
+    let w = written(&mut out);
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert_eq!(w[0]["method"], "account/login/start");
+    assert_eq!(
+        w[0]["params"],
+        json!({"type": "chatgptAuthTokens", "accessToken": "AT-secret",
+               "chatgptAccountId": "acc-2", "chatgptPlanType": "plus"})
+    );
+    let (ev, _) = feed(
+        &mut d,
+        &mut off,
+        json!({"id": w[0]["id"], "result": {"type": "chatgptAuthTokens"}}),
+    );
+    assert!(ev.is_empty(), "{ev:?}");
+    d.set_account(&tokens(), &mut out).unwrap();
+    let id = written(&mut out)[0]["id"].clone();
+    let (ev, _) = feed(
+        &mut d,
+        &mut off,
+        json!({"id": id, "error": {"message": "invalid token"}}),
+    );
+    assert!(!ev.is_empty());
+    assert!(!format!("{ev:?}").contains("AT-secret"), "{ev:?}");
+}
+
+#[test]
+fn the_server_asks_for_tokens_and_gets_the_current_ones_or_a_refusal() {
+    let (mut d, mut out, mut off) = inited();
+    let ask = json!({"id": 77, "method": "account/chatgptAuthTokens/refresh",
+                     "params": {"reason": "unauthorized"}});
+    let (ev, w) = feed(&mut d, &mut off, ask);
+    assert!(ev.is_empty(), "{ev:?}");
+    assert_eq!(w[0]["id"], 77);
+    assert_eq!(w[0]["error"]["code"], -32001);
+    d.set_account(&tokens(), &mut out).unwrap();
+    written(&mut out);
+    let ask = json!({"id": 78, "method": "account/chatgptAuthTokens/refresh",
+                     "params": {"reason": "unauthorized", "previousAccountId": "acc-1"}});
+    let (ev, w) = feed(&mut d, &mut off, ask);
+    assert!(ev.is_empty(), "{ev:?}");
+    assert_eq!(w[0]["id"], 78);
+    assert_eq!(
+        w[0]["result"],
+        json!({"accessToken": "AT-secret", "chatgptAccountId": "acc-2", "chatgptPlanType": "plus"})
+    );
+}
+
+#[test]
+fn a_usage_limit_error_says_so_and_other_errors_do_not() {
+    let (mut d, _out, mut off) = inited();
+    let limit = json!({"method": "error", "params": {"threadId": "t1", "turnId": "u1",
+        "willRetry": false, "error": {"message": "usage limit reached",
+                                      "codexErrorInfo": "usageLimitExceeded"}}});
+    let (ev, _) = feed(&mut d, &mut off, limit);
+    assert!(ev.contains(&AgentEvent::UsageLimit), "{ev:?}");
+    let other = json!({"method": "error", "params": {"threadId": "t1", "turnId": "u1",
+        "willRetry": false, "error": {"message": "boom",
+                                      "codexErrorInfo": "internalServerError"}}});
+    let (ev, _) = feed(&mut d, &mut off, other);
+    assert!(!ev.contains(&AgentEvent::UsageLimit), "{ev:?}");
 }

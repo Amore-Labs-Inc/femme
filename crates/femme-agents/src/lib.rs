@@ -253,6 +253,25 @@ pub enum AgentStatus {
     Blocked,
 }
 
+/// A ChatGPT account's tokens, for an agent that takes accounts live (Codex's
+/// `account/login/start` with `chatgptAuthTokens`). The refresh token never goes in here: the
+/// client that owns it refreshes it and hands over the access token. Debug shows no token.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ChatgptTokens {
+    pub access_token: String,
+    pub account_id: String,
+    pub plan: Option<String>,
+}
+
+impl std::fmt::Debug for ChatgptTokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChatgptTokens")
+            .field("account_id", &self.account_id)
+            .field("plan", &self.plan)
+            .finish_non_exhaustive()
+    }
+}
+
 /// One thing that happened, in stream order. Serialize with JSON: bodies are `serde_json::Value`
 /// (not postcard-safe). The daemon maps these onto `femme_proto::state::Item` rows.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -379,6 +398,9 @@ pub enum AgentEvent {
     },
     /// The model in use changed (after a `set_model`, or a fallback).
     ModelChanged(String),
+    /// The turn failed because the account is out of usage (Codex's `usageLimitExceeded`). The
+    /// failure text comes as its own notice; the daemon decides what to switch to.
+    UsageLimit,
     /// The `/` commands the agent takes (names without the `/`), as it started.
     Commands(Vec<String>),
     /// The permission mode the agent is in now (Claude's `bypassPermissions`, `plan`, ...).
@@ -573,6 +595,13 @@ pub trait Driver: Send {
 
     /// Switch model for the following turns.
     fn set_model(&mut self, model: &str, out: &mut Out) -> Result<(), Error>;
+
+    /// Make `t` the account the running process uses from now on (Codex: `account/login/start`
+    /// with the tokens; no restart). The caller never sends it during a running turn. Agents
+    /// without accounts of their own refuse.
+    fn set_account(&mut self, _t: &ChatgptTokens, _out: &mut Out) -> Result<(), Error> {
+        Err(Error::Unsupported("switching accounts"))
+    }
 
     /// Switch the reasoning effort for the following turns, where the agent takes it per turn
     /// (Codex); the others start again on a new effort, or take it as a command.

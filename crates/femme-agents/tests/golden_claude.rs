@@ -149,6 +149,7 @@ fn kinds(ev: &[AgentEvent]) -> Vec<String> {
             AgentEvent::TurnEnded { stop, .. } => format!("turn-:{stop:?}"),
             AgentEvent::Started { .. } => "started".into(),
             AgentEvent::ModelChanged(m) => format!("model:{m}"),
+            AgentEvent::UsageLimit => "usage-limit".into(),
             AgentEvent::Commands(_) => "commands".into(),
             AgentEvent::PermissionMode(m) => format!("permission:{m}"),
             AgentEvent::RateLimit { kind, .. } => format!("rl:{kind}"),
