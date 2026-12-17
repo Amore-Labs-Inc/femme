@@ -483,6 +483,70 @@ mod tests {
         read_lines(path).unwrap()
     }
 
+    /// The real CLIs, each resuming a conversation written here and asked for what it holds:
+    /// `cargo test -p femmed --lib handoff::write::tests::live -- --ignored --test-threads 1`.
+    /// They use the signed-in accounts of this machine (one tiny call each) and write under the
+    /// real home, in a folder of their own that is removed again.
+    fn live(to: Agent, model: Option<&str>, cli: &[&str]) {
+        let home = PathBuf::from(std::env::var("HOME").unwrap());
+        let cwd = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(cwd.path()).unwrap();
+        let dir = dir.to_str().unwrap();
+        let g = give(&home, dir, Agent::Antigravity, to, None, model, &conv());
+        assert_eq!(g.carry, None);
+        let id = g.resume.unwrap();
+        let mut cmd = std::process::Command::new("timeout");
+        cmd.arg("120").args(cli).arg(&id);
+        cmd.arg("What is the secret word? Answer with the word only.");
+        let out = cmd
+            .current_dir(dir)
+            .env("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG", "1")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        // what was written for this folder, whatever the outcome
+        let _ = std::fs::remove_dir_all(claude_dir(&home, dir));
+        let _ = std::fs::remove_dir_all(pi_dir(&home, dir));
+        if let Some(rollout) = codex_find(&home, &id) {
+            let _ = std::fs::remove_file(rollout);
+        }
+        let said = String::from_utf8_lossy(&out.stdout);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("KIWI-42"), "stdout: {said}\nstderr: {err}");
+    }
+
+    #[test]
+    #[ignore = "runs the real claude"]
+    fn live_claude_resumes_a_written_conversation() {
+        let model = "claude-haiku-5-5";
+        live(
+            Agent::Claude,
+            Some(model),
+            &["claude", "-p", "--model", model, "--resume"],
+        );
+    }
+
+    #[test]
+    #[ignore = "runs the real pi"]
+    fn live_pi_resumes_a_written_session() {
+        let model = "opengateway/deepseek/deepseek-v4.1-flash-ultrafast";
+        live(
+            Agent::Pi,
+            Some(model),
+            &["pi", "-p", "--model", model, "--session-id"],
+        );
+    }
+
+    #[test]
+    #[ignore = "runs the real codex"]
+    fn live_codex_resumes_a_written_rollout() {
+        live(
+            Agent::Codex,
+            None,
+            &["codex", "exec", "--skip-git-repo-check", "resume"],
+        );
+    }
+
     #[test]
     fn a_claude_conversation_is_a_chain_of_lines_in_the_folders_directory() {
         let home = tempfile::tempdir().unwrap();
