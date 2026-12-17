@@ -34,8 +34,10 @@ class Project {
 
 bool isLive(Session s) => s.closed == null && s.status != SessionStatus.closed;
 
-/// Live sessions newest first by `(created, id)`, grouped by folder, the project of the newest
-/// session first; [query] keeps the sessions whose title or folder holds it (any case).
+/// Live sessions with the working ones first, then the latest worked on (the box's `rev` is one
+/// counter over every row, so a session changed later has a higher one), then the newest by
+/// `(created, id)`; grouped by folder, the project of the first session first. [query] keeps the
+/// sessions whose title or folder holds it (any case).
 List<Project> groupByProject(Iterable<Session> all, {String query = ''}) {
   final q = query.trim().toLowerCase();
   final live =
@@ -49,6 +51,12 @@ List<Project> groupByProject(Iterable<Session> all, {String query = ''}) {
           )
           .toList()
         ..sort((a, b) {
+          final w = (b.status == SessionStatus.working ? 1 : 0).compareTo(
+            a.status == SessionStatus.working ? 1 : 0,
+          );
+          if (w != 0) return w;
+          final r = b.rev.compareTo(a.rev);
+          if (r != 0) return r;
           final c = b.created.compareTo(a.created);
           return c != 0 ? c : b.id.compareTo(a.id);
         });

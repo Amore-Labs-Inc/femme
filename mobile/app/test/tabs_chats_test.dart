@@ -43,6 +43,26 @@ void main() {
     expect(p[1].sessions.map((x) => x.id), ['C', 'A']);
   });
 
+  test('working chats first, then the latest worked on, then the newest', () {
+    Session r(
+      String id,
+      int rev, {
+      String status = 'Idle',
+      String cwd = '/x',
+    }) => Session.fromJson({
+      ...s(id, cwd: cwd, created: 1, status: status).toJson(),
+      'rev': rev,
+    });
+    final p = groupByProject([
+      r('old', 5),
+      r('recent', 90),
+      r('busy', 10, status: 'Working', cwd: '/y'),
+      r('mid', 40),
+    ]);
+    expect(p.map((x) => x.dir), ['/y', '/x']);
+    expect(p[1].sessions.map((x) => x.id), ['recent', 'mid', 'old']);
+  });
+
   test('two folders with the same name show their whole path', () {
     final p = groupByProject([
       s('A', cwd: '/home/cem/femme', created: 2),
