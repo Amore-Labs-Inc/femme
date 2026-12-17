@@ -80,7 +80,8 @@ template with what each field is for. A manifest names its app by `[source]` (`t
 `name`), so it survives a redeploy. No secret goes in a manifest.
 
 A FEMME app with its own screen (docs/femme-apps.md) is a manifest alone: `source.type = "femme"`
-and `[screen] lib` naming its library. It runs on no machine, so no look finds it; it is listed
+and `[screen] lib` naming its library, a path on the machine the desktop runs on (the app's page
+gives it as `screen.lib`). It runs on no machine, so no look finds it; it is listed
 with the apps in use, and the desktop's apps card opens its screen.
 
 An app that was found and has no manifest still shows, under an id made from its name.

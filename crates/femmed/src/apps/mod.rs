@@ -516,6 +516,10 @@ impl App {
             v["admin"] =
                 json!({"cli": m.admin.cli, "where": m.admin.place, "service": m.admin.service});
             v["health"] = json!(m.health.url);
+            // Where the desktop finds the app's library, on the machine the desktop runs on.
+            if !m.screen.lib.is_empty() {
+                v["screen"] = json!({"lib": m.screen.lib});
+            }
             v["notes"] = json!(m.notes.text);
             v["image"] = json!(f.image);
             v["ports"] = json!(f.ports);

@@ -320,6 +320,18 @@ async fn the_command_lists_shows_adopts_and_keeps_notes() {
         (&json!(true), &json!("a FEMME app"))
     );
     assert!(!ask(Ask::Doctor).await.unwrap().contains("! town"));
+    let show = Ask::Show {
+        id: "town".to_owned(),
+        json: true,
+    };
+    let page: Value = serde_json::from_str(&ask(show).await.unwrap()).unwrap();
+    assert_eq!(page["screen"]["lib"], "/opt/town/libtown.so");
+    let plain = Ask::Show {
+        id: id(),
+        json: true,
+    };
+    let page: Value = serde_json::from_str(&ask(plain).await.unwrap()).unwrap();
+    assert!(page["screen"].is_null());
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
