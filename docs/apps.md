@@ -1,8 +1,8 @@
 # Apps
 
 Every app you run, wherever it runs, in one list: what it is, where it is, whether it is up and
-whether anything used it in the last 30 days. The same list serves you (`femmed apps`, later a
-panel in the desktop and a screen on the phone) and every agent, so nobody has to be told where
+whether anything used it in the last 30 days. The same list serves you (`femmed apps`, the apps
+card in the desktop, Box → Apps on the phone) and every agent, so nobody has to be told where
 things are.
 
 This page describes what exists today: the registry, the log of what happens to the apps, their
@@ -144,6 +144,18 @@ Two things are refused. FEMME never stops the machine it runs on. And a machine 
 other apps (the Dokploy host) is stopped or rebooted only by you, from the desktop or the phone:
 an agent's `femmed apps stop` on it answers why not.
 
+## In the desktop and on the phone
+
+The desktop's apps card (the `▦` button in the right strip; docs/desktop-ui.md) lists the apps
+by whose they are and where they run, and opens one: its state, its actions, its environment
+(a secret is shown for 30 seconds on the eye button), its domains, its notes, what happened to
+it, its logs, and the delete row. Its `keys` tab is the key vault. The phone has the same under
+Box → Apps (`mobile/DESIGN.md`), with a secret behind Face ID.
+
+When an app goes down, starts failing or does not deploy, the daemon sends a push
+(`<app> is down`) the way it does for a chat that needs you (docs/notifications.md). An app
+that is stopped on purpose is not a push.
+
 ## Deleting an app
 
 There is no `femmed apps delete`, and no tool an agent has deletes. The desktop and the phone
@@ -217,7 +229,8 @@ The apps ask the daemon the same things: `Req::BoardApi` with `GET /api/apps` (`
 (docs/femme-apps.md), `GET /api/apps/<id>/logs?tail=200` (the lines, scrubbed),
 `POST /api/apps/<id>/domains` (`{"host", "port", "service"}`) and
 `DELETE /api/apps/<id>/domains/<host>`, `POST /api/apps/<id>/delete`,
-`POST /api/apps/vault/<NAME>/reveal` (a key of the vault, to a device only),
+`GET /api/apps/vault` (the vault's keys by name) and `POST /api/apps/vault/<NAME>/reveal`
+(one's value, to a device only),
 `POST /api/apps/<id>/action` (`{"action": "restart"}`),
 `POST /api/apps/secrets/import`, and under `/api/apps/<id>/env`: `GET`, `PUT`
 (`{"name", "value" | "from_key" | "from" | "generate", "secret", "deploy"}`), `DELETE /<NAME>`,
