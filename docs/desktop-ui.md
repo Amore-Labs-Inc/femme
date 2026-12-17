@@ -286,6 +286,40 @@ Keep it current: when your module's public API changes, edit your section in the
     answer dark). Past events are faded. Asked for again every 5 minutes while open.
   - `FEMME_GOOGLE_FIXTURE=in|out|unset` puts both panels on sample data (three accounts) instead
     of the daemon, for screenshots and try-outs; its sign-in runs the whole loopback flow.
+- **Apps and keys**: the `▦` button under the calendar's opens the apps FEMME knows of and the key
+  vault (`app/apps.rs`; rules in `app/apps/model.rs`, the opened app in `detail.rs`, `env.rs`,
+  `delete.rs`, the vault in `keys.rs`) in a panel of the same kind, 460 px wide until the left edge
+  is dragged. It asks the daemon (`Req::BoardApi`, `/api/apps…`, `docs/apps.md`) when it opens,
+  every 30 s while open, and on `refresh` (which asks the daemon to look again now). Text is
+  selectable; a click on it does nothing: only what looks like a button acts. A call that fails
+  shows its words in a line at the bottom (`ok` dismisses it); a daemon that does not know a route
+  reads `daemon too old for this, update it`.
+  - Two tabs, `apps` and `keys`. `apps`: `in use N` and `all N` (the list is always asked with
+    `?all=1` and filtered here, so both counts are known) and a filter (id, title, name, where,
+    domains). What the daemon could not reach (`problems`) is a muted `▲` line at the top. Apps are
+    grouped under their organisation, else under where and how they run (`web1 · Dokploy`,
+    `box2 · services`, `AWS machines`, `FEMME apps` last). A row is the status as a mark and a word
+    (`● up`, `▼ down`, `○ stopped`, `▲ error`, `◐ deploying`, `◌ scheduled`, `? unreachable`), the
+    id, where it runs, `open screen` for an app with a screen, and `›`, the only way to open it.
+  - An opened app (`‹ apps` or Esc goes back): title, status · where · deployed when, its first two
+    domains as links (`+N`), its action buttons as the daemon lists them (`stop` asks again:
+    `stop? click again`), `logs`, `open screen` (a stub for now: the native app host is not built),
+    and the admin command line or a muted `no admin CLI`. Then ENV (Dokploy apps only; the heading
+    counts the variables and says `conflict: N`, `pushing…` or `in sync`, with `undo`): each name,
+    a plain value or `••••••••`, a state word when it is not synced, `eye` (the value for 30 s with
+    `copy` and `hide`, then it is dropped from memory: `apps/secret.rs`) and `edit` (a masked box for
+    a secret, never filled with its value; `[x] secret`, `save`, `save + apply` which restarts or
+    redeploys, `remove` on a second click); `+ add variable`. Then DOMAINS, NOTES (agents read them;
+    `edit`, `save` with a `PATCH`), the last 20 EVENTS, the last 200 log lines in a scrolling block
+    when `logs` is on, and at the bottom, apart, `delete…`: what goes, `also delete its data
+    (volumes)` when there is any, and a field to type the sentence shown; `delete` works only when
+    the text typed is the sentence exactly. Nothing is filled in.
+  - `keys`: the vault's keys (`Req::Keys`), name and what each is for, with `eye` (`POST
+    /api/apps/vault/<NAME>/reveal`, 30 s, `copy`), `replace` (a new value and line), `remove` (on a
+    second click) and `+ add key`. A typed value leaves memory with its field once saved or given up;
+    closing the panel drops every value on show.
+  - `FEMME_APPS_FIXTURE=1` answers from `app/apps/fixture.json` instead of the daemon, for
+    screenshots and try-outs; it keeps edits while the app runs and acts on nothing.
 - **Chat ↔ terminal**: the desktop has no button or shortcut for handing a Claude chat to its own TUI
   (it had `open in terminal` and mod+shift+t; both are gone). The daemon still answers
   `Req::Takeover { sid, to }`.
