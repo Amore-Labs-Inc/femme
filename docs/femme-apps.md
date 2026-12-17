@@ -85,13 +85,29 @@ hundred crates; it is never built by FEMME's own workspaces):
 | --- | --- | --- |
 | `abi/` | `femme-app-abi` | The contract: seven C functions and their types. `abi/femme_app.h` is the same contract for an app not written in Rust. |
 | `sdk/` | `femme-app` | For the author: a Bevy app becomes a FEMME app in one line. |
-| `host/` | `femme-app-host` | For a host: loads a library, refuses another contract version, calls it. The runner uses it; FEMME's desktop will. |
+| `host/` | `femme-app-host` | For a host: loads a library, refuses another contract version, calls it, and (feature `wayland`) makes the rectangle inside the host's own window that the app draws on. FEMME's desktop and the runner both use it. |
 | `runner/` | `femme-app-run` | Opens an app in an ordinary window, with no FEMME. |
 | `examples/reference/` | `femme-app-reference` | The smallest complete app: copy from it. |
 | `sample-feed.json` | | A feed of made-up apps in every status, shaped exactly like the daemon's. |
 
-Status: the bed (this folder) is built and checked with the runner. Showing an app inside
-FEMME's desktop is the next step and is not built yet.
+FEMME's desktop shows an app in the centre of its window: `open screen` on the app in the
+apps card (docs/desktop-ui.md, "An app's own screen"). On Wayland only, for now.
+
+### Telling FEMME about your app
+
+An app with a screen is an app like any other in the registry (docs/apps.md), with a manifest
+that says it is FEMME's own and where its library is:
+
+```sh
+femmed apps new town
+femmed apps edit town source.type=femme title=Town screen.lib=~/town/target/release/libtown.so
+```
+
+The path is one on the machine FEMME's desktop runs on. `~/` is that machine's home; any other
+relative path is refused; a file that is not there, or is not a FEMME app of this version, is
+said in the centre in words. In the feed such an app has `source: "femme"`, an empty `status`
+(it runs on no machine, so it is neither up nor down: `Status::FemmeApp`, the words
+`FEMME app`) and `has_screen: true`.
 
 ### An app in three files
 
@@ -162,16 +178,20 @@ optimises Bevy fully, so a debug build runs at a real frame rate.
 Show a status as a colour and a word (`Status::label()`), never as a colour alone.
 
 Keys: `KeyCode` is the key's place on the keyboard. The runner sends the real place. FEMME's
-desktop only knows the letter a key types, so it will send the place that letter has on a US
+desktop only knows the letter a key types, so it sends the place that letter has on a US
 keyboard, and no place at all for a letter that keyboard lacks (`ş`). Movement on W, A, S, D
 then works on a US or Turkish-Q layout; read typed text from `KeyboardInput::text`, not from
-`KeyCode`.
+`KeyCode`. FEMME's own chords (ctrl-shift-b and the like) keep working while your app has the
+keyboard, and your app sees those keys too.
+
+The wheel: one notch is one line, in FEMME and in the runner. Positions are physical pixels
+from your surface's corner.
 
 ### The runner
 
 ```
 femme-app-run <library> [--feed <file>] [--size WxH] [--scale f]
-              [--seconds n] [--cycles n] [--script]
+              [--seconds n] [--cycles n] [--script] [--inside below|above]
 ```
 
 - `--feed <file>`: your own feed instead of the sample. Edit the file while the app runs and
@@ -181,6 +201,10 @@ femme-app-run <library> [--feed <file>] [--size WxH] [--scale f]
   use and the thread count are printed after every stop.
 - `--script`: send a fixed set of events (wheel, keys, clicks across the window) with no
   one at the mouse.
+- `--inside below`: show the app the way FEMME does, in a rectangle of a window the runner
+  draws itself, under that window and seen through a hole (a block of the runner's own is drawn
+  over the app, as a card of FEMME's would be). `--inside above` puts the app over the window.
+  Wayland only. With `--script` the rectangle moves and changes size after six seconds.
 
 It prints every intent the app raises and every resize it forwards. Three variables help
 when measuring: `FEMME_APP_STATS=1` (a line a second: frames per second, size, input events),
@@ -189,20 +213,27 @@ when measuring: `FEMME_APP_STATS=1` (a line a second: frames per second, size, i
 
 ### What an app may and may not do
 
-- **It reads the feed and raises intents.** Version 1 has one intent, "open app `<id>`". An
-  app cannot deploy, stop or delete anything, and cannot ask FEMME to.
+- **It reads the feed and raises intents.** Version 1 has one intent, "open app `<id>`":
+  FEMME opens that app's card over your screen. An app cannot deploy, stop or delete anything,
+  and cannot ask FEMME to.
 - **There is no secret to find.** The feed holds no variable, no name of one and no note.
   An app is given nothing else: no token, no socket to the daemon.
 - **It must not end the process.** `std::process::exit`, an abort or a crash in native code
-  closes FEMME's window with it. A panic is caught: the screen closes and FEMME goes on.
-  Send Bevy's `AppExit` to close on purpose. Build with unwinding panics (the default).
+  closes FEMME's window with it. A panic is caught: the app stops, FEMME goes on and shows
+  the panic's words where the app was. Send Bevy's `AppExit` to end on purpose; FEMME then
+  shows "the app ended" there until the person closes the screen. Build with unwinding
+  panics (the default).
 - **It runs on its own thread, one app per library at a time.** The functions FEMME calls
   return at once; the work happens on the app's thread.
 - **It stays loaded.** Bevy's worker threads live as long as the process, so the library is
   never unloaded and its GPU device is kept between runs. Closing the screen frees the
   swapchain and everything the app made; a rebuilt library is picked up when FEMME restarts.
-- **Hidden means stopped.** FEMME stops the app when its screen is closed or hidden, and
-  starts it again from nothing when it is shown: keep no state you cannot rebuild from the feed.
+- **Hidden means stopped.** FEMME stops the app when its screen is closed or its window is
+  hidden (on no visible workspace), and starts it again from nothing when it is shown: keep
+  no state you cannot rebuild from the feed.
+- **FEMME may draw over it.** Your surface is under FEMME's window, seen through a hole: a
+  card or a menu of FEMME's that overlaps your screen is drawn over it. The outermost pixel
+  of your surface on every side is under FEMME's own edge.
 
 ### Trust
 

@@ -214,6 +214,40 @@ Keep it current: when your module's public API changes, edit your section in the
   A `PushNotification` call (Claude's push to your phone, which femmed sends through ntfy, see
   [notifications.md](notifications.md)) is one line, `🔔 push · <message>`, with
   `sent to your phone` or `not sent: <reason>`.
+- **An app's own screen** (`appscreen.rs`, `app/screen.rs`; docs/femme-apps.md, "Building an
+  app"): `open screen` on an app in the apps card (an app whose manifest names a library under
+  `[screen] lib`) puts that app's screen in the centre, in place of the session, which stays as it
+  is underneath. A bar on top names the app and has `close screen`; picking a session in the
+  sidebar closes it too. A click or a key on the app is the app's, which is why leaving has a
+  button of its own. One screen at a time, and closed or hidden (the window on no visible
+  workspace) means stopped: the app uses no GPU in the background and starts from nothing when
+  shown again.
+  - The app is a shared library loaded into FEMME (`femme-app-host`, which refuses another
+    version of the interface). It draws on a Wayland sub-surface placed *under* FEMME's window,
+    straight to the compositor from its own thread: FEMME never copies its frames. While it is
+    on show the window is see-through, and the desk (`ui::DotGrid`) and the window's root leave
+    the app's rectangle unpainted (`ui::Hole`), so the app shows through and every layer of
+    FEMME (a card, a menu, the board) is over it like over anything else.
+  - Opening goes: the app's page (`GET /api/apps/<id>`, for `screen.lib`) and the feed
+    (`GET /api/apps/feed`), both over `Req::BoardApi`; the library is loaded (`~/` is this
+    machine's home, a relative path is refused, a missing file is said in words); the window turns
+    see-through and is one pixel taller for a moment; then the app starts on its region.
+    Hyprland 0.57 keeps treating a window as opaque after it turned see-through until it has seen
+    a frame of another size, and shows a black rectangle instead of the app: the extra pixel is
+    that frame. Seen with software rendering (shared-memory buffers); not yet checked on a GPU.
+  - While it runs: the feed is asked again with `?since=<rev>&wait=25` as soon as it is answered
+    and each answer is handed to the app; the pointer, wheel, pinch, keys and focus over the
+    rectangle are forwarded (positions in the app's own physical pixels; a key as the place its
+    letter has on a US keyboard, since gpui names keys by letter; FEMME's own chords still work);
+    the app is asked for intents every 80 ms: `open app <id>` opens that app's card over the
+    screen, `close` stops the app and leaves its last words in the centre with `close screen`.
+  - `FEMME_APP_SCREEN_ABOVE=1` puts the app over the window instead of under it (nothing
+    see-through, no hole), for a compositor that will not show what is under a window: then
+    FEMME's own layers are hidden where they overlap the app. On X11 there is no screen yet: the
+    centre says so.
+  - The app is native code with FEMME's rights, and a crash in it that is not a Rust panic takes
+    the window down (chats live in the daemon). It is never unloaded, and keeps its GPU device
+    and its engine's threads until FEMME quits.
 - **Side questions (`/btw`)**: the `?` button under the board's in the right strip opens a card;
   picking `/btw` in the `/` menu, or Enter on `/btw` alone, opens the same card, and so does
   `/btw <question>` sent from the composer (the question is asked as typed). It lists the
