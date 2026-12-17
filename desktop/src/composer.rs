@@ -11,6 +11,7 @@ mod disk;
 mod draft;
 mod files;
 mod history;
+mod model_pick;
 mod permission;
 mod slash;
 mod sniff;
@@ -28,7 +29,7 @@ use femme_proto::rpc::{PromptHow, Req, Resp, Scope};
 use femme_proto::state::{Agent, Context as Xp, Row, SessionStatus};
 use femme_proto::{OpId, Sid};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, relative, App, AppContext as _, ClipboardEntry,
+    deferred, div, prelude::FluentBuilder as _, px, relative, App, AppContext as _, ClipboardEntry,
     ClipboardItem, Context, Div, Entity, ExternalPaths, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, Keystroke, KeystrokeEvent, ModifiersChangedEvent,
     ParentElement as _, PathPromptOptions, Render, Rgba, SharedString, Stateful,
@@ -43,10 +44,10 @@ use self::draft::{
 };
 use crate::net::{ClientEvent, Link, Net};
 use crate::theme::{
-    self, accent_text, bad, muted, neon, panel, paper, BODY_SIZE, BTN_SIZE, FONT_MONO, FONT_PIXEL,
-    META_SIZE,
+    self, accent, accent_text, bad, muted, neon, panel, paper, BODY_SIZE, BTN_SIZE, FONT_MONO,
+    FONT_PIXEL, META_SIZE,
 };
-use crate::ui::{button, button_dark, row, ruled};
+use crate::ui::{button, button_dark, menu, menu_item, meta, row, ruled};
 
 /// Ctrl+Alt held for less than this was not meant as dictation: nothing is written.
 const TAP: std::time::Duration = std::time::Duration::from_millis(300);
@@ -115,6 +116,8 @@ pub struct Composer {
     menu_off: bool,
     /// Whether the last render drew the menu, so that an edit that closes it re-renders.
     menu_shown: bool,
+    /// The `/model` picker, while it is open ([`model_pick`]).
+    model_picker: Option<model_pick::Picker>,
     /// What the user sent in each session, for Up and Down ([`history`]).
     history: HashMap<Sid, history::History>,
     /// Where Up and Down have got to in the selected session's history.
@@ -273,6 +276,7 @@ impl Composer {
             query: String::new(),
             menu_off: false,
             menu_shown: false,
+            model_picker: None,
             history: HashMap::new(),
             browse: history::Browse::default(),
             fresh: HashMap::new(),
@@ -431,6 +435,10 @@ impl Composer {
             if self.cycle_permission(cx) {
                 cx.stop_propagation();
             }
+            return;
+        }
+        if self.model_picker.is_some() {
+            self.picker_key(k, window, cx);
             return;
         }
         if !self.menu_key(k, window, cx) {
@@ -1062,6 +1070,10 @@ impl Composer {
         if name == "mcp" && self.open_mcp(window, cx) {
             return;
         }
+        if name == "model" {
+            self.open_model_picker(window, cx);
+            return;
+        }
         let Some(input) = self.input.clone() else {
             return;
         };
@@ -1139,6 +1151,140 @@ impl Composer {
         cx.stop_propagation();
         cx.notify();
         true
+    }
+
+    /// `/model` opens its picker over the input, on the chat's own model; the input is emptied.
+    fn open_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = self.input.clone() {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        self.input_empty = true;
+        if let Some(sid) = self.session {
+            self.keep(sid, "");
+        }
+        let on = self.chat_model(cx);
+        self.model_picker = Some(model_pick::Picker::open(on));
+        cx.notify();
+    }
+
+    /// The `/model` name the chat on show runs on, for the picker to mark.
+    fn chat_model(&self, cx: &App) -> Option<&'static str> {
+        let (net, sid) = self.net.as_ref().zip(self.session)?;
+        let s = net.read(cx).model.sessions.get(&sid)?;
+        model_pick::current(s.agent, s.model.as_deref())
+    }
+
+    /// The picker's keys while it is open: it takes them all, as a dialog does.
+    fn picker_key(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.model_picker.as_mut() else {
+            return;
+        };
+        let key = if k.modifiers.modified() {
+            ""
+        } else {
+            k.key.as_str()
+        };
+        let done = p.key(key);
+        self.picker_did(done, window, cx);
+        cx.stop_propagation();
+    }
+
+    /// What a key or click on the picker comes to: a whole row is sent as the `/` menu's row was
+    /// ([`Composer::complete`]: a switch, a move or a new chat).
+    fn picker_did(&mut self, done: model_pick::Key, window: &mut Window, cx: &mut Context<Self>) {
+        match done {
+            model_pick::Key::Pick(row) => {
+                self.model_picker = None;
+                self.complete(&row, window, cx);
+            }
+            model_pick::Key::Close => self.model_picker = None,
+            model_pick::Key::Moved | model_pick::Key::No => {}
+        }
+        cx.notify();
+    }
+
+    /// The `/model` picker above the input: the engines' models under their names, the chat's
+    /// own marked, or the picked model's efforts.
+    fn picker_view(
+        &self,
+        p: &model_pick::Picker,
+        on: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let item = |ix: usize, text: String, mark: bool, cx: &mut Context<Self>| {
+            menu_item(SharedString::from(format!("c-model-{ix}")))
+                .when(ix == p.lit, |r| r.bg(accent()))
+                .child(text)
+                .when(mark, |r| r.child(div().flex_1()).child(meta("now")))
+                .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                    if let Some(p) = this.model_picker.as_mut().filter(|p| p.lit != ix) {
+                        p.lit = ix;
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    let done = this
+                        .model_picker
+                        .as_mut()
+                        .map_or(model_pick::Key::No, |p| p.choose(ix));
+                    this.picker_did(done, window, cx);
+                }))
+                .into_any_element()
+        };
+        let head = |text: String| {
+            div()
+                .pt(px(6.))
+                .pb(px(2.))
+                .px(px(4.))
+                .text_size(px(13.))
+                .text_color(accent_text())
+                .child(text)
+                .into_any_element()
+        };
+        let mut rows = Vec::new();
+        match p.model {
+            Some(m) => {
+                rows.push(head(format!(
+                    "{} · how hard it thinks",
+                    model_pick::shown(m)
+                )));
+                for (ix, e) in model_pick::efforts(m).iter().enumerate() {
+                    rows.push(item(ix, (*e).to_owned(), false, cx));
+                }
+            }
+            None => {
+                let mut ix = 0;
+                for (group, names) in model_pick::GROUPS {
+                    rows.push(head((*group).to_owned()));
+                    for n in *names {
+                        rows.push(item(ix, model_pick::shown(n), on == Some(*n), cx));
+                        ix += 1;
+                    }
+                }
+            }
+        }
+        let hint = if p.model.is_some() {
+            "enter picks · left goes back · esc closes"
+        } else {
+            "enter picks · esc closes"
+        };
+        rows.push(
+            div()
+                .pt(px(4.))
+                .px(px(4.))
+                .child(meta(hint))
+                .into_any_element(),
+        );
+        menu()
+            .id("c-model-picker")
+            .occlude()
+            .w(px(320.))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.model_picker = None;
+                cx.notify();
+            }))
+            .children(rows)
     }
 
     /// The `/` menu above the input: one ruled list of `/name` rows, the picked one lit.
@@ -1789,6 +1935,18 @@ impl Render for Composer {
         self.pick = self.pick.min(menu.len().saturating_sub(1));
         self.menu_shown = !menu.is_empty();
         let menu = (!menu.is_empty()).then(|| self.menu_list(menu, cx));
+        let on = self.chat_model(cx);
+        // the picker floats over the transcript, its foot just above the card
+        let picker = self.model_picker.clone().filter(|_| takes).map(|p| {
+            deferred(
+                div()
+                    .absolute()
+                    .bottom_full()
+                    .mb(px(6.))
+                    .left_0()
+                    .child(self.picker_view(&p, on, cx)),
+            )
+        });
 
         let draft = self.session.and_then(|sid| self.drafts.get(sid));
         let chips = draft.map_or(&[][..], |d| &d.chips[..]);
@@ -1896,6 +2054,7 @@ impl Render for Composer {
                     }
                 }))
             })
+            .when_some(picker, |card, picker| card.relative().child(picker))
             .when_some(dictating, |card, (since, writing)| {
                 card.border_color(neon())
                     .child(dictation_strip(since, writing, window))

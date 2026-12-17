@@ -63,13 +63,21 @@ Keep it current: when your module's public API changes, edit your section in the
   (`sidebar/new.rs`): a menu of two rows. `new chat` starts a headless Claude chat in the home
   directory on femme at once (on this laptop when only `femmed local` is up).
   `previous chat…` lists past chats (below). The model is picked in the chat with `/model`
-  (`composer/slash.rs`): opus, sonnet, haiku, fable (each then asks its effort), deepseek,
-  antigravity, codex, subq savant, inkling 2 mini (uncensored). A Claude chat switches between
-  Claude's models and deepseek itself. Another engine (antigravity, codex, subq savant, inkling),
-  or any model picked in a non-Claude chat, moves the chat to that engine with its history
+  (typed, or picked from the `/` menu): it opens a picker over the input
+  (`composer/model_pick.rs`), grouped by engine, with the chat's own model marked `now`: Claude
+  (opus, sonnet, haiku, fable), Codex (gpt astra, terra, sol, luna, and `codex` on Codex's
+  default), others (deepseek, antigravity, subq savant, inkling 2 mini (uncensored)). Claude's and
+  Codex's models then ask their effort (Codex adds `ultra`, above `max`). Arrows move, Enter or a
+  click picks, Left goes back from the efforts, Esc closes. What it sends is the prompt the menu
+  rows sent (`composer/slash.rs`). A Claude chat switches between Claude's models and deepseek
+  itself; a Codex chat switches between Codex's models in place with one prompt,
+  `/model astra high` (the daemon picks the newest version Codex lists). Another engine
+  (antigravity, codex, subq savant, inkling), a Codex model picked outside a Codex chat, or any
+  model picked in another non-Claude chat, moves the chat to that engine with its history
   (below); a chat that has not run a turn yet (no prompt sent yet) is instead closed and a new one
-  on that model opens in its folder on its box (inkling's on this laptop, whatever box the chat
-  was on: the Local models switch serves it there). In a Claude chat `/model maker/model`
+  on that model opens in its folder on its box (a new Codex chat is then sent the `/model`;
+  inkling's on this laptop, whatever box the chat was on: the Local models switch serves it
+  there). In a Claude chat `/model maker/model`
   typed whole switches Claude Code to any OpenGateway model. `codex` is a headless Codex chat
   (`codex app-server`, `crates/femme-agents/src/codex.rs`) on the model and ChatGPT login Codex has
   on that machine. `subq savant` is a
