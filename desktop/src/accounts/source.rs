@@ -175,6 +175,10 @@ fn error(status: u16, msg: &str) -> (u16, Value) {
 impl State {
     fn board(&mut self, method: &str, path: &str, input: &Value) -> (u16, Value) {
         let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+        // The Codex routes first: `DELETE .../login` is the Claude one's shape too.
+        if let ["api", "accounts", "codex", rest @ ..] = parts.as_slice() {
+            return self.codex(method, rest, input);
+        }
         match (method, parts.as_slice()) {
             ("GET", ["api", "accounts"]) => (200, self.accounts.clone()),
             ("GET", ["api", "keys"]) => (200, Value::Array(self.keys.clone())),
@@ -306,6 +310,144 @@ impl State {
             Value::Null
         };
         (200, Value::Array(self.keys.clone()))
+    }
+
+    /// The Codex routes over the `codex` part of the accounts body. Every answer is that body.
+    fn codex(&mut self, method: &str, rest: &[&str], input: &Value) -> (u16, Value) {
+        if !self.accounts.get("codex").is_some_and(Value::is_object) {
+            return error(404, "not found");
+        }
+        match (method, rest) {
+            ("POST", ["switch"]) => self.codex_switch(input),
+            ("POST", ["caps"]) => self.codex_caps(input),
+            ("POST", ["disable"]) => self.codex_disable(input),
+            ("POST", ["rotate"]) => self.codex_rotate(input),
+            ("POST", ["login"]) => self.codex_login_start(),
+            ("DELETE", ["login"]) => {
+                self.accounts["codex"]["login"] = Value::Null;
+                (200, self.accounts.clone())
+            }
+            ("DELETE", [n]) => match n.parse::<u64>() {
+                Ok(n) => self.codex_remove(n),
+                Err(_) => error(404, "not found"),
+            },
+            _ => error(404, "not found"),
+        }
+    }
+
+    fn codex_list(&mut self) -> Option<&mut Vec<Value>> {
+        self.accounts.pointer_mut("/codex/accounts")?.as_array_mut()
+    }
+
+    /// Changes the account `n` of the Codex list with `change`, or says it is not there.
+    fn codex_change(
+        &mut self,
+        n: u64,
+        change: impl FnOnce(&mut Value) -> Result<(), (u16, &'static str)>,
+    ) -> (u16, Value) {
+        let Some(list) = self.codex_list() else {
+            return error(502, "codex: no accounts");
+        };
+        let Some(account) = list.iter_mut().find(|a| a["number"] == n) else {
+            return error(404, "no such account");
+        };
+        if let Err((status, msg)) = change(account) {
+            return error(status, msg);
+        }
+        (200, self.accounts.clone())
+    }
+
+    fn codex_switch(&mut self, input: &Value) -> (u16, Value) {
+        let Some(n) = input.get("account").and_then(Value::as_u64) else {
+            return error(400, "account must be a number");
+        };
+        let signed_in = self.codex_list().and_then(|list| {
+            list.iter()
+                .find(|a| a["number"] == n)
+                .map(|a| a["signed_in"] == true)
+        });
+        match signed_in {
+            None => return error(404, "no such account"),
+            Some(false) => return error(409, "that account is not signed in"),
+            Some(true) => {}
+        }
+        if let Some(list) = self.codex_list() {
+            for a in list.iter_mut() {
+                a["active"] = json!(a["number"] == n);
+            }
+        }
+        self.accounts["codex"]["active"] = json!(n);
+        (200, self.accounts.clone())
+    }
+
+    fn codex_caps(&mut self, input: &Value) -> (u16, Value) {
+        let Some(n) = input.get("account").and_then(Value::as_u64) else {
+            return error(400, "account must be a number");
+        };
+        // Null is the default; anything else is a whole percent from 50 to 99.
+        let cap = |k: &str| match input.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v
+                .as_u64()
+                .filter(|c| (50..=99).contains(c))
+                .map(Some)
+                .ok_or(()),
+        };
+        let (Ok(five), Ok(weekly)) = (cap("five_hour"), cap("weekly")) else {
+            return error(400, "a cap is 50 to 99 percent, or null for the default");
+        };
+        self.codex_change(n, |a| {
+            a["cap_set"] = json!({"five_hour": five, "weekly": weekly});
+            a["caps"] = json!({"five_hour": five.unwrap_or(95), "weekly": weekly.unwrap_or(95)});
+            Ok(())
+        })
+    }
+
+    fn codex_disable(&mut self, input: &Value) -> (u16, Value) {
+        let (Some(n), Some(disabled)) = (
+            input.get("account").and_then(Value::as_u64),
+            input.get("disabled").and_then(Value::as_bool),
+        ) else {
+            return error(400, "account and disabled are needed");
+        };
+        self.codex_change(n, |a| {
+            a["disabled"] = json!(disabled);
+            Ok(())
+        })
+    }
+
+    fn codex_rotate(&mut self, input: &Value) -> (u16, Value) {
+        let Some(on) = input.get("on").and_then(Value::as_bool) else {
+            return error(400, "on must be true or false");
+        };
+        self.accounts["codex"]["rotate"] = json!(on);
+        (200, self.accounts.clone())
+    }
+
+    fn codex_login_start(&mut self) -> (u16, Value) {
+        let waiting = self.accounts["codex"]["login"]["state"] == "waiting";
+        if waiting {
+            return error(409, "a sign-in is already waiting");
+        }
+        self.accounts["codex"]["login"] = json!({
+            "url": "https://auth.example.test/device", "code": "FIXT-1234",
+            "state": "waiting", "message": "",
+        });
+        (200, self.accounts.clone())
+    }
+
+    fn codex_remove(&mut self, n: u64) -> (u16, Value) {
+        let Some(list) = self.codex_list() else {
+            return error(502, "codex: no accounts");
+        };
+        let Some(at) = list.iter().position(|a| a["number"] == n) else {
+            return error(404, "no such account");
+        };
+        if list[at]["active"] == true {
+            return error(409, "that account is in use: switch to another first");
+        }
+        list.remove(at);
+        (200, self.accounts.clone())
     }
 }
 
@@ -443,6 +585,92 @@ mod tests {
         call(&f, api::login_start());
         let (_, v) = call(&f, api::login_cancel());
         assert_eq!(model::parse_accounts(&v.to_string()).unwrap().login, None);
+    }
+
+    /// The Codex part of the accounts body a call answered.
+    fn codex(f: &Fixture) -> crate::accounts::codex_model::CodexDoc {
+        model::parse_accounts(&call(f, api::accounts()).1.to_string())
+            .unwrap()
+            .codex
+            .unwrap()
+    }
+
+    #[test]
+    fn the_codex_routes_switch_cap_hold_and_remove_in_memory() {
+        use crate::accounts::model::Caps;
+        let f = fake();
+        assert_eq!(call(&f, api::codex_switch(2)).0, 200);
+        let c = codex(&f);
+        assert_eq!(c.active, Some(2));
+        assert!(c.accounts[1].active && !c.accounts[0].active);
+        // An account whose sign-in does not work cannot be switched to; nothing changes.
+        assert_eq!(call(&f, api::codex_switch(3)).0, 409);
+        assert_eq!(call(&f, api::codex_switch(9)).0, 404);
+        assert_eq!(codex(&f).active, Some(2));
+
+        // A cap of 60 on the first five-hour window; the weekly one stays the default.
+        assert_eq!(call(&f, api::codex_caps(2, Some(60), None)).0, 200);
+        let grace = codex(&f).accounts[1].clone();
+        assert_eq!(
+            grace.cap_set,
+            Caps {
+                five_hour: Some(60),
+                weekly: None
+            }
+        );
+        assert_eq!(grace.caps.five_hour, Some(60));
+        assert_eq!(
+            grace.caps.weekly,
+            Some(95),
+            "the default is shown as the effective cap"
+        );
+        // Out of range is refused and nothing is kept.
+        assert_eq!(call(&f, api::codex_caps(2, Some(49), None)).0, 400);
+        assert_eq!(codex(&f).accounts[1].cap_set.five_hour, Some(60));
+
+        assert_eq!(call(&f, api::codex_disable(3, false)).0, 200);
+        assert!(!codex(&f).accounts[2].disabled);
+        assert_eq!(call(&f, api::codex_rotate(false)).0, 200);
+        assert!(!codex(&f).rotate);
+
+        // The account in use cannot be removed; another can.
+        assert_eq!(call(&f, api::codex_remove(2)).0, 409);
+        assert_eq!(call(&f, api::codex_remove(1)).0, 200);
+        assert_eq!(
+            codex(&f)
+                .accounts
+                .iter()
+                .map(|a| a.number)
+                .collect::<Vec<_>>(),
+            [2, 3]
+        );
+        assert_eq!(call(&f, api::codex_remove(9)).0, 404);
+    }
+
+    #[test]
+    fn the_codex_sign_in_waits_until_it_is_closed_and_leaves_claudes_alone() {
+        use crate::accounts::codex_model::LoginState;
+        let f = fake();
+        call(&f, api::login_start());
+        let (status, v) = call(&f, api::codex_login_start());
+        assert_eq!(status, 200);
+        let login = model::parse_accounts(&v.to_string())
+            .unwrap()
+            .codex
+            .unwrap()
+            .login
+            .unwrap();
+        assert_eq!(login.state, LoginState::Waiting);
+        assert_eq!(login.code.as_deref(), Some("FIXT-1234"));
+        assert_eq!(call(&f, api::codex_login_start()).0, 409, "one at a time");
+        let (_, v) = call(&f, api::codex_login_cancel());
+        let doc = model::parse_accounts(&v.to_string()).unwrap();
+        assert_eq!(doc.codex.unwrap().login, None);
+        assert_eq!(
+            doc.login.as_deref(),
+            Some(SIGN_IN),
+            "the Claude sign-in stays"
+        );
     }
 
     #[test]
