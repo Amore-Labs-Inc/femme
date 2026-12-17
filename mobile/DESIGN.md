@@ -104,6 +104,10 @@ context bar, permission mode, cwd, agent sid, close/end).
   - `Attached:` pictures 100 % wide, tap = lightbox; videos with ▶;
   - compaction fold row.
 - A `↓ new` pill when new items land while scrolled up. Never auto-scrolls while your finger is on it.
+- The `…` menu's `Fork` makes a copy of the chat on its own engine, in its folder, and opens it at
+  once (the original untouched; the copy keeps its model). It is listed for any headless chat that
+  has its conversation (Claude, Codex, pi, Antigravity, opencode), and absent on a shell or a
+  terminal chat, as on the desktop's row menu.
 - Composer: one-line input that grows to 5; `+` (camera / library / file / voice note transcribed on
   device); `/` opens the command sheet (`/model`, `/effort`, `/goal`, `/compact`, `/clear`, …
   from `AgentEvent::Commands`); send. While the agent works, send = **steer** (as the desktop's

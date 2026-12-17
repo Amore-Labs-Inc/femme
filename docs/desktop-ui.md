@@ -182,11 +182,17 @@ Keep it current: when your module's public API changes, edit your section in the
   it, and a spawned chat's task ends with a line naming its parent and these commands, so an
   agent that has never heard of FEMME can still reply. The same tools are `femmed mcp`'s
   (`crates/femmed/src/mcp.rs`).
-- **Fork**: a row's right-click menu reads `rename`, `fork`, `close`; `fork` shows on Claude chats
-  only, dimmed until the chat has a conversation. It makes a new headless chat that starts as a copy
-  of it, `<title> · fork` in the same folder, same model and effort, the original untouched, no
-  worktree. `/fork [prompt]` typed in a chat does the same and gives the copy the prompt; the
-  original shows `forked into <title>`. From a shell, `femmed open --fork [--resume <uuid>]
+- **Fork**: a row's right-click menu reads `rename`, `fork`, `close`; `fork` shows on every chat of
+  any engine (Claude, Codex, pi, Antigravity, opencode), dimmed until the chat has a conversation,
+  and never on a shell or a terminal chat. It makes a new headless chat on the same engine that
+  starts as a copy of it, `<title> · fork` in the same folder, same model and effort, the original
+  untouched, no worktree. Each engine makes the copy its own way: Claude copies the conversation
+  file, Codex forks its thread (`thread/fork`), pi forks its session (`--fork`), Antigravity and
+  opencode fork theirs (ACP `session/fork`); FEMME copies the transcript to match. A message the
+  agent had not taken yet when the copy was made is left out of it, and a turn running then is not
+  disturbed. `/fork [prompt]` typed in a chat does the same and gives the copy the prompt; the
+  original shows `forked into <title>`. A terminal chat is refused with `a terminal chat is not
+  forked`. From a shell, `femmed open --fork [--resume <uuid>]
   [--prompt <text>]`; without `--resume`, run inside a FEMME chat, it forks that chat.
   While `femmed local` is connected and the box has an ssh alias, the menu's `fork` asks a second
   question, as the `+` menu asks for the box: `fork on femme` or `fork on this laptop` (the chat's
