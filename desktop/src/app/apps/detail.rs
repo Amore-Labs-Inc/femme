@@ -12,7 +12,9 @@ use gpui_component::input::{Textarea, TextareaState};
 
 use super::env::{EnvView, VarEdit};
 use super::model::{self, Detail, Event};
-use super::{delete, meta, muted_chip, sel, small_button, small_off, status_mark, Apps, Note};
+use super::{
+    delete, domains, meta, muted_chip, sel, small_button, small_off, status_mark, Apps, Note,
+};
 use crate::accounts::clock;
 use crate::theme::{accent_text, bad, muted, BODY_SIZE, FONT_MONO, META_SIZE};
 use crate::ui;
@@ -36,6 +38,8 @@ pub(super) struct Opened {
     pub delete: Option<delete::Sheet>,
     /// An action on its way, by name.
     pub busy: Option<String>,
+    /// A domain being added (Dokploy apps only).
+    pub domain_add: Option<domains::DomainAdd>,
 }
 
 impl Opened {
@@ -51,6 +55,7 @@ impl Opened {
             notes: None,
             delete: None,
             busy: None,
+            domain_add: None,
         }
     }
 
@@ -58,6 +63,7 @@ impl Opened {
     pub(super) fn forget(&mut self) {
         self.edit = None;
         self.delete = None;
+        self.domain_add = None;
         self.notes = None;
     }
 }
@@ -266,7 +272,7 @@ impl Apps {
     }
 
     /// The domains as links that open in the browser: `acme.example ↗`.
-    fn domain_link(id: String, domain: &str) -> Stateful<Div> {
+    pub(super) fn domain_link(id: String, domain: &str) -> Stateful<Div> {
         let url = format!("https://{domain}");
         div()
             .id(gpui::ElementId::Name(id.into()))
@@ -489,16 +495,7 @@ impl Apps {
                 }),
         );
         body = body.children(self.env_section(o, window, cx));
-        body = body.child(Self::heading(format!("domains {}", a.domains.len()), None));
-        body = if a.domains.is_empty() {
-            body.child(div().px(px(6.)).child(meta("none")))
-        } else {
-            body.children(a.domains.iter().enumerate().map(|(i, dn)| {
-                div()
-                    .px(px(6.))
-                    .child(Self::domain_link(format!("app-dom-{i}"), dn))
-            }))
-        };
+        body = body.children(self.domains_part(o, d, cx));
         body = body.children(self.notes_part(o, d, cx));
         body = body.child(Self::heading("events".into(), None));
         let offset = clock::local_offset(now);

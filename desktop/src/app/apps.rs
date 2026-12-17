@@ -13,6 +13,7 @@
 
 mod delete;
 mod detail;
+mod domains;
 mod env;
 mod keys;
 mod model;
