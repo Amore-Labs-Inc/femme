@@ -52,6 +52,7 @@ use crate::takeover::{Act, Ev, Phase, Takeover, SIGTERM};
 
 pub(crate) mod backfill;
 pub(crate) mod btw;
+mod codex_account;
 pub(crate) mod convs;
 pub(crate) mod fork;
 pub(crate) mod handoff;
@@ -514,6 +515,15 @@ struct Actor {
     restart_at: Option<Instant>,
     restarted_at: Option<Instant>,
     tick_at: Option<Instant>,
+    /// Codex chats: the account the process runs on (the daemon's generation it last took), the
+    /// account's id, the daemon's accounts' changes, the chat's last message (sent again after a
+    /// usage limit, once), and whether a usage limit waits for the turn to end.
+    account_gen: Option<u64>,
+    account_id: Option<String>,
+    account_rx: Option<tokio::sync::watch::Receiver<u64>>,
+    last_prompt: Option<(String, PromptHow)>,
+    limit_retry: bool,
+    limit_pending: bool,
     /// The agent's stderr tail from its last exit.
     stderr: String,
     takeover_reply: Option<Reply>,
@@ -624,6 +634,12 @@ impl Actor {
             restart_at: None,
             restarted_at: None,
             tick_at: None,
+            account_gen: None,
+            account_id: None,
+            account_rx: None,
+            last_prompt: None,
+            limit_retry: false,
+            limit_pending: false,
             stderr: String::new(),
             takeover_reply: None,
             tui_from: None,
@@ -700,6 +716,13 @@ impl Actor {
                     let Some(d) = self.d.upgrade() else { break };
                     self.on_holder(&d, ev).await;
                 }
+                ok = codex_account::account_changed(&mut self.account_rx) => {
+                    if !ok {
+                        self.account_rx = None;
+                    } else if let Some(d) = self.d.upgrade() {
+                        self.account_sync(&d).await;
+                    }
+                }
                 () = self.holder.closed() => {
                     if let Some(d) = self.d.upgrade() {
                         self.holder_gone(&d);
@@ -716,6 +739,7 @@ impl Actor {
 
     /// What is left to do after attaching: a replay with nothing in it, a TUI that ended.
     async fn begin(&mut self, d: &Daemon) {
+        self.account_begin(d);
         self.replay_check(d).await;
         let acts = std::mem::take(&mut self.boot_acts);
         if !acts.is_empty() {
@@ -921,6 +945,8 @@ impl Actor {
             .filter(|_| !text.trim_start().starts_with('/'))
             .map(|c| format!("{c}{text}"));
         let given = carried.as_deref().unwrap_or(text);
+        self.account_prompted(text, how);
+        self.account_sync(d).await;
         match id {
             Some(id) => self.driver.prompt_with_id(id, given, how, &mut self.out),
             None => self.driver.prompt(given, how, &mut self.out),
@@ -1725,6 +1751,12 @@ impl Actor {
     /// when it is done (a client that hears `done` finds the whole answer).
     async fn apply(&mut self, d: &Daemon, src: Src, mut events: Vec<AgentEvent>) {
         let replay = self.replay_until.is_some();
+        if !replay {
+            if events.iter().any(|e| matches!(e, AgentEvent::UsageLimit)) {
+                self.account_limit_seen();
+            }
+            self.account_sync(d).await;
+        }
         let live_line = !replay && matches!(src, Src::Line(_));
         if live_line {
             let title = || {
@@ -3357,6 +3389,8 @@ fn fold(st: &mut FoldState, sid: Sid, base: &str, events: Vec<AgentEvent>, now: 
                 }
             }
             AgentEvent::ModelChanged(m) => f.model = Some(m),
+            // the account switch that follows it is made by `apply`, not folded here
+            AgentEvent::UsageLimit => {}
             AgentEvent::Commands(c) => f.commands = Some(c),
             AgentEvent::PermissionMode(m) => f.permission = Some(m),
             AgentEvent::Status(AgentStatus::Working) => {
