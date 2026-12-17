@@ -48,7 +48,7 @@ use crate::sent;
 use crate::session::{
     agent_label, find_on_path, gateway_env, gone, holder_err, label, COLS, MAIN, ROWS,
 };
-use crate::takeover::{Act, Ev, Phase, Takeover};
+use crate::takeover::{Act, Ev, Phase, Takeover, SIGTERM};
 
 pub(crate) mod backfill;
 pub(crate) mod btw;
@@ -104,6 +104,14 @@ pub(crate) struct Saved {
     /// The process made a scheduled task ([`Driver::cron_made`]).
     #[serde(default)]
     cron: bool,
+    /// The engines the chat ran on before a `/model` moved it ([`handoff`]): moving back resumes
+    /// the engine's own conversation.
+    #[serde(default)]
+    engines: Vec<handoff::Engine>,
+    /// The history a moved chat's next message carries in front of it ([`handoff::preamble`]),
+    /// until a message was sent with it.
+    #[serde(default)]
+    carry: Option<String>,
 }
 
 impl Saved {
@@ -512,6 +520,9 @@ struct Actor {
     failed: bool,
     /// The agent was stopped to start again on another provider's model.
     switching: bool,
+    /// The agent was stopped for the chat to go on on another engine ([`Actor::move_to`]), and
+    /// when a process that does not end by itself is signalled.
+    moving: Option<(crate::models::Spec, Instant)>,
     /// The CLI's own compaction was refused and the daemon is running it on Haiku.
     recompact: Option<Recompact>,
     /// The agent was stopped to start again and read its MCP servers anew (`Req::McpRestart`).
@@ -614,6 +625,7 @@ impl Actor {
             tui_from: None,
             failed: false,
             switching: false,
+            moving: None,
             recompact: None,
             reconnecting: false,
             upgrading: None,
@@ -653,10 +665,15 @@ impl Actor {
             self.begin(&d).await;
         }
         while !self.stop {
-            let wake = [self.restart_at, self.tick_at, self.upgrade_at]
-                .into_iter()
-                .flatten()
-                .min();
+            let wake = [
+                self.restart_at,
+                self.tick_at,
+                self.upgrade_at,
+                self.moving.as_ref().map(|(_, kill_at)| *kill_at),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
             tokio::select! {
                 cmd = rx.recv() => {
                     let Some(cmd) = cmd else { break };
@@ -814,8 +831,24 @@ impl Actor {
         how: PromptHow,
         id: Option<&str>,
     ) -> Result<(), CoreError> {
+        // `/model codex`: another engine. Before `ready`: a chat whose engine failed can still
+        // leave it.
+        let ask = model_ask(self.agent, text);
+        if let Some(ModelAsk::Move(spec)) = ask {
+            return self.move_to(d, spec).await;
+        }
         self.ready()?;
         let row = d.session(self.sid)?;
+        // a message sent while the chat moves is the new engine's
+        if self.moving.is_some() {
+            self.resend.push(HeldPrompt {
+                text: text.to_owned(),
+                how,
+                queued_at_ms: u64::try_from(now_ms()).unwrap_or(0),
+                id: id.map(str::to_owned),
+            });
+            return Ok(());
+        }
         // between the steps of a compaction on Haiku the CLI is idle for a moment: a message sent
         // now would run on Haiku, so it waits for the steps to end
         if self.recompact.is_some() && model_switch(text).is_none() {
@@ -828,7 +861,7 @@ impl Actor {
             return Ok(());
         }
         // `/model deepseek` and back: the CLI cannot change provider, the daemon restarts it
-        if let Some(m) = model_switch(text) {
+        if let Some(ModelAsk::Same(m)) = ask {
             // Not a queued prompt: a `/` command waits for the running turn to end, so the pick
             // would show (and act) minutes late, and a chat still on a Claude Code older than
             // 2.1.321 takes `fable` for Fable 5.1 (since then it is Fable 5.2).
@@ -861,11 +894,24 @@ impl Actor {
             }
             return Ok(());
         }
+        // a moved chat's first message brings the history along, for an engine that reads none
+        // from a file
+        let carried = self
+            .saved
+            .carry
+            .as_ref()
+            .filter(|_| !text.trim_start().starts_with('/'))
+            .map(|c| format!("{c}{text}"));
+        let given = carried.as_deref().unwrap_or(text);
         match id {
-            Some(id) => self.driver.prompt_with_id(id, text, how, &mut self.out),
-            None => self.driver.prompt(text, how, &mut self.out),
+            Some(id) => self.driver.prompt_with_id(id, given, how, &mut self.out),
+            None => self.driver.prompt(given, how, &mut self.out),
         }
         .map_err(driver_err)?;
+        if carried.is_some() {
+            self.saved.carry = None;
+            self.save_state(d);
+        }
         self.flush().await;
         self.quiet_since = Instant::now();
         // for the router's log: what was asked, when, and what the chat ran on at that moment
@@ -1072,6 +1118,158 @@ impl Actor {
         Ok(())
     }
 
+    /// Writes `agent_state` as it is now (what [`Actor::commit`] only writes when the driver's
+    /// part of it changed).
+    fn save_state(&self, d: &Daemon) {
+        let (sid, epoch, json) = (self.sid, self.epoch, self.saved.json());
+        if let Err(e) = d.write(|tx, _| tx.set_agent_state(sid, epoch, &json)) {
+            tracing::warn!(sid = %self.sid, %e, "agent state not saved");
+        }
+    }
+
+    /// `/model <another engine>`: the chat's agent ends between turns and
+    /// [`Actor::finish_move`] starts the other engine on the same conversation. A chat whose
+    /// engine failed (nothing runs) moves at once.
+    async fn move_to(&mut self, d: &Daemon, spec: crate::models::Spec) -> Result<(), CoreError> {
+        if self.replay_until.is_some()
+            || self.machine.phase != Phase::Headless
+            || self.moving.is_some()
+            || self.switching
+            || self.reconnecting
+            || self.upgrading.is_some()
+            || self.recompact.is_some()
+        {
+            return Err(CoreError::Busy);
+        }
+        let row = d.session(self.sid)?;
+        let mid_turn = self.driver.status() != AgentStatus::Idle
+            || matches!(row.status, SessionStatus::Working | SessionStatus::Blocked)
+            || row.attention == Attention::Blocked;
+        if self.live && mid_turn {
+            return Err(CoreError::Conflict(
+                "another engine takes the chat over between turns: wait for the turn to end, or interrupt it"
+                    .into(),
+            ));
+        }
+        self.restart_at = None;
+        if self.live {
+            self.holder.agent_close_stdin().await.map_err(holder_err)?;
+        }
+        self.moving = Some((spec, Instant::now() + MOVE_KILL));
+        self.update(d, None, |s| {
+            s.status = SessionStatus::Starting;
+            s.attention = Attention::None;
+        });
+        if !self.live {
+            self.finish_move(d).await;
+        }
+        Ok(())
+    }
+
+    /// The old engine's process is gone: the conversation so far goes to the new one
+    /// ([`handoff`]), the row becomes that engine's, and its process starts. An engine the chat
+    /// ran on before goes on with its own conversation and is given what was said since.
+    async fn finish_move(&mut self, d: &Daemon) {
+        let Some((spec, _)) = self.moving.take() else {
+            return;
+        };
+        let Ok(s) = d.session(self.sid) else {
+            return;
+        };
+        let (from, to) = (self.agent, spec.agent);
+        let items = handoff::items(d, self.sid);
+        let last = items.last().map_or(0, |(i, _)| i.seq);
+        self.saved.engines.retain(|e| e.agent != from);
+        self.saved.engines.push(handoff::Engine {
+            agent: from,
+            agent_sid: s.agent_sid.clone(),
+            model: s.model.clone(),
+            effort: s.effort.clone(),
+            upto: last,
+        });
+        // its conversation there, while the engine still has it
+        let back = self
+            .saved
+            .engines
+            .iter()
+            .find(|e| e.agent == to)
+            .filter(|e| {
+                let id = e.agent_sid.as_deref();
+                id.is_some_and(|id| handoff::write::has(&d.cfg.home, to, id))
+            })
+            .cloned();
+        let since = back.as_ref().map_or(0, |e| e.upto);
+        let new: Vec<_> = items.into_iter().filter(|(i, _)| i.seq > since).collect();
+        let model = spec
+            .model
+            .clone()
+            .or_else(|| back.as_ref().and_then(|b| b.model.clone()));
+        let effort = spec
+            .effort
+            .clone()
+            .or_else(|| back.as_ref().and_then(|b| b.effort.clone()));
+        let budget = handoff::budget(to, model.as_deref());
+        let (turns, summarized) = handoff::fit(d, &s.cwd, handoff::turns(&new), budget).await;
+        let given = handoff::write::give(
+            &d.cfg.home,
+            &s.cwd,
+            from,
+            to,
+            back.as_ref().and_then(|b| b.agent_sid.as_deref()),
+            model.as_deref(),
+            &turns,
+        );
+        self.saved.carry = given.carry;
+        self.save_state(d);
+        // a message sent while the chat moved was saved for the old engine's echo
+        for h in &mut self.resend {
+            h.id = None;
+        }
+        let sid = self.sid;
+        if let Err(e) = d.write_items(|tx, _, published| sent::forget_echoes(tx, sid, published)) {
+            tracing::warn!(%sid, %e, "move: waiting messages keep their echo ids");
+        }
+        self.agent = to;
+        self.failed = false;
+        self.restarted_at = None;
+        self.goal = None;
+        self.monitor = None;
+        self.version = None;
+        self.upgraded_to = None;
+        // a moved chat keeps its name
+        self.titled = true;
+        self.upgrade_at = (to == Agent::Claude).then(|| Instant::now() + upgrade_every(&d.cfg));
+        let resume = given.resume;
+        self.update(d, None, |s| {
+            s.agent = to;
+            s.agent_sid = resume.clone();
+            s.model = model;
+            s.effort = effort;
+            s.context = None;
+            s.permission = None;
+            s.goal = None;
+            s.bg_tasks.clear();
+            s.status = SessionStatus::Starting;
+            s.attention = Attention::None;
+        });
+        let mut note = format!("Moved to {}", spec.label);
+        if summarized {
+            note += ": the older part of the conversation came along as a summary";
+        }
+        self.event(d, &note);
+        tracing::info!(sid = %self.sid, ?from, ?to, back = back.is_some(), turns = turns.len(), "chat moved to another engine");
+        match self.spawn_process(d, resume).await {
+            Ok(()) => self.send_held(d).await,
+            Err(e) => {
+                let text = format!(
+                    "{} did not start: {e}. /model moves the chat to another engine.",
+                    agent_label(to)
+                );
+                self.fail(d, &text).await;
+            }
+        }
+    }
+
     async fn takeover(&mut self, d: &Daemon, to: Mode, reply: Reply) {
         if self.takeover_reply.is_some()
             || self.machine.in_transition()
@@ -1200,6 +1398,13 @@ impl Actor {
         if self.upgrade_at.is_some_and(|t| t <= now) {
             self.upgrade_at = Some(now + upgrade_every(&d.cfg));
             self.upgrade_check(d).await;
+        }
+        if let Some((_, kill_at)) = self.moving.as_mut().filter(|(_, t)| *t <= now) {
+            // an engine that does not end when its stdin closes
+            *kill_at = now + MOVE_KILL;
+            if let Err(e) = self.holder.signal(Target::Agent, SIGTERM).await {
+                tracing::debug!(sid = %self.sid, %e, "move: the agent was not signalled");
+            }
         }
     }
 
@@ -1487,6 +1692,7 @@ impl Actor {
         };
         let blocked = live_line && events.contains(&AgentEvent::CompactBlocked);
         let mut f = fold(&mut self.fold, self.sid, &base, events, now_ms());
+        uncarry(&mut f.puts);
         let ended = live_line && f.turn_ended;
         // a replayed clear would wipe what the new conversation has written since
         if !live_line {
@@ -1810,6 +2016,8 @@ impl Actor {
             fork_from: self.saved.fork_from.clone(),
             version: self.version.clone(),
             cron: self.cron,
+            engines: self.saved.engines.clone(),
+            carry: self.saved.carry.clone(),
         };
         // not while replaying: the driver has not seen the questions it holds answers for yet
         let state = (self.replay_until.is_none() && saved != self.saved).then(|| saved.json());
@@ -2025,6 +2233,10 @@ impl Actor {
         let acts = self.machine.step(Ev::AgentExited);
         if !acts.is_empty() {
             self.run_acts(d, acts).await;
+            return;
+        }
+        if self.moving.is_some() {
+            self.finish_move(d).await;
             return;
         }
         if std::mem::take(&mut self.switching) {
@@ -2365,6 +2577,74 @@ pub(crate) fn model_switch(text: &str) -> Option<String> {
         m if m.contains('/') || m.starts_with("claude-") => m.to_owned(),
         _ => return None,
     })
+}
+
+/// What a `/model <name>` prompt asks of a chat.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ModelAsk {
+    /// A model the chat's own engine switches to, as that engine names it.
+    Same(String),
+    /// A model of another engine: the chat moves there ([`handoff`]).
+    Move(crate::models::Spec),
+}
+
+/// What `text` asks of a chat on `agent` when it is a `/model <name>` the daemon knows. A Claude
+/// chat switches between Claude's models and the gateway's ([`model_switch`]); every other name
+/// is looked up as `femmed spawn` does ([`crate::models::resolve`]): the engine that runs it is
+/// the chat's own (a switch) or another (a move).
+pub(crate) fn model_ask(agent: Agent, text: &str) -> Option<ModelAsk> {
+    let name = text.trim().strip_prefix("/model ")?.trim();
+    if agent == Agent::Claude {
+        if let Some(m) = model_switch(text) {
+            return Some(ModelAsk::Same(m));
+        }
+    }
+    // an id of the engine's own (`provider/model`), whatever words it holds
+    if agent != Agent::Claude && name.contains('/') {
+        return Some(ModelAsk::Same(name.to_owned()));
+    }
+    match crate::models::resolve(name, None) {
+        Ok(spec) if spec.agent != agent => Some(ModelAsk::Move(spec)),
+        // Claude Code's own to take (`/model opusplan`), as a command
+        Ok(_) if agent == Agent::Claude => None,
+        Ok(spec) => spec.model.map(ModelAsk::Same),
+        Err(_) => None,
+    }
+}
+
+/// How long an engine that is being left has to end after its stdin closed, before it is
+/// signalled (and between signals).
+const MOVE_KILL: Duration = Duration::from_secs(3);
+
+/// Takes the history a moved chat's message carried ([`handoff::preamble`]) off the engine's
+/// echo of it: the transcript shows the message as it was typed, and the echo pairs with the row
+/// saved for it.
+fn uncarry(puts: &mut [Put]) {
+    for p in puts {
+        let (Put::Start(item) | Put::Done(item)) = p else {
+            continue;
+        };
+        if item.kind != ItemKind::UserMessage {
+            continue;
+        }
+        let Some(mut b) = item
+            .body
+            .as_deref()
+            .and_then(|b| serde_json::from_str::<Value>(b).ok())
+        else {
+            continue;
+        };
+        let Some(own) = b["text"]
+            .as_str()
+            .and_then(handoff::strip)
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        b["text"] = Value::String(own);
+        item.preview = preview_of(item.kind, &b);
+        item.body = Some(b.to_string());
+    }
 }
 
 /// The levels `claude --effort` takes.
@@ -4225,6 +4505,97 @@ mod tests {
         assert_eq!(preview_of(ItemKind::ToolCall, &b), "Bash ls -la");
         let r = json!({"call_id": "c", "output": "one\ntwo", "is_error": false});
         assert_eq!(preview_of(ItemKind::ToolResult, &r), "one");
+    }
+
+    #[test]
+    fn a_model_of_another_engine_moves_the_chat_and_one_of_its_own_switches() {
+        let ask = |agent, text: &str| model_ask(agent, text);
+        let moved = |agent, text: &str| match ask(agent, text) {
+            Some(ModelAsk::Move(spec)) => Some((spec.agent, spec.model, spec.effort)),
+            _ => None,
+        };
+        let same = |m: &str| Some(ModelAsk::Same(m.to_owned()));
+        // a Claude chat: Claude's models and the gateway's stay in Claude Code
+        assert_eq!(ask(Agent::Claude, "/model opus"), same("claude-opus-5-5"));
+        assert_eq!(ask(Agent::Claude, "/model deepseek"), same(DEEPSEEK));
+        assert_eq!(ask(Agent::Claude, "/model opusplan"), None);
+        assert_eq!(ask(Agent::Claude, "/model nope"), None);
+        assert_eq!(ask(Agent::Claude, "hello"), None);
+        assert_eq!(
+            moved(Agent::Claude, "/model codex"),
+            Some((Agent::Codex, None, None))
+        );
+        assert_eq!(
+            moved(Agent::Claude, " /model antigravity "),
+            Some((Agent::Antigravity, Some("gemini-4-neon-high".into()), None))
+        );
+        assert_eq!(
+            moved(Agent::Claude, "/model subq"),
+            Some((Agent::Opencode, Some("subq/subq-savant-1.4".into()), None))
+        );
+        assert_eq!(
+            moved(Agent::Claude, "/model inkling"),
+            Some((Agent::Pi, Some("inkling/inkling-2-mini-sq-10".into()), None))
+        );
+        // any other chat: a Claude model is a move (with its effort), its own engine's a switch
+        assert_eq!(
+            moved(Agent::Pi, "/model opus high"),
+            Some((
+                Agent::Claude,
+                Some("claude-opus-5-5".into()),
+                Some("high".into())
+            ))
+        );
+        assert_eq!(
+            ask(Agent::Pi, "/model deepseek"),
+            same("opengateway/deepseek/deepseek-v4.1-flash-ultrafast")
+        );
+        assert_eq!(
+            ask(Agent::Pi, "/model inkling"),
+            same("inkling/inkling-2-mini-sq-10")
+        );
+        assert_eq!(
+            ask(Agent::Opencode, "/model anthropic/claude-x"),
+            same("anthropic/claude-x")
+        );
+        assert_eq!(
+            moved(Agent::Codex, "/model deepseek").map(|m| m.0),
+            Some(Agent::Pi)
+        );
+        assert_eq!(ask(Agent::Codex, "/model codex"), None);
+    }
+
+    #[test]
+    fn the_history_a_message_carried_comes_off_its_echo() {
+        let turns = handoff::turns(&[]);
+        let carry = handoff::preamble(Agent::Claude, false, &turns);
+        let echo = new_item(
+            Id(1),
+            "o9".into(),
+            ItemKind::UserMessage,
+            ItemStatus::Completed,
+            Some(&serde_json::json!({ "text": format!("{carry}what is the word?") })),
+            0,
+        );
+        let said = new_item(
+            Id(1),
+            "o10".into(),
+            ItemKind::AssistantMessage,
+            ItemStatus::Completed,
+            Some(&serde_json::json!({ "text": format!("{carry}quoted") })),
+            0,
+        );
+        let mut puts = vec![Put::Done(echo), Put::Done(said.clone())];
+        uncarry(&mut puts);
+        let [Put::Done(echo), Put::Done(kept)] = &puts[..] else {
+            panic!()
+        };
+        assert_eq!(echo.preview, "what is the word?");
+        assert_eq!(
+            echo.body.as_deref(),
+            Some(r#"{"text":"what is the word?"}"#)
+        );
+        assert_eq!(kept.body, said.body);
     }
 
     #[test]

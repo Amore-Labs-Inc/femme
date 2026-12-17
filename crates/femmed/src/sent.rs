@@ -185,6 +185,23 @@ fn rewrite(
     Ok(())
 }
 
+/// The session's waiting rows lose the id their echo was to carry: the chat moved to another
+/// engine, whose echo of a message sent meanwhile has an id of its own and pairs by its text.
+pub(crate) fn forget_echoes(
+    tx: &mut Tx<'_>,
+    sid: Sid,
+    published: &mut Vec<Item>,
+) -> femme_store::Result<()> {
+    for (row, mut b) in waiting(tx, sid, &[ItemStatus::Pending, ItemStatus::Failed])? {
+        let had = b.as_object_mut().and_then(|o| o.remove("echo"));
+        if had.is_some() {
+            let status = row.status;
+            rewrite(tx, row, status, &b, published)?;
+        }
+    }
+    Ok(())
+}
+
 /// Whether a stored item is the echo of a saved row, already paired: a replay of the echo must
 /// leave it be.
 pub(crate) fn is_read_mark(i: &Item) -> bool {
