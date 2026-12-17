@@ -8,7 +8,8 @@
 //! # Process and session
 //!
 //! [`Driver::on_start`] writes `initialize` and, without waiting for its answer, `session/new`
-//! (or `session/resume` with [`Launch::resume`], the ACP `sessionId`). The session response makes
+//! (or `session/resume` with [`Launch::resume`], the ACP `sessionId`, or `session/fork` with
+//! [`Launch::fork_from`] and no `resume`: a copy of that session). The session response makes
 //! the driver ready: [`AgentEvent::Started`] with the session id and the current model (agy's
 //! `models.currentModelId`, else the `model` config option's `currentValue`), then the model
 //! switch when the launch names another model (agy does not keep a session's model: a resumed
@@ -202,6 +203,8 @@ enum SessionHow {
     New,
     Resume,
     Load,
+    /// `session/fork`: a copy of [`Launch::fork_from`], under an id the agent gives it.
+    Fork,
 }
 
 /// The running turn.
@@ -287,9 +290,12 @@ impl<F: Flavor> AcpDriver<F> {
             SessionHow::New => "session/new",
             SessionHow::Resume => "session/resume",
             SessionHow::Load => "session/load",
+            SessionHow::Fork => "session/fork",
         };
-        if how != SessionHow::New {
-            p["sessionId"] = json!(self.sid_or_empty());
+        match how {
+            SessionHow::New => {}
+            SessionHow::Fork => p["sessionId"] = json!(self.launch.fork_from),
+            SessionHow::Resume | SessionHow::Load => p["sessionId"] = json!(self.sid_or_empty()),
         }
         self.loading = how == SessionHow::Load;
         self.send(out, method, p, Req::Session(how));
@@ -651,6 +657,13 @@ impl<F: Flavor> AcpDriver<F> {
                         format!("{} could not start a session: {e}", F::NAME),
                     ));
                 }
+                // no new session in its place: it would be a chat without the history
+                SessionHow::Fork => {
+                    ev.push(note(
+                        offset,
+                        format!("{} could not fork the session: {e}", F::NAME),
+                    ));
+                }
             }
             return;
         }
@@ -770,10 +783,12 @@ impl<F: Flavor> Driver for AcpDriver<F> {
             }),
             Req::Init,
         );
-        let how = if self.sid.is_some() {
-            SessionHow::Resume
-        } else {
-            SessionHow::New
+        // a copy of another session (both agents answer `session/fork` with the copy's id;
+        // opencode's keeps the model, agy's is set after it like any session's)
+        let how = match (&self.sid, &l.fork_from) {
+            (Some(_), _) => SessionHow::Resume,
+            (None, Some(_)) => SessionHow::Fork,
+            (None, None) => SessionHow::New,
         };
         self.send_session(how, out);
     }

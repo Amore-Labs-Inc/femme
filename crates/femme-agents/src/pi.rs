@@ -1326,9 +1326,18 @@ fn model_args(l: &Launch) -> Vec<String> {
     }
 }
 
-/// `--session-id <id>` opens (or creates) exactly that session; a path goes to `--session`.
+/// `--session-id <id>` opens (or creates) exactly that session; a path goes to `--session`. With
+/// [`Launch::fork_from`], session `resume` is first made as a copy of that one (`--fork <its id or
+/// file> --session-id <new id>`: pi writes the copy's file at once and leaves the original as it
+/// is). pi refuses a `--fork` onto an id that exists, so the daemon asks for it once.
 fn session_args(l: &Launch) -> Vec<String> {
-    match l.resume.as_deref().filter(|r| !r.is_empty()) {
+    let resume = l.resume.as_deref().filter(|r| !r.is_empty());
+    if let (Some(source), Some(new)) = (l.fork_from.as_deref(), resume) {
+        return ["--fork", source, "--session-id", new]
+            .map(str::to_owned)
+            .to_vec();
+    }
+    match resume {
         Some(r) if r.contains('/') || r.contains('\\') || r.ends_with(".jsonl") => {
             vec!["--session".to_owned(), r.to_owned()]
         }
@@ -1465,6 +1474,13 @@ mod tests {
                 sid
             ]
         );
+        // a fork: the copy is made under the id the daemon planned
+        l.fork_from = Some("01a2-source".into());
+        assert_eq!(
+            d.spawn(&l).cmd[5..],
+            ["--fork", "01a2-source", "--session-id", sid]
+        );
+        l.fork_from = None;
         l.resume = Some("/home/u/.pi/agent/sessions/--w--/x_1.jsonl".into());
         l.hooks_path = Some("/run/femme/pi-hook.ts".into());
         let t = d.tui(&l).unwrap();

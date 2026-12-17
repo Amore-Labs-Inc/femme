@@ -117,7 +117,9 @@ pub struct Launch {
     /// Start as a copy of this conversation, which goes on untouched. Claude
     /// (`--resume=<it> --fork-session`): the copy's id is `resume` when set (the id the daemon
     /// already stored for it), else the one the driver planned. Codex (`thread/fork`): Codex
-    /// gives the copy its id, which `Started` reports. The other drivers do not read it.
+    /// gives the copy its id, which `Started` reports; so do Antigravity and opencode
+    /// (`session/fork`, when `resume` is not set). Pi (`--fork <it> --session-id <resume>`):
+    /// the copy's id is `resume`.
     pub fork_from: Option<String>,
     /// Extra environment for the process (FEMME_SID and the like).
     pub extra_env: Vec<(String, String)>,

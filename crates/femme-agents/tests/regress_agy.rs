@@ -488,6 +488,54 @@ fn set_model_before_the_session_is_sent_once_it_is_and_errors_are_notes() {
     );
 }
 
+/// A fork is the agent's own `session/fork` of another session: the copy's id is the answer's,
+/// the chat's model is set on it (agy's copy starts on the default), and one that fails starts
+/// no empty session in its place.
+#[test]
+fn a_fork_is_session_fork_and_the_copy_gets_the_chats_model() {
+    let mut r = Rig {
+        d: AgyDriver::new(),
+        out: Out::default(),
+        off: 0,
+    };
+    let l = Launch {
+        fork_from: Some("s1".into()),
+        model: Some("m2".into()),
+        ..launch()
+    };
+    r.d.on_start(&l, &mut r.out);
+    let w = r.wrote();
+    assert_eq!(w[1]["method"], "session/fork");
+    assert_eq!(
+        w[1]["params"],
+        json!({"cwd": "/w", "mcpServers": [], "sessionId": "s1"})
+    );
+    let (_, ev) = r.feed(&resp(
+        "f2",
+        json!({"sessionId": "s2", "models": {"currentModelId": "m1"}}),
+    ));
+    assert!(ev.contains(&AgentEvent::Started {
+        agent_sid: "s2".into(),
+        model: Some("m1".into())
+    }));
+    assert_eq!(r.d.agent_session_id(), Some("s2"));
+    let w = r.wrote();
+    assert_eq!(methods(&w), ["session/set_model"]);
+    assert_eq!(w[0]["params"], json!({"sessionId": "s2", "modelId": "m2"}));
+
+    let mut r = Rig {
+        d: AgyDriver::new(),
+        out: Out::default(),
+        off: 0,
+    };
+    r.d.on_start(&l, &mut r.out);
+    r.wrote();
+    let (_, ev) = r.feed(&err("f2", -32602, "session not found: s1"));
+    assert_eq!(completed(&ev, ItemKind::Event).len(), 1, "{ev:?}");
+    assert!(r.wrote().is_empty());
+    assert_eq!(r.d.agent_session_id(), None);
+}
+
 #[test]
 fn resume_falls_back_to_load_whose_history_becomes_items() {
     let mut r = Rig {
