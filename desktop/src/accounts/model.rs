@@ -10,6 +10,7 @@ use femme_proto::rpc::AccountCap;
 use serde_json::Value;
 
 use super::clock;
+use super::codex_model::{self, CodexDoc};
 
 /// The lowest per-account rotation cap, in percent.
 pub const CAP_MIN: u8 = 50;
@@ -216,15 +217,9 @@ impl Account {
         Some(if left <= 0 {
             ("sign-in ended".into(), Level::Bad)
         } else if left < SIGN_IN_URGENT {
-            (
-                format!("sign-in ends in {} h", left / 3600),
-                Level::Bad,
-            )
+            (format!("sign-in ends in {} h", left / 3600), Level::Bad)
         } else {
-            (
-                format!("sign-in ends in {} d", left / 86_400),
-                Level::Warn,
-            )
+            (format!("sign-in ends in {} d", left / 86_400), Level::Warn)
         })
     }
 
@@ -325,6 +320,8 @@ pub struct AccountsDoc {
     pub aws: Aws,
     /// The link of the Claude sign-in in progress, if one was started.
     pub login: Option<String>,
+    /// The Codex accounts (the `codex` key); `None` for a daemon that does not serve them.
+    pub codex: Option<CodexDoc>,
 }
 
 /// Parses the body of `GET /api/accounts` (and of every account action, which answers the same).
@@ -359,6 +356,7 @@ pub fn parse_accounts(body: &str) -> Result<AccountsDoc, String> {
             .get("login")
             .and_then(|l| text(l, "claude"))
             .map(str::to_owned),
+        codex: codex_model::parse(&v),
     })
 }
 
@@ -837,6 +835,17 @@ mod tests {
             Some("https://claude.example.test/authorize?code=true")
         );
         assert_eq!(parse_accounts(&body("accounts")).unwrap().login, None);
+    }
+
+    #[test]
+    fn the_codex_part_is_there_only_when_the_body_has_the_key() {
+        let with = parse_accounts(&body("accounts")).unwrap();
+        let codex = with.codex.expect("the fixture has a codex key");
+        assert_eq!(codex.accounts.len(), 3);
+        assert_eq!(codex.active, Some(1));
+        // An old daemon's body has no key: no card, and the Claude list is read as before.
+        let old = parse_accounts(r#"{"cswap": {"accounts": []}}"#).unwrap();
+        assert_eq!(old.codex, None);
     }
 
     #[test]

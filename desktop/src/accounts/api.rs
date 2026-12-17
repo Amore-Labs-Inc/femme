@@ -73,6 +73,57 @@ pub fn login_cancel() -> Req {
     board("DELETE", "/api/accounts/claude/login", None)
 }
 
+/// `POST /api/accounts/codex/switch`: the box moves to Codex account `number` (a number, not text).
+pub fn codex_switch(number: u32) -> Req {
+    board(
+        "POST",
+        "/api/accounts/codex/switch",
+        Some(json!({"account": number})),
+    )
+}
+
+/// `POST /api/accounts/codex/caps`: both caps of a Codex account, `None` for the box's default.
+pub fn codex_caps(number: u32, five_hour: Option<u8>, weekly: Option<u8>) -> Req {
+    board(
+        "POST",
+        "/api/accounts/codex/caps",
+        Some(json!({"account": number, "five_hour": five_hour, "weekly": weekly})),
+    )
+}
+
+/// `POST /api/accounts/codex/disable`: holds a Codex account out of rotation, or puts it back.
+pub fn codex_disable(number: u32, disabled: bool) -> Req {
+    board(
+        "POST",
+        "/api/accounts/codex/disable",
+        Some(json!({"account": number, "disabled": disabled})),
+    )
+}
+
+/// `POST /api/accounts/codex/rotate`: whether the box moves off a Codex account at its caps.
+pub fn codex_rotate(on: bool) -> Req {
+    board(
+        "POST",
+        "/api/accounts/codex/rotate",
+        Some(json!({"on": on})),
+    )
+}
+
+/// `POST /api/accounts/codex/login`: starts a device sign-in; the answer carries its link and code.
+pub fn codex_login_start() -> Req {
+    board("POST", "/api/accounts/codex/login", Some(json!({})))
+}
+
+/// `DELETE /api/accounts/codex/login`: gives the sign-in up, or closes its outcome.
+pub fn codex_login_cancel() -> Req {
+    board("DELETE", "/api/accounts/codex/login", None)
+}
+
+/// `DELETE /api/accounts/codex/{n}`: removes a stored Codex account (refused for the one in use).
+pub fn codex_remove(number: u32) -> Req {
+    board("DELETE", format!("/api/accounts/codex/{number}"), None)
+}
+
 /// `POST /api/keys`: a new key, with a GitHub token for its clones to push as when one is given.
 pub fn key_add(name: &str, github_token: &str) -> Req {
     board(
@@ -202,6 +253,54 @@ mod tests {
                 "/api/accounts/claude/login".into(),
                 Value::Null
             )
+        );
+    }
+
+    #[test]
+    fn the_codex_routes_name_their_account_by_number() {
+        assert_eq!(
+            parts(codex_switch(2)),
+            (
+                "POST".into(),
+                "/api/accounts/codex/switch".into(),
+                json!({"account": 2})
+            )
+        );
+        assert_eq!(
+            parts(codex_caps(3, Some(80), None)),
+            (
+                "POST".into(),
+                "/api/accounts/codex/caps".into(),
+                json!({"account": 3, "five_hour": 80, "weekly": null})
+            )
+        );
+        assert_eq!(
+            parts(codex_disable(3, true)).2,
+            json!({"account": 3, "disabled": true})
+        );
+        assert_eq!(
+            parts(codex_rotate(false)),
+            (
+                "POST".into(),
+                "/api/accounts/codex/rotate".into(),
+                json!({"on": false})
+            )
+        );
+        assert_eq!(
+            parts(codex_login_start()),
+            ("POST".into(), "/api/accounts/codex/login".into(), json!({}))
+        );
+        assert_eq!(
+            parts(codex_login_cancel()),
+            (
+                "DELETE".into(),
+                "/api/accounts/codex/login".into(),
+                Value::Null
+            )
+        );
+        assert_eq!(
+            parts(codex_remove(4)),
+            ("DELETE".into(), "/api/accounts/codex/4".into(), Value::Null)
         );
     }
 

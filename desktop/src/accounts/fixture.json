@@ -85,7 +85,27 @@
       "Account": "123456789012",
       "Arn": "arn:aws:sts::123456789012:assumed-role/femme-box/i-0example"
     },
-    "login": {}
+    "login": {},
+    "codex": {
+      "accounts": [
+        {"number": 1, "email": "ada@example.test", "plan": "plus", "active": true, "disabled": false,
+         "signed_in": true, "problem": null,
+         "usage": {"windows": [{"label": "5h", "used_percent": 24.0, "resets_at": 1793710800}, {"label": "7d", "used_percent": 40.0, "resets_at": 1794081600}]},
+         "usage_at": 1793699970,
+         "caps": {"five_hour": 95, "weekly": 95}, "cap_set": {"five_hour": null, "weekly": null}, "limited": false},
+        {"number": 2, "email": "grace@example.test", "plan": "pro", "active": false, "disabled": false,
+         "signed_in": true, "problem": null,
+         "usage": {"windows": [{"label": "5h", "used_percent": 86.0, "resets_at": 1793706600}, {"label": "7d", "used_percent": 62.0, "resets_at": 1794081600}]},
+         "usage_at": 1793699970,
+         "caps": {"five_hour": 80, "weekly": 95}, "cap_set": {"five_hour": 80, "weekly": null}, "limited": true},
+        {"number": 3, "email": null, "plan": null, "active": false, "disabled": true,
+         "signed_in": false, "problem": null, "usage": null, "usage_at": null,
+         "caps": {"five_hour": 95, "weekly": 95}, "cap_set": {"five_hour": null, "weekly": null}, "limited": false}
+      ],
+      "active": 1,
+      "rotate": true,
+      "login": null
+    }
   },
   "keys": [
     {"name": "instinct", "created": 1793500000, "hint": "a1b2", "account": "the box", "github": null, "error": null},

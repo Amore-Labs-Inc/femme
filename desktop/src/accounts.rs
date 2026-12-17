@@ -21,6 +21,7 @@
 
 pub mod api;
 pub mod clock;
+mod codex_model;
 mod flow;
 pub mod model;
 pub mod providers;
