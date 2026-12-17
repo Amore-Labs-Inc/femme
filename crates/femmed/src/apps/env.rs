@@ -148,12 +148,17 @@ pub(super) async fn route(
                 return problem(400, &format!("{name:?} is not a variable's name"));
             }
             if !sync::imported(cx.state, id) {
-                return problem(
-                    409,
-                    &format!(
-                        "{id}'s environment is not in the vault yet: `femmed apps secrets import`"
-                    ),
-                );
+                // The vault takes in what Dokploy has first, so this write keeps it.
+                let (host, key) = match panel(cx, app) {
+                    Ok(panel) => panel,
+                    Err(why) => return problem(400, &why),
+                };
+                let Some(found) = &app.found else {
+                    return problem(409, "not found");
+                };
+                if let Err(why) = sync::take_one(host, &key, cx.state, id, found).await {
+                    return problem(502, &why);
+                }
             }
             let value = match value_of(cx, &asked) {
                 Ok(value) => value,

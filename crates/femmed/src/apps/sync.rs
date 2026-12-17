@@ -76,6 +76,21 @@ pub(crate) fn take_in(
     happened
 }
 
+/// Takes in one app's environment as Dokploy has it now: what the first change to an app the
+/// vault does not know does before it writes, so the write keeps what was there.
+pub(crate) async fn take_one(
+    host: &Host,
+    key: &str,
+    state: &Path,
+    app: &str,
+    f: &Found,
+) -> Result<(), String> {
+    let now = dokploy::one(host, key, f).await?;
+    let text = now["env"].as_str().unwrap_or("");
+    let taken = secrets::absorb(state, app, text);
+    taken.map(drop).map_err(|e| e.to_string())
+}
+
 /// Whether a variable is read when the app is built, so that a restart does not apply it.
 fn build_time(name: &str) -> bool {
     ["NEXT_PUBLIC_", "VITE_", "PUBLIC_"]
@@ -120,7 +135,7 @@ pub(crate) async fn push(
     let conflicts = names(&plan, |s| matches!(s, Step::Conflict));
     if !conflicts.is_empty() {
         return Err(format!(
-            "{} changed on both sides: `femmed apps env sync {app} --pull` takes Dokploy's, \
+            "{} changed on both sides: `femmed apps env {app} sync --pull` takes Dokploy's, \
              `--push` keeps the vault's",
             conflicts.join(", ")
         ));
