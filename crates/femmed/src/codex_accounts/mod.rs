@@ -1,10 +1,315 @@
 //! Codex accounts on the box: several ChatGPT logins stored by the daemon, the one codex runs on
 //! switched by usage caps, and every running Codex chat moved to it live (see `docs/accounts.md`).
 //!
-//! The daemon owns the refresh tokens. [`store`] keeps them in private files, [`usage`] and
-//! [`refresh`] talk to ChatGPT through the [`remote::Remote`] trait, [`rotate`] picks the account,
-//! [`login`] runs the device sign-in into a scratch home.
+//! The daemon owns the refresh tokens. [`store`] keeps them in private files, [`remote`] talks to
+//! ChatGPT (behind a trait, so the tests never do), [`usage`] reads the windows, [`refresh`] keeps
+//! the tokens fresh, [`rotate`] picks the account and [`login`] runs the device sign-in into a
+//! scratch home. The chat side reads [`CodexAccounts::active_tokens`] and watches
+//! [`CodexAccounts::generation`].
 
+mod refresh;
 mod remote;
 mod store;
+#[cfg(test)]
+mod tests;
 mod usage;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use serde_json::{json, Value};
+use tokio::sync::watch;
+
+use self::remote::{Http, Remote};
+use self::store::{Account, Book};
+use self::usage::Cached;
+
+/// A cap the page sets nothing for: the box moves off an account at 95 percent.
+pub const CAP_DEFAULT: u8 = 95;
+/// The lowest cap a user may set.
+pub const CAP_MIN: u8 = 50;
+/// The highest cap a user may set (100 would never move the box off in time).
+pub const CAP_MAX: u8 = 99;
+/// The problem an account shows when it is refused: the page's words for it.
+pub const SIGN_IN_AGAIN: &str = "sign in again";
+/// The problem the active account shows when every account is past its cap.
+pub const PAST_EVERY_CAP: &str = "past every cap";
+
+/// What the chat side needs to run codex as one account. Debug never shows the token.
+#[derive(Clone)]
+pub struct AccountTokens {
+    pub number: u32,
+    pub email: Option<String>,
+    pub plan: Option<String>,
+    pub account_id: String,
+    pub access_token: String,
+}
+
+impl fmt::Debug for AccountTokens {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AccountTokens")
+            .field("number", &self.number)
+            .field("plan", &self.plan)
+            .field("access_token", &"<redacted>")
+            .finish_non_exhaustive()
+    }
+}
+
+/// A refused request, with the HTTP status the route answers with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CodexError {
+    /// 400: the request names no such account or a value out of range.
+    BadRequest(String),
+    /// 409: the request conflicts with the state (removing the active account).
+    Conflict(String),
+    /// 502: codex or ChatGPT did not do what was asked.
+    Upstream(String),
+}
+
+impl CodexError {
+    pub fn status(&self) -> u16 {
+        match self {
+            CodexError::BadRequest(_) => 400,
+            CodexError::Conflict(_) => 409,
+            CodexError::Upstream(_) => 502,
+        }
+    }
+
+    pub fn message(&self) -> &str {
+        match self {
+            CodexError::BadRequest(m) | CodexError::Conflict(m) | CodexError::Upstream(m) => m,
+        }
+    }
+}
+
+/// A cap from a request: `null` is the default (`None`), a number must be 50 to 99.
+pub fn parse_cap(v: &Value) -> Result<Option<u8>, CodexError> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    match v.as_u64() {
+        Some(n) if (CAP_MIN as u64..=CAP_MAX as u64).contains(&n) => Ok(Some(n as u8)),
+        _ => Err(CodexError::BadRequest(format!(
+            "a cap is {CAP_MIN} to {CAP_MAX}, or null for the default"
+        ))),
+    }
+}
+
+/// The cap in force: the one set, else the default, kept inside the allowed range.
+pub fn effective_cap(set: Option<u8>) -> u8 {
+    set.unwrap_or(CAP_DEFAULT).clamp(CAP_MIN, CAP_MAX)
+}
+
+/// Unix seconds now.
+pub(crate) fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// The state the mutex guards. Never held across an await.
+#[derive(Default)]
+pub(crate) struct State {
+    loaded: bool,
+    /// Why `accounts.json` could not be read: writes are refused while it is set.
+    broken: Option<String>,
+    pub(crate) book: Book,
+    /// Accounts whose refresh token was refused: they show "sign in again" until they sign in.
+    pub(crate) revoked: BTreeSet<u32>,
+    /// The last usage reading of each account.
+    pub(crate) usage: BTreeMap<u32, Cached>,
+    /// A problem on the active account (`past every cap`), cleared when it is no longer true.
+    pub(crate) problem: Option<String>,
+}
+
+/// The daemon's Codex accounts. One per daemon, shared as an `Arc`.
+pub struct CodexAccounts {
+    /// The box's home: codex's login is `<home>/.codex/auth.json`.
+    home: PathBuf,
+    /// `<state>/codex-accounts`: the book, the accounts' auth files and pending sign-ins.
+    root: PathBuf,
+    remote: Arc<dyn Remote>,
+    state: Mutex<State>,
+    /// One multi-step operation at a time (a refresh, a switch, a tick, a sign-in's capture).
+    ops: tokio::sync::Mutex<()>,
+    generation: watch::Sender<u64>,
+}
+
+impl CodexAccounts {
+    /// The daemon's accounts over the box's `home` and the daemon's `state_dir`. Nothing is read
+    /// until the first call that needs the book.
+    pub fn new(home: PathBuf, state_dir: PathBuf) -> Arc<CodexAccounts> {
+        Self::with_remote(home, state_dir, Arc::new(Http::new()))
+    }
+
+    pub(crate) fn with_remote(
+        home: PathBuf,
+        state_dir: PathBuf,
+        remote: Arc<dyn Remote>,
+    ) -> Arc<CodexAccounts> {
+        Arc::new(CodexAccounts {
+            home,
+            root: state_dir.join("codex-accounts"),
+            remote,
+            state: Mutex::default(),
+            ops: tokio::sync::Mutex::new(()),
+            generation: watch::channel(0).0,
+        })
+    }
+
+    /// The generation: bumped on every switch and on every token change of the active account. A
+    /// chat compares it with the one it applied and re-applies the tokens when they differ.
+    pub fn generation(&self) -> watch::Receiver<u64> {
+        self.generation.subscribe()
+    }
+
+    fn bump(&self) {
+        self.generation.send_modify(|g| *g += 1);
+    }
+
+    /// The state, loaded on first use. A guard: never hold it across an await.
+    pub(crate) fn load(&self) -> MutexGuard<'_, State> {
+        let mut st = lock(&self.state);
+        if st.loaded {
+            return st;
+        }
+        st.loaded = true;
+        match store::read_book(&self.root) {
+            Ok(Some(book)) => st.book = book,
+            Ok(None) => {}
+            Err(e) => {
+                tracing::error!("codex accounts: {e}");
+                st.broken = Some(e);
+                return st;
+            }
+        }
+        if st.book.accounts.is_empty() {
+            // First run: the box's own login becomes account 1, the active one.
+            if let Some(auth) = store::read_home_auth(&self.home) {
+                if let Err(e) = self.adopt_new(&mut st, &auth) {
+                    tracing::error!("codex accounts: adopting the box's login failed: {e}");
+                }
+            }
+        }
+        st
+    }
+
+    /// Writes the book, unless it could not be read in the first place.
+    pub(crate) fn persist(&self, st: &State) -> Result<(), String> {
+        match &st.broken {
+            Some(e) => Err(format!("accounts.json cannot be read: {e}")),
+            None => store::write_book(&self.root, &st.book),
+        }
+    }
+
+    /// Stores `auth` as a new account (the next number), makes it active when nothing is, and
+    /// writes the book. The auth file goes first, so a crash leaves at worst an unlisted folder.
+    pub(crate) fn adopt_new(&self, st: &mut State, auth: &Value) -> Result<u32, String> {
+        let t = store::tokens_of(auth).ok_or("the login has no tokens")?;
+        let (email, plan) = refresh::identity(t.id_token.as_deref().unwrap_or(""));
+        let n = st.book.next_number();
+        store::write_private(&store::auth_path(&self.root, n), &pretty(auth))?;
+        st.book.accounts.push(Account {
+            number: n,
+            email,
+            plan,
+            account_id: t.account_id,
+            added: now(),
+            five_hour_cap: None,
+            weekly_cap: None,
+            disabled: false,
+            limited_until: None,
+        });
+        if st.book.active.is_none() {
+            st.book.active = Some(n);
+        }
+        self.persist(st)?;
+        Ok(n)
+    }
+
+    /// The tokens codex should run on now: the active account's, refreshed first when its access
+    /// token expires within ten minutes. Err when no account is active or it needs a sign-in.
+    pub async fn active_tokens(&self) -> Result<AccountTokens, String> {
+        let _op = self.ops.lock().await;
+        let active = self.load().book.active;
+        let n = active.ok_or("no Codex account is active")?;
+        self.fresh(n).await
+    }
+
+    /// Account `n`'s tokens for a request, with the book's details. Err when it is refused or unknown.
+    pub(crate) fn tokens(&self, n: u32) -> Result<AccountTokens, String> {
+        let st = self.load();
+        if st.revoked.contains(&n) {
+            return Err(SIGN_IN_AGAIN.into());
+        }
+        let account = st.book.find(n).ok_or_else(|| format!("no account {n}"))?;
+        let auth = store::read_auth(&store::auth_path(&self.root, n))?;
+        let t = store::tokens_of(&auth).ok_or(SIGN_IN_AGAIN)?;
+        Ok(AccountTokens {
+            number: n,
+            email: account.email.clone(),
+            plan: account.plan.clone(),
+            account_id: t.account_id,
+            access_token: t.access_token,
+        })
+    }
+
+    /// The accounts window as the page reads it: `accounts`, `active`, `rotate` and `login`.
+    pub fn view(&self) -> Value {
+        let st = self.load();
+        let now = now();
+        let rows: Vec<Value> = st
+            .book
+            .accounts
+            .iter()
+            .map(|a| {
+                let active = st.book.active == Some(a.number);
+                let signed_in = !st.revoked.contains(&a.number)
+                    && store::auth_path(&self.root, a.number).is_file();
+                let problem = if !signed_in {
+                    Some(SIGN_IN_AGAIN.to_string())
+                } else if active {
+                    st.problem.clone()
+                } else {
+                    None
+                };
+                let cached = st.usage.get(&a.number);
+                json!({
+                    "number": a.number,
+                    "email": a.email,
+                    "plan": a.plan,
+                    "active": active,
+                    "disabled": a.disabled,
+                    "signed_in": signed_in,
+                    "problem": problem,
+                    "usage": cached.map(Cached::json),
+                    "usage_at": cached.map(|c| c.at),
+                    "caps": {
+                        "five_hour": effective_cap(a.five_hour_cap),
+                        "weekly": effective_cap(a.weekly_cap),
+                    },
+                    "cap_set": {"five_hour": a.five_hour_cap, "weekly": a.weekly_cap},
+                    "limited": a.limited_until.is_some_and(|t| t > now),
+                })
+            })
+            .collect();
+        json!({
+            "accounts": rows,
+            "active": st.book.active,
+            "rotate": st.book.rotate,
+            "login": null,
+        })
+    }
+}
+
+/// `v` as the pretty JSON the files hold.
+pub(crate) fn pretty(v: &Value) -> Vec<u8> {
+    serde_json::to_vec_pretty(v).unwrap_or_default()
+}
+
+/// The mutex lock, past poisoning: the state is plain data, always whole.
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}

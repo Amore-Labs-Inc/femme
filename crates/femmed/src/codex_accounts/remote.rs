@@ -27,7 +27,7 @@ pub enum Failure {
 }
 
 /// What a refresh sent back. A `None` field keeps the stored value.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refreshed {
     pub access_token: String,
     pub refresh_token: Option<String>,
