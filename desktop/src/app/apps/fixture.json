@@ -1,0 +1,100 @@
+{
+  "list": {
+    "at": "2026-12-17T15:12:51Z",
+    "problems": ["mail: could not be reached"],
+    "apps": [
+      {"id": "acme-site", "title": "Acme: public site, academy, members, API", "org": "Acme",
+       "group": "", "kind": "web", "source": "dokploy", "where": "web1", "name": "acme-site-uw78lp",
+       "project": "Acme", "status": "up", "in_use": true, "evidence": "deployed today",
+       "domains": ["acme.example", "academy.acme.example", "members.acme.example", "api.acme.example"],
+       "created": "2025-12-20T10:38:19.711Z", "last_deploy": "2026-12-17T13:33:30.690Z",
+       "deploy_state": "done", "env_vars": 6, "mem_bytes": 218942668, "rx_bytes": 92900000,
+       "rx_30d": 330010000, "requests_30d": 100, "admin_cli": false, "has_manifest": true,
+       "has_screen": false},
+      {"id": "survey", "title": "Class survey", "org": "Acme", "source": "dokploy", "where": "web1",
+       "name": "survey-k2", "status": "up", "in_use": true, "evidence": "requests this week",
+       "domains": ["survey.acme.example"], "last_deploy": "2026-12-10T09:00:00Z", "env_vars": 4,
+       "admin_cli": false, "has_screen": false},
+      {"id": "boardgame", "title": "Board game night", "org": "Acme", "source": "dokploy",
+       "where": "web1", "name": "boardgame-9x", "status": "error", "in_use": true,
+       "evidence": "deploy failed", "domains": ["play.acme.example"], "env_vars": 2,
+       "admin_cli": false, "has_screen": false},
+      {"id": "stalwart", "title": "Mail server", "org": "Globex Inc", "source": "docker",
+       "where": "mail", "name": "stalwart", "status": "up", "in_use": true,
+       "evidence": "listening", "domains": ["mail.globex.example"], "admin_cli": true,
+       "has_screen": false},
+      {"id": "roundcube", "title": "Webmail", "org": "Globex Inc", "source": "docker",
+       "where": "mail", "name": "roundcube", "status": "up", "in_use": true,
+       "evidence": "requests this week", "domains": ["webmail.globex.example"],
+       "admin_cli": false, "has_screen": false},
+      {"id": "wilo-flume", "title": "Flume worker", "org": "", "source": "systemd",
+       "where": "box2", "name": "wilo-flume.service", "status": "up", "in_use": true,
+       "evidence": "running", "domains": [], "admin_cli": false, "has_screen": false},
+      {"id": "gemma-base", "title": "Inference machine", "org": "", "source": "aws-ec2",
+       "where": "eu-north-1", "name": "i-0abc", "status": "stopped", "in_use": false,
+       "evidence": "stopped 9 days", "domains": [], "admin_cli": false, "has_screen": false},
+      {"id": "cola-assistant", "title": "Chat assistant", "org": "", "source": "dokploy",
+       "where": "web1", "name": "cola-assistant-77", "status": "stopped", "in_use": false,
+       "evidence": "no requests in 30 days", "domains": [], "admin_cli": false,
+       "has_screen": false},
+      {"id": "town", "title": "Town (game)", "org": "", "source": "femme", "where": "",
+       "name": "town", "status": "up", "in_use": true, "evidence": "", "domains": [],
+       "admin_cli": false, "has_screen": true},
+      {"title": "no id: left out"}
+    ]
+  },
+  "detail": {
+    "acme-site": {
+      "id": "acme-site", "title": "Acme: public site, academy, members, API", "org": "Acme",
+      "source": "dokploy", "where": "web1", "name": "acme-site-uw78lp", "status": "up",
+      "in_use": true, "evidence": "deployed today",
+      "domains": ["acme.example", "academy.acme.example", "members.acme.example", "api.acme.example"],
+      "last_deploy": "2026-12-17T13:33:30.690Z", "env_vars": 6, "admin_cli": false,
+      "has_screen": false,
+      "admin": {"cli": "none", "where": "", "service": ""},
+      "env_names": ["DATABASE_URL", "NODE_ENV", "RESEND_API_KEY", "SITE_URL", "STRIPE_KEY", "LOG_LEVEL"],
+      "notes": "One Next.js app. A push to main deploys it.\nThe academy and the members area are routes of the same app.",
+      "repo": {"path": "~/src/acme-site", "github": "acme/site", "branch": "main"},
+      "image": "", "ports": [3000], "services": [], "health": {"url": "https://acme.example/api/health"},
+      "actions": ["deploy", "redeploy", "restart", "stop"],
+      "delete": {"sentence": "delete acme-site and its domains for good",
+                 "what": ["the service acme-site-uw78lp", "its 4 domains", "its Dokploy record"],
+                 "volumes": true}
+    },
+    "stalwart": {
+      "id": "stalwart", "title": "Mail server", "org": "Globex Inc", "source": "docker",
+      "where": "mail", "name": "stalwart", "status": "up", "in_use": true, "admin_cli": true,
+      "domains": ["mail.globex.example"], "has_screen": false,
+      "admin": {"cli": "stalwart-cli", "where": "container", "service": ""},
+      "notes": "", "actions": ["restart", "stop"], "delete": null
+    }
+  },
+  "env": {
+    "imported": true,
+    "vars": [
+      {"name": "DATABASE_URL", "secret": true, "len": 96, "value": null, "state": "synced", "has_prev": false},
+      {"name": "LOG_LEVEL", "secret": false, "len": 4, "value": "info", "state": "to_push", "has_prev": true},
+      {"name": "NODE_ENV", "secret": false, "len": 10, "value": "production", "state": "synced", "has_prev": true},
+      {"name": "RESEND_API_KEY", "secret": true, "len": 36, "value": null, "state": "synced", "has_prev": false},
+      {"name": "SITE_URL", "secret": false, "len": 20, "value": "https://acme.example", "state": "synced", "has_prev": false},
+      {"name": "STRIPE_KEY", "secret": true, "len": 40, "value": null, "state": "conflict", "has_prev": true}
+    ]
+  },
+  "events": {
+    "events": [
+      {"rev": 181, "ts": "2026-12-16T15:40:00Z", "app": "acme-site", "kind": "deploying", "detail": "push to main"},
+      {"rev": 183, "ts": "2026-12-16T15:42:00Z", "app": "acme-site", "kind": "deployed", "detail": "push to main"},
+      {"rev": 190, "ts": "2026-12-17T09:05:00Z", "app": "acme-site", "kind": "env_changed", "detail": "LOG_LEVEL"},
+      {"rev": 175, "ts": "2026-12-15T11:00:00Z", "app": "acme-site", "kind": "secret_revealed", "detail": "DATABASE_URL, by laptop"}
+    ]
+  },
+  "logs": {
+    "lines": "2026-12-17T15:10:02Z ready on :3000\n2026-12-17T15:10:40Z GET / 200 12ms\n2026-12-17T15:11:03Z GET /academy 200 31ms\n2026-12-17T15:11:09Z db connected with [DATABASE_URL]\n2026-12-17T15:12:44Z POST /api/members 201 48ms"
+  },
+  "keys": [
+    {"name": "GROQ_KEY", "about": "Groq API, fast transcription", "added": 1765900000000},
+    {"name": "GOOGLE_CLIENT_ID", "about": "FEMME's Google app (mail and calendar panels)", "added": 1765800000000},
+    {"name": "RESEND_KEY", "about": "Resend, transactional mail", "added": 1765700000000}
+  ],
+  "revealed": "fixture-value-not-a-real-secret"
+}
