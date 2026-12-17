@@ -5,4 +5,6 @@
 //! [`refresh`] talk to ChatGPT through the [`remote::Remote`] trait, [`rotate`] picks the account,
 //! [`login`] runs the device sign-in into a scratch home.
 
+mod remote;
 mod store;
+mod usage;
