@@ -3354,7 +3354,11 @@ fn same(old: &Item, new: &Item) -> bool {
 fn put(tx: &mut Tx<'_>, sid: Sid, p: &Put, published: &mut Vec<Item>) -> femme_store::Result<()> {
     match p {
         Put::Start(item) => {
-            if store_items::get_item(tx, sid, &item.item_id)?.is_none() {
+            // A user's message that opens before it is whole (Codex's `item/started`) is its
+            // echo: stored when it completes, where it pairs with the row saved for it. Stored
+            // here it would be a second row, and the saved one never read.
+            let echo = item.kind == ItemKind::UserMessage && item.parent.is_none();
+            if !echo && store_items::get_item(tx, sid, &item.item_id)?.is_none() {
                 published.push(tx.put_item(item)?);
             }
         }
@@ -3932,6 +3936,37 @@ mod tests {
             .read(|c| store_items::page_items(c, sid, None, 10))
             .unwrap();
         assert_eq!(all.len(), 2, "the message and where it was read: {all:?}");
+    }
+
+    /// Codex opens the echo (`item/started`) before it completes it: one row, read.
+    #[test]
+    fn an_echo_that_opens_before_it_completes_still_reads_the_saved_message() {
+        let (store, sid) = store_with_session();
+        let mut saved = item(ItemKind::UserMessage, ItemStatus::Pending, "fix it");
+        saved.sid = sid;
+        saved.item_id = "01JC0SAVED".into();
+        saved.body = Some(r#"{"text":"fix it"}"#.into());
+        apply_puts(&store, sid, vec![Put::Done(saved)]);
+        let mut open = item(ItemKind::UserMessage, ItemStatus::InProgress, "fix it");
+        open.sid = sid;
+        open.item_id = "01a2830a-981d-78a0-964e-55532eb4b9f9".into();
+        open.body = None;
+        let mut echo = open.clone();
+        echo.status = ItemStatus::Completed;
+        echo.body = Some(r#"{"text":"fix it"}"#.into());
+        assert!(apply_puts(&store, sid, vec![Put::Start(open)]).is_empty());
+        apply_puts(&store, sid, vec![Put::Done(echo)]);
+        let mut all = store
+            .read(|c| store_items::page_items(c, sid, None, 10))
+            .unwrap();
+        all.reverse();
+        assert_eq!(
+            all.iter().map(|i| (i.kind, i.status)).collect::<Vec<_>>(),
+            [
+                (ItemKind::UserMessage, ItemStatus::Completed),
+                (ItemKind::Event, ItemStatus::Completed)
+            ]
+        );
     }
 
     #[test]
