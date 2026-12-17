@@ -76,11 +76,37 @@ install -m755 server/pc.sh ~/.local/bin/pc
 install -m755 server/claude-shim.sh ~/.local/bin/claude
 # `claude-deepseek`: Claude Code on DeepSeek through OpenGateway, once ~/.config/opengateway/key exists.
 install -m755 server/claude-deepseek.sh ~/.local/bin/claude-deepseek
-# The same rule for every agent: Claude reads ~/.claude/rules, Codex its global ~/.codex/AGENTS.md.
-mkdir -p ~/.claude/rules && cp server/rules/pc.md ~/.claude/rules/femme-pc.md
-{ [ -f ~/.codex/AGENTS.md ] && sed '/^<!-- femme pc start -->$/,/^<!-- femme pc end -->$/d' ~/.codex/AGENTS.md
-  printf '<!-- femme pc start -->\n'; cat server/rules/pc.md; printf '<!-- femme pc end -->\n'
-} > ~/.codex/AGENTS.new && mv ~/.codex/AGENTS.new ~/.codex/AGENTS.md
+# femme_block FILE START END SRC: FILE holds SRC's text between the marker lines START and END, in
+# place of the block it had (at the end when it had none). The rest of FILE stays as it was (a last
+# line without its newline gets one); FILE and its folder are made when missing. A run that changes
+# nothing does not write. server/test/rules.sh tests it.
+femme_block() {
+  [ -r "$4" ] && mkdir -p "$(dirname "$1")" && { [ -e "$1" ] || : > "$1"; } || return
+  awk -v s="$2" -v e="$3" -v src="$4" '
+    function put(  l) { print s; while ((getline l < src) > 0) print l; close(src); print e; done = 1 }
+    inb { buf = buf $0 "\n"; if ($0 == e) { inb = 0; put() } next }
+    $0 == s && !done { inb = 1; buf = $0 "\n"; next }
+    { print }
+    END { if (inb) printf "%s", buf; if (!done) put() }
+  ' "$1" > "$1.femme-new" || { rm -f "$1.femme-new"; return 1; }
+  # Written through, not renamed over: FILE keeps its mode, and a symlink stays a symlink.
+  if cmp -s "$1" "$1.femme-new"; then rm -f "$1.femme-new"; else cat "$1.femme-new" > "$1" && rm -f "$1.femme-new"; fi
+}
+# The same notes for every agent harness here, read at the start of each chat: femme.md (FEMME and
+# `femmed`) and pc.md (`pc`). Claude reads ~/.claude/rules; the others one global instructions file
+# each, where the notes are blocks of their own. A harness that is not installed is skipped.
+mkdir -p ~/.claude/rules && cp server/rules/pc.md ~/.claude/rules/femme-pc.md && cp server/rules/femme.md ~/.claude/rules/femme.md
+has() { command -v "$1" >/dev/null || [ -d "$2" ]; }
+if has codex ~/.codex; then
+  femme_block ~/.codex/AGENTS.md '<!-- femme pc start -->' '<!-- femme pc end -->' server/rules/pc.md || echo "WARN: the pc note for Codex failed" >&2
+  femme_block ~/.codex/AGENTS.md '<!-- femme start -->' '<!-- femme end -->' server/rules/femme.md || echo "WARN: the FEMME note for Codex failed" >&2
+fi
+# pi: <agent-dir>/AGENTS.md (pi's docs/configuration.md); FEMME starts pi without PI_CODING_AGENT_DIR.
+has pi ~/.pi/agent && { femme_block ~/.pi/agent/AGENTS.md '<!-- femme start -->' '<!-- femme end -->' server/rules/femme.md || echo "WARN: the FEMME note for pi failed" >&2; }
+# opencode: its global config folder's AGENTS.md.
+has opencode ~/.config/opencode && { femme_block ~/.config/opencode/AGENTS.md '<!-- femme start -->' '<!-- femme end -->' server/rules/femme.md || echo "WARN: the FEMME note for opencode failed" >&2; }
+# Antigravity (agy): its global rules, ~/.gemini/GEMINI.md.
+has agy ~/.gemini && { femme_block ~/.gemini/GEMINI.md '<!-- femme start -->' '<!-- femme end -->' server/rules/femme.md || echo "WARN: the FEMME note for Antigravity failed" >&2; }
 
 units="herdr-server herdr-instinct herdr-notify"
 case $femmed in 1) units="$units femmed" ;; 2) units=femmed ;; esac
