@@ -42,6 +42,11 @@ pub(crate) struct Host {
     pub dokploy_key: String,
     /// `false` leaves its Docker containers out.
     pub docker: Option<bool>,
+    /// Its Traefik's access log (JSON lines), read and emptied on every look for the requests
+    /// each site got; empty when it has none.
+    pub traefik_log: String,
+    /// Its Caddy's access log, the same.
+    pub caddy_log: String,
     /// `false` leaves its systemd services out.
     pub services: Option<bool>,
     /// The systemd user units on it that are apps.
@@ -82,21 +87,36 @@ impl Hosts {
     }
 }
 
-/// The program and first arguments that run `script` on the host.
-fn command(host: &Host, script: &str) -> tokio::process::Command {
+/// The program and the arguments that run `script` on the host: `sh -c` here, `ssh` elsewhere.
+pub(crate) fn argv(host: &Host, script: &str) -> (String, Vec<String>) {
     if host.ssh.is_empty() {
-        let mut cmd = tokio::process::Command::new("sh");
-        cmd.args(["-c", script]);
-        return cmd;
+        return ("sh".to_owned(), vec!["-c".to_owned(), script.to_owned()]);
     }
     let ssh = std::env::var("FEMME_APPS_SSH").unwrap_or_else(|_| "ssh".to_owned());
-    let mut cmd = tokio::process::Command::new(ssh);
     // One connection per host is kept for ten minutes, so a second command costs no handshake.
     let run = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".to_owned());
-    cmd.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"])
-        .args(["-o", "ControlMaster=auto", "-o", "ControlPersist=600"])
-        .args(["-o", &format!("ControlPath={run}/femme-apps-%C")])
-        .args([host.ssh.as_str(), "--", script]);
+    let mut args: Vec<String> = [
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=10",
+        "-o",
+        "ControlMaster=auto",
+        "-o",
+        "ControlPersist=600",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    args.extend(["-o".to_owned(), format!("ControlPath={run}/femme-apps-%C")]);
+    args.extend([host.ssh.clone(), "--".to_owned(), script.to_owned()]);
+    (ssh, args)
+}
+
+/// The command that runs `script` on the host.
+fn command(host: &Host, script: &str) -> tokio::process::Command {
+    let (program, args) = argv(host, script);
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args);
     cmd
 }
 

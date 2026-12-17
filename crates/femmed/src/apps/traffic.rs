@@ -22,6 +22,8 @@ const KEEP_DAYS: usize = 45;
 pub(crate) struct Usage {
     last: BTreeMap<String, u64>,
     days: BTreeMap<String, BTreeMap<String, u64>>,
+    /// Each day's requests by the site (the host name) they were for.
+    requests: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
 /// The name an app's traffic is kept under: where it was found.
@@ -65,6 +67,27 @@ impl Usage {
         while self.days.len() > KEEP_DAYS {
             self.days.pop_first();
         }
+    }
+
+    /// Adds the requests counted in a look made on `day`, by site.
+    pub(crate) fn hits(&mut self, day: &str, counted: &BTreeMap<String, u64>) {
+        if counted.is_empty() {
+            return;
+        }
+        let sums = self.requests.entry(day.to_owned()).or_default();
+        for (site, n) in counted {
+            *sums.entry(site.clone()).or_default() += n;
+        }
+        while self.requests.len() > KEEP_DAYS {
+            self.requests.pop_first();
+        }
+    }
+
+    /// The requests the sites got on the days from `since` on.
+    pub(crate) fn requested(&self, sites: &[String], since: &str) -> u64 {
+        let days = self.requests.range(since.to_owned()..);
+        days.map(|(_, by)| sites.iter().filter_map(|s| by.get(s)).sum::<u64>())
+            .sum()
     }
 
     /// The bytes an app received on the days from `since` on (days compare as text).
@@ -120,6 +143,17 @@ mod tests {
         assert_eq!(u.received(k, "2026-12-02"), 2_800);
         assert_eq!(u.received(k, "2026-12-04"), 0);
         assert_eq!(u.received("docker/box/other", "2026-01-01"), 0);
+        // Requests are kept by site, and an app's are those of its domains.
+        let counted =
+            |n| BTreeMap::from([("a.example".to_owned(), n), ("b.example".to_owned(), 1)]);
+        u.hits("2026-12-01", &counted(40));
+        u.hits("2026-12-01", &counted(2));
+        u.hits("2026-12-05", &counted(5));
+        u.hits("2026-12-06", &BTreeMap::new());
+        let sites = ["a.example".to_owned(), "c.example".to_owned()];
+        assert_eq!(u.requested(&sites, "2026-12-01"), 47);
+        assert_eq!(u.requested(&sites, "2026-12-02"), 5);
+        assert_eq!(u.requested(&[], "2026-01-01"), 0);
     }
 
     #[test]
