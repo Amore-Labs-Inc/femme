@@ -130,6 +130,34 @@ context bar, permission mode, cwd, agent sid, close/end).
   restart's report).
 - Accounts: the active Claude account, its 5-hour and weekly bars, the cap; *switch* goes through
   the same `POST /api/accounts/switch` the desktop uses.
+- Apps (`docs/apps.md`; all of it over `Req::BoardApi`, paths under `/api/apps`): one row,
+  `Apps  31 · 1▲`: the apps in use and how many of them are down, failing or out of reach.
+  - The list: inset sections by organisation, then by where the rest runs (`host · Dokploy`,
+    `host · services`, `AWS machines`); each row an 8 pt dot (a ring when stopped or unknown) and
+    the status in words; an *In use / All* switch (`?all=1`); pull down to make the box look again
+    now (`?fresh=1`); what could not be reached as red lines under the list.
+  - One app: status and host, `deployed 1 d ago`, a button per action the box names for it
+    (Deploy, Redeploy and Stop ask first, with a haptic; Restart and Start run at once), the admin
+    command or `No admin CLI`, then rows: Environment (Dokploy apps only), Domains, Notes (Edit
+    opens a sheet with Cancel and Done, saved with `PATCH`), Events (the last 30), Logs (the last
+    200 lines, selectable monospaced text). At the bottom, when the box says the app can be
+    deleted, *Delete…*: a sheet that lists what goes, a switch *Also delete its data* when it has
+    any, and a field where the box's sentence has to be typed. Nothing is filled in, the field
+    offers no paste, the sentence cannot be selected, and Delete stays off until it matches.
+  - Environment: every name, plain values in full, secrets as `•••••••• · secret, 96 chars`, a
+    word next to a variable that is not in step (`to push`, `conflict`). The eye on a secret asks
+    the phone to check it is you (Face ID, Touch ID, fingerprint or the passcode; `local_auth`),
+    then the box for the value (`POST …/reveal`), which shows for 30 seconds with Copy and Hide.
+    It is kept in memory only, and dropped at 30 seconds, when the page closes and when the app
+    leaves the foreground. A phone with no passcode shows nothing. `+` and a row's `…` open the
+    sheet for a new value (a secret's old value is never filled in; *Apply now* off writes it and
+    leaves the app running); Remove asks first; a conflict is settled by taking Dokploy's values
+    or writing the vault's.
+- Key vault (`docs/keys.md`): the keys of `femmed keys` by name with what each is for, and the
+  same eye, check and 30 seconds for a value (`POST /api/apps/vault/<NAME>/reveal`). The list is
+  `Req::Keys`, sent only after the box answered an apps route (a box that old would drop the
+  connection on it); on such a box the section is hidden. Adding and removing stay on the desktop
+  and in `femmed keys`.
 - PRs: the open ones (`Req::Prs`): title, branch, checks; `merge & deploy`, `fix with Claude`;
   the demo video plays in the lightbox.
 - Issues: the queue; `+` adds one (repo chip, title line, details, photos) — the board's flow.
