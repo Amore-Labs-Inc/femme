@@ -57,6 +57,8 @@ fn colour(status: Status) -> Color {
         Status::Scheduled => Color::srgb(0.6, 0.45, 0.9),
         Status::Stopped => Color::srgb(0.42, 0.45, 0.5),
         Status::Unreachable => Color::srgb(0.78, 0.7, 0.25),
+        // FEMME's own pink: not a colour that says up or down.
+        Status::FemmeApp => Color::srgb(0.93, 0.45, 0.72),
         Status::Unknown => Color::srgb(0.85, 0.85, 0.85),
     }
 }

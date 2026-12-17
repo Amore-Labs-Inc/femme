@@ -129,8 +129,12 @@ pub struct FeedApp {
 }
 
 impl FeedApp {
-    /// Its state.
+    /// Its state. A FEMME app (one that is itself an app with a screen) runs on no machine
+    /// and has no state in the feed: that is [`Status::FemmeApp`], not an unknown.
     pub fn status(&self) -> Status {
+        if self.status_text.is_empty() && self.source == "femme" {
+            return Status::FemmeApp;
+        }
         Status::from_feed(&self.status_text)
     }
 
@@ -162,6 +166,8 @@ pub enum Status {
     Scheduled,
     /// Its machine could not be asked.
     Unreachable,
+    /// A FEMME app: it runs inside FEMME, on no machine, so it is neither up nor down.
+    FemmeApp,
     /// A state this build does not know (the feed may add states).
     #[default]
     Unknown,
@@ -192,6 +198,7 @@ impl Status {
             Self::Deploying => "deploying",
             Self::Scheduled => "scheduled",
             Self::Unreachable => "unreachable",
+            Self::FemmeApp => "FEMME app",
             Self::Unknown => "unknown",
         }
     }
@@ -410,6 +417,13 @@ mod tests {
             assert_eq!(Status::from_feed(status.label()), status);
         }
         assert_eq!(Status::from_feed(""), Status::Unknown);
+        // No state, but a FEMME app: it is called that, not "unknown".
+        let town = FeedApp {
+            source: "femme".into(),
+            ..Default::default()
+        };
+        assert_eq!(town.status(), Status::FemmeApp);
+        assert_eq!(town.status().label(), "FEMME app");
         assert_eq!(Status::Unknown.label(), "unknown");
     }
 }
