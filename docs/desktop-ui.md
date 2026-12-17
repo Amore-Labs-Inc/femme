@@ -541,8 +541,10 @@ Keep it current: when your module's public API changes, edit your section in the
   asked with `Req::BoardApi`): OpenAI (ChatGPT, for Codex), Google Antigravity, OpenGateway,
   Subquadratic, DeepSeek and OpenRouter (opencode's keys) and TypeSafe, each with what it is used
   for and `signed in as <email>`, `signed in`, `key set`, or in red `not signed in` / `no key`.
-  `sign in` starts the tool's own sign-in on the box: Codex (`codex login --device-auth`) shows
-  `open the sign-in page` and the code to enter there (15 minutes); Antigravity (`agy login
+  A signed-in Codex also shows its plan (`· plus plan`) and its usage windows as a Claude account's
+  bars (`5h [bar] 24% · 3h 0m`, `7d ...`), from Codex's `account/rateLimits/read` (the daemon asks
+  at most once a minute); no usage is shown when that read fails. `sign in` starts the tool's own
+  sign-in on the box: Codex (`codex login --device-auth`) shows `open the sign-in page` and the code to enter there (15 minutes); Antigravity (`agy login
   --no-browser`) shows the page and a box for the code Google shows after signing in. The card
   reads the list every 3 s while a sign-in waits. `add key` / `change key` opens a masked box; the
   key goes to that tool's own file (`~/.config/opengateway/key`, opencode's `auth.json`,

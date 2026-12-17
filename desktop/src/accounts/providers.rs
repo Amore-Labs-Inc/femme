@@ -17,8 +17,11 @@ use gpui_component::Sizable as _;
 use serde_json::{json, Value};
 
 use super::api::board;
+use super::clock;
 use super::flow::board_body;
+use super::model::Usage;
 use super::source::Source;
+use super::view::bar_row;
 use crate::theme::{bad, paper, FONT_MONO};
 use crate::ui::{button, card, meta, ruled};
 
@@ -33,6 +36,10 @@ pub struct Provider {
     signed_in: bool,
     who: Option<String>,
     login: Option<Login>,
+    /// Codex's plan (`plus`, `pro`, ..), when its usage was read.
+    plan: Option<String>,
+    /// Codex's usage windows: their label (`5h`, `7d`) and reading.
+    usage: Vec<(String, Usage)>,
 }
 
 /// A browser sign-in started from the card.
@@ -66,12 +73,41 @@ pub fn parse(body: &str) -> Result<Vec<Provider>, String> {
                 state: s(&p["login"]["state"]),
                 message: s(&p["login"]["message"]),
             }),
+            plan: p["usage"]["plan"].as_str().map(str::to_owned),
+            usage: windows(&p["usage"]["windows"]),
         })
         .collect())
 }
 
-/// What the status line of a provider says.
+/// The usage windows the daemon read for Codex; a window without a percent is left out.
+fn windows(v: &Value) -> Vec<(String, Usage)> {
+    let Some(list) = v.as_array() else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|w| {
+            Some((
+                w["label"].as_str().unwrap_or("").to_owned(),
+                Usage {
+                    pct: w["used_percent"].as_f64()?,
+                    resets_at: w["resets_at"].as_i64(),
+                    countdown: None,
+                },
+            ))
+        })
+        .collect()
+}
+
+/// What the status line of a provider says, with Codex's plan when it is known.
 pub fn status(p: &Provider) -> String {
+    let line = signed(p);
+    match &p.plan {
+        Some(plan) if p.signed_in => format!("{line} · {plan} plan"),
+        _ => line,
+    }
+}
+
+fn signed(p: &Provider) -> String {
     match (p.signed_in, &p.who, p.browser) {
         (true, Some(w), _) => format!("signed in as {w}"),
         (true, None, true) => "signed in".into(),
@@ -265,6 +301,14 @@ impl Providers {
                 .child(meta(status(p)).when(!p.signed_in, |m| m.text_color(bad())))
                 .child(action),
         );
+        if p.signed_in && !p.usage.is_empty() {
+            let now = clock::now();
+            row = row.children(
+                p.usage
+                    .iter()
+                    .map(|(label, u)| bar_row(label, u, now, None).text_size(px(16.))),
+            );
+        }
         if self.editing.as_deref() == Some(p.id.as_str()) {
             if let Some(key) = &self.key {
                 row = row.child(
@@ -394,7 +438,11 @@ mod tests {
     fn the_list_reads_status_and_a_sign_in_in_progress() {
         let body = r#"{"providers":[
             {"id":"codex","name":"OpenAI (ChatGPT)","used_for":"codex chats","how":"browser",
-             "signed_in":true,"who":"me@x.com","login":null},
+             "signed_in":true,"who":"me@x.com","login":null,
+             "usage":{"plan":"plus","windows":[
+               {"label":"5h","used_percent":24,"window_minutes":300,"resets_at":1797530628},
+               {"label":"7d","used_percent":11.0,"window_minutes":10080,"resets_at":null},
+               {"label":"x","used_percent":null}]}},
             {"id":"antigravity","name":"Google Antigravity","used_for":"a","how":"browser",
              "signed_in":false,"who":null,
              "login":{"url":"https://g","code":null,"state":"waiting","message":""}},
@@ -402,7 +450,12 @@ mod tests {
         ]}"#;
         let v = parse(body).unwrap();
         assert_eq!(v.len(), 3);
-        assert_eq!(status(&v[0]), "signed in as me@x.com");
+        assert_eq!(status(&v[0]), "signed in as me@x.com · plus plan");
+        let u = &v[0].usage;
+        assert_eq!((u.len(), u[0].0.as_str(), u[1].0.as_str()), (2, "5h", "7d"));
+        assert_eq!(u[0].1.text(1797530628 - 3 * 3600), "24% · 3h 0m");
+        assert_eq!(u[1].1.text(0), "11%");
+        assert!(v[1].usage.is_empty() && v[1].plan.is_none());
         assert_eq!(status(&v[1]), "not signed in");
         assert_eq!(v[1].login.as_ref().unwrap().state, "waiting");
         assert_eq!(status(&v[2]), "key set");

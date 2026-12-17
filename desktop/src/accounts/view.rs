@@ -76,13 +76,14 @@ fn meter(fill: f32, hot: bool) -> Div {
     )
 }
 
-/// One window of an account: `5h  [bar]  31% · 3h 0m`.
-fn bar_row(label: &'static str, usage: &Usage, now: i64, cap: Option<u8>) -> Div {
+/// One window of an account: `5h  [bar]  31% · 3h 0m`. Codex's windows in the providers section
+/// are drawn with it too.
+pub(super) fn bar_row(label: &str, usage: &Usage, now: i64, cap: Option<u8>) -> Div {
     div()
         .flex()
         .items_center()
         .gap(px(8.))
-        .child(meta(label).flex_none().w(px(20.)))
+        .child(meta(label.to_owned()).flex_none().w(px(20.)))
         .child(meter(usage.fill(), usage.reaches(cap)))
         .child(meta(usage.text(now)).flex_none().w(px(132.)))
 }
