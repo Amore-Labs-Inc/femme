@@ -534,6 +534,16 @@ fn owner(ctx: &Ctx) -> String {
     }
 }
 
+/// Whether a session of `agent` may take a conversation to go on with: Claude, pi, Antigravity and
+/// opencode resume theirs, and Codex takes one only as a fork (its `thread/fork`).
+fn may_resume(agent: Agent, fork: bool) -> bool {
+    match agent {
+        Agent::Claude | Agent::Pi | Agent::Antigravity | Agent::Opencode => true,
+        Agent::Codex => fork,
+        Agent::Shell => false,
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // one per field of the request
 async fn create(
     ctx: &Ctx,
@@ -553,13 +563,9 @@ async fn create(
     let resume = resume
         .map(|r| r.trim().to_owned())
         .filter(|r| !r.is_empty());
-    let resumable = matches!(
-        agent,
-        Agent::Claude | Agent::Pi | Agent::Antigravity | Agent::Opencode
-    );
-    if resume.is_some() && (!resumable || mode != Mode::Headless) {
-        let why =
-            "only a headless Claude, pi, Antigravity or opencode session resumes a conversation";
+    if resume.is_some() && (!may_resume(agent, fork) || mode != Mode::Headless) {
+        let why = "only a headless Claude, pi, Antigravity or opencode session resumes a \
+            conversation, and a Codex one only as a fork";
         return Err(err(ErrCode::Bad, why));
     }
     if fork && resume.is_none() {
@@ -699,4 +705,24 @@ async fn page(d: &Daemon, sid: Sid, before_seq: u64, limit: u16) -> Result<Resp,
     items.truncate(limit);
     let next_before = items.last().map(|i| i.seq).filter(|_| more);
     Ok(Resp::Page { items, next_before })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_codex_chat_takes_a_conversation_only_as_a_fork() {
+        assert!(may_resume(Agent::Codex, true));
+        assert!(!may_resume(Agent::Codex, false));
+        for agent in [
+            Agent::Claude,
+            Agent::Pi,
+            Agent::Antigravity,
+            Agent::Opencode,
+        ] {
+            assert!(may_resume(agent, false), "{agent:?}");
+        }
+        assert!(!may_resume(Agent::Shell, true));
+    }
 }
