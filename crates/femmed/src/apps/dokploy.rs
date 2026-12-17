@@ -4,7 +4,7 @@
 //! `curl` there, its options (the key among them) on stdin, never in an argument. One `curl`
 //! asks for every app in a single connection.
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::found::{env_names, Found};
 use super::host::{self, Host};
@@ -52,6 +52,10 @@ fn answers(printed: &str) -> Vec<Result<Value, String>> {
                 let why: Value = serde_json::from_str(body).unwrap_or(Value::Null);
                 let why = why["message"].as_str().unwrap_or("no reason given");
                 return Err(format!("the panel answered {}: {why}", status.trim()));
+            }
+            if body.trim().is_empty() {
+                // A change that has nothing to say.
+                return Ok(Value::Null);
             }
             serde_json::from_str(body).map_err(|e| format!("not JSON: {e}"))
         })
@@ -169,12 +173,14 @@ fn app(v: &Value, compose: bool, project: &str, host: &str) -> Found {
     }
 }
 
-/// Every application and compose of the panel on `host` (called `host_name`).
+/// Every application and compose of the panel on `host` (called `host_name`), each with its
+/// environment text as the panel has it now. The text is for the vault (`sync.rs`) and is
+/// never kept with what was found.
 pub(crate) async fn discover(
     host_name: &str,
     host: &Host,
     key: &str,
-) -> Result<Vec<Found>, String> {
+) -> Result<Vec<(Found, String)>, String> {
     let projects = ask(host, key, &["project.all".to_owned()])
         .await?
         .pop()
@@ -185,22 +191,113 @@ pub(crate) async fn discover(
     }
     let routes: Vec<String> = apps
         .iter()
-        .map(|(_, compose, id)| match compose {
-            true => format!("compose.one?composeId={id}"),
-            false => format!("application.one?applicationId={id}"),
-        })
+        .map(|(_, compose, id)| one_route(*compose, id))
         .collect();
     let got = ask(host, key, &routes).await?;
     apps.iter()
         .zip(got)
-        .map(|((project, compose, _), one)| Ok(app(&one?, *compose, project, host_name)))
+        .map(|((project, compose, _), one)| {
+            let one = one?;
+            let env = one["env"].as_str().unwrap_or("").to_owned();
+            Ok((app(&one, *compose, project, host_name), env))
+        })
         .collect()
+}
+
+/// The route that answers one app.
+fn one_route(compose: bool, id: &str) -> String {
+    match compose {
+        true => format!("compose.one?composeId={id}"),
+        false => format!("application.one?applicationId={id}"),
+    }
+}
+
+/// One app as the panel has it now: its environment text (`env`) among the rest.
+pub(crate) async fn one(host: &Host, key: &str, f: &Found) -> Result<Value, String> {
+    ask(host, key, &[one_route(f.compose, &f.dokploy_id)])
+        .await?
+        .pop()
+        .unwrap_or_else(|| Err("no answer".to_owned()))
+}
+
+/// Posts `body` to a route of the panel, and answers what it said.
+async fn post(host: &Host, key: &str, route: &str, body: &Value) -> Result<Value, String> {
+    let mut cfg = config(&host.dokploy, key, &[route.to_owned()]);
+    cfg.push_str("header = \"content-type: application/json\"\n");
+    cfg.push_str(&format!("data-raw = {}\n", quoted(&body.to_string())));
+    let printed = host::run(host, "curl -sS -m 60 -K -", cfg.as_bytes()).await?;
+    answers(&printed)
+        .pop()
+        .unwrap_or_else(|| Err("no answer".to_owned()))
+}
+
+/// The body that names the app in a change.
+fn named(f: &Found) -> Value {
+    match f.compose {
+        true => json!({"composeId": f.dokploy_id}),
+        false => json!({"applicationId": f.dokploy_id}),
+    }
+}
+
+/// The body that saves `env` as the app's environment. `now` is the app as the panel has it:
+/// an application's build arguments and build secrets go back as they are.
+fn env_body(f: &Found, now: &Value, env: &str) -> Value {
+    let mut body = named(f);
+    body["env"] = json!(env);
+    if !f.compose {
+        body["buildArgs"] = now["buildArgs"].clone();
+        body["buildSecrets"] = now["buildSecrets"].clone();
+        body["createEnvFile"] = json!(now["createEnvFile"].as_bool().unwrap_or(true));
+    }
+    body
+}
+
+/// Writes `env` as the app's environment text. Nothing is deployed by this.
+pub(crate) async fn save_env(
+    host: &Host,
+    key: &str,
+    f: &Found,
+    now: &Value,
+    env: &str,
+) -> Result<(), String> {
+    let route = match f.compose {
+        true => "compose.saveEnvironment",
+        false => "application.saveEnvironment",
+    };
+    post(host, key, route, &env_body(f, now, env))
+        .await
+        .map(drop)
+}
+
+/// The routes and bodies an action is, in order. `restart` of an application is the panel's
+/// `reload` (the same image, the environment as saved); a compose has none, so it is stopped
+/// and started.
+fn steps(f: &Found, action: &str) -> Result<Vec<(String, Value)>, String> {
+    let kind = if f.compose { "compose" } else { "application" };
+    let route = |verb: &str| (format!("{kind}.{verb}"), named(f));
+    Ok(match (action, f.compose) {
+        ("deploy" | "redeploy" | "stop" | "start", _) => vec![route(action)],
+        ("restart", true) => vec![route("stop"), route("start")],
+        ("restart", false) => {
+            let mut body = named(f);
+            body["appName"] = json!(f.name);
+            vec![("application.reload".to_owned(), body)]
+        }
+        _ => return Err(format!("{action}: not something the panel does")),
+    })
+}
+
+/// Asks the panel to deploy, redeploy, restart, stop or start the app.
+pub(crate) async fn act(host: &Host, key: &str, f: &Found, action: &str) -> Result<(), String> {
+    for (route, body) in steps(f, action)? {
+        post(host, key, &route, &body).await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn the_key_goes_in_the_config_and_each_answer_is_read_with_its_status() {
@@ -280,5 +377,46 @@ mod tests {
             (c.status.as_str(), c.dokploy_id.as_str(), c.compose),
             ("stopped", "c1", true)
         );
+    }
+
+    #[test]
+    fn a_change_names_the_app_and_keeps_what_it_does_not_change() {
+        let app = Found {
+            name: "shop-abc".to_owned(),
+            dokploy_id: "a1".to_owned(),
+            ..Found::default()
+        };
+        let now = json!({"buildArgs": "A=1", "buildSecrets": null, "createEnvFile": false});
+        assert_eq!(
+            env_body(&app, &now, "K=v\n"),
+            json!({"applicationId": "a1", "env": "K=v\n", "buildArgs": "A=1",
+                   "buildSecrets": null, "createEnvFile": false})
+        );
+        let compose = Found {
+            compose: true,
+            dokploy_id: "c1".to_owned(),
+            ..Found::default()
+        };
+        assert_eq!(
+            env_body(&compose, &now, "K=v"),
+            json!({"composeId": "c1", "env": "K=v"})
+        );
+        let routes = |f: &Found, action: &str| -> Vec<String> {
+            steps(f, action)
+                .unwrap()
+                .into_iter()
+                .map(|(r, _)| r)
+                .collect()
+        };
+        assert_eq!(routes(&app, "deploy"), vec!["application.deploy"]);
+        assert_eq!(routes(&app, "restart"), vec!["application.reload"]);
+        assert_eq!(steps(&app, "restart").unwrap()[0].1["appName"], "shop-abc");
+        assert_eq!(
+            routes(&compose, "restart"),
+            vec!["compose.stop", "compose.start"]
+        );
+        assert!(steps(&app, "delete").is_err());
+        // A change that answers nothing is still an answer.
+        assert_eq!(answers(&format!("\n200\n{MARK}\n"))[0], Ok(Value::Null));
     }
 }
