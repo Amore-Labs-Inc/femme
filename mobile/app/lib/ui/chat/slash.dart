@@ -40,8 +40,9 @@ class ModelChoice {
   /// A Claude model takes an effort next; others switch at once.
   final bool claude;
 
-  /// Another engine (antigravity, opencode, pi, codex): a chat of its own runs it, so picking it
-  /// swaps a chat that has not run yet for a new one; null for what a Claude chat switches to.
+  /// Another engine (antigravity, opencode, pi, codex): picking it moves a chat that has run to
+  /// that engine, with its history, and swaps one that never ran for a new chat; null for what a
+  /// Claude chat switches to.
   final Agent? engine;
 }
 
@@ -80,10 +81,17 @@ const models = [
   ),
 ];
 
-/// Whether picking [m] in a chat on [agent] needs a chat of its own: another engine, or any model
-/// from a chat that is not Claude's.
+/// Whether picking [m] in a chat on [agent] is more than a model switch: another engine, or any
+/// model from a chat that is not Claude's. A chat that has run then moves ([movePrompt]); one
+/// that never ran is swapped for a new chat ([freshChat]).
 bool needsNewChat(Agent? agent, ModelChoice m) =>
     m.engine != null || agent != Agent.claude;
+
+/// The one prompt that moves a chat that has run to [m], history and all: `/model <name>`, with
+/// [effort] after a Claude model. The daemon reads it between turns and refuses it during one.
+String movePrompt(ModelChoice m, String? effort) => m.claude && effort != null
+    ? '/model ${m.name} $effort'
+    : '/model ${m.name}';
 
 /// The `SessionCreate` of the chat that runs [m] in [cwd], with [effort] for a Claude model.
 Object freshChat(ModelChoice m, String cwd, String? effort) =>

@@ -126,7 +126,8 @@ class _ComposerState extends State<Composer> {
   Session? get _session => Femme.of(context).store.sessions[widget.sid];
   bool get _working => _session?.status == SessionStatus.working;
 
-  Future<void> _sendText(
+  /// Sends [text]; the error it failed with, or null.
+  Future<Object?> _sendText(
     String text,
     PromptHow how, {
     List<DraftFile> files = const [],
@@ -147,8 +148,10 @@ class _ComposerState extends State<Composer> {
           if (o.sid == widget.sid && o.text == text) store.discard(o.op);
         }
       }
-    } catch (_) {
+      return null;
+    } catch (e) {
       // the bubble shows the failure and offers retry
+      return e;
     }
   }
 
@@ -179,18 +182,22 @@ class _ComposerState extends State<Composer> {
     await _sendText(text, how, files: sent);
   }
 
+  /// A finished `/model` pick: a switch within the engine sends [modelPrompts]; another engine
+  /// moves a chat that ran ([movePrompt]) and swaps one that never ran for a new chat.
   Future<void> _pickModel(ModelChoice m, String? effort) async {
     HapticFeedback.lightImpact();
     _text.clear();
     final s = _session;
     if (needsNewChat(s?.agent, m)) {
-      // A chat keeps the engine it started on: one that never ran a turn is swapped for a new
-      // chat on that model in its folder; one that ran says so.
-      if (s == null || s.context != null) {
-        return toast(
-          context,
-          '${m.label} needs a chat of its own: start a new chat and pick it there',
-        );
+      // Another engine: a chat that ran moves to it with its history (the daemon refuses during
+      // a turn, and says why); one that never ran is swapped for a new chat on it in its folder.
+      if (s == null) return toast(context, 'no session');
+      if (s.context != null) {
+        final err = await _sendText(movePrompt(m, effort), PromptHow.queue);
+        if (err != null && mounted) {
+          toast(context, 'could not move to ${m.label}: ${errorText(err)}');
+        }
+        return;
       }
       final link = Femme.of(context).link;
       final nav = Navigator.of(context);
