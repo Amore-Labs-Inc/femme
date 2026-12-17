@@ -227,6 +227,49 @@ impl Fake {
                 }
                 ok(json!({"written": [name]}))
             }
+            ("POST", [id, "domains"]) => {
+                let Some(mut d) = self.detail(id) else {
+                    return not_found("no app");
+                };
+                if let Some(list) = d["domains"].as_array_mut() {
+                    list.push(sent["host"].clone());
+                }
+                self.data["detail"][*id] = d.clone();
+                ok(d)
+            }
+            ("DELETE", [id, "domains", host]) => {
+                let Some(mut d) = self.detail(id) else {
+                    return not_found("no app");
+                };
+                if let Some(list) = d["domains"].as_array_mut() {
+                    list.retain(|h| h != *host);
+                }
+                self.data["detail"][*id] = d.clone();
+                ok(d)
+            }
+            ("POST", [_, "env", name, "flag"]) => {
+                if let Some(v) = self.data["env"]["vars"]
+                    .as_array_mut()
+                    .and_then(|vars| vars.iter_mut().find(|v| v["name"] == *name))
+                {
+                    let secret = sent["secret"].as_bool().unwrap_or(true);
+                    v["secret"] = json!(secret);
+                    v["value"] = if secret {
+                        Value::Null
+                    } else {
+                        json!("plain in the fixture")
+                    };
+                }
+                ok(json!({"name": name, "secret": sent["secret"]}))
+            }
+            ("POST", [_, "env", "sync"]) => {
+                if let Some(vars) = self.data["env"]["vars"].as_array_mut() {
+                    for v in vars {
+                        v["state"] = json!("synced");
+                    }
+                }
+                ok(json!({"written": [], "pulled": []}))
+            }
             ("POST", [_, "env", "undo"]) => (409, json!({"error": "nothing to undo"}).to_string()),
             ("POST", [_, "env", _, "reveal"]) => ok(json!({"value": self.data["revealed"]})),
             _ => not_found("not an apps route"),
