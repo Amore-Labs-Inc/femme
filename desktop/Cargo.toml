@@ -39,6 +39,13 @@ femme-client = { path = "../crates/femme-client" }
 femme-transport = { path = "../crates/femme-transport" }
 # The blink reminder: the camera's frames (through ffmpeg) to "blinked" and "eyes open too long". No dependencies.
 femme-blink = { path = "../crates/femme-blink" }
+# An app's own screen (src/appscreen.rs): the interface to an app library and the code that
+# loads one. Both are tiny and have no Bevy in them; the apps themselves are built in
+# ../femme-app, a workspace of its own, and loaded at run time.
+femme-app-abi = { path = "../femme-app/abi" }
+femme-app-host = { path = "../femme-app/host", features = ["wayland"] }
+# The window's wl_display and wl_surface, which gpui gives through this crate's traits.
+raw-window-handle = "0.6"
 ulid = "3"
 # The drawing board (src/board): tiny-skia strokes and fills the exported PNG with no GPU (it is already in the
 # graph through gpui's resvg, same version), ttf-parser gives the outlines of the bundled body font for the
