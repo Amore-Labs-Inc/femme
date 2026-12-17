@@ -1,7 +1,10 @@
 //! The ENV section of an opened app: each variable's name, its value (a secret as dots until the
 //! eye button shows it for 30 seconds, with copy), its state when it is not in step, and `edit`;
-//! `+ add variable`; the conflict count and `undo` in the heading. Only Dokploy apps have an
-//! environment: for the others the daemon answers 400 and there is no section.
+//! `+ add variable`; the conflict count, `undo`, and while there are conflicts `take Dokploy's` /
+//! `keep the vault's` in the heading. `make secret` / `make plain` in a variable's edit row flags it
+//! (plain on a second click: that shows the value). A copied value leaves the clipboard after 30
+//! seconds if it is still there. Only Dokploy apps have an environment: for the others the daemon
+//! answers 400 and there is no section.
 
 use std::time::Instant;
 
@@ -14,7 +17,7 @@ use gpui_component::input::{Input, InputState};
 
 use super::detail::Opened;
 use super::model::{self, Env, Var};
-use super::secret::Whose;
+use super::secret::{self, Whose};
 use super::{meta, sel, small_button, small_off, Apps, Note};
 use crate::theme::{bad, ink, muted, BODY_SIZE, FONT_MONO, META_SIZE};
 use crate::ui;
@@ -101,13 +104,95 @@ impl Apps {
         );
     }
 
-    /// Puts a value on show on the clipboard.
+    /// Puts a value on show on the clipboard, and 30 seconds later empties the clipboard if it
+    /// still holds that value. Only a fingerprint of it is kept meanwhile.
     pub(super) fn copy_shown(&mut self, whose: &Whose, cx: &mut Context<Self>) {
-        if let Some(v) = self.reveals.get(whose, Instant::now()) {
-            cx.write_to_clipboard(ClipboardItem::new_string(v.to_owned()));
-            self.note = Some(Note::Said("copied".into()));
+        let Some(v) = self.reveals.get(whose, Instant::now()) else {
+            return;
+        };
+        let print = secret::fingerprint(v);
+        cx.write_to_clipboard(ClipboardItem::new_string(v.to_owned()));
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(secret::SHOWN_FOR).await;
+            cx.update(|cx| {
+                let still = cx
+                    .read_from_clipboard()
+                    .and_then(|c| c.text())
+                    .is_some_and(|t| secret::fingerprint(&t) == print);
+                if still {
+                    cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+                }
+            });
+        })
+        .detach();
+        self.note = Some(Note::Said(
+            "copied: the clipboard is emptied in 30 s".into(),
+        ));
+        cx.notify();
+    }
+
+    /// Makes variable `name` a secret, or plain (on a second click: that shows its value).
+    fn flag_var(
+        &mut self,
+        name: String,
+        secret: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.opened.as_ref().map(|o| o.id.clone()) else {
+            return;
+        };
+        if !secret && !self.second_click(&format!("plain:{id}:{name}")) {
             cx.notify();
+            return;
         }
+        let path = model::app_path(&id, &format!("/env/{}/flag", model::seg(&name)));
+        self.call(
+            "POST",
+            path,
+            model::flag_body(secret),
+            window,
+            cx,
+            move |this, answer, window, cx| match answer {
+                Ok(_) => {
+                    if let Some(o) = this.opened_as(&id) {
+                        o.edit = None;
+                    }
+                    let now = if secret { "a secret" } else { "plain" };
+                    this.note = Some(Note::Said(format!("{name}: now {now}")));
+                    this.load_env(&id, window, cx);
+                }
+                Err(f) => this.note = Some(Note::Failed(format!("{name}: {}", f.why))),
+            },
+        );
+        cx.notify();
+    }
+
+    /// Settles the conflicts: `pull` takes Dokploy's values, `push` keeps the vault's.
+    fn sync_env(&mut self, side: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.opened.as_ref().map(|o| o.id.clone()) else {
+            return;
+        };
+        self.call(
+            "POST",
+            model::app_path(&id, "/env/sync"),
+            model::sync_body(side),
+            window,
+            cx,
+            move |this, answer, window, cx| match answer {
+                Ok(_) => {
+                    let what = if side == "pull" {
+                        "took Dokploy's values"
+                    } else {
+                        "kept the vault's values"
+                    };
+                    this.note = Some(Note::Said(what.into()));
+                    this.load_env(&id, window, cx);
+                }
+                Err(f) => this.note = Some(Note::Failed(format!("sync: {}", f.why))),
+            },
+        );
+        cx.notify();
     }
 
     /// Opens the fields to write variable `var` (or a new one).
@@ -163,8 +248,10 @@ impl Apps {
             return;
         }
         let value = e.value.read(cx).value().to_string();
-        // Whether it is a secret, as the box says: a new one starts as a secret.
-        let body = model::env_body(&name, &value, Some(e.secret), deploy);
+        // A new variable says whether it is a secret (it starts as one); an old one keeps what it
+        // is: that changes with its own button (`flag`).
+        let secret = e.name.is_none().then_some(e.secret);
+        let body = model::env_body(&name, &value, secret, deploy);
         e.saving = true;
         let id = o.id.clone();
         self.call(
@@ -269,18 +356,37 @@ impl Apps {
                 )
         };
         let secret = e.secret;
-        let toggle = small_button(
-            "env-secret",
-            if secret { "[x] secret" } else { "[ ] secret" },
-        )
-        .on_click(cx.listener(|this, _, window, cx| {
-            if let Some(e) = this.opened.as_mut().and_then(|o| o.edit.as_mut()) {
-                e.secret = !e.secret;
-                let masked = e.secret;
-                e.value.update(cx, |v, cx| v.set_masked(masked, window, cx));
+        let toggle = match e.name.clone() {
+            // A new variable: a box ticked before it is written.
+            None => small_button(
+                "env-secret",
+                if secret { "[x] secret" } else { "[ ] secret" },
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                if let Some(e) = this.opened.as_mut().and_then(|o| o.edit.as_mut()) {
+                    e.secret = !e.secret;
+                    let masked = e.secret;
+                    e.value.update(cx, |v, cx| v.set_masked(masked, window, cx));
+                }
+                cx.notify();
+            })),
+            // One there already: made a secret or plain at once.
+            Some(name) => {
+                let armed = self.opened.as_ref().is_some_and(|o| {
+                    self.armed.as_deref() == Some(format!("plain:{}:{name}", o.id).as_str())
+                });
+                let label = match (secret, armed) {
+                    (false, _) => "make secret",
+                    (true, false) => "make plain",
+                    (true, true) => "shows it: click again",
+                };
+                small_button("env-secret", label)
+                    .when(armed, |b| b.text_color(bad()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.flag_var(name.clone(), !secret, window, cx)
+                    }))
             }
-            cx.notify();
-        }));
+        };
         let mut buttons = div().flex().flex_wrap().gap(px(4.)).pt(px(4.));
         if e.saving {
             buttons = buttons.child(small_off("env-saving", "saving…"));
@@ -488,6 +594,28 @@ impl Apps {
                     )
                     .into_any_element(),
                 );
+                if model::conflicts(env) > 0 {
+                    out.push(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .px(px(6.))
+                            .pb(px(4.))
+                            .child(meta("settle the conflicts:"))
+                            .child(small_button("env-pull", "take Dokploy's").on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.sync_env("pull", window, cx)
+                                }),
+                            ))
+                            .child(small_button("env-push", "keep the vault's").on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.sync_env("push", window, cx)
+                                }),
+                            ))
+                            .into_any_element(),
+                    );
+                }
                 if !env.imported {
                     out.push(
                         div()
