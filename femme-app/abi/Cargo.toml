@@ -1,0 +1,10 @@
+[package]
+name = "femme-app-abi"
+description = "The C interface between FEMME and an app with its own screen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# No dependencies, on purpose: FEMME's desktop builds this crate too.
+[dependencies]

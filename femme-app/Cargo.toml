@@ -1,0 +1,36 @@
+# The bed for FEMME apps with their own screen (docs/femme-apps.md, "Building an app").
+#
+# This is its own workspace on purpose: Bevy is several hundred crates, and it must never be
+# built by, or slow down, FEMME's own workspaces (the root one and desktop/). Nothing outside
+# this folder lists these crates as workspace members. The desktop may depend on `abi` and
+# `host` by path: they are tiny and pull in no Bevy.
+[workspace]
+resolver = "2"
+members = ["abi"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+femme-app-abi = { path = "abi" }
+femme-app-host = { path = "host" }
+femme-app = { path = "sdk" }
+# No default features: an app draws on FEMME's surface, so it has no use for a windowing
+# backend (bevy_winit), a gamepad or audio stack, and with bevy_winit on it would try to open
+# its own event loop. Each crate adds the features it needs on top of these.
+bevy = { version = "0.20.1", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Bevy's own advice: a little optimisation for our code, full for the dependencies. A debug
+# Bevy is too slow to judge frame rate with. No debug info for dependencies: it only makes the
+# library large and slow to link.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
