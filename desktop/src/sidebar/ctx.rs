@@ -1,12 +1,14 @@
-//! The session row's menu, on a right click: `rename`, `fork` (Claude chats only) and `close`. It
+//! The session row's menu, on a right click: `rename`, `fork` (any agent's chat) and `close`. It
 //! replaced the `×` every row carried, which was too easy to hit by accident. Close ends the
 //! session for real (the daemon stops its holder and the agent with it); rename sets the row's
 //! label; fork makes a new headless chat that starts as a copy of this one's conversation, dimmed
 //! until there is a conversation to copy.
 //!
-//! While `femmed local` is connected and the box has an ssh alias, `fork` asks a second question
-//! the way the `+` menu asks for the box: `femme` or `this laptop`. The machine the chat is not
-//! on gets the conversation copied to it first (`carry.rs`).
+//! While `femmed local` is connected and the box has an ssh alias, `fork` on a Claude chat asks a
+//! second question the way the `+` menu asks for the box: `femme` or `this laptop`. The machine
+//! the chat is not on gets the conversation copied to it first (`carry.rs`). The other engines
+//! keep their conversations where no file can be carried from: their chats fork on their own
+//! machine.
 
 use femme_proto::rpc::Req;
 use femme_proto::Sid;
@@ -104,9 +106,11 @@ impl Sidebar {
         self.can_create_local().then_some(ssh)
     }
 
-    /// `fork`: asks where when there is a choice, else forks on the row's own box.
+    /// `fork`: asks where when there is a choice (a Claude chat, with both machines there), else
+    /// forks on the row's own box.
     fn pick_fork(&mut self, sid: Sid, cx: &mut Context<Self>) {
-        if self.fork_anywhere(cx).is_none() {
+        let carries = self.shown.rows.iter().any(|r| r.sid == sid && r.claude);
+        if !carries || self.fork_anywhere(cx).is_none() {
             self.close_menu(cx);
             let own = self.shown.rows.iter().find(|r| r.sid == sid);
             let on = match own {
@@ -135,7 +139,10 @@ impl Sidebar {
         };
         let own = if r.local { BoxId::Local } else { BoxId::Remote };
         if on == own {
-            return self.start(on, session::fork_of(&r.cwd, &agent_sid), cx);
+            return self.start(on, session::fork_of(&r.cwd, r.kind, &agent_sid), cx);
+        }
+        if !r.claude {
+            return;
         }
         let (Some(net), Some(ssh)) = (self.net.clone(), self.fork_anywhere(cx)) else {
             return;
@@ -181,7 +188,7 @@ impl Sidebar {
     pub(super) fn menu_for(&self, sid: Sid, cx: &Context<Self>) -> Option<AnyElement> {
         let m = self.menu.as_ref().filter(|m| m.sid == sid)?;
         let row = self.shown.rows.iter().find(|r| r.sid == sid);
-        let fork = row.filter(|r| r.claude).map(|r| {
+        let fork = row.filter(|r| r.forks()).map(|r| {
             Item::new(
                 "fork",
                 cx.listener(move |this, _, _, cx| this.pick_fork(sid, cx)),

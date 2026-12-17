@@ -126,14 +126,14 @@ pub(crate) fn new_subq(cwd: &str) -> Req {
     create_in(cwd, Agent::Opencode, Mode::Headless, Some(SUBQ_MODEL))
 }
 
-/// The session row menu's `fork`: a new headless Claude chat in `cwd` that starts as a copy of the
-/// conversation `agent_sid`. The daemon gives the copy the parent's model, effort and label.
-pub(crate) fn fork_of(cwd: &str, agent_sid: &str) -> Req {
+/// The session row menu's `fork`: a new headless chat of `agent` in `cwd` that starts as a copy of
+/// its conversation `agent_sid`. The daemon gives the copy the parent's model, effort and label.
+pub(crate) fn fork_of(cwd: &str, agent: Agent, agent_sid: &str) -> Req {
     Req::SessionCreate {
         effort: None,
         parent: None,
         cwd: cwd.to_owned(),
-        agent: Agent::Claude,
+        agent,
         mode: Mode::Headless,
         label: None,
         name: None,
@@ -157,7 +157,7 @@ pub(crate) fn fork_carried(cwd: &str, agent_sid: &str, title: &str) -> Req {
         resume,
         fork,
         ..
-    } = fork_of(cwd, agent_sid)
+    } = fork_of(cwd, Agent::Claude, agent_sid)
     else {
         unreachable!("fork_of makes a SessionCreate")
     };
@@ -407,7 +407,7 @@ mod tests {
     #[test]
     fn fork_resumes_the_conversation_as_a_copy_and_leaves_model_and_label_to_the_daemon() {
         assert_eq!(
-            fork_of("/home/u/app", "0b5e-uuid"),
+            fork_of("/home/u/app", Agent::Claude, "0b5e-uuid"),
             Req::SessionCreate {
                 effort: None,
                 parent: None,
@@ -422,6 +422,11 @@ mod tests {
                 fork: true,
             }
         );
+        // any engine's chat: the same request, for that agent
+        assert!(matches!(
+            fork_of("/home/u/app", Agent::Codex, "019a-thread"),
+            Req::SessionCreate { agent: Agent::Codex, fork: true, resume: Some(id), .. } if id == "019a-thread"
+        ));
     }
 
     #[test]

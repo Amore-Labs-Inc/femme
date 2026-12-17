@@ -239,8 +239,11 @@ struct Row {
     cwd: String,
     /// The session runs on this machine (`femmed local`): a `local` pill after the title.
     local: bool,
-    /// A Claude chat (whatever model it runs): the only kind the row menu can fork.
+    /// A Claude chat (whatever model it runs): the only kind whose conversation is a file that
+    /// can be carried to the other machine and forked there.
     claude: bool,
+    /// The agent that runs it. The row menu forks every kind but a shell.
+    kind: Agent,
     /// The agent's conversation id, once it has one: what a fork copies.
     agent_sid: Option<String>,
     /// The chat that spawned this one (`femmed spawn`), as the daemon has it.
@@ -254,6 +257,11 @@ struct Row {
 }
 
 impl Row {
+    /// The row menu offers `fork`: any agent's chat, never a shell.
+    fn forks(&self) -> bool {
+        self.kind != Agent::Shell
+    }
+
     fn of(s: &Session) -> Self {
         Self {
             sid: s.id,
@@ -272,6 +280,7 @@ impl Row {
             cwd: s.cwd.trim_end_matches('/').to_string(),
             local: false,
             claude: s.agent == Agent::Claude,
+            kind: s.agent,
             agent_sid: s.agent_sid.clone(),
             parent: s.parent,
             under: None,
@@ -1237,11 +1246,25 @@ mod tests {
             (Row::of(&deep).brand, Row::of(&deep).model.as_str()),
             (Brand::Claude, "claude")
         );
-        // Any Claude chat can be forked, once it has a conversation to copy.
+        // Any agent's chat can be forked, once it has a conversation to copy; a shell never.
         assert!(Row::of(&deep).claude && Row::of(&deep).agent_sid.is_none());
         deep.agent_sid = Some("0b5e-uuid".into());
         assert_eq!(Row::of(&deep).agent_sid.as_deref(), Some("0b5e-uuid"));
         assert!(!rows[1].claude);
+        for agent in [
+            Agent::Claude,
+            Agent::Codex,
+            Agent::Pi,
+            Agent::Antigravity,
+            Agent::Opencode,
+        ] {
+            deep.agent = agent;
+            assert!(Row::of(&deep).forks(), "{agent:?}");
+            // only Claude's conversation can be carried to the other machine
+            assert_eq!(Row::of(&deep).claude, agent == Agent::Claude);
+        }
+        deep.agent = Agent::Shell;
+        assert!(!Row::of(&deep).forks());
     }
 
     #[test]
