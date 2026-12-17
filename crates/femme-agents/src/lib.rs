@@ -571,6 +571,10 @@ pub trait Driver: Send {
     /// Switch model for the following turns.
     fn set_model(&mut self, model: &str, out: &mut Out) -> Result<(), Error>;
 
+    /// Switch the reasoning effort for the following turns, where the agent takes it per turn
+    /// (Codex); the others start again on a new effort, or take it as a command.
+    fn set_effort(&mut self, _effort: &str) {}
+
     /// Switch the permission mode (Claude's `plan`, `auto`, ...).
     fn set_permission_mode(&mut self, _mode: &str, _out: &mut Out) -> Result<(), Error> {
         Err(Error::Unsupported("permission modes"))

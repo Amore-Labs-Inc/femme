@@ -362,6 +362,11 @@ impl CodexDriver {
 
     fn start_turn(&mut self, thread: &str, h: HeldPrompt, out: &mut Out) {
         let mut p = json!({"threadId": thread, "input": [{"type": "text", "text": h.text}]});
+        // ponytail: the chat's effort goes with every turn; after a daemon restart (attach) the
+        // launch has none and Codex thinks at its default until the chat is started again
+        if let Some(e) = self.launch.effort.as_deref().filter(|e| !e.is_empty()) {
+            p["effort"] = json!(e);
+        }
         let model = self.model_override.take();
         if let Some(m) = &model {
             p["model"] = json!(m);
@@ -1336,6 +1341,10 @@ impl Driver for CodexDriver {
         }
         self.model_override = Some(model.to_owned());
         Ok(())
+    }
+
+    fn set_effort(&mut self, effort: &str) {
+        self.launch.effort = Some(effort.to_owned());
     }
 
     fn resume_offset(&self) -> u64 {
