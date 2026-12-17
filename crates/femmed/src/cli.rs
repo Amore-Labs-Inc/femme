@@ -358,6 +358,13 @@ pub enum AppsCmd {
         #[command(subcommand)]
         cmd: SecretsCmd,
     },
+    /// A Dokploy app's domains. With no more words, lists them; `add` gives it one (with a
+    /// certificate), `rm` takes one away.
+    Domains {
+        id: String,
+        #[command(subcommand)]
+        cmd: Option<DomainCmd>,
+    },
     /// Deploys a Dokploy app: its source is fetched and built.
     Deploy { id: String },
     /// Builds and starts a Dokploy app again from the source it has.
@@ -378,6 +385,23 @@ pub enum AppsCmd {
         #[arg(long)]
         json: bool,
     },
+}
+
+/// What `femmed apps domains <id>` does besides listing.
+#[derive(Debug, Subcommand)]
+pub enum DomainCmd {
+    /// Gives the app a domain.
+    Add {
+        host: String,
+        /// The port of the app the domain goes to.
+        #[arg(long)]
+        port: Option<u16>,
+        /// For a compose app: the service that gets it.
+        #[arg(long)]
+        service: Option<String>,
+    },
+    /// Takes a domain from the app.
+    Rm { host: String },
 }
 
 /// What `femmed apps env <id>` does besides listing.
@@ -414,6 +438,9 @@ pub enum EnvCmd {
         #[arg(long)]
         no_deploy: bool,
     },
+    /// Marks a variable a secret: its value is no longer shown. The other way is the user's,
+    /// in the desktop or the phone.
+    Secret { name: String },
     /// Puts back the values from before the last change.
     Undo,
     /// Writes what the vault changed to Dokploy. A variable changed on both sides waits for
@@ -1067,6 +1094,7 @@ pub async fn run(cli: Cli) -> ExitCode {
                         name,
                         deploy: !no_deploy,
                     },
+                    EnvCmd::Secret { name } => Ask::EnvSecret { id, name },
                     EnvCmd::Undo => Ask::EnvUndo { id },
                     EnvCmd::Sync { pull, push } => Ask::EnvSync {
                         id,
@@ -1081,6 +1109,20 @@ pub async fn run(cli: Cli) -> ExitCode {
                 Some(AppsCmd::Secrets {
                     cmd: SecretsCmd::Import,
                 }) => Ask::Import,
+                Some(AppsCmd::Domains { id, cmd }) => Ask::Domains {
+                    id,
+                    change: cmd.map(|cmd| match cmd {
+                        DomainCmd::Add {
+                            host,
+                            port,
+                            service,
+                        } => (
+                            true,
+                            serde_json::json!({"host": host, "port": port, "service": service}),
+                        ),
+                        DomainCmd::Rm { host } => (false, serde_json::json!({"host": host})),
+                    }),
+                },
                 Some(AppsCmd::Deploy { id }) => Ask::Act {
                     id,
                     action: "deploy",

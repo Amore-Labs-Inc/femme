@@ -53,6 +53,15 @@ pub(crate) enum Ask {
         name: String,
         deploy: bool,
     },
+    /// An app's domains: listed, or one added (`true`) or taken away, as the route's body.
+    Domains {
+        id: String,
+        change: Option<(bool, Value)>,
+    },
+    EnvSecret {
+        id: String,
+        name: String,
+    },
     EnvUndo {
         id: String,
     },
@@ -378,6 +387,25 @@ pub(crate) async fn cli(home: &Path, state: &Path, ask: Ask) -> Result<String, S
             let done = json_of(home, state, "POST", &format!("/{id}/action"), &body).await?;
             Ok(done["done"].as_str().unwrap_or("done").to_owned())
         }
+        Ask::Domains { id, change } => {
+            let got = match change {
+                None => json_of(home, state, "GET", &format!("/{id}"), &Value::Null).await?,
+                Some((true, how)) => {
+                    json_of(home, state, "POST", &format!("/{id}/domains"), &how).await?
+                }
+                Some((false, how)) => {
+                    let host = how["host"].as_str().unwrap_or("");
+                    let path = format!("/{id}/domains/{host}");
+                    json_of(home, state, "DELETE", &path, &Value::Null).await?
+                }
+            };
+            let has = got["domains"].as_array().into_iter().flatten();
+            let has: Vec<&str> = has.filter_map(Value::as_str).collect();
+            Ok(match has.is_empty() {
+                true => format!("{id} has no domain"),
+                false => has.join("\n"),
+            })
+        }
         Ask::Env { id } => {
             let got = json_of(home, state, "GET", &format!("/{id}/env"), &Value::Null).await?;
             Ok(variables(&got))
@@ -390,6 +418,18 @@ pub(crate) async fn cli(home: &Path, state: &Path, ask: Ask) -> Result<String, S
             let path = format!("/{id}/env/{name}{}", if deploy { "" } else { "?deploy=0" });
             let done = json_of(home, state, "DELETE", &path, &Value::Null).await?;
             Ok(pushed(&done))
+        }
+        Ask::EnvSecret { id, name } => {
+            let body = json!({"secret": true});
+            json_of(
+                home,
+                state,
+                "POST",
+                &format!("/{id}/env/{name}/flag"),
+                &body,
+            )
+            .await?;
+            Ok(format!("{name} is a secret now"))
         }
         Ask::EnvUndo { id } => {
             let done = json_of(
