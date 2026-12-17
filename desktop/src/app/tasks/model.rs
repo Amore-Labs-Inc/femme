@@ -39,15 +39,6 @@ impl Status {
             Status::Done => "done",
         }
     }
-
-    /// What a click on the tick makes it: to do, in progress, done, and round again.
-    pub(crate) fn next(self) -> Status {
-        match self {
-            Status::Todo => Status::InProgress,
-            Status::InProgress => Status::Done,
-            Status::Done => Status::Todo,
-        }
-    }
 }
 
 /// A member of the team.
@@ -91,6 +82,29 @@ pub(crate) struct Task {
     pub(crate) sort_order: Option<f64>,
     /// When it was finished (an ISO timestamp).
     pub(crate) completed_at: Option<String>,
+    /// Its notes (the board's `description`), empty when none.
+    pub(crate) notes: String,
+    /// Its comments, oldest first.
+    pub(crate) comments: Vec<Comment>,
+}
+
+/// One comment under a task.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Comment {
+    /// Who wrote it (a [`Person::key`]).
+    pub(crate) author: String,
+    /// What it says.
+    pub(crate) body: String,
+    /// When (an ISO timestamp).
+    pub(crate) created_at: Option<String>,
+}
+
+fn comment(v: &Value) -> Option<Comment> {
+    Some(Comment {
+        author: text(v, "author").unwrap_or_default(),
+        body: text(v, "body")?,
+        created_at: text(v, "created_at"),
+    })
 }
 
 /// The whole board as `GET /api/team/tasks` gives it.
@@ -121,10 +135,16 @@ impl Board {
             .map(|c| c.name.as_str())
     }
 
-    /// Puts `task` in place of the one with its id, or adds it.
-    pub(crate) fn put(&mut self, task: Task) {
+    /// Puts `task` in place of the one with its id, or adds it. A PATCH's answer carries no
+    /// comments, so an answer without any keeps the ones there were.
+    pub(crate) fn put(&mut self, mut task: Task) {
         match self.tasks.iter_mut().find(|t| t.id == task.id) {
-            Some(t) => *t = task,
+            Some(t) => {
+                if task.comments.is_empty() {
+                    task.comments = std::mem::take(&mut t.comments);
+                }
+                *t = task
+            }
             None => self.tasks.push(task),
         }
     }
@@ -157,6 +177,16 @@ pub(crate) fn parse_task(v: &Value) -> Option<Task> {
         category_id: text(v, "category_id"),
         sort_order: v.get("sort_order").and_then(Value::as_f64),
         completed_at: text(v, "completed_at"),
+        notes: v
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        comments: v
+            .get("comments")
+            .and_then(Value::as_array)
+            .map(|list| list.iter().filter_map(comment).collect())
+            .unwrap_or_default(),
     })
 }
 
@@ -377,6 +407,22 @@ pub(crate) fn create_body(title: &str, assignee: &str) -> String {
     json!({ "title": title, "assignee": assignee }).to_string()
 }
 
+/// The body of `PATCH /api/team/tasks/<id>` that sets a task's notes.
+pub(crate) fn notes_body(notes: &str) -> String {
+    json!({ "description": notes }).to_string()
+}
+
+/// The body of `POST /api/team/tasks/<id>/comments`.
+pub(crate) fn comment_body(body: &str) -> String {
+    json!({ "body": body }).to_string()
+}
+
+/// The comment in a `{"comment": …}` answer to a comment's POST.
+pub(crate) fn parse_comment_answer(body: &str) -> Option<Comment> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    comment(v.get("comment")?)
+}
+
 /// The body of `PATCH /api/team/tasks/<id>` that moves a task to `status`.
 pub(crate) fn status_body(status: Status) -> String {
     json!({ "status": status.as_str() }).to_string()
@@ -440,7 +486,38 @@ mod tests {
             category_id: None,
             sort_order: None,
             completed_at: None,
+            notes: String::new(),
+            comments: Vec::new(),
         }
+    }
+
+    #[test]
+    fn notes_and_comments_are_read_and_kept_over_a_patch() {
+        let v = json!({"id": "a", "title": "T", "description": "see doc",
+            "comments": [{"author": "onur", "body": "on it", "created_at": "2026-12-01T10:00:00Z"},
+                         {"author": "cem", "body": "  "}]});
+        let t = parse_task(&v).unwrap();
+        assert_eq!(t.notes, "see doc");
+        assert_eq!(t.comments.len(), 1, "an empty comment is left out");
+        assert_eq!(t.comments[0].author, "onur");
+        let mut b = Board {
+            tasks: vec![t],
+            ..Board::default()
+        };
+        let patched =
+            parse_task_answer(r#"{"task": {"id": "a", "title": "T", "description": "new"}}"#)
+                .unwrap();
+        b.put(patched);
+        assert_eq!(b.tasks[0].notes, "new");
+        assert_eq!(
+            b.tasks[0].comments.len(),
+            1,
+            "the PATCH answer has no comments"
+        );
+        let c = parse_comment_answer(r#"{"comment": {"author": "cem", "body": "hi"}}"#).unwrap();
+        assert_eq!(c.body, "hi");
+        assert_eq!(notes_body("x"), r#"{"description":"x"}"#);
+        assert_eq!(comment_body("y"), r#"{"body":"y"}"#);
     }
 
     #[test]
@@ -552,9 +629,6 @@ mod tests {
 
     #[test]
     fn a_tick_goes_round() {
-        assert_eq!(Status::Todo.next(), Status::InProgress);
-        assert_eq!(Status::InProgress.next(), Status::Done);
-        assert_eq!(Status::Done.next(), Status::Todo);
         for s in [Status::Todo, Status::InProgress, Status::Done] {
             assert_eq!(Status::parse(s.as_str()), s);
         }
