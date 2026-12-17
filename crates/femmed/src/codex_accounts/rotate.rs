@@ -244,12 +244,7 @@ impl CodexAccounts {
         {
             let mut st = self.load();
             let now = now();
-            let until = st
-                .usage
-                .get(&n)
-                .and_then(|c| c.resets("7d"))
-                .filter(|t| *t > now)
-                .unwrap_or(now + LIMIT_HOLD_SECS);
+            let until = hold_until(&st, n, now);
             if let Some(a) = st.book.find_mut(n) {
                 a.limited_until = Some(until);
             }
@@ -281,6 +276,39 @@ impl CodexAccounts {
             .filter_map(|a| free_at(&st, a, now).map(|t| (a.number, t)))
             .min_by_key(|(n, t)| (*t, *n))
     }
+}
+
+/// When an account that hit a usage limit may be used again: the reset of the window that is at
+/// its cap (the 5-hour one, else the weekly one). When the cache says neither is at its cap yet
+/// (it is stale), the earliest known reset that is still ahead. An hour when none is known.
+fn hold_until(st: &State, n: u32, now: i64) -> i64 {
+    let Some(a) = st.book.accounts.iter().find(|a| a.number == n) else {
+        return now + LIMIT_HOLD_SECS;
+    };
+    let c = st.usage.get(&n);
+    let caps = [
+        ("5h", effective_cap(a.five_hour_cap)),
+        ("7d", effective_cap(a.weekly_cap)),
+    ];
+    let full: Vec<&str> = caps
+        .iter()
+        .filter(|(label, cap)| {
+            c.and_then(|c| c.used(label))
+                .is_some_and(|u| u >= f64::from(*cap))
+        })
+        .map(|(label, _)| *label)
+        .collect();
+    let windows = if full.is_empty() {
+        vec!["5h", "7d"]
+    } else {
+        full
+    };
+    windows
+        .iter()
+        .filter_map(|label| c.and_then(|c| c.resets(label)))
+        .filter(|t| *t > now)
+        .min()
+        .unwrap_or(now + LIMIT_HOLD_SECS)
 }
 
 /// The text of a failed call, never a token.

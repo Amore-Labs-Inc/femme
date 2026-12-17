@@ -423,10 +423,10 @@ async fn usage_is_read_at_most_every_two_minutes() {
 #[tokio::test]
 async fn with_no_account_left_the_active_one_stays_past_every_cap_and_the_soonest_reset_is_named() {
     let f = three_accounts();
-    let (five2, week2) = (now() + 2 * 3600, now() + 6 * DAY);
+    let (five1, five2, week2) = (now() + 3600, now() + 2 * 3600, now() + 6 * DAY);
     f.remote.usage.lock().unwrap().insert(
         "acc-1".into(),
-        usage_answer(96.0, now() + 3600, 20.0, now() + 5 * DAY),
+        usage_answer(96.0, five1, 20.0, now() + 5 * DAY),
     );
     f.remote
         .usage
@@ -451,9 +451,10 @@ async fn with_no_account_left_the_active_one_stays_past_every_cap_and_the_soones
         "account 1 is held out past now"
     );
 
-    // Account 2's 5h window resets first (in 2 h); that is the account and time the chat reports.
+    // Account 1 is held until its full 5-hour window resets (in 1 h), before account 2's (in 2 h):
+    // that is the account and time the chat reports.
     let (n, at) = f.ca.soonest_reset().expect("a reset is known");
-    assert_eq!((n, at), (2, five2));
+    assert_eq!((n, at), (1, five1));
 }
 
 #[tokio::test]
@@ -495,6 +496,33 @@ async fn a_usage_limit_mid_turn_moves_the_box_and_returns_the_new_tokens_to_retr
         .unwrap()
         .limited_until
         .is_some_and(|t| t > now()));
+}
+
+#[tokio::test]
+async fn a_usage_limit_holds_the_account_until_the_window_that_is_full_resets() {
+    let f = three_accounts();
+    let five = now() + 3600;
+    f.remote.usage.lock().unwrap().insert(
+        "acc-1".into(),
+        usage_answer(100.0, five, 40.0, now() + 3 * DAY),
+    );
+    f.remote.usage.lock().unwrap().insert(
+        "acc-2".into(),
+        usage_answer(10.0, five, 30.0, now() + 6 * DAY),
+    );
+    f.remote.usage.lock().unwrap().insert(
+        "acc-3".into(),
+        usage_answer(10.0, five, 50.0, now() + 2 * DAY),
+    );
+    // Account 1's 5-hour window is full, so a tick moves the box off it and the hold for the chat's
+    // limit is the 5-hour reset, not the week's.
+    f.ca.tick().await;
+    assert!(f.ca.on_usage_limit("acc-1").await.is_none());
+    assert_eq!(
+        f.ca.load().book.find(1).unwrap().limited_until,
+        Some(five),
+        "held until its 5-hour window resets"
+    );
 }
 
 #[tokio::test]
