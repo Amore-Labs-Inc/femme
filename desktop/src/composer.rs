@@ -1394,6 +1394,11 @@ impl Composer {
             return;
         };
         let text = input.read(cx).value().to_string();
+        // `/model` alone opens its picker, whether or not the `/` menu was up
+        if text.trim() == "/model" && self.drafts.get(sid).is_none_or(|d| d.chips.is_empty()) {
+            self.open_model_picker(window, cx);
+            return;
+        }
         let target = self.target(cx);
         let working = self.working(cx);
         let gate = match self.drafts.get(sid) {
