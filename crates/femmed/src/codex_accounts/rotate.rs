@@ -1,0 +1,294 @@
+//! Which account the box runs on. Every minute: read each account's usage, then move off the active
+//! account when it is past its cap (5h or 7d), disabled, signed out or limited, to the eligible
+//! account whose weekly window resets soonest ("consume-first"). A usage limit that a chat hits
+//! mid-turn moves the box the same way at once. With no account left, the active one stays with
+//! the problem `past every cap`, and [`CodexAccounts::soonest_reset`] says when one frees up.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::remote::Failure;
+use super::store::Account;
+use super::usage::Cached;
+use super::{
+    effective_cap, lock, now, pretty, store, AccountTokens, CodexAccounts, State, PAST_EVERY_CAP,
+    SIGN_IN_AGAIN,
+};
+
+/// How often the rotation looks.
+const TICK: Duration = Duration::from_secs(60);
+/// How long a limited account stays out when its weekly reset is not known.
+const LIMIT_HOLD_SECS: i64 = 3600;
+
+fn limited(a: &Account, now: i64) -> bool {
+    a.limited_until.is_some_and(|t| t > now)
+}
+
+/// Whether a reading has room under the account's caps (a window the reading lacks counts as empty).
+fn has_room(c: &Cached, a: &Account) -> bool {
+    c.used("5h").unwrap_or(0.0) < f64::from(effective_cap(a.five_hour_cap))
+        && c.used("7d").unwrap_or(0.0) < f64::from(effective_cap(a.weekly_cap))
+}
+
+/// Whether the account is at or past one of its caps by its last reading.
+fn over_cap(c: &Cached, a: &Account) -> bool {
+    !has_room(c, a)
+}
+
+/// Whether the box must leave `a`: disabled, signed out, limited, or past a cap.
+fn must_leave(st: &State, a: &Account, now: i64) -> bool {
+    a.disabled
+        || st.revoked.contains(&a.number)
+        || limited(a, now)
+        || st.usage.get(&a.number).is_some_and(|c| over_cap(c, a))
+}
+
+/// The moment account `a` has room again: its soonest reset among the windows holding it out (all
+/// its windows when none is at its cap), or its limit's end. `None` when no reset is known.
+fn free_at(st: &State, a: &Account, now: i64) -> Option<i64> {
+    if let Some(t) = a.limited_until.filter(|t| *t > now) {
+        return Some(t);
+    }
+    let c = st.usage.get(&a.number)?;
+    let caps = [
+        ("5h", effective_cap(a.five_hour_cap)),
+        ("7d", effective_cap(a.weekly_cap)),
+    ];
+    let mut windows: Vec<&str> = caps
+        .iter()
+        .filter(|(label, cap)| c.used(label).is_some_and(|u| u >= f64::from(*cap)))
+        .map(|(label, _)| *label)
+        .collect();
+    if windows.is_empty() {
+        windows = vec!["5h", "7d"];
+    }
+    windows
+        .iter()
+        .filter_map(|label| c.resets(label))
+        .filter(|t| *t > now)
+        .min()
+}
+
+impl CodexAccounts {
+    /// Starts the rotation task: a tick every minute, until the accounts are dropped. Needs a runtime.
+    pub fn spawn_rotation(self: &Arc<Self>) {
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let weak = Arc::downgrade(self);
+        rt.spawn(async move {
+            loop {
+                let Some(me) = weak.upgrade() else { return };
+                me.tick().await;
+                drop(me);
+                tokio::time::sleep(TICK).await;
+            }
+        });
+    }
+
+    /// One pass: read the usage of every signed-in account, then apply the rotation rule when it is on.
+    pub async fn tick(&self) {
+        let _op = self.ops.lock().await;
+        let (numbers, rotate) = {
+            let st = self.load();
+            let numbers: Vec<u32> = st.book.accounts.iter().map(|a| a.number).collect();
+            (numbers, st.book.rotate)
+        };
+        for n in numbers {
+            if let Err(e) = self.usage_of(n).await {
+                tracing::warn!("codex accounts: account {n}: usage: {e}");
+            }
+        }
+        if rotate {
+            if let Err(e) = self.settle().await {
+                tracing::warn!("codex accounts: rotation: {e}");
+            }
+        }
+    }
+
+    /// Reads account `n`'s usage unless its reading is fresh. Its token is refreshed first when due,
+    /// and a 401 earns one refresh and one more ask.
+    pub(super) async fn usage_of(&self, n: u32) -> Result<(), String> {
+        let skip = {
+            let st = self.load();
+            st.revoked.contains(&n) || st.usage.get(&n).is_some_and(|c| c.fresh(now()))
+        };
+        if skip {
+            return Ok(());
+        }
+        let t = self.fresh(n).await?;
+        let answer = match self.remote.usage(&t.access_token, &t.account_id).await {
+            Ok(v) => v,
+            Err(Failure::Unauthorized) => {
+                self.refresh_now(n).await?;
+                let t = self.tokens(n)?;
+                self.remote
+                    .usage(&t.access_token, &t.account_id)
+                    .await
+                    .map_err(failure_text)?
+            }
+            Err(other) => return Err(failure_text(other)),
+        };
+        let windows = super::usage::windows_of(&answer).ok_or("usage: no rate limits in the answer")?;
+        lock(&self.state).usage.insert(
+            n,
+            Cached {
+                at: now(),
+                windows,
+            },
+        );
+        Ok(())
+    }
+
+    /// The rotation rule, applied now (the caller holds `ops`): when the box is on an account it
+    /// must leave, switch to the best other one. With none, the active account keeps the box and
+    /// the problem `past every cap` when it is over a cap.
+    pub(super) async fn settle(&self) -> Result<(), String> {
+        let (active, leave) = {
+            let st = self.load();
+            let now = now();
+            let leave = match st.book.active {
+                None => true,
+                Some(n) => st.book.find(n).is_some_and(|a| must_leave(&st, a, now)),
+            };
+            (st.book.active, leave)
+        };
+        if !leave {
+            lock(&self.state).problem = None;
+            return Ok(());
+        }
+        let skip: Vec<u32> = active.into_iter().collect();
+        let moved = self.switch_to_best(&skip).await?;
+        if moved.is_none() {
+            let over = {
+                let st = self.load();
+                active.is_some_and(|n| {
+                    st.book.find(n).is_some_and(|a| st.usage.get(&n).is_some_and(|c| over_cap(c, a)))
+                })
+            };
+            lock(&self.state).problem = over.then(|| PAST_EVERY_CAP.to_string());
+        }
+        Ok(())
+    }
+
+    /// The best account to run on that is not in `skip`: enabled, signed in, not limited, with a
+    /// reading and room under both caps; the one whose weekly window resets soonest.
+    fn best(&self, skip: &[u32]) -> Option<u32> {
+        let st = self.load();
+        let now = now();
+        st.book
+            .accounts
+            .iter()
+            .filter(|a| !skip.contains(&a.number))
+            .filter(|a| !a.disabled && !st.revoked.contains(&a.number) && !limited(a, now))
+            .filter(|a| st.usage.get(&a.number).is_some_and(|c| has_room(c, a)))
+            .min_by_key(|a| {
+                let weekly = st.usage.get(&a.number).and_then(|c| c.resets("7d"));
+                (weekly.unwrap_or(i64::MAX), a.number)
+            })
+            .map(|a| a.number)
+    }
+
+    /// Switches to the best account not in `skip`, trying the next when one cannot be used.
+    /// `Ok(None)` when no account has room.
+    async fn switch_to_best(&self, skip: &[u32]) -> Result<Option<AccountTokens>, String> {
+        let mut skip = skip.to_vec();
+        while let Some(n) = self.best(&skip) {
+            match self.switch_to(n).await {
+                Ok(t) => return Ok(Some(t)),
+                Err(e) => {
+                    tracing::warn!("codex accounts: account {n} cannot be used: {e}");
+                    skip.push(n);
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Makes account `n` the active one: its tokens are ready (refreshed when due), codex's
+    /// `auth.json` on the box is written with them, the book is saved and the generation moves.
+    /// The caller holds `ops`.
+    pub(super) async fn switch_to(&self, n: u32) -> Result<AccountTokens, String> {
+        let old = self.load().book.active;
+        if let Some(old) = old.filter(|o| *o != n) {
+            // Codex may have rotated the old account's login on the box: keep its newer tokens.
+            self.adopt_home(old)?;
+        }
+        let t = self.fresh(n).await?;
+        let auth = store::read_auth(&store::auth_path(&self.root, n))?;
+        store::write_private(&store::home_auth(&self.home), &pretty(&auth))?;
+        {
+            let mut st = self.load();
+            st.book.active = Some(n);
+            st.problem = None;
+            self.persist(&st)?;
+        }
+        self.bump();
+        tracing::info!("codex accounts: the box runs on account {n}");
+        Ok(t)
+    }
+
+    /// A chat hit a usage limit on the account with `account_id`. That account is held out until its
+    /// weekly reset (an hour when unknown); when it was the active one and another has room, the box
+    /// moves there and its tokens come back for the chat to retry on. `None` otherwise: see
+    /// [`CodexAccounts::soonest_reset`] for when one frees up.
+    pub async fn on_usage_limit(&self, account_id: &str) -> Option<AccountTokens> {
+        let _op = self.ops.lock().await;
+        let n = {
+            let st = self.load();
+            st.book
+                .accounts
+                .iter()
+                .find(|a| a.account_id == account_id)?
+                .number
+        };
+        {
+            let mut st = self.load();
+            let now = now();
+            let until = st
+                .usage
+                .get(&n)
+                .and_then(|c| c.resets("7d"))
+                .filter(|t| *t > now)
+                .unwrap_or(now + LIMIT_HOLD_SECS);
+            if let Some(a) = st.book.find_mut(n) {
+                a.limited_until = Some(until);
+            }
+            if let Err(e) = self.persist(&st) {
+                tracing::warn!("codex accounts: saving a limit failed: {e}");
+            }
+        }
+        if self.load().book.active != Some(n) {
+            return None;
+        }
+        match self.switch_to_best(&[n]).await {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::warn!("codex accounts: moving off a limit failed: {e}");
+                None
+            }
+        }
+    }
+
+    /// When the first account frees up, when every account is out: the account number and the unix
+    /// time its soonest reset comes (see [`free_at`]). `None` when no reset is known.
+    pub fn soonest_reset(&self) -> Option<(u32, i64)> {
+        let st = self.load();
+        let now = now();
+        st.book
+            .accounts
+            .iter()
+            .filter(|a| !a.disabled && !st.revoked.contains(&a.number))
+            .filter_map(|a| free_at(&st, a, now).map(|t| (a.number, t)))
+            .min_by_key(|(n, t)| (*t, *n))
+    }
+}
+
+/// The text of a failed call, never a token.
+fn failure_text(f: Failure) -> String {
+    match f {
+        Failure::Unauthorized => "usage: refused".into(),
+        Failure::Revoked => SIGN_IN_AGAIN.into(),
+        Failure::Other(e) => e,
+    }
+}

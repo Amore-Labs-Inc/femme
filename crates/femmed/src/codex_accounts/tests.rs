@@ -320,3 +320,105 @@ async fn no_active_account_is_an_error_not_a_guess() {
     assert!(!f.root.exists(), "nothing is written for an empty box");
 }
 
+/// wham/usage's answer for one account: the 5h window and the weekly one.
+pub(super) fn usage_answer(five: f64, five_reset: i64, week: f64, week_reset: i64) -> Value {
+    json!({"plan_type": "plus", "rate_limit": {
+        "primary_window": {"used_percent": five, "limit_window_seconds": 18000, "reset_at": five_reset},
+        "secondary_window": {"used_percent": week, "limit_window_seconds": 604800, "reset_at": week_reset}}})
+}
+
+impl Fixture {
+    /// Adds an account as the page's sign-in does (the next number, not active).
+    pub fn add(&self, auth: &Value) -> u32 {
+        let mut st = self.ca.load();
+        self.ca.adopt_new(&mut st, auth).unwrap()
+    }
+
+    /// Active account number, as the book has it.
+    pub fn active(&self) -> Option<u32> {
+        self.ca.load().book.active
+    }
+}
+
+/// Three accounts (1 is the box's login), with the account ids `acc-1`..`acc-3`.
+fn three_accounts() -> Fixture {
+    let f = fixture();
+    let exp = now() + 10 * DAY;
+    f.put_home(&login("acc-1", "rt-1", exp, "one@example.test", "2026-12-01T00:00:00Z"));
+    f.add(&login("acc-2", "rt-2", exp, "two@example.test", "2026-12-01T00:00:00Z"));
+    f.add(&login("acc-3", "rt-3", exp, "three@example.test", "2026-12-01T00:00:00Z"));
+    f
+}
+
+#[tokio::test]
+async fn past_its_cap_the_box_moves_to_the_account_whose_week_resets_soonest() {
+    let f = three_accounts();
+    let (now_s, five, week) = (now(), now() + 3600, now() + 5 * DAY);
+    f.remote.usage.lock().unwrap().insert("acc-1".into(), usage_answer(96.0, five, 20.0, week));
+    f.remote.usage.lock().unwrap().insert("acc-2".into(), usage_answer(10.0, five, 10.0, now_s + 9 * DAY));
+    f.remote.usage.lock().unwrap().insert("acc-3".into(), usage_answer(10.0, five, 10.0, now_s + 2 * DAY));
+    let before = *f.ca.generation().borrow();
+
+    f.ca.tick().await;
+
+    assert_eq!(f.active(), Some(3));
+    assert_eq!(f.home_auth()["tokens"]["account_id"], "acc-3");
+    assert!(*f.ca.generation().borrow() > before, "a switch bumps the generation");
+    let view = f.ca.view();
+    assert_eq!(view["accounts"][0]["usage"]["windows"][0]["label"], "5h");
+    assert_eq!(view["accounts"][2]["active"], true);
+    assert_eq!(view["accounts"][0]["problem"], json!(null));
+}
+
+#[tokio::test]
+async fn usage_is_read_at_most_every_two_minutes() {
+    let f = three_accounts();
+    for n in ["acc-1", "acc-2", "acc-3"] {
+        f.remote.usage.lock().unwrap().insert(n.into(), usage_answer(5.0, now() + 3600, 5.0, now() + DAY));
+    }
+    f.ca.tick().await;
+    f.ca.tick().await;
+    assert_eq!(f.remote.usage_calls.lock().unwrap().len(), 3, "the second tick is served from the cache");
+}
+
+#[tokio::test]
+async fn with_no_account_left_the_active_one_stays_past_every_cap_and_the_soonest_reset_is_named() {
+    let f = three_accounts();
+    let (five2, week2) = (now() + 2 * 3600, now() + 6 * DAY);
+    f.remote.usage.lock().unwrap().insert("acc-1".into(), usage_answer(96.0, now() + 3600, 20.0, now() + 5 * DAY));
+    f.remote.usage.lock().unwrap().insert("acc-2".into(), usage_answer(97.0, five2, 40.0, week2));
+    f.remote.usage.lock().unwrap().insert("acc-3".into(), usage_answer(10.0, five2, 99.0, now() + 4 * DAY));
+    // Account 3 is out of its weekly cap too, so only accounts 1 and 2 hold the box out.
+    f.ca.tick().await;
+    assert_eq!(f.active(), Some(1), "nothing has room: the box stays put");
+    assert_eq!(f.ca.view()["accounts"][0]["problem"], "past every cap");
+
+    // The mid-turn path: a usage limit on account 1 with nowhere to go returns no tokens.
+    assert!(f.ca.on_usage_limit("acc-1").await.is_none());
+    assert_eq!(f.active(), Some(1));
+    let limited = f.ca.load().book.find(1).unwrap().limited_until;
+    assert!(limited.is_some_and(|t| t > now()), "account 1 is held out past now");
+
+    // Account 2's 5h window resets first (in 2 h); that is the account and time the chat reports.
+    let (n, at) = f.ca.soonest_reset().expect("a reset is known");
+    assert_eq!((n, at), (2, five2));
+}
+
+#[tokio::test]
+async fn a_usage_limit_mid_turn_moves_the_box_and_returns_the_new_tokens_to_retry_on() {
+    let f = three_accounts();
+    let five = now() + 3600;
+    f.remote.usage.lock().unwrap().insert("acc-1".into(), usage_answer(40.0, five, 40.0, now() + 3 * DAY));
+    f.remote.usage.lock().unwrap().insert("acc-2".into(), usage_answer(10.0, five, 30.0, now() + 6 * DAY));
+    f.remote.usage.lock().unwrap().insert("acc-3".into(), usage_answer(10.0, five, 50.0, now() + 2 * DAY));
+    f.ca.tick().await;
+    assert_eq!(f.active(), Some(1), "account 1 has room, so a tick leaves it be");
+
+    // Codex hits the usage limit on account 1 mid-turn: account 3 resets its week soonest of those with room.
+    let t = f.ca.on_usage_limit("acc-1").await.expect("accounts 2 and 3 have room");
+    assert_eq!((t.number, t.account_id.as_str()), (3, "acc-3"));
+    assert_eq!(f.active(), Some(3));
+    assert_eq!(f.home_auth()["tokens"]["account_id"], "acc-3");
+    assert!(f.ca.load().book.find(1).unwrap().limited_until.is_some_and(|t| t > now()));
+}
+

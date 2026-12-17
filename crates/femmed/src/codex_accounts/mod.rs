@@ -9,6 +9,7 @@
 
 mod refresh;
 mod remote;
+mod rotate;
 mod store;
 #[cfg(test)]
 mod tests;
