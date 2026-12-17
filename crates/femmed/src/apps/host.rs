@@ -8,6 +8,11 @@
 //!
 //! [host.agentbox]
 //! units = ["cpu-gateway", "imagegen"] # systemd user units that are apps
+//! system_units = ["caddy"]            # systemd system units that are apps
+//! caddy = false                       # leave its Caddy sites out
+//!
+//! [aws]
+//! regions = ["eu-central-1", "eu-north-1"] # EC2 machines, asked with this machine's `aws`
 //! ```
 //!
 //! Every remote thing goes through one door, `ssh <host> <script>` with what the script reads
@@ -39,6 +44,10 @@ pub(crate) struct Host {
     pub docker: Option<bool>,
     /// The systemd user units on it that are apps.
     pub units: Vec<String>,
+    /// The systemd system units on it that are apps.
+    pub system_units: Vec<String>,
+    /// `false` leaves its Caddy sites out; otherwise they are read when there are any.
+    pub caddy: Option<bool>,
 }
 
 /// `hosts.toml`.
@@ -46,6 +55,15 @@ pub(crate) struct Host {
 #[serde(default)]
 pub(crate) struct Hosts {
     pub host: BTreeMap<String, Host>,
+    pub aws: Aws,
+}
+
+/// The `[aws]` table: where to look for EC2 machines.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub(crate) struct Aws {
+    /// The regions asked (`eu-north-1`); none, and AWS is not asked.
+    pub regions: Vec<String>,
 }
 
 impl Hosts {
@@ -121,12 +139,20 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(Hosts::load(&dir), Ok(None));
         let text = "[host.darkosxl]\nssh = \"darkosxl\"\ndokploy = \"http://127.0.0.1:3000\"\n\
-                    dokploy_key = \"DOKPLOY_API_KEY\"\n[host.agentbox]\nunits = [\"imagegen\"]\n";
+                    dokploy_key = \"DOKPLOY_API_KEY\"\n[host.agentbox]\nunits = [\"imagegen\"]\n\
+                    system_units = [\"caddy\"]\ncaddy = false\n\
+                    [aws]\nregions = [\"eu-central-1\", \"eu-north-1\"]\n";
         std::fs::write(dir.join("hosts.toml"), text).unwrap();
         let hosts = Hosts::load(&dir).unwrap().unwrap();
         assert_eq!(hosts.host["darkosxl"].dokploy_key, "DOKPLOY_API_KEY");
         assert_eq!(hosts.host["agentbox"].units, vec!["imagegen"]);
         assert!(hosts.host["agentbox"].ssh.is_empty());
+        assert_eq!(hosts.host["agentbox"].system_units, vec!["caddy"]);
+        assert_eq!(
+            (hosts.host["agentbox"].caddy, hosts.host["darkosxl"].caddy),
+            (Some(false), None)
+        );
+        assert_eq!(hosts.aws.regions, vec!["eu-central-1", "eu-north-1"]);
         std::fs::write(dir.join("hosts.toml"), "[host").unwrap();
         assert!(Hosts::load(&dir).unwrap_err().starts_with("hosts.toml: "));
         let _ = std::fs::remove_dir_all(&dir);

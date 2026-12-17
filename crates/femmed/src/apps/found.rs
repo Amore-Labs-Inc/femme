@@ -4,7 +4,7 @@
 //! one that is its own by `kind`, `host` and `name`. No value of an environment variable is
 //! ever kept here, only its name.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 /// One thing a source found.
@@ -45,18 +45,31 @@ pub(crate) struct Found {
     pub compose: bool,
     /// The services of a compose that have a container.
     pub services: Vec<String>,
+    /// The source's own id for it (an EC2 instance id).
+    pub machine_id: String,
+    /// When it last ran, RFC 3339, or empty: a machine's stop, a unit's last start.
+    pub last_active: String,
 }
 
 /// A time a source gave, or nothing for one it did not give or that is not a time.
 pub(crate) fn time(s: &str) -> Option<DateTime<Utc>> {
     let s = s.trim();
-    DateTime::parse_from_rfc3339(s)
-        .or_else(|_| {
-            // Docker's `2026-12-13 08:24:51 +0000 UTC`.
-            DateTime::parse_from_str(s.trim_end_matches(" UTC"), "%Y-%m-%d %H:%M:%S %z")
-        })
+    let zoned = DateTime::parse_from_rfc3339(s).or_else(|_| {
+        // Docker's `2026-12-13 08:24:51 +0000 UTC`.
+        DateTime::parse_from_str(s.trim_end_matches(" UTC"), "%Y-%m-%d %H:%M:%S %z")
+    });
+    if let Ok(t) = zoned {
+        return Some(t.with_timezone(&Utc));
+    }
+    // systemd's `Fri 2026-12-04 14:10:19 UTC`: the weekday aside, a time in UTC.
+    let bare = s.strip_suffix(" UTC")?;
+    let bare = bare
+        .split_once(' ')
+        .filter(|(day, _)| day.chars().all(|c| c.is_ascii_alphabetic()))
+        .map_or(bare, |(_, rest)| rest);
+    NaiveDateTime::parse_from_str(bare, "%Y-%m-%d %H:%M:%S")
         .ok()
-        .map(|t| t.with_timezone(&Utc))
+        .map(|t| t.and_utc())
 }
 
 /// How long ago, in whole days.
@@ -71,7 +84,7 @@ const RX_FLOOR: u64 = 1_000_000;
 
 impl Found {
     /// Why the app counts as in use in the last 30 days, or nothing when nothing says so:
-    /// it was made or deployed in that time, or it is up and has received traffic.
+    /// it was made, deployed or ran in that time, or it is up and has received traffic.
     pub(crate) fn evidence(&self, now: DateTime<Utc>) -> Option<String> {
         let within = |d: &i64| (0..=WINDOW_DAYS).contains(d);
         let ago = |d: i64| match d {
@@ -84,6 +97,9 @@ impl Found {
         }
         if let Some(d) = days_ago(&self.created, now).filter(within) {
             return Some(format!("created {}", ago(d)));
+        }
+        if let Some(d) = days_ago(&self.last_active, now).filter(within) {
+            return Some(format!("ran {}", ago(d)));
         }
         match (self.status.as_str(), self.rx_bytes) {
             ("up", Some(rx)) if rx >= RX_FLOOR => {
@@ -161,6 +177,20 @@ mod tests {
             None
         );
         assert_eq!(f("up", "", "", None).evidence(now), Some("up".to_owned()));
+        // A stopped machine or a timer's unit that last ran in the window; one that ran long ago.
+        let ran = |when: &str| Found {
+            last_active: when.to_owned(),
+            ..f("stopped", old, old, None)
+        };
+        assert_eq!(
+            ran("2026-12-01T19:20:11+00:00").evidence(now),
+            Some("ran 15 days ago".to_owned())
+        );
+        assert_eq!(
+            ran("Thu 2026-12-17 08:52:48 UTC").evidence(now),
+            Some("ran today".to_owned())
+        );
+        assert_eq!(ran(old).evidence(now), None);
     }
 
     #[test]
@@ -169,6 +199,15 @@ mod tests {
             time("2026-12-13 08:24:51 +0000 UTC"),
             Some(at("2026-12-13T08:24:51Z"))
         );
+        assert_eq!(
+            time("Fri 2026-12-04 14:10:19 UTC"),
+            Some(at("2026-12-04T14:10:19Z"))
+        );
+        assert_eq!(
+            time("2026-12-04 14:10:19 UTC"),
+            Some(at("2026-12-04T14:10:19Z"))
+        );
+        assert_eq!(time("Fri 2026-12-04 14:10:19 CET"), None);
         assert_eq!(time("never"), None);
         assert_eq!(bytes(126), "126 B");
         assert_eq!(bytes(998_000_000), "998 MB");
