@@ -369,6 +369,8 @@ async fn a_look_asks_the_panel_and_docker_over_ssh_and_no_value_is_kept() {
     )
     .unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // The fake ssh is named by a variable of the whole process: one such test at a time.
+    let _alone = FAKE_SSH.lock().await;
     std::env::set_var("FEMME_APPS_SSH", &fake);
 
     let list = cli(
@@ -453,6 +455,9 @@ async fn a_second_look_writes_down_what_happened_and_the_days_traffic() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// Held by a test while `FEMME_APPS_SSH` names its fake.
+static FAKE_SSH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// A fake `ssh` that is a Dokploy panel with one app and remembers what is saved to it, plus
 /// Docker with that app's container. Python, so the test is skipped where there is none.
 const FAKE_PANEL: &str = r#"#!/usr/bin/env python3
@@ -531,6 +536,8 @@ async fn secrets_go_into_the_vault_are_masked_written_back_and_shown_only_to_the
     let fake = root.join("ssh");
     std::fs::write(&fake, FAKE_PANEL).unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // The fake ssh is named by a variable of the whole process: one such test at a time.
+    let _alone = FAKE_SSH.lock().await;
     std::env::set_var("FEMME_APPS_SSH", &fake);
     let ask = |ask| cli(&home, &state, ask);
     let id = || "shop".to_owned();
@@ -774,4 +781,11 @@ fn only_an_app_that_went_down_broke_or_failed_to_deploy_is_a_push() {
     ] {
         assert!(alarm(&event(quiet)).is_none(), "{quiet}");
     }
+    // A timer's job that failed tells in its own way; anything else that fails is a push.
+    assert_eq!(alarm(&event("error")).unwrap(), "shop is failing");
+    let job = events::Event {
+        detail: "was scheduled".to_owned(),
+        ..event("error")
+    };
+    assert!(alarm(&job).is_none());
 }

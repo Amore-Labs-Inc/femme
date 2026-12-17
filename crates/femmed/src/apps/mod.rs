@@ -320,6 +320,9 @@ pub async fn poll(home: PathBuf, state: PathBuf, tell: impl Fn(String, String)) 
 fn alarm(e: &events::Event) -> Option<String> {
     let what = match e.kind.as_str() {
         "down" => "is down",
+        // A job a timer starts says in its own way that a run failed (box health opens an
+        // issue): an hourly push for it would be noise.
+        "error" if e.detail.contains("scheduled") => return None,
         "error" => "is failing",
         "deploy_failed" => "failed to deploy",
         _ => return None,
