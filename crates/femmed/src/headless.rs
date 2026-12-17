@@ -54,6 +54,7 @@ pub(crate) mod backfill;
 pub(crate) mod btw;
 pub(crate) mod convs;
 pub(crate) mod fork;
+pub(crate) mod handoff;
 pub(crate) mod mcp;
 pub(crate) mod pi_convs;
 pub(crate) mod title;
