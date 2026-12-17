@@ -248,3 +248,34 @@ fn the_status_line_says_where_and_when() {
         "● up · web1 · deployed 1d ago"
     );
 }
+
+#[test]
+fn domain_and_flag_bodies() {
+    let b: Value = serde_json::from_str(&domain_body("a.example", Some(80), None)).unwrap();
+    assert_eq!(b["host"], "a.example");
+    assert_eq!(b["port"], 80);
+    assert!(b.get("service").is_none());
+    let b: Value = serde_json::from_str(&domain_body("a.example", None, Some("web"))).unwrap();
+    assert!(b.get("port").is_none());
+    assert_eq!(b["service"], "web");
+    assert_eq!(flag_body(false), r#"{"secret":false}"#);
+    assert_eq!(sync_body("pull"), r#"{"side":"pull"}"#);
+    assert_eq!(parse_port(""), Ok(None));
+    assert_eq!(parse_port(" 80 "), Ok(Some(80)));
+    assert!(
+        parse_port("0").is_err() && parse_port("http").is_err() && parse_port("70000").is_err()
+    );
+    assert!(valid_host("femme-canary.example.org"));
+    assert!(!valid_host("localhost") && !valid_host("a b.org") && !valid_host(".a.org"));
+    assert!(!valid_host("https://a.org"));
+}
+
+#[test]
+fn a_compose_app_asks_which_service() {
+    assert_eq!(
+        services_asked("which service gets it? one of: web, worker."),
+        Some(vec!["web".to_owned(), "worker".to_owned()])
+    );
+    assert_eq!(services_asked("only Dokploy apps have domains"), None);
+    assert_eq!(services_asked("which service gets it? one of: "), None);
+}

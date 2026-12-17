@@ -34,6 +34,15 @@ impl Drop for Secret {
     }
 }
 
+/// A fingerprint of a value, to know later whether the clipboard still holds it without keeping
+/// the value itself.
+pub(crate) fn fingerprint(value: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    value.hash(&mut h);
+    h.finish()
+}
+
 /// Whose value it is: an app's variable, or a key of the vault.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Whose {
@@ -145,6 +154,13 @@ mod tests {
         let printed = format!("{r:?} {:?}", Secret::new(VALUE.into()));
         assert!(!printed.contains("s3cr3t"), "{printed}");
         assert!(printed.contains("DATABASE_URL") && printed.contains("GROQ_KEY"));
+    }
+
+    #[test]
+    fn a_fingerprint_tells_values_apart_and_is_stable() {
+        assert_eq!(fingerprint(VALUE), fingerprint(VALUE));
+        assert_ne!(fingerprint(VALUE), fingerprint("other"));
+        assert!(!format!("{}", fingerprint(VALUE)).contains("s3cr3t"));
     }
 
     #[test]

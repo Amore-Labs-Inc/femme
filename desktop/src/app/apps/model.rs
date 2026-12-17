@@ -557,6 +557,65 @@ pub(crate) fn env_body(name: &str, value: &str, secret: Option<bool>, deploy: bo
     v.to_string()
 }
 
+/// Makes a variable a secret or plain (`…/env/<NAME>/flag`).
+pub(crate) fn flag_body(secret: bool) -> String {
+    json!({ "secret": secret }).to_string()
+}
+
+/// Settles conflicts: `pull` takes Dokploy's values, `push` keeps the vault's.
+pub(crate) fn sync_body(side: &str) -> String {
+    json!({ "side": side }).to_string()
+}
+
+/// A domain to add; the port and the service are left out when not given.
+pub(crate) fn domain_body(host: &str, port: Option<u16>, service: Option<&str>) -> String {
+    let mut v = json!({ "host": host });
+    if let Some(p) = port {
+        v["port"] = json!(p);
+    }
+    if let Some(s) = service.filter(|s| !s.is_empty()) {
+        v["service"] = json!(s);
+    }
+    v.to_string()
+}
+
+/// A port as typed: empty is none, else a number from 1 to 65535.
+pub(crate) fn parse_port(typed: &str) -> Result<Option<u16>, String> {
+    let t = typed.trim();
+    if t.is_empty() {
+        return Ok(None);
+    }
+    match t.parse::<u16>() {
+        Ok(p) if p > 0 => Ok(Some(p)),
+        _ => Err(format!("{t:?} is not a port")),
+    }
+}
+
+/// A host as typed: a name with a dot, letters, digits, `-` and `.` only.
+pub(crate) fn valid_host(host: &str) -> bool {
+    host.contains('.')
+        && !host.starts_with('.')
+        && !host.ends_with('.')
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+}
+
+/// The services a compose app's domain may go to, when the daemon asked which
+/// (`which service gets it? one of: web, worker`).
+pub(crate) fn services_asked(why: &str) -> Option<Vec<String>> {
+    if !why.contains("which service") {
+        return None;
+    }
+    let (_, list) = why.split_once("one of:")?;
+    let names: Vec<String> = list
+        .split(',')
+        .map(|s| s.trim().trim_end_matches('.').to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
+    (!names.is_empty()).then_some(names)
+}
+
 /// A variable's name as the daemon takes it: `[A-Z_][A-Z0-9_]*`.
 pub(crate) fn valid_name(name: &str) -> bool {
     let mut b = name.bytes();
