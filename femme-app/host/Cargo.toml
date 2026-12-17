@@ -1,0 +1,13 @@
+[package]
+name = "femme-app-host"
+description = "Loads an app library and speaks the C interface to it: what FEMME's desktop and the standalone runner both use"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Small on purpose (no Bevy, no windowing): FEMME's desktop depends on this crate by path.
+[dependencies]
+femme-app-abi.workspace = true
+libloading = "0.9"
+serde_json.workspace = true
