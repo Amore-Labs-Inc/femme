@@ -38,8 +38,195 @@ List<String> matchingFolders(Iterable<String> names, String filter) {
   ];
 }
 
-/// Opens the New chat sheet; on Start pushes the new session's chat on this tab.
+/// The `+`: `New chat` starts a Claude chat at once (in [cwd], else the box's home) and opens it,
+/// its model then picked in the chat with `/model`; `New chat in a folder…` is the sheet below;
+/// `Previous chat…` lists the box's past conversations.
 Future<void> openNewChat(BuildContext context, {String? cwd}) async {
+  final pick = await showCupertinoModalPopup<int>(
+    context: context,
+    builder: (c) => CupertinoActionSheet(
+      actions: [
+        CupertinoActionSheetAction(
+          isDefaultAction: true,
+          onPressed: () => Navigator.of(c).pop(0),
+          child: const Text('New chat'),
+        ),
+        CupertinoActionSheetAction(
+          onPressed: () => Navigator.of(c).pop(1),
+          child: const Text('New chat in a folder…'),
+        ),
+        CupertinoActionSheetAction(
+          onPressed: () => Navigator.of(c).pop(2),
+          child: const Text('Previous chat…'),
+        ),
+      ],
+      cancelButton: CupertinoActionSheetAction(
+        onPressed: () => Navigator.of(c).pop(),
+        child: const Text('Cancel'),
+      ),
+    ),
+  );
+  if (!context.mounted) return;
+  switch (pick) {
+    case 0:
+      await startChat(
+        context,
+        Req.sessionCreate(cwd: cwd ?? '', model: chatModels.first.$2),
+      );
+    case 1:
+      await openFolderChat(context, cwd: cwd);
+    case 2:
+      await Navigator.of(
+        context,
+      ).push(CupertinoPageRoute<void>(builder: (_) => const PreviousChats()));
+  }
+}
+
+/// Sends [create] and opens the chat it made on this tab.
+Future<void> startChat(BuildContext context, Object create) async {
+  final link = Femme.of(context).link;
+  final nav = Navigator.of(context);
+  try {
+    final sid = (await link.req(create)).session;
+    await nav.push(
+      CupertinoPageRoute<void>(builder: (_) => ChatScreen(sid: sid)),
+    );
+  } catch (e) {
+    if (context.mounted) await showProblem(context, 'Could not start', e);
+  }
+}
+
+/// The past chat [c] goes on as a chat in its folder: a Claude conversation (a copy while a
+/// terminal has it open), or a pi session ([pi]).
+Object resumeOf(Conversation c, {required bool pi}) => Req.sessionCreate(
+  cwd: c.cwd,
+  agent: pi ? Agent.pi : Agent.claude,
+  resume: c.uuid,
+  fork: !pi && c.open,
+);
+
+/// The box's past chats no chat holds, Claude's and pi's, newest first; a tap opens one.
+class PreviousChats extends StatefulWidget {
+  const PreviousChats({super.key});
+  @override
+  State<PreviousChats> createState() => _PreviousChatsState();
+}
+
+class _PreviousChatsState extends State<PreviousChats> {
+  List<(Conversation, bool)>? _list;
+  String? _error;
+  final _search = TextEditingController();
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_list == null && _error == null) _load();
+  }
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final link = Femme.of(context).link;
+    Future<List<Conversation>> ask(Object r) async {
+      try {
+        return (await link.req(r)).conversations;
+      } catch (_) {
+        return const [];
+      }
+    }
+
+    final got = await Future.wait([
+      ask(Req.conversations()),
+      ask(Req.piConversations()),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      _list = [
+        for (final c in got[0]) (c, false),
+        for (final c in got[1]) (c, true),
+      ]..sort((a, b) => b.$1.modified.compareTo(a.$1.modified));
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _search.text.trim().toLowerCase();
+    final list = [
+      for (final e in _list ?? const <(Conversation, bool)>[])
+        if (q.isEmpty ||
+            e.$1.title.toLowerCase().contains(q) ||
+            e.$1.cwd.toLowerCase().contains(q))
+          e,
+    ];
+    return CupertinoPageScaffold(
+      navigationBar: const CupertinoNavigationBar(
+        middle: Text('Previous chat'),
+      ),
+      child: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: CupertinoSearchTextField(
+                controller: _search,
+                placeholder: 'Search by title or folder',
+                onChanged: (_) => setState(() {}),
+              ),
+            ),
+            Expanded(
+              child: _list == null
+                  ? const Center(child: CupertinoActivityIndicator())
+                  : list.isEmpty
+                  ? const Center(child: Text('no past chats here'))
+                  : ListView.builder(
+                      itemCount: list.length,
+                      itemBuilder: (c, i) {
+                        final (conv, pi) = list[i];
+                        final when = ago(
+                          DateTime.fromMillisecondsSinceEpoch(conv.modified),
+                        );
+                        return CupertinoListTile(
+                          title: Text(
+                            conv.title.trim().isEmpty ? 'untitled' : conv.title,
+                          ),
+                          subtitle: Text(
+                            '$when${pi ? ' · pi' : ''}${conv.open ? ' · opens a copy' : ''} · ${homeShort(conv.cwd)}',
+                          ),
+                          onTap: () async {
+                            final nav = Navigator.of(context);
+                            final link = Femme.of(context).link;
+                            try {
+                              final sid = (await link.req(
+                                resumeOf(conv, pi: pi),
+                              )).session;
+                              await nav.pushReplacement(
+                                CupertinoPageRoute<void>(
+                                  builder: (_) => ChatScreen(sid: sid),
+                                ),
+                              );
+                            } catch (e) {
+                              if (context.mounted) {
+                                await showProblem(context, 'Could not open', e);
+                              }
+                            }
+                          },
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Opens the New chat sheet; on Start pushes the new session's chat on this tab.
+Future<void> openFolderChat(BuildContext context, {String? cwd}) async {
   final nav = Navigator.of(context);
   final sid = await showCupertinoSheet<String>(
     context: context,
