@@ -54,7 +54,9 @@ impl CodexAccounts {
         self.login_cancel();
         store::make_dir(&self.root).map_err(CodexError::Upstream)?;
         self.clear_pending();
-        let dir = self.root.join(format!("pending-{}", ulid::Ulid::generate()));
+        let dir = self
+            .root
+            .join(format!("pending-{}", ulid::Ulid::generate()));
         store::make_dir(&dir).map_err(CodexError::Upstream)?;
         let mut child = match Command::new("codex")
             .args(["login", "--device-auth"])
@@ -240,7 +242,9 @@ fn read_lines(child: &mut Child) -> mpsc::UnboundedReceiver<String> {
 
 /// The sign-in link and the code, as the first lines carrying them come; `None` when they do not
 /// print within [`WAIT`].
-async fn wait_for_link(lines: &mut mpsc::UnboundedReceiver<String>) -> Option<(String, Option<String>)> {
+async fn wait_for_link(
+    lines: &mut mpsc::UnboundedReceiver<String>,
+) -> Option<(String, Option<String>)> {
     let found = tokio::time::timeout(WAIT, async {
         let (mut url, mut code) = (None, None);
         while let Some(l) = lines.recv().await {

@@ -129,14 +129,11 @@ impl CodexAccounts {
             }
             Err(other) => return Err(failure_text(other)),
         };
-        let windows = super::usage::windows_of(&answer).ok_or("usage: no rate limits in the answer")?;
-        lock(&self.state).usage.insert(
-            n,
-            Cached {
-                at: now(),
-                windows,
-            },
-        );
+        let windows =
+            super::usage::windows_of(&answer).ok_or("usage: no rate limits in the answer")?;
+        lock(&self.state)
+            .usage
+            .insert(n, Cached { at: now(), windows });
         Ok(())
     }
 
@@ -163,7 +160,9 @@ impl CodexAccounts {
             let over = {
                 let st = self.load();
                 active.is_some_and(|n| {
-                    st.book.find(n).is_some_and(|a| st.usage.get(&n).is_some_and(|c| over_cap(c, a)))
+                    st.book
+                        .find(n)
+                        .is_some_and(|a| st.usage.get(&n).is_some_and(|c| over_cap(c, a)))
                 })
             };
             lock(&self.state).problem = over.then(|| PAST_EVERY_CAP.to_string());
