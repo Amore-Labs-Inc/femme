@@ -13,6 +13,10 @@ pub(crate) enum Ask {
         fresh: bool,
         json: bool,
     },
+    /// The apps that have no admin CLI: what is administered through `exec` alone.
+    NoAdmin {
+        all: bool,
+    },
     Show {
         id: String,
         json: bool,
@@ -297,6 +301,17 @@ pub(crate) async fn cli(home: &Path, state: &Path, ask: Ask) -> Result<String, S
             };
             let list = json_of(home, state, "GET", &path, &Value::Null).await?;
             Ok(if json { pretty(&list) } else { listing(&list) })
+        }
+        Ask::NoAdmin { all } => {
+            let path = if all { "?all=1" } else { "" };
+            let mut list = json_of(home, state, "GET", path, &Value::Null).await?;
+            let total = list["apps"].as_array().map_or(0, Vec::len);
+            if let Some(apps) = list["apps"].as_array_mut() {
+                apps.retain(|a| a["admin_cli"] != true);
+            }
+            let without = list["apps"].as_array().map_or(0, Vec::len);
+            let head = format!("{without} of {total} apps have no admin CLI:");
+            Ok(format!("{head}\n{}", listing(&list)))
         }
         Ask::Show { id, json } => {
             let app = json_of(home, state, "GET", &format!("/{id}"), &Value::Null).await?;

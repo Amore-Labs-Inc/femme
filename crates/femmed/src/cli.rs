@@ -263,6 +263,9 @@ pub enum Command {
         /// Print JSON.
         #[arg(long)]
         json: bool,
+        /// List only the apps that have no admin CLI.
+        #[arg(long)]
+        no_admin: bool,
         #[command(subcommand)]
         cmd: Option<AppsCmd>,
     },
@@ -1016,6 +1019,7 @@ pub async fn run(cli: Cli) -> ExitCode {
             all,
             fresh,
             json,
+            no_admin,
             cmd,
         } => {
             use crate::apps::{Ask, What};
@@ -1058,6 +1062,7 @@ pub async fn run(cli: Cli) -> ExitCode {
                 Err(other) => other,
             };
             let ask = match cmd {
+                None if no_admin => Ask::NoAdmin { all },
                 None => Ask::List { all, fresh, json },
                 Some(AppsCmd::Show { id, json }) => Ask::Show { id, json },
                 Some(AppsCmd::Notes { id, set, append }) => Ask::Notes { id, set, append },

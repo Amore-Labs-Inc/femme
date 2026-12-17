@@ -83,12 +83,14 @@ An app that was found and has no manifest still shows, under an id made from its
 `femmed apps adopt` writes a manifest for each of those. The folder is a git repository: every
 change `femmed` makes is a commit, so an agent's edit can be read and undone.
 
-An app with `admin.cli = "none"` shows as **no admin CLI**.
+An app with `admin.cli = "none"` (or none written) shows as **no admin CLI**, and
+`femmed apps --no-admin` lists those: they are administered through `femmed apps exec` alone.
 
 ## Commands
 
 ```
 femmed apps [--all] [--fresh] [--json]   id, status, where, why it counts as in use, its domain
+femmed apps --no-admin [--all]           only the apps that have no admin CLI
 femmed apps show <id> [--json]           one app: domains, repo, env names, admin CLI, notes
 femmed apps notes <id>                   the notes kept about it
 femmed apps notes <id> --append "…"      add a line (or --set "…" to replace them)
