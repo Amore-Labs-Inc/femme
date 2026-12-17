@@ -304,6 +304,71 @@ pub enum AppsCmd {
     Adopt,
     /// What discovery could not reach or match.
     Doctor,
+    /// Runs a command inside the app's production container (as root unless `--user`), or on
+    /// its host for a service. What it prints comes back with every secret FEMME knows replaced
+    /// by `[its name]`. One word after `--` is a shell line, several are a program and its
+    /// arguments: `femmed apps exec exposure-ai -- 'ls /app | head'`.
+    Exec {
+        id: String,
+        /// For a compose app: the service to go into.
+        #[arg(long, default_value = "")]
+        service: String,
+        /// The user to run as inside the container (default: root).
+        #[arg(long)]
+        user: Option<String>,
+        /// The command, after `--`.
+        #[arg(last = true, required = true)]
+        cmd: Vec<String>,
+    },
+    /// Runs the app's admin CLI (the one its manifest names) with these arguments. An app
+    /// without one says so.
+    Admin {
+        id: String,
+        /// The arguments, after `--`.
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
+    /// The app's logs, with the secrets taken out.
+    Logs {
+        id: String,
+        /// How many of the last lines.
+        #[arg(long, default_value_t = 100)]
+        tail: u32,
+        /// Only since then: `1h`, `30m`, `2026-12-17`.
+        #[arg(long)]
+        since: Option<String>,
+        /// Keep printing as lines come.
+        #[arg(long, short)]
+        follow: bool,
+        /// For a compose app: the service whose logs.
+        #[arg(long, default_value = "")]
+        service: String,
+    },
+    /// An app's environment variables as the vault holds them: names, and values only where
+    /// they are not secrets. `set`, `rm`, `undo` and `sync` change them and write them to
+    /// Dokploy; `run` uses them for a command here.
+    Env {
+        id: String,
+        #[command(subcommand)]
+        cmd: Option<EnvCmd>,
+    },
+    /// The apps' secrets as a whole: `import` takes every Dokploy app's environment into the
+    /// vault (Dokploy is only read).
+    Secrets {
+        #[command(subcommand)]
+        cmd: SecretsCmd,
+    },
+    /// Deploys a Dokploy app: its source is fetched and built.
+    Deploy { id: String },
+    /// Builds and starts a Dokploy app again from the source it has.
+    Redeploy { id: String },
+    /// Restarts an app: a Dokploy app with its environment as saved, a container, a service,
+    /// a machine (a reboot).
+    Restart { id: String },
+    /// Stops an app.
+    Stop { id: String },
+    /// Starts an app that is stopped.
+    Start { id: String },
     /// What happened to the apps lately: deployed, down, up, made, removed, env changed.
     Events {
         /// How many of the newest to print.
@@ -313,6 +378,66 @@ pub enum AppsCmd {
         #[arg(long)]
         json: bool,
     },
+}
+
+/// What `femmed apps env <id>` does besides listing.
+#[derive(Debug, Subcommand)]
+pub enum EnvCmd {
+    /// Sets a variable and applies it. The value is read from stdin (never an argument),
+    /// unless it comes from elsewhere without being shown: `--from-key`, `--from`, `--generate`.
+    Set {
+        name: String,
+        /// Take the value of this key of the vault (`femmed keys`).
+        #[arg(long, conflicts_with_all = ["from", "generate"])]
+        from_key: Option<String>,
+        /// Take the value of another app's variable: `app:NAME`.
+        #[arg(long, conflicts_with = "generate")]
+        from: Option<String>,
+        /// Make a new random secret of this many bytes.
+        #[arg(long)]
+        generate: Option<u64>,
+        /// Mark it a secret: its value is never shown to an agent.
+        #[arg(long, conflicts_with = "plain")]
+        secret: bool,
+        /// Mark it plain: its value is shown. For a variable that is a secret now, only the
+        /// user does this, in the desktop or the phone.
+        #[arg(long)]
+        plain: bool,
+        /// Write it to Dokploy without restarting or rebuilding the app.
+        #[arg(long)]
+        no_deploy: bool,
+    },
+    /// Removes a variable.
+    Rm {
+        name: String,
+        /// Write it to Dokploy without restarting or rebuilding the app.
+        #[arg(long)]
+        no_deploy: bool,
+    },
+    /// Puts back the values from before the last change.
+    Undo,
+    /// Writes what the vault changed to Dokploy. A variable changed on both sides waits for
+    /// `--pull` (Dokploy's value wins) or `--push` (the vault's).
+    Sync {
+        #[arg(long, conflicts_with = "push")]
+        pull: bool,
+        #[arg(long)]
+        push: bool,
+    },
+    /// Runs a command on this machine with the app's variables in its environment; what it
+    /// prints comes back without the secrets.
+    Run {
+        /// The command, after `--`.
+        #[arg(last = true, required = true)]
+        cmd: Vec<String>,
+    },
+}
+
+/// What `femmed apps secrets` does.
+#[derive(Debug, Subcommand)]
+pub enum SecretsCmd {
+    /// Takes the environment of every Dokploy app into the vault. Dokploy is only read.
+    Import,
 }
 
 /// What `femmed keys` does besides listing.
@@ -859,7 +984,45 @@ pub async fn run(cli: Cli) -> ExitCode {
             json,
             cmd,
         } => {
-            use crate::apps::Ask;
+            use crate::apps::{Ask, What};
+            let cfg = Config::load();
+            // What runs where the app runs prints as it goes and ends with its own status.
+            let inside = match cmd {
+                Some(AppsCmd::Exec {
+                    id,
+                    service,
+                    user,
+                    cmd,
+                }) => Ok((id, service, What::Exec { cmd, user })),
+                Some(AppsCmd::Admin { id, args }) => Ok((id, String::new(), What::Admin { args })),
+                Some(AppsCmd::Logs {
+                    id,
+                    tail,
+                    since,
+                    follow,
+                    service,
+                }) => Ok((
+                    id,
+                    service,
+                    What::Logs {
+                        tail,
+                        since,
+                        follow,
+                    },
+                )),
+                other => Err(other),
+            };
+            let cmd = match inside {
+                Ok((id, service, what)) => {
+                    return crate::apps::run_in(&cfg.home, &cfg.state_dir, &id, &service, what)
+                        .await;
+                }
+                Err(Some(AppsCmd::Env {
+                    id,
+                    cmd: Some(EnvCmd::Run { cmd }),
+                })) => return crate::apps::env_run(&cfg.state_dir, &id, &cmd),
+                Err(other) => other,
+            };
             let ask = match cmd {
                 None => Ask::List { all, fresh, json },
                 Some(AppsCmd::Show { id, json }) => Ask::Show { id, json },
@@ -869,8 +1032,76 @@ pub async fn run(cli: Cli) -> ExitCode {
                 Some(AppsCmd::Adopt) => Ask::Adopt,
                 Some(AppsCmd::Doctor) => Ask::Doctor,
                 Some(AppsCmd::Events { last, json }) => Ask::Events { last, json },
+                Some(AppsCmd::Env { id, cmd: None }) => Ask::Env { id },
+                Some(AppsCmd::Env { id, cmd: Some(cmd) }) => match cmd {
+                    EnvCmd::Set {
+                        name,
+                        from_key,
+                        from,
+                        generate,
+                        secret,
+                        plain,
+                        no_deploy,
+                    } => {
+                        let mut how = serde_json::json!({"name": name, "deploy": !no_deploy});
+                        if secret || plain {
+                            how["secret"] = secret.into();
+                        }
+                        match (from_key, from, generate) {
+                            (Some(key), _, _) => how["from_key"] = key.into(),
+                            (_, Some(from), _) => how["from"] = from.into(),
+                            (_, _, Some(n)) => how["generate"] = n.into(),
+                            // The value comes on stdin, so that it is never an argument.
+                            _ => match crate::keys::read_value() {
+                                Ok(value) => {
+                                    // A line as `echo` ends it is the value without its end.
+                                    how["value"] = value.trim_end_matches(['\n', '\r']).into();
+                                }
+                                Err(e) => return finish("apps env set", Err(e.into())),
+                            },
+                        }
+                        Ask::EnvSet { id, how }
+                    }
+                    EnvCmd::Rm { name, no_deploy } => Ask::EnvRm {
+                        id,
+                        name,
+                        deploy: !no_deploy,
+                    },
+                    EnvCmd::Undo => Ask::EnvUndo { id },
+                    EnvCmd::Sync { pull, push } => Ask::EnvSync {
+                        id,
+                        side: match (pull, push) {
+                            (true, _) => Some("pull"),
+                            (_, true) => Some("push"),
+                            _ => None,
+                        },
+                    },
+                    EnvCmd::Run { .. } => unreachable!("handled above"),
+                },
+                Some(AppsCmd::Secrets {
+                    cmd: SecretsCmd::Import,
+                }) => Ask::Import,
+                Some(AppsCmd::Deploy { id }) => Ask::Act {
+                    id,
+                    action: "deploy",
+                },
+                Some(AppsCmd::Redeploy { id }) => Ask::Act {
+                    id,
+                    action: "redeploy",
+                },
+                Some(AppsCmd::Restart { id }) => Ask::Act {
+                    id,
+                    action: "restart",
+                },
+                Some(AppsCmd::Stop { id }) => Ask::Act { id, action: "stop" },
+                Some(AppsCmd::Start { id }) => Ask::Act {
+                    id,
+                    action: "start",
+                },
+                Some(AppsCmd::Exec { .. } | AppsCmd::Admin { .. } | AppsCmd::Logs { .. }) => {
+                    unreachable!("handled above")
+                }
             };
-            let cfg = Config::load();
             match crate::apps::cli(&cfg.home, &cfg.state_dir, ask).await {
                 Ok(text) => {
                     println!("{text}");

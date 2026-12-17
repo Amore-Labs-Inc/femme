@@ -342,7 +342,18 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
         // The user's apps, wherever they run (`apps/`).
         Req::BoardApi { method, path, body } if crate::apps::is_ours(&path) => {
             let (home, state) = (&d.cfg.home, &d.cfg.state_dir);
-            let (status, body) = crate::apps::call(home, state, &method, &path, &body).await;
+            // An enrolled desktop or phone is the user; the local socket is anything on the box.
+            let who = if ctx.device.is_nil() || ctx.device == super::SSH {
+                crate::apps::Who::Local("the daemon's socket".to_owned())
+            } else {
+                let devices = d.store.read(auth::list_devices).ok();
+                let name = devices
+                    .and_then(|all| all.into_iter().find(|dev| dev.id == ctx.device))
+                    .map_or_else(|| "a device".to_owned(), |dev| dev.name);
+                crate::apps::Who::Device(name)
+            };
+            let (status, body) =
+                crate::apps::call_as(home, state, &who, &method, &path, &body).await;
             Ok(Resp::BoardApi { status, body })
         }
         Req::BoardApi { method, path, body } => {
