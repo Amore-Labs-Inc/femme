@@ -117,6 +117,13 @@ pub(crate) fn diff(
     out
 }
 
+/// When the log was last written: what a held request watches.
+pub(crate) fn stamp(state: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(file(state))
+        .and_then(|m| m.modified())
+        .ok()
+}
+
 /// Every event kept, oldest first.
 fn all(state: &Path) -> Vec<Event> {
     std::fs::read_to_string(file(state))

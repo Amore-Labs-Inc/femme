@@ -98,6 +98,22 @@ impl Usage {
             .sum()
     }
 
+    /// The last day the app received anything or one of its sites was asked for.
+    pub(crate) fn last_day(&self, key: &str, sites: &[String]) -> Option<String> {
+        let bytes = self
+            .days
+            .iter()
+            .rev()
+            .find(|(_, apps)| apps.contains_key(key));
+        let asked = self
+            .requests
+            .iter()
+            .rev()
+            .find(|(_, by)| sites.iter().any(|s| by.contains_key(s)));
+        let days = [bytes, asked];
+        days.into_iter().flatten().map(|(day, _)| day.clone()).max()
+    }
+
     /// Keeps it (through a temporary file).
     pub(crate) fn save(&self, state: &Path) -> std::io::Result<()> {
         let path = file(state);
