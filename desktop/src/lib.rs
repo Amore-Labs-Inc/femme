@@ -7,6 +7,7 @@
 
 pub mod accounts;
 pub mod app;
+pub mod appscreen;
 pub mod bench;
 pub mod board;
 pub mod composer;
