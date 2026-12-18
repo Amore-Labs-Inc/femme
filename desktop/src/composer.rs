@@ -9,6 +9,7 @@
 mod chips;
 mod disk;
 mod draft;
+mod esc;
 mod files;
 mod history;
 mod model_pick;
@@ -30,10 +31,10 @@ use femme_proto::state::{Agent, Context as Xp, Row, SessionStatus};
 use femme_proto::{OpId, Sid};
 use gpui::{
     deferred, div, prelude::FluentBuilder as _, px, relative, App, AppContext as _, ClipboardEntry,
-    ClipboardItem, Context, Div, Entity, ExternalPaths, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, Keystroke, KeystrokeEvent, ModifiersChangedEvent,
-    ParentElement as _, PathPromptOptions, Render, Rgba, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    ClipboardItem, Context, Div, Entity, EntityInputHandler as _, ExternalPaths, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, Keystroke, KeystrokeEvent,
+    ModifiersChangedEvent, ParentElement as _, PathPromptOptions, Render, Rgba, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
 };
 use gpui_component::input::{Escape, InputEvent, Textarea, TextareaState};
 use gpui_component::tooltip::Tooltip;
@@ -122,6 +123,11 @@ pub struct Composer {
     history: HashMap<Sid, history::History>,
     /// Where Up and Down have got to in the selected session's history.
     browse: history::Browse,
+    /// The last Esc in the window, to tell a held Esc from a press ([`esc`]).
+    esc_repeats: esc::Repeats,
+    /// The Esc going down now ended something in the message box ([`Composer::esc_key`]): its
+    /// `Escape` action must not interrupt. Set again on every Esc.
+    esc_quiet: bool,
     /// Per session, whether its newest row is still the user's prompt: Esc then takes it back.
     fresh: HashMap<Sid, takeback::Fresh>,
     /// The last prompt sent in each session, kept so that a take-back restores it as it was.
@@ -279,6 +285,8 @@ impl Composer {
             model_picker: None,
             history: HashMap::new(),
             browse: history::Browse::default(),
+            esc_repeats: esc::Repeats::default(),
+            esc_quiet: false,
             fresh: HashMap::new(),
             last_sent: HashMap::new(),
             suggestion: None,
@@ -416,6 +424,9 @@ impl Composer {
     /// The `/` menu's keys go the same way, for the same reason (the input binds Tab, Up, Down,
     /// Enter and Esc).
     fn intercept(&mut self, ev: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let bare_esc = ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified();
+        // Wherever the keyboard is: the press that closed a card elsewhere counts.
+        let repeat = self.esc_repeats.key(bare_esc, Instant::now());
         let here = self
             .input
             .as_ref()
@@ -442,6 +453,10 @@ impl Composer {
         if !self.menu_key(k, window, cx) {
             if k.key == "tab" && !m.modified() && self.toggle_suggestion(cx) {
                 cx.stop_propagation();
+                return;
+            }
+            if bare_esc {
+                self.esc_key(repeat, window, cx);
                 return;
             }
             self.history_key(k, window, cx);
@@ -684,6 +699,32 @@ impl Composer {
         cx.notify();
     }
 
+    /// A bare Esc in the message box, ahead of its `Escape` action (the dictation, the picker and
+    /// the `/` menu have had theirs): it ends history browsing, hides the suggestion line or lets
+    /// the input method drop what it composes, and then does not interrupt; a held Esc does
+    /// nothing ([`esc::owner`]).
+    fn esc_key(&mut self, repeat: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let composing = self.input.clone().is_some_and(|input| {
+            input.update(cx, |i, cx| i.marked_text_range(window, cx).is_some())
+        });
+        let open = esc::Open {
+            browsing: self.browse.active(),
+            suggestion: self.shown_suggestion(cx).is_some(),
+            composing,
+            ..esc::Open::default()
+        };
+        let owner = esc::owner(open, repeat);
+        self.esc_quiet = owner != esc::Esc::Interrupt;
+        match owner {
+            esc::Esc::Browse => self.browse.end(),
+            esc::Esc::Suggestion => {
+                self.suggestion = None;
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
     /// Up on the input's first row brings back the previous prompt sent in the session, again for
     /// older ones; Down on its last row goes forward, and past the newest gives back the draft
     /// typed before. Elsewhere in a multi-line text the keys move the caret as usual. Esc ends it.
@@ -691,10 +732,6 @@ impl Composer {
         let (Some(input), Some(sid)) = (self.input.clone(), self.session) else {
             return;
         };
-        if k.key == "escape" {
-            self.browse.end();
-            return;
-        }
         if k.modifiers.modified() || !matches!(k.key.as_str(), "up" | "down") {
             return;
         }
@@ -1310,8 +1347,9 @@ impl Composer {
 
     /// Esc interrupts a working session, or takes the prompt back when nothing of a reply has
     /// shown yet; otherwise it is left for whoever else binds it.
+    /// An Esc that ended something here ([`Composer::esc_key`]) goes no further than that.
     fn on_escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.interrupt(window, cx) {
+        if std::mem::take(&mut self.esc_quiet) || !self.interrupt(window, cx) {
             cx.propagate();
         }
     }
