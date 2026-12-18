@@ -2493,7 +2493,7 @@ fn retention_purges_closed_sessions_after_30_days_and_nothing_else() {
     assert_eq!((count(&s, "items"), count(&s, "blobs")), (8, 2));
     let before = s.rev().unwrap();
 
-    let rep = s.retain(NOW).unwrap();
+    let rep = s.retain_with(NOW, &month()).unwrap();
     assert_eq!(
         (rep.sessions, rep.items, rep.orphan_blobs, rep.evicted_blobs),
         (1, 4, 1, 0),
@@ -2545,11 +2545,16 @@ fn retention_purges_closed_sessions_after_30_days_and_nothing_else() {
         matches!(&delta[0], Row::Tombstone { entity: Entity::Session, id, .. } if *id == old.id.to_string())
     );
     // nothing left to do
-    assert_eq!(s.retain(NOW).unwrap(), femme_store::RetainReport::default());
+    assert_eq!(
+        s.retain_with(NOW, &month()).unwrap(),
+        femme_store::RetainReport::default()
+    );
     // 30 days is the line: at exactly the ttl it is still kept, a moment later it goes
-    let line = s.retain(NOW - 29 * DAY + 30 * DAY).unwrap();
+    let line = s.retain_with(NOW - 29 * DAY + 30 * DAY, &month()).unwrap();
     assert_eq!(line.sessions, 0);
-    let gone = s.retain(NOW - 29 * DAY + 30 * DAY + 1).unwrap();
+    let gone = s
+        .retain_with(NOW - 29 * DAY + 30 * DAY + 1, &month())
+        .unwrap();
     assert_eq!((gone.sessions, gone.purged_sessions), (1, vec![recent.id]));
 }
 
@@ -2573,7 +2578,7 @@ fn a_failing_later_step_is_a_warning_and_the_purged_sessions_are_still_reported(
     let other = Connection::open(&path).unwrap();
     other.execute_batch("CREATE TRIGGER no_ops_delete BEFORE DELETE ON ops BEGIN SELECT RAISE(ABORT, 'boom'); END;").unwrap();
 
-    let rep = s.retain(NOW).unwrap();
+    let rep = s.retain_with(NOW, &month()).unwrap();
     assert_eq!(
         (rep.sessions, rep.purged_sessions.clone()),
         (1, vec![old.id]),
@@ -3762,7 +3767,7 @@ fn clients_that_follow_changes_since_always_equal_the_store() {
             clock += rng.below(3 * DAY as u64 / 2) as i64; // 0.75 days a step: 14-day and 30-day limits pass often
             random_step(&s, &mut rng, clock);
             if rng.below(12) == 0 {
-                let r = s.retain(clock).unwrap();
+                let r = s.retain_with(clock, &month()).unwrap();
                 seen.purged_sessions += r.sessions;
                 seen.purged_tombstones += r.tombstones;
             }
@@ -3964,4 +3969,20 @@ fn push_registrations_follow_their_device() {
         s.write(|tx| tx.push_register(Id::new(), PushPlatform::Ntfy, "x", &PushRules::default())),
         Err(Error::NotFound)
     ));
+}
+
+/// The purge rules as they were before the owner chose to keep every chat: closed sessions go
+/// after 30 days. The mechanism is tested with these; the default keeps everything.
+fn month() -> Caps {
+    Caps {
+        closed_session_ttl_ms: 30 * 86_400_000,
+        ..Caps::default()
+    }
+}
+
+#[test]
+fn by_default_no_chat_is_ever_purged() {
+    let caps = Caps::default();
+    assert_eq!(caps.closed_session_ttl_ms, i64::MAX);
+    assert_eq!(caps.blob_total_bytes, u64::MAX);
 }

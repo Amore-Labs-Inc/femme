@@ -249,7 +249,7 @@ devices(id PK, name, spki_sha256 UNIQUE, created, last_seen, revoked)
 web_sessions(token_sha256 PK, expires)   api_keys(name PK, key, github_token, github_login, git_name, git_email, created)
 keybindings(device, json)   items_fts FTS5 (M4)
 ```
-Retention (daily job + alarm at 1 GiB): terminal bytes never stored; tool output > 4 KiB → blob (cap 1 MiB each, 512 MiB total, oldest out); items/blobs of closed sessions deleted after 30 days; tombstones 14 days; ops 24 h; spool truncated below committed offset, deleted with the session; incremental vacuum nightly; no git checkpoint refs. Issues: per-field merge on `base_rev`, 409 only on same-field conflict (`field_revs`). No CRDT (Loro 1.17 only if offline multi-device text editing ships).
+Retention (daily job + alarm at 1 GiB): terminal bytes never stored; tool output > 4 KiB → blob (cap 1 MiB each; no total cap); chats are never deleted, closed or not (the owner's call, 2026-12-18); tombstones 14 days; ops 24 h; spool truncated below committed offset, deleted with the session; incremental vacuum nightly; no git checkpoint refs. Issues: per-field merge on `base_rev`, 409 only on same-field conflict (`field_revs`). No CRDT (Loro 1.17 only if offline multi-device text editing ships).
 Migration: first start imports `issues.json` (ids kept), `sessions.json` (tokens hashed), `api-keys.json`, repos from `meta.json`, moves originals to `backups/`; idempotent. `femmed export-json` allows rollback to femme-board.
 
 ---

@@ -3,15 +3,16 @@
 //!
 //! What it deletes, and only this, in this order, each step in a write transaction of its own:
 //!
-//! 1. sessions closed more than 30 days ago, with their panes and items (a `Session` tombstone
-//!    stays, so a client that still shows the session drops it);
+//! 1. sessions closed longer ago than [`Caps::closed_session_ttl_ms`] (never, by default: the owner
+//!    keeps every chat), with their panes and items (a `Session` tombstone stays, so a client that
+//!    still shows the session drops it);
 //! 2. blobs no item refers to any more;
 //! 3. tombstones older than 14 days. This is what makes old cursors untrustworthy: the largest
 //!    rev among the tombstones just purged becomes `meta.tomb_horizon`, and
 //!    [`changes_since`](crate::sync::changes_since) answers `reset` to any cursor below it;
 //! 4. request-dedup rows ([`ops`](crate::Tx::op_record)) older than 24 hours;
 //! 5. expired web sessions;
-//! 6. the oldest blobs while the stored blob bytes exceed the cap (the items keep their preview
+//! 6. the oldest blobs while the stored blob bytes exceed the cap (none by default; the items keep their preview
 //!    and lose the full text; reading such a blob answers `None`; the items' revs do not change,
 //!    so a client may keep a `blob_hash` whose blob is gone);
 //! 7. free pages go back to the filesystem (incremental vacuum in chunks of 1000 pages, each in
@@ -35,23 +36,26 @@ const VACUUM_CHUNK: u64 = 1000;
 /// How much each kind of data is kept. [`Caps::default`] is what production uses; tests shrink it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Caps {
-    /// A closed session is purged this long after it was closed (default 30 days).
+    /// A closed session is purged this long after it was closed (default: never, the owner keeps
+    /// every chat).
     pub closed_session_ttl_ms: i64,
     /// A tombstone is purged this long after it was written (default 14 days).
     pub tombstone_ttl_ms: i64,
     /// A request-dedup row is purged this long after it was written (default 24 hours).
     pub ops_ttl_ms: i64,
-    /// Most bytes the `blobs` table may hold, measured as stored (zstd'd; default 512 MiB).
+    /// Most bytes the `blobs` table may hold, measured as stored (zstd'd; default: no cap, the
+    /// owner keeps every chat's full text).
     pub blob_total_bytes: u64,
 }
 
 impl Default for Caps {
     fn default() -> Self {
         Caps {
-            closed_session_ttl_ms: 30 * DAY_MS,
+            // the owner's call (2026-12-18): no chat data is ever deleted
+            closed_session_ttl_ms: i64::MAX,
             tombstone_ttl_ms: 14 * DAY_MS,
             ops_ttl_ms: DAY_MS,
-            blob_total_bytes: 512 << 20,
+            blob_total_bytes: u64::MAX,
         }
     }
 }
