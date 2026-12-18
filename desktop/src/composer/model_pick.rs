@@ -8,7 +8,17 @@ use femme_proto::state::Agent;
 pub const GROUPS: &[(&str, &[&str])] = &[
     ("Claude", &["opus", "sonnet", "haiku", "fable"]),
     ("Codex", &["astra", "terra", "sol", "luna", "codex"]),
-    ("Others", &["deepseek", "antigravity", "subq", "inkling"]),
+    (
+        "Gemini",
+        &[
+            "neon",
+            "carbon",
+            "hydrogen",
+            "orchestrator-neon",
+            "orchestrator",
+        ],
+    ),
+    ("Others", &["deepseek", "subq", "inkling"]),
 ];
 
 /// Where the picker is: the models, or the efforts of the model picked.
@@ -41,13 +51,15 @@ pub fn models() -> Vec<&'static str> {
         .collect()
 }
 
-/// The efforts `name` takes ([`super::slash::levels`]): none for DeepSeek and the engines.
+/// The efforts `name` takes ([`super::slash::levels`]): none for DeepSeek, the orchestrators and
+/// the engines.
 pub fn efforts(name: &str) -> &'static [&'static str] {
     super::slash::levels(name)
 }
 
 /// The `/model` name the chat runs on now, to mark: Claude's by its id, Codex's by its family
-/// (`gpt-6.1-terra`), the other engines by what they are.
+/// (`gpt-6.1-terra`), Gemini's by its tier (`gemini-4-neon-high`; agy's default is Neon), the
+/// other engines by what they are.
 pub fn current(agent: Agent, model: Option<&str>) -> Option<&'static str> {
     let m = model.unwrap_or("").to_lowercase();
     let has = |n: &str| m.contains(n);
@@ -59,7 +71,13 @@ pub fn current(agent: Agent, model: Option<&str>) -> Option<&'static str> {
             .copied()
             .find(|n| has(n))
             .or(Some("codex")),
-        Agent::Antigravity => Some("antigravity"),
+        Agent::Antigravity if has("orchestrator") && has("neon") => Some("orchestrator-neon"),
+        Agent::Antigravity if has("orchestrator") => Some("orchestrator"),
+        Agent::Antigravity => GROUPS[2].1[..3]
+            .iter()
+            .copied()
+            .find(|n| has(n))
+            .or(Some("neon")),
         Agent::Opencode if has("subq") || has("savant") => Some("subq"),
         Agent::Pi if has("inkling") => Some("inkling"),
         Agent::Pi if has("deepseek") => Some("deepseek"),
@@ -156,8 +174,8 @@ mod tests {
         assert_eq!(p.key("enter"), Key::Pick("model opus xhigh".into()));
         assert!(p.back());
         assert_eq!((p.model, p.lit), (None, 0));
-        let anti = models().iter().position(|m| *m == "antigravity").unwrap();
-        assert_eq!(p.choose(anti), Key::Pick("model antigravity".into()));
+        let subq = models().iter().position(|m| *m == "subq").unwrap();
+        assert_eq!(p.choose(subq), Key::Pick("model subq".into()));
         assert_eq!(p.key("escape"), Key::Close);
         assert_eq!(p.key("x"), Key::No);
     }
@@ -174,7 +192,7 @@ mod tests {
         assert_eq!(p.key("enter"), Key::Pick("model terra ultra".into()));
         assert_eq!(shown("astra"), "gpt astra");
         assert_eq!(shown("subq"), "subq savant");
-        assert!(efforts("deepseek").is_empty() && efforts("antigravity").is_empty());
+        assert!(efforts("deepseek").is_empty() && efforts("subq").is_empty());
         assert_eq!(efforts("codex").last(), Some(&"ultra"));
         assert_eq!(efforts("astra").last(), Some(&"persistent"));
         let mut p = Picker::open(Some("astra"));
@@ -187,5 +205,36 @@ mod tests {
             Some("opus")
         );
         assert_eq!(current(Agent::Pi, Some("inkling-2-mini")), Some("inkling"));
+    }
+
+    #[test]
+    fn gemini_has_its_tiers_and_orchestrators() {
+        assert_eq!(GROUPS[2].0, "Gemini");
+        assert!(!models().contains(&"antigravity"));
+        assert_eq!(shown("neon"), "gemini neon");
+        assert_eq!(shown("orchestrator-neon"), "orchestrator (neon)");
+        assert_eq!(shown("orchestrator"), "orchestrator (carbon)");
+        assert_eq!(efforts("neon"), ["low", "medium", "high", "xhigh"]);
+        assert_eq!(efforts("hydrogen").last(), Some(&"xhigh"));
+        assert_eq!(efforts("carbon"), ["low", "medium", "high"]);
+        assert!(efforts("orchestrator").is_empty());
+        // a tier asks for its level, lit on high; an orchestrator is picked at once
+        let mut p = Picker::open(Some("neon"));
+        assert_eq!(p.key("enter"), Key::Moved);
+        assert_eq!(efforts("neon")[p.lit], "high");
+        assert_eq!(p.key("enter"), Key::Pick("model neon high".into()));
+        let mut p = Picker::open(Some("orchestrator-neon"));
+        assert_eq!(p.key("enter"), Key::Pick("model orchestrator-neon".into()));
+        // the chat's own model, by agy's id
+        let on = |m: &str| current(Agent::Antigravity, Some(m));
+        assert_eq!(on("gemini-4-neon-high"), Some("neon"));
+        assert_eq!(on("gemini-4-carbon-low"), Some("carbon"));
+        assert_eq!(on("gemini-4-hydrogen-xhigh"), Some("hydrogen"));
+        assert_eq!(
+            on("gemini-pro-orchestrator-neon"),
+            Some("orchestrator-neon")
+        );
+        assert_eq!(on("gemini-pro-orchestrator"), Some("orchestrator"));
+        assert_eq!(current(Agent::Antigravity, None), Some("neon"));
     }
 }

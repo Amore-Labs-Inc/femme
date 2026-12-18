@@ -1099,12 +1099,13 @@ impl Composer {
         }
         // `/model`'s list: a Claude model asks for its effort next, then both are sent; DeepSeek
         // (no effort) switches at once
-        // a Codex model in a Codex chat: one prompt, `/model astra high`, switches both
+        // a Codex model in a Codex chat, or a Gemini one in an Antigravity chat: one prompt,
+        // `/model astra high`, switches both
+        let whole = |row: &str| slash::is_codex(row) || slash::is_gemini(row);
         let send = match slash::model_and_effort(name) {
-            Some(_) if slash::is_codex(name) => Some((format!("/{name}"), None)),
+            Some(_) if whole(name) => Some((format!("/{name}"), None)),
             Some((model, effort)) => Some((model, Some(effort))),
-            None => (name == "model deepseek" || slash::is_codex(name))
-                .then(|| (format!("/{name}"), None)),
+            None => (name == "model deepseek" || whole(name)).then(|| (format!("/{name}"), None)),
         };
         if let Some((model, effort)) = send {
             input.update(cx, |input, cx| input.set_value(model, window, cx));

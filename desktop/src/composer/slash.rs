@@ -16,7 +16,11 @@ pub const MODELS: &[&str] = &[
     "model haiku",
     "model fable",
     "model deepseek",
-    "model antigravity",
+    "model neon",
+    "model carbon",
+    "model hydrogen",
+    "model orchestrator-neon",
+    "model orchestrator",
     "model codex",
     "model astra",
     "model terra",
@@ -40,6 +44,38 @@ const ENGINES: &[(&str, &str)] = &[
 /// the chat to Codex.
 const CODEX: &[&str] = &["astra", "terra", "sol", "luna"];
 
+/// Antigravity's Gemini models, as `/model` names them (`agy models`): the three tiers take a
+/// level, the orchestrators none. In an Antigravity chat they switch in place, elsewhere they move
+/// the chat to Antigravity.
+const GEMINI: &[&str] = &[
+    "neon",
+    "carbon",
+    "hydrogen",
+    "orchestrator-neon",
+    "orchestrator",
+];
+
+/// Whether a `/model` row (`model neon high`, `model orchestrator`) is one of Antigravity's
+/// Gemini models.
+pub fn is_gemini(row: &str) -> bool {
+    row.strip_prefix("model ")
+        .and_then(|r| r.split(' ').next())
+        .is_some_and(|n| GEMINI.contains(&n))
+}
+
+/// The id agy knows a Gemini `/model` name and level by (`gemini-4-neon-high`), as the daemon's
+/// `models::resolve` maps it: a tier's level is `high` unless said.
+fn gemini_id(name: &str, effort: &str) -> String {
+    match name {
+        "orchestrator-neon" => "gemini-pro-orchestrator-neon".to_owned(),
+        "orchestrator" => "gemini-pro-orchestrator".to_owned(),
+        tier => {
+            let level = if effort.is_empty() { "high" } else { effort };
+            format!("gemini-4-{tier}-{level}")
+        }
+    }
+}
+
 /// Whether `/model <name>` is Codex's: a family, or `codex` (Codex's default model).
 fn codex_like(name: &str) -> bool {
     name == "codex" || CODEX.contains(&name)
@@ -52,9 +88,12 @@ pub fn is_codex(row: &str) -> bool {
         .is_some_and(codex_like)
 }
 
-/// Whether `/model <name>` takes no effort after it (DeepSeek and the other engines).
+/// Whether `/model <name>` takes no effort after it (DeepSeek, the orchestrators and the other
+/// engines).
 fn no_effort(name: &str) -> bool {
-    name == "deepseek" || ENGINES.iter().any(|(n, _)| *n == name)
+    name == "deepseek"
+        || name.starts_with("orchestrator")
+        || ENGINES.iter().any(|(n, _)| *n == name)
 }
 
 /// Whether a picked `/model` row (`model opus high`, `model antigravity`) is more than the chat on
@@ -67,6 +106,9 @@ pub fn needs_new_chat(agent: Agent, row: &str) -> bool {
     let name = name.split(' ').next().unwrap_or("");
     if codex_like(name) {
         return agent != Agent::Codex;
+    }
+    if GEMINI.contains(&name) {
+        return agent != Agent::Antigravity;
     }
     agent != Agent::Claude || ENGINES.iter().any(|(n, _)| *n == name)
 }
@@ -85,6 +127,13 @@ pub fn fresh_chat(row: &str, cwd: &str) -> Option<Req> {
     let (name, effort) = rest.split_once(' ').unwrap_or((rest, ""));
     let req = match name {
         "antigravity" => session::new_antigravity(cwd),
+        n if GEMINI.contains(&n) => {
+            let mut req = session::new_antigravity(cwd);
+            if let Req::SessionCreate { model, .. } = &mut req {
+                *model = Some(gemini_id(n, effort));
+            }
+            req
+        }
         "codex" => session::new_codex(cwd),
         // the version is the daemon's to pick: the new chat is sent `/model` ([`after_fresh`])
         n if CODEX.contains(&n) => session::new_codex(cwd),
@@ -158,6 +207,14 @@ pub fn label(row: &str) -> String {
     if CODEX.contains(&m) {
         return format!("model gpt {m} {effort}").trim_end().to_owned();
     }
+    match m {
+        "orchestrator-neon" => return "model orchestrator (neon)".to_owned(),
+        "orchestrator" => return "model orchestrator (carbon)".to_owned(),
+        m if GEMINI.contains(&m) => {
+            return format!("model gemini {m} {effort}").trim_end().to_owned()
+        }
+        _ => {}
+    }
     if let Some((_, shown)) = ENGINES.iter().find(|(n, _)| *n == m) {
         return format!("model {shown}");
     }
@@ -172,8 +229,9 @@ pub fn label(row: &str) -> String {
 /// How hard a Claude model thinks (`/effort`), offered once its model is picked.
 pub const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
-/// The levels `/model <name>` takes after it: Claude's models Claude Code's, Codex's models each
-/// their own; none for DeepSeek and the other engines.
+/// The levels `/model <name>` takes after it: Claude's models Claude Code's, Codex's and Gemini's
+/// models each their own (`agy models`: Carbon stops at `high`); none for DeepSeek, the
+/// orchestrators and the other engines.
 // ponytail: a copy of what `codex debug models` said on 2026-12-17 (`persistent` is 6.3 Astra's,
 // the newest, which `/model astra` resolves to); ask the daemon for that list if they drift.
 pub fn levels(name: &str) -> &'static [&'static str] {
@@ -190,14 +248,19 @@ pub fn levels(name: &str) -> &'static [&'static str] {
             "persistent",
         ],
         "terra" | "sol" | "codex" => ULTRA,
+        "neon" | "hydrogen" => &EFFORTS[..4],
+        "carbon" => &EFFORTS[..3],
         _ => &[],
     }
 }
 
 /// What a level of `/model <name>` does, in its maker's own words: Claude Code's `/effort`, or
-/// what `codex debug models` says.
+/// what `codex debug models` says. Antigravity says nothing of its levels (`agy models` names
+/// them only), so Gemini's have no note.
 pub fn effort_note(name: &str, effort: &str) -> &'static str {
-    if codex_like(name) {
+    if GEMINI.contains(&name) {
+        ""
+    } else if codex_like(name) {
         match effort {
             "low" => "Fast responses with lighter reasoning",
             "medium" => "Balances speed and reasoning depth for everyday tasks",
@@ -361,7 +424,7 @@ mod tests {
         assert!(!needs_new_chat(Agent::Claude, "model opus high"));
         assert!(!needs_new_chat(Agent::Claude, "model deepseek"));
         // another engine, or any model from a non-Claude chat, does not
-        assert!(needs_new_chat(Agent::Claude, "model antigravity"));
+        assert!(needs_new_chat(Agent::Claude, "model subq"));
         assert!(needs_new_chat(Agent::Pi, "model opus high"));
         // a Claude model is whole once its effort is picked; the engines take none
         assert!(!is_whole("model opus"));
@@ -401,6 +464,48 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(fresh_chat("model nope", "/w"), None);
+    }
+
+    #[test]
+    fn gemini_switches_in_antigravity_and_moves_elsewhere() {
+        use femme_proto::state::Agent;
+        assert!(!needs_new_chat(Agent::Antigravity, "model neon high"));
+        assert!(!needs_new_chat(Agent::Antigravity, "model orchestrator"));
+        assert!(needs_new_chat(Agent::Claude, "model carbon low"));
+        assert!(needs_new_chat(Agent::Codex, "model orchestrator-neon"));
+        assert!(is_gemini("model hydrogen xhigh") && !is_gemini("model astra high"));
+        // a tier is whole with its level, an orchestrator at once
+        assert!(!is_whole("model neon"));
+        assert!(is_whole("model neon low"));
+        assert!(is_whole("model orchestrator-neon"));
+        assert_eq!(label("model neon xhigh"), "model gemini neon xhigh");
+        assert_eq!(label("model orchestrator"), "model orchestrator (carbon)");
+        assert_eq!(effort_note("carbon", "high"), "");
+        let model_of = |row: &str| match fresh_chat(row, "/w") {
+            Some(Req::SessionCreate { agent, model, .. }) => (agent, model),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            model_of("model hydrogen low"),
+            (Agent::Antigravity, Some("gemini-4-hydrogen-low".into()))
+        );
+        assert_eq!(
+            model_of("model orchestrator-neon"),
+            (
+                Agent::Antigravity,
+                Some("gemini-pro-orchestrator-neon".into())
+            )
+        );
+        assert_eq!(after_fresh("model neon high"), None);
+        assert_eq!(
+            engine_pick("model carbon medium", true, false, "/w"),
+            Some(Pick::Move("/model carbon medium".into()))
+        );
+        // typed: the tiers' levels are offered
+        assert_eq!(
+            matches("/model carbon h", &[]),
+            vec!["model carbon high".to_owned()]
+        );
     }
 
     #[test]

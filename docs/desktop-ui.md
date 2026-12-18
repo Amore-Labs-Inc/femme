@@ -66,19 +66,26 @@ Keep it current: when your module's public API changes, edit your section in the
   (typed, or picked from the `/` menu): it opens a picker over the input
   (`composer/model_pick.rs`), grouped by engine, with the chat's own model marked `now`: Claude
   (opus, sonnet, haiku, fable), Codex (gpt astra, terra, sol, luna, and `codex` on Codex's
-  default), others (deepseek, antigravity, subq savant, inkling 2 mini (uncensored)). Claude's and
-  Codex's models then ask their effort, each level with its maker's own description (Claude Code's
-  `/effort` wording, `codex debug models`). Codex's levels are per model (`slash::levels`): `ultra`
+  default), Gemini (gemini neon, carbon, hydrogen, orchestrator (neon), orchestrator (carbon):
+  Antigravity's, as `agy models` lists them), others (deepseek, subq savant, inkling 2 mini
+  (uncensored)). Claude's, Codex's and Gemini's tiers then ask their effort; Claude's and Codex's
+  levels carry their maker's own description (Claude Code's `/effort` wording, `codex debug
+  models`), Gemini's are names only (agy describes none): low to xhigh on neon and hydrogen, low to
+  high on carbon, none on the orchestrators. An Antigravity chat is marked on its tier
+  (`gemini-4-neon-high` is gemini neon). Codex's levels are per model (`slash::levels`): `ultra`
   (above `max`, runs subagents on its own) on astra, terra, sol and codex, not luna; `persistent`
   (keeps working until the task is done, up to 24 h) on astra, 6.3 being the newest. Arrows move, Enter or a
   click picks, Left goes back from the efforts, Esc closes. What it sends is the prompt the menu
   rows sent (`composer/slash.rs`). A Claude chat switches between Claude's models and deepseek
   itself; a Codex chat switches between Codex's models in place with one prompt,
-  `/model astra high` (the daemon picks the newest version Codex lists). Another engine
-  (antigravity, codex, subq savant, inkling), a Codex model picked outside a Codex chat, or any
+  `/model astra high` (the daemon picks the newest version Codex lists); an Antigravity chat
+  switches between Gemini's models in place the same way, `/model neon high` or
+  `/model orchestrator-neon` (agy's `session/set_model`). Another engine (codex, subq savant,
+  inkling), a Codex model picked outside a Codex chat, a Gemini model outside an Antigravity chat, or any
   model picked in another non-Claude chat, moves the chat to that engine with its history
   (below); a chat that has not run a turn yet (no prompt sent yet) is instead closed and a new one
-  on that model opens in its folder on its box (a new Codex chat is then sent the `/model`;
+  on that model opens in its folder on its box (a new Antigravity chat starts on the Gemini model
+  picked; a new Codex chat is then sent the `/model`;
   inkling's on this laptop, whatever box the chat was on: the Local models switch serves it
   there). In a Claude chat `/model maker/model`
   typed whole switches Claude Code to any OpenGateway model. `codex` is a headless Codex chat
