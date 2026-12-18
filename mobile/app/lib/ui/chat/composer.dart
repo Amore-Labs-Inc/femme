@@ -241,7 +241,7 @@ class _ComposerState extends State<Composer> {
       builder: (ctx) => CupertinoActionSheet(
         title: const Text('Model'),
         actions: [
-          for (final g in const ['Claude', 'Codex', 'Others']) ...[
+          for (final g in modelGroups) ...[
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
               child: Text(
@@ -269,7 +269,12 @@ class _ComposerState extends State<Composer> {
     );
     if (m == null || !mounted) return;
     if (!m.takesEffort) return _pickModel(m, null);
-    final mine = m == now ? s?.effort : null;
+    // Antigravity has the level in the model's id
+    final mine = m != now
+        ? null
+        : m.gemini
+        ? geminiLevel(s?.model)
+        : s?.effort;
     final e = await showCupertinoModalPopup<String>(
       context: context,
       builder: (ctx) => CupertinoActionSheet(
@@ -284,14 +289,15 @@ class _ComposerState extends State<Composer> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(e == mine ? '$e  ✓' : e),
-                  Text(
-                    effortNote(m, e),
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: CupertinoColors.secondaryLabel.resolveFrom(ctx),
+                  if (effortNote(m, e).isNotEmpty)
+                    Text(
+                      effortNote(m, e),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: CupertinoColors.secondaryLabel.resolveFrom(ctx),
+                      ),
                     ),
-                  ),
                 ],
               ),
             ),

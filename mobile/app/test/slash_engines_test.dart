@@ -58,7 +58,8 @@ void main() {
     'a chat that ran moves with one /model prompt, effort only after Claude',
     () {
       expect(movePrompt(m('codex'), null), '/model codex');
-      expect(movePrompt(m('antigravity'), null), '/model antigravity');
+      expect(movePrompt(m('orchestrator'), null), '/model orchestrator');
+      expect(movePrompt(m('neon'), 'xhigh'), '/model neon xhigh');
       expect(movePrompt(m('subq'), null), '/model subq');
       expect(movePrompt(m('inkling'), null), '/model inkling');
       expect(movePrompt(m('deepseek'), null), '/model deepseek');
@@ -115,8 +116,54 @@ void main() {
       'Claude',
       'Others',
       'Codex',
+      'Gemini',
     ]);
   });
+
+  test(
+    'Gemini models switch an Antigravity chat in place and move any other',
+    () {
+      final neon = m('neon');
+      expect(neon.label, 'gemini neon');
+      expect(neon.efforts, ['low', 'medium', 'high', 'xhigh']);
+      expect(m('hydrogen').efforts.last, 'xhigh');
+      expect(m('carbon').efforts, ['low', 'medium', 'high']);
+      expect(m('orchestrator').takesEffort, isFalse);
+      expect(m('orchestrator-neon').label, 'orchestrator (neon)');
+      expect(m('orchestrator').label, 'orchestrator (carbon)');
+      expect(effortNote(neon, 'high'), '');
+      expect(needsNewChat(Agent.antigravity, neon), isFalse);
+      expect(needsNewChat(Agent.antigravity, m('orchestrator')), isFalse);
+      expect(needsNewChat(Agent.claude, neon), isTrue);
+      expect(needsNewChat(Agent.codex, m('orchestrator-neon')), isTrue);
+      // one prompt in an Antigravity chat, the same one moves another chat
+      expect(modelPrompts(neon, 'high'), ['/model neon high']);
+      expect(modelPrompts(m('orchestrator-neon'), null), [
+        '/model orchestrator-neon',
+      ]);
+      // a new Antigravity chat starts on the model itself
+      Map create(Object r) => (r as Map)['SessionCreate'] as Map;
+      final h = create(freshChat(m('hydrogen'), '/w', 'low'));
+      expect(
+        (h['agent'], h['model']),
+        ('Antigravity', 'gemini-4-hydrogen-low'),
+      );
+      final o = create(freshChat(m('orchestrator-neon'), '/w', null));
+      expect(o['model'], 'gemini-pro-orchestrator-neon');
+      expect(afterFresh(neon, 'high'), isNull);
+      // the chat's own model, by agy's id
+      String? on(String? id) => currentModel(Agent.antigravity, id)?.name;
+      expect(on('gemini-4-neon-high'), 'neon');
+      expect(on('gemini-4-carbon-low'), 'carbon');
+      expect(on('gemini-4-hydrogen-xhigh'), 'hydrogen');
+      expect(on('gemini-pro-orchestrator-neon'), 'orchestrator-neon');
+      expect(on('gemini-pro-orchestrator'), 'orchestrator');
+      expect(on(null), 'neon');
+      expect(geminiLevel('gemini-4-neon-xhigh'), 'xhigh');
+      expect(geminiLevel('gemini-pro-orchestrator'), isNull);
+      expect((modelStep('/model carbon ') as PickEffort).choices.last, 'high');
+    },
+  );
 
   test('each Codex model has its levels, each level its description', () {
     expect(m('astra').efforts.last, 'persistent');
@@ -133,7 +180,8 @@ void main() {
       effortNote(m('opus'), 'low'),
       'Quick, straightforward implementation with minimal overhead',
     );
-    for (final c in models) {
+    // Antigravity says nothing of its levels: Gemini's alone have none
+    for (final c in models.where((c) => !c.gemini)) {
       for (final e in c.efforts) {
         expect(effortNote(c, e), isNotEmpty, reason: '${c.name} $e');
       }
@@ -293,6 +341,42 @@ void main() {
       await tester.tap(find.text('persistent'));
       await tester.pumpAndSettle();
       expect(box.prompts, ['/model astra persistent']);
+
+      await tester.pumpWidget(const SizedBox());
+      link.close();
+    },
+  );
+
+  testWidgets(
+    '/model in an Antigravity chat: Gemini grouped, its tier ticked, one prompt',
+    (tester) async {
+      final session = sessionJson(status: 'Idle')
+        ..['agent'] = 'Antigravity'
+        ..['model'] = 'gemini-4-hydrogen-xhigh';
+      final (box, link) = await openChat(tester, session);
+
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(Composer),
+          matching: find.byType(CupertinoTextField),
+        ),
+        '/model',
+      );
+      await tester.pump();
+      await tester.tap(find.byIcon(CupertinoIcons.arrow_up_circle_fill));
+      await tester.pumpAndSettle();
+      expect(find.text('Gemini'), findsOneWidget);
+      expect(find.text('antigravity'), findsNothing);
+      await tester.ensureVisible(find.text('gemini hydrogen  ✓'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('gemini hydrogen  ✓'));
+      await tester.pumpAndSettle();
+      // the chat's level ticked, the levels with no words of their own
+      expect(find.text('xhigh  ✓'), findsOneWidget);
+      expect(find.text('max'), findsNothing);
+      await tester.tap(find.text('low'));
+      await tester.pumpAndSettle();
+      expect(box.prompts, ['/model hydrogen low']);
 
       await tester.pumpWidget(const SizedBox());
       link.close();

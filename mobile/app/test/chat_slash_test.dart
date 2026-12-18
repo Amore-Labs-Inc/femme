@@ -55,7 +55,11 @@ void main() {
       'terra',
       'sol',
       'luna',
-      'antigravity',
+      'neon',
+      'carbon',
+      'hydrogen',
+      'orchestrator-neon',
+      'orchestrator',
       'subq',
       'inkling',
     ]);

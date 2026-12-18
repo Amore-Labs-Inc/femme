@@ -379,14 +379,21 @@ chat in a folder…` (the folder sheet) or `Previous chat…` (the box's Claude 
 pi sessions no chat holds, newest first, searchable; a tap goes on with it in its folder, a copy
 while a terminal has it open). `/model` (sent alone, or picked from the `/` list) opens an action
 sheet grouped by engine, the chat's own model ticked: Claude (opus, sonnet, haiku, fable), Codex
-(codex, gpt astra, terra, sol, luna), others (deepseek, antigravity, subq savant, inkling); Claude's
-and Codex's models then ask their effort in a second sheet, each level with its maker's own
-description (Claude Code's `/effort` wording, `codex debug models`); Codex's levels are per model:
+(codex, gpt astra, terra, sol, luna), Gemini (gemini neon, carbon, hydrogen, orchestrator (neon),
+orchestrator (carbon): Antigravity's, as `agy models` lists them), others (deepseek, subq savant,
+inkling); Claude's and Codex's models and Gemini's tiers then ask their effort in a second sheet.
+Claude's and Codex's levels carry their maker's own description (Claude Code's `/effort` wording,
+`codex debug models`); Gemini's are names only (agy describes none): low to xhigh on neon and
+hydrogen, low to high on carbon, none on the orchestrators, the chat's own level (from agy's model
+id, `gemini-4-neon-high`) ticked. Codex's levels are per model:
 `ultra` (above `max`, runs subagents on its own) on astra, terra, sol and codex, not luna, and
 `persistent` (keeps working until the task is done, up to 24 h) on astra. A Codex model in a
 Codex chat switches in place with one prompt, `/model astra high` (the daemon picks the newest
-version Codex lists), and a new Codex chat that replaces one that never ran is sent it first.
-Another engine, a Codex model outside a Codex chat, or any model in another non-Claude chat, swaps a chat
+version Codex lists), and a new Codex chat that replaces one that never ran is sent it first. A
+Gemini model in an Antigravity chat switches in place the same way (`/model neon high`); a new
+Antigravity chat starts on the Gemini model picked.
+Another engine, a Codex model outside a Codex chat, a Gemini model outside an Antigravity chat, or
+any model in another non-Claude chat, swaps a chat
 that has not run a turn for a new one on it in the same folder, and moves one that has: the app
 sends the prompt `/model codex` (`/model opus high`) and the daemon carries the chat over with its
 history, as the same chat, under a line `Moved to codex` (`docs/desktop-ui.md`, "Moving a chat to

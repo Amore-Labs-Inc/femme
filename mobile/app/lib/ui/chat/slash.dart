@@ -33,6 +33,7 @@ class ModelChoice {
     this.claude = true,
     this.engine,
     this.codex = false,
+    this.gemini = false,
   });
   final String name;
   final String id;
@@ -50,19 +51,30 @@ class ModelChoice {
   /// in place (the daemon picks the newest version Codex lists) and moves any other to Codex.
   final bool codex;
 
-  /// Whether an effort is picked next: Claude's models, and Codex's (with `ultra`).
+  /// One of Antigravity's Gemini models (`agy models`): `/model neon high` switches an
+  /// Antigravity chat in place and moves any other to Antigravity.
+  final bool gemini;
+
+  /// Whether an effort is picked next: Claude's models, Codex's (with `ultra`) and Gemini's tiers.
   bool get takesEffort => efforts.isNotEmpty;
 
-  /// The efforts it takes: Claude Code's for Claude's models, each Codex model its own.
-  List<String> get efforts => claude ? _efforts : codexLevels[name] ?? const [];
+  /// The efforts it takes: Claude Code's for Claude's models, each Codex and Gemini model its own.
+  List<String> get efforts => claude
+      ? _efforts
+      : (gemini ? geminiLevels[name] : codexLevels[name]) ?? const [];
 
   /// Which group of the picker it is in.
   String get group => claude
       ? 'Claude'
       : codex || engine == Agent.codex
       ? 'Codex'
+      : gemini
+      ? 'Gemini'
       : 'Others';
 }
+
+/// The picker's groups, in order.
+const modelGroups = ['Claude', 'Codex', 'Gemini', 'Others'];
 
 ModelChoice _codex(String family) => ModelChoice(
   family,
@@ -71,6 +83,17 @@ ModelChoice _codex(String family) => ModelChoice(
   claude: false,
   engine: Agent.codex,
   codex: true,
+);
+
+/// A Gemini model of Antigravity's; [id] is agy's for the orchestrators, the tiers' carry the
+/// level ([geminiId]).
+ModelChoice _gemini(String name, String id, String label) => ModelChoice(
+  name,
+  id,
+  label,
+  claude: false,
+  engine: Agent.antigravity,
+  gemini: true,
 );
 
 final models = [
@@ -95,13 +118,13 @@ final models = [
   ...[
     for (final f in ['astra', 'terra', 'sol', 'luna']) _codex(f),
   ],
-  ModelChoice(
-    'antigravity',
-    '',
-    'antigravity',
-    claude: false,
-    engine: Agent.antigravity,
+  for (final t in ['neon', 'carbon', 'hydrogen']) _gemini(t, '', 'gemini $t'),
+  _gemini(
+    'orchestrator-neon',
+    'gemini-pro-orchestrator-neon',
+    'orchestrator (neon)',
   ),
+  _gemini('orchestrator', 'gemini-pro-orchestrator', 'orchestrator (carbon)'),
   ModelChoice(
     'subq',
     'subq/subq-savant-1.4',
@@ -121,8 +144,11 @@ final models = [
 /// Whether picking [m] in a chat on [agent] is more than a model switch: another engine, or any
 /// model from a chat that is not Claude's. A chat that has run ([chatRan]) then moves
 /// ([movePrompt]); one that never ran is swapped for a new chat ([freshChat]).
-bool needsNewChat(Agent? agent, ModelChoice m) =>
-    m.codex ? agent != Agent.codex : m.engine != null || agent != Agent.claude;
+bool needsNewChat(Agent? agent, ModelChoice m) => m.codex
+    ? agent != Agent.codex
+    : m.gemini
+    ? agent != Agent.antigravity
+    : m.engine != null || agent != Agent.claude;
 
 /// Whether a chat has run, for that choice. Moving is safe (an empty chat just starts the engine
 /// with nothing to bring); swapping closes the chat, history and all. So it leans towards ran:
@@ -165,6 +191,7 @@ Object freshChat(ModelChoice m, String cwd, String? effort) =>
       Agent.antigravity => Req.sessionCreate(
         cwd: cwd,
         agent: Agent.antigravity,
+        model: geminiId(m, effort),
       ),
       Agent.opencode => Req.sessionCreate(
         cwd: cwd,
@@ -182,6 +209,25 @@ Object freshChat(ModelChoice m, String cwd, String? effort) =>
 
 const _efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
 
+/// Each Gemini tier's levels, as `agy models` lists them: Carbon stops at `high`; the
+/// orchestrators take none.
+const geminiLevels = {
+  'neon': ['low', 'medium', 'high', 'xhigh'],
+  'carbon': ['low', 'medium', 'high'],
+  'hydrogen': ['low', 'medium', 'high', 'xhigh'],
+};
+
+/// The id agy knows [m] by (`gemini-4-neon-high`), as the daemon's `models::resolve` maps it: a
+/// tier's level is `high` unless said.
+String? geminiId(ModelChoice m, String? effort) =>
+    m.id.isNotEmpty ? m.id : 'gemini-4-${m.name}-${effort ?? 'high'}';
+
+/// The level an Antigravity chat's model runs at (`gemini-4-neon-xhigh` is `xhigh`).
+String? geminiLevel(String? model) {
+  final last = (model ?? '').split('-').last;
+  return _efforts.contains(last) ? last : null;
+}
+
 /// Each Codex model's levels: `ultra` (above `max`) but not on luna, `persistent` on astra.
 // ponytail: a copy of what `codex debug models` said on 2026-12-17 (`persistent` is 6.3 Astra's,
 // the newest, which `/model astra` resolves to); ask the daemon for that list if they drift.
@@ -194,9 +240,10 @@ const codexLevels = {
 };
 
 /// What a level of [m] does, in its maker's own words: Claude Code's `/effort`, or what
-/// `codex debug models` says.
+/// `codex debug models` says. Antigravity says nothing of its levels (`agy models` names them
+/// only), so Gemini's have no note.
 String effortNote(ModelChoice m, String effort) =>
-    (m.codex ? _codexNotes : _claudeNotes)[effort] ?? '';
+    m.gemini ? '' : (m.codex ? _codexNotes : _claudeNotes)[effort] ?? '';
 
 const _claudeNotes = {
   'low': 'Quick, straightforward implementation with minimal overhead',
@@ -219,7 +266,8 @@ const _codexNotes = {
 };
 
 /// The model the chat runs on now, to mark in the picker: Claude's by its id, Codex's by its
-/// family (`gpt-6.1-terra`), the other engines by what they are.
+/// family (`gpt-6.1-terra`), Gemini's by its tier (`gemini-4-neon-high`; agy's default is Neon),
+/// the other engines by what they are.
 ModelChoice? currentModel(Agent? agent, String? model) {
   final id = (model ?? '').toLowerCase();
   ModelChoice? named(String n) => models.firstWhere((c) => c.name == n);
@@ -235,7 +283,12 @@ ModelChoice? currentModel(Agent? agent, String? model) {
     Agent.claude => find((c) => c.claude && id.contains(c.name)),
     Agent.codex =>
       find((c) => c.codex && id.contains(c.name)) ?? named('codex'),
-    Agent.antigravity => named('antigravity'),
+    Agent.antigravity when id.contains('orchestrator') => named(
+      id.contains('neon') ? 'orchestrator-neon' : 'orchestrator',
+    ),
+    Agent.antigravity =>
+      find((c) => c.gemini && c.id.isEmpty && id.contains(c.name)) ??
+          named('neon'),
     Agent.opencode when id.contains('subq') => named('subq'),
     Agent.pi when id.contains('inkling') => named('inkling'),
     Agent.pi when id.contains('deepseek') => named('deepseek'),
@@ -287,7 +340,7 @@ ModelStep? modelStep(String text) {
 }
 
 /// The prompts a finished `/model` pick sends, in order.
-/// A Codex model is one prompt, `/model astra high`, that the daemon switches in place.
-List<String> modelPrompts(ModelChoice m, String? effort) => m.codex
+/// A Codex or Gemini model is one prompt, `/model astra high`, that the daemon switches in place.
+List<String> modelPrompts(ModelChoice m, String? effort) => m.codex || m.gemini
     ? [movePrompt(m, effort)]
     : ['/model ${m.id}', if (m.claude && effort != null) '/effort $effort'];
