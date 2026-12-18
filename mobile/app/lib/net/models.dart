@@ -144,6 +144,7 @@ class Session {
     this.context,
     this.effort,
     this.goal,
+    this.bgTasks = const [],
   });
 
   final String id;
@@ -165,6 +166,10 @@ class Session {
   final Context? context;
   final String? effort;
   final Goal? goal;
+
+  /// The `task_type` of each of Claude's live background tasks (`local_agent`, `local_bash`,
+  /// `monitor_*`, ...), as the daemon's `Session::bg_tasks` lists them: a stop ends them all.
+  final List<String> bgTasks;
 
   /// What a session is called, as the desktop (`desktop/src/net.rs` `title`): its name, else its
   /// label, else the last component of its folder, else its handle.
@@ -201,6 +206,10 @@ class Session {
         : Context.fromJson(j['context'] as Json),
     effort: j['effort'] as String?,
     goal: j['goal'] == null ? null : Goal.fromJson(j['goal'] as Json),
+    bgTasks: [
+      for (final t in (j['bg_tasks'] as List?) ?? const [])
+        if (t is Map) '${t['task_type'] ?? ''}',
+    ],
   );
 
   Json toJson() => {
@@ -223,6 +232,10 @@ class Session {
     'context': context?.toJson(),
     'effort': effort,
     'goal': goal?.toJson(),
+    if (bgTasks.isNotEmpty)
+      'bg_tasks': [
+        for (final t in bgTasks) {'task_type': t},
+      ],
   };
 }
 

@@ -314,7 +314,10 @@ class _ComposerState extends State<Composer> {
   /// Stop: only once confirmed ([confirmStop]), so a stray tap next to send stops nothing.
   Future<void> _interrupt() async {
     HapticFeedback.mediumImpact();
-    if (!await confirmStop(context) || !mounted) return;
+    if (!await confirmStop(context, _session?.bgTasks ?? const []) ||
+        !mounted) {
+      return;
+    }
     final chat = ChatScope.of(context);
     final items = Femme.of(context).store.items(widget.sid);
     if (_session?.agent == Agent.claude && takesBack(items)) {
@@ -337,7 +340,10 @@ class _ComposerState extends State<Composer> {
   /// Long-press on send/steer: stops the turn and sends now, once confirmed ([confirmStop]).
   Future<void> _interruptThenSend() async {
     HapticFeedback.mediumImpact();
-    if (!await confirmStop(context) || !mounted) return;
+    if (!await confirmStop(context, _session?.bgTasks ?? const []) ||
+        !mounted) {
+      return;
+    }
     await _send(interrupt: true);
   }
 
@@ -574,14 +580,34 @@ class _IconBtn extends StatelessWidget {
   );
 }
 
-/// Asks before a turn is stopped: Claude Code stops the session's background agents with it, so a
-/// stop is never one stray tap. True only for "Stop"; Cancel or a tap outside is false.
-Future<bool> confirmStop(BuildContext context) async {
+/// What a stop ends besides the turn, as the desktop says it (`composer/esc.rs` `stops_too`):
+/// `2 background agents stop too.`, `1 background shell stops too.`, `3 background tasks stop
+/// too.` (mixed); with nothing in the background, the general warning.
+String stopsToo(List<String> tasks) {
+  final n = tasks.length;
+  if (n == 0) return 'Background agents stop too.';
+  final what = tasks.every((t) => t == 'local_agent')
+      ? 'agent'
+      : tasks.every((t) => t == 'local_bash')
+      ? 'shell'
+      : 'task';
+  return n == 1
+      ? '1 background $what stops too.'
+      : '$n background ${what}s stop too.';
+}
+
+/// Asks before a turn is stopped: Claude Code stops the session's background work with it
+/// ([tasks]: their `task_type`s, counted in the message), so a stop is never one stray tap. True
+/// only for "Stop"; Cancel or a tap outside is false.
+Future<bool> confirmStop(
+  BuildContext context, [
+  List<String> tasks = const [],
+]) async {
   final yes = await showCupertinoModalPopup<bool>(
     context: context,
     builder: (ctx) => CupertinoActionSheet(
       title: const Text('Stop this turn?'),
-      message: const Text('Background agents stop too.'),
+      message: Text(stopsToo(tasks)),
       actions: [
         CupertinoActionSheetAction(
           isDestructiveAction: true,

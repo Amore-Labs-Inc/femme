@@ -113,8 +113,9 @@ context bar, permission mode, cwd, agent sid, close/end).
   from `AgentEvent::Commands`); send. While the agent works, send = **steer** (as the desktop's
   Enter); a red Stop button beside send = Esc/interrupt (or take the prompt back while nothing of
   the reply has shown); long-press send = *interrupt and send*. Both ask first, with a Cupertino
-  action sheet "Stop this turn? Background agents stop too." (Stop / Cancel; a tap outside is
-  Cancel), because Claude Code stops the session's background agents with the turn and a second
+  action sheet "Stop this turn?" (Stop / Cancel; a tap outside is Cancel) whose message counts
+  what stops with it from the session's `bg_tasks` ("2 background agents stop too.", `shells` when
+  all are shells, `tasks` when mixed; "Background agents stop too." when there are none), because Claude Code stops the session's background agents with the turn and a second
   tap meant for send must not land on Stop. Plain send and steer never ask. (No swipe gesture
   interrupts.) The outbox state shows under your bubble: `queued · read · not received ↻`.
 - Chips above the composer when relevant: subagents (`‹ main` + one chip each), the background

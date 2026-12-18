@@ -6,6 +6,7 @@ import 'package:femme_mobile/state/chat.dart';
 import 'package:femme_mobile/state/prefs.dart';
 import 'package:femme_mobile/state/store.dart';
 import 'package:femme_mobile/ui/chat.dart';
+import 'package:femme_mobile/ui/chat/composer.dart' show stopsToo;
 import 'package:femme_mobile/ui/femme.dart';
 import 'package:femme_mobile/ui/theme.dart';
 import 'package:flutter/cupertino.dart';
@@ -48,7 +49,10 @@ List<String> prompts() => [
   for (final o in store.outbox) '${o.how.name}: ${o.text}',
 ];
 
-Future<RecordingLink> pumpWorking(WidgetTester tester) async {
+Future<RecordingLink> pumpWorking(
+  WidgetTester tester, {
+  List<Object> bg = const [],
+}) async {
   SharedPreferences.setMockInitialValues({});
   ChatController.resetCaches();
   final prefs = await Prefs.load();
@@ -57,7 +61,9 @@ Future<RecordingLink> pumpWorking(WidgetTester tester) async {
   store.apply(
     msg(
       changes('Global', 10, [
-        {'Session': sessionJson(status: 'Working')},
+        {
+          'Session': {...sessionJson(status: 'Working'), 'bg_tasks': bg},
+        },
       ]),
     ),
   );
@@ -151,5 +157,41 @@ void main() {
     expect(prompts().last, 'steer: and this');
 
     await done(tester, link);
+  });
+
+  testWidgets('the confirm counts the background agents that stop', (
+    tester,
+  ) async {
+    Object task(String id, String type) => {
+      'task_id': id,
+      'task_type': type,
+      'description': 'long job',
+      'since': 0,
+    };
+    final link = await pumpWorking(
+      tester,
+      bg: [task('a1', 'local_agent'), task('a2', 'local_agent')],
+    );
+    await tester.tap(find.bySemanticsLabel('interrupt'));
+    await tester.pumpAndSettle();
+    expect(find.text(question), findsOneWidget);
+    expect(find.text('2 background agents stop too.'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(link.sent, isEmpty);
+    await done(tester, link);
+  });
+
+  test('stopsToo names what stops', () {
+    expect(stopsToo([]), 'Background agents stop too.');
+    expect(stopsToo(['local_agent']), '1 background agent stops too.');
+    expect(
+      stopsToo(['local_bash', 'local_bash']),
+      '2 background shells stop too.',
+    );
+    expect(
+      stopsToo(['local_agent', 'monitor_mcp', 'local_bash']),
+      '3 background tasks stop too.',
+    );
   });
 }
