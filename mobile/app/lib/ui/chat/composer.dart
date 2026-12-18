@@ -311,8 +311,10 @@ class _ComposerState extends State<Composer> {
     if (e != null && mounted) await _pickModel(m, e);
   }
 
+  /// Stop: only once confirmed ([confirmStop]), so a stray tap next to send stops nothing.
   Future<void> _interrupt() async {
     HapticFeedback.mediumImpact();
+    if (!await confirmStop(context) || !mounted) return;
     final chat = ChatScope.of(context);
     final items = Femme.of(context).store.items(widget.sid);
     if (_session?.agent == Agent.claude && takesBack(items)) {
@@ -330,6 +332,13 @@ class _ComposerState extends State<Composer> {
     }
     final err = await chat.run(Req.interrupt(widget.sid));
     if (err != null && mounted) toast(context, 'interrupt failed: $err');
+  }
+
+  /// Long-press on send/steer: stops the turn and sends now, once confirmed ([confirmStop]).
+  Future<void> _interruptThenSend() async {
+    HapticFeedback.mediumImpact();
+    if (!await confirmStop(context) || !mounted) return;
+    await _send(interrupt: true);
   }
 
   Future<void> _attach() async {
@@ -514,7 +523,7 @@ class _ComposerState extends State<Composer> {
                   color: FemmeColors.bad,
                 ),
               GestureDetector(
-                onLongPress: canSend ? () => _send(interrupt: true) : null,
+                onLongPress: canSend ? _interruptThenSend : null,
                 child: _IconBtn(
                   working
                       ? CupertinoIcons.arrow_turn_down_right
@@ -563,4 +572,28 @@ class _IconBtn extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// Asks before a turn is stopped: Claude Code stops the session's background agents with it, so a
+/// stop is never one stray tap. True only for "Stop"; Cancel or a tap outside is false.
+Future<bool> confirmStop(BuildContext context) async {
+  final yes = await showCupertinoModalPopup<bool>(
+    context: context,
+    builder: (ctx) => CupertinoActionSheet(
+      title: const Text('Stop this turn?'),
+      message: const Text('Background agents stop too.'),
+      actions: [
+        CupertinoActionSheetAction(
+          isDestructiveAction: true,
+          onPressed: () => Navigator.pop(ctx, true),
+          child: const Text('Stop'),
+        ),
+      ],
+      cancelButton: CupertinoActionSheetAction(
+        onPressed: () => Navigator.pop(ctx, false),
+        child: const Text('Cancel'),
+      ),
+    ),
+  );
+  return yes ?? false;
 }

@@ -111,8 +111,12 @@ context bar, permission mode, cwd, agent sid, close/end).
 - Composer: one-line input that grows to 5; `+` (camera / library / file / voice note transcribed on
   device); `/` opens the command sheet (`/model`, `/effort`, `/goal`, `/compact`, `/clear`, …
   from `AgentEvent::Commands`); send. While the agent works, send = **steer** (as the desktop's
-  Enter); long-press send = *interrupt and send*; a swipe-down on the composer = Esc/interrupt with a
-  confirm. The outbox state shows under your bubble: `queued · read · not received ↻`.
+  Enter); a red Stop button beside send = Esc/interrupt (or take the prompt back while nothing of
+  the reply has shown); long-press send = *interrupt and send*. Both ask first, with a Cupertino
+  action sheet "Stop this turn? Background agents stop too." (Stop / Cancel; a tap outside is
+  Cancel), because Claude Code stops the session's background agents with the turn and a second
+  tap meant for send must not land on Stop. Plain send and steer never ask. (No swipe gesture
+  interrupts.) The outbox state shows under your bubble: `queued · read · not received ↻`.
 - Chips above the composer when relevant: subagents (`‹ main` + one chip each), the background
   tasks, the permission mode (tap cycles).
 - Swipe from the right edge: Files. Swipe from the left edge: back to the list. Rotate: Terminal.
