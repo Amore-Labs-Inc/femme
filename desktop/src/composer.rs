@@ -128,6 +128,10 @@ pub struct Composer {
     /// The Esc going down now ended something in the message box ([`Composer::esc_key`]): its
     /// `Escape` action must not interrupt. Set again on every Esc.
     esc_quiet: bool,
+    /// A stop that ends background work waits for a second Esc ([`esc::Arm`]); its line shows.
+    stop_arm: esc::Arm,
+    /// Takes the stop's line away once its time is up.
+    stop_timer: Option<Task<()>>,
     /// Per session, whether its newest row is still the user's prompt: Esc then takes it back.
     fresh: HashMap<Sid, takeback::Fresh>,
     /// The last prompt sent in each session, kept so that a take-back restores it as it was.
@@ -287,6 +291,8 @@ impl Composer {
             browse: history::Browse::default(),
             esc_repeats: esc::Repeats::default(),
             esc_quiet: false,
+            stop_arm: esc::Arm::default(),
+            stop_timer: None,
             fresh: HashMap::new(),
             last_sent: HashMap::new(),
             suggestion: None,
@@ -302,6 +308,7 @@ impl Composer {
         if self.session == sid {
             return;
         }
+        self.disarm(cx);
         // While `reload` is pending the input still holds the text of a session already parked.
         if let (Some(old), Some(input), false) = (self.session, &self.input, self.reload) {
             let text = input.read(cx).value().to_string();
@@ -427,6 +434,9 @@ impl Composer {
         let bare_esc = ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified();
         // Wherever the keyboard is: the press that closed a card elsewhere counts.
         let repeat = self.esc_repeats.key(bare_esc, Instant::now());
+        if !bare_esc && self.stop_arm.armed(Instant::now()) {
+            self.disarm(cx);
+        }
         let here = self
             .input
             .as_ref()
@@ -1348,10 +1358,48 @@ impl Composer {
     /// Esc interrupts a working session, or takes the prompt back when nothing of a reply has
     /// shown yet; otherwise it is left for whoever else binds it.
     /// An Esc that ended something here ([`Composer::esc_key`]) goes no further than that.
+    /// With background work running, the first Esc that would stop the turn only says what a stop
+    /// ends ([`esc::Arm`]); a second within [`esc::CONFIRM`] stops.
     fn on_escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.esc_quiet) || !self.interrupt(window, cx) {
+        if std::mem::take(&mut self.esc_quiet) {
+            return cx.propagate();
+        }
+        if self.esc_req(cx).is_some() && !self.stop_arm.esc(&self.bg_tasks(cx), Instant::now()) {
+            self.stop_timer = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(esc::CONFIRM).await;
+                this.update(cx, |_, cx| cx.notify()).ok();
+            }));
+            return cx.notify();
+        }
+        self.stop_timer = None;
+        if !self.interrupt(window, cx) {
             cx.propagate();
         }
+    }
+
+    /// The selected session's background tasks, as the daemon last listed them.
+    fn bg_tasks(&self, cx: &App) -> Vec<femme_proto::state::BgTask> {
+        self.net
+            .as_ref()
+            .zip(self.session)
+            .and_then(|(net, sid)| net.read(cx).model.sessions.get(&sid))
+            .map(|s| s.bg_tasks.clone())
+            .unwrap_or_default()
+    }
+
+    /// The stop waiting for a second Esc is off, and its line goes.
+    fn disarm(&mut self, cx: &mut Context<Self>) {
+        self.stop_arm.clear();
+        self.stop_timer = None;
+        cx.notify();
+    }
+
+    /// The line under the input while a stop waits for its second Esc (and the turn still runs).
+    fn stop_line(&self, cx: &App) -> Option<String> {
+        if !self.stop_arm.armed(Instant::now()) || self.esc_req(cx).is_none() {
+            return None;
+        }
+        esc::stops_too(&self.bg_tasks(cx)).map(|what| esc::arm_line(&what))
     }
 
     /// Whether the session on show is in a turn.
@@ -1998,7 +2046,9 @@ impl Render for Composer {
 
         let draft = self.session.and_then(|sid| self.drafts.get(sid));
         let chips = draft.map_or(&[][..], |d| &d.chips[..]);
-        let notice = draft.and_then(|d| d.notice.clone());
+        let notice = self
+            .stop_line(cx)
+            .or_else(|| draft.and_then(|d| d.notice.clone()));
         let suggestion = self
             .shown_suggestion(cx)
             .filter(|_| takes)

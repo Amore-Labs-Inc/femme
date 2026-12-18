@@ -582,7 +582,13 @@ Keep it current: when your module's public API changes, edit your section in the
   held Esc counts once: Esc presses less than a second apart with no other key between (the key's
   repeats) never interrupt, so the Esc that closed a card, a panel or a menu does not go on to stop
   the turn once the keyboard is back in the message box. To interrupt after closing something, press
-  Esc again after a moment.
+  Esc again after a moment. A stop ends the session's background work too (Claude Code stops every
+  background agent and shell when an app interrupts it), so while `Session::bg_tasks` lists any,
+  the first Esc that would stop the turn (or take the prompt back) stops nothing: the red line under
+  the input reads `esc again to stop: 2 background agents stop too` (`shell`s when all are shells,
+  `task`s when mixed), and a second Esc within 4 s (at least 1 s after the first, or it counts as
+  the first one held) stops. Any other key, another chat or the end of the turn takes the line
+  away; after 4 s it goes by itself. With nothing in the background one Esc stops, as before.
 - **Selecting text**: all of the transcript's text is selectable, like text on a web page: a drag
   selects across paragraphs, list items and rows, in reading order (pink, the colour of the
   composer's selection), a double click selects a word, a triple click the paragraph (the text

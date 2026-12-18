@@ -5,8 +5,14 @@
 //! Held down, Esc repeats; the repeats are not a second press. The first press closes what was
 //! open (a panel, a card, the `/` menu), the keyboard comes back to the message box, and without
 //! this the repeats would interrupt the turn. Pure, so the decision is tested without gpui.
+//!
+//! A stop ends the session's background work too (Claude Code stops every background agent and
+//! shell when an app interrupts it), so while there is any, the first Esc only says so
+//! ([`Arm`]) and a second one, within [`CONFIRM`], stops.
 
 use std::time::{Duration, Instant};
+
+use femme_proto::state::BgTask;
 
 /// Esc presses closer together than this are one held key (or a double tap): only the first
 /// counts. Longer than the usual key repeat delay (600 ms in Omarchy's Hyprland).
@@ -94,9 +100,144 @@ impl Repeats {
     }
 }
 
+/// How long after the first Esc a second one stops a turn that has background work. The second
+/// must also come after [`REPEAT`], or it is read as the first one held.
+pub const CONFIRM: Duration = Duration::from_millis(4000);
+
+/// What a stop would end besides the turn: `2 background agents`, `1 background shell`,
+/// `3 background tasks` (mixed); `None` when there is nothing in the background.
+pub fn stops_too(tasks: &[BgTask]) -> Option<String> {
+    let n = tasks.len();
+    if n == 0 {
+        return None;
+    }
+    let all = |ty: &str| tasks.iter().all(|t| t.task_type == ty);
+    let what = if all("local_agent") {
+        "agent"
+    } else if all("local_bash") {
+        "shell"
+    } else {
+        "task"
+    };
+    let s = if n == 1 { "" } else { "s" };
+    Some(format!("{n} background {what}{s}"))
+}
+
+/// The line under the input after a first Esc: what a second one does.
+pub fn arm_line(what: &str) -> String {
+    format!("esc again to stop: {what} stop too")
+}
+
+/// A stop waiting for its second Esc.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Arm {
+    at: Option<Instant>,
+}
+
+impl Arm {
+    /// An Esc that would stop a turn, at `now`, with `tasks` in the background. True: stop now
+    /// (nothing in the background, or this is the second Esc within [`CONFIRM`]). False: this one
+    /// only arms; the caller shows [`arm_line`].
+    pub fn esc(&mut self, tasks: &[BgTask], now: Instant) -> bool {
+        if tasks.is_empty() {
+            self.at = None;
+            return true;
+        }
+        if self.armed(now) {
+            self.at = None;
+            return true;
+        }
+        self.at = Some(now);
+        false
+    }
+
+    /// Whether a first Esc is waiting (its line shows).
+    pub fn armed(&self, now: Instant) -> bool {
+        self.at
+            .is_some_and(|t| now.saturating_duration_since(t) < CONFIRM)
+    }
+
+    /// Any other key, a send, another chat, the turn's end: the stop is off.
+    pub fn clear(&mut self) {
+        self.at = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bg(ty: &str) -> BgTask {
+        BgTask {
+            task_id: "t".into(),
+            task_type: ty.into(),
+            description: String::new(),
+            since: 0,
+        }
+    }
+
+    #[test]
+    fn without_background_work_the_first_esc_stops() {
+        let mut a = Arm::default();
+        assert!(a.esc(&[], Instant::now()));
+    }
+
+    #[test]
+    fn with_background_agents_the_first_esc_only_asks() {
+        let tasks = [bg("local_agent"), bg("local_agent")];
+        let mut a = Arm::default();
+        let t = Instant::now();
+        assert!(!a.esc(&tasks, t));
+        assert!(a.armed(t));
+        assert_eq!(
+            arm_line(&stops_too(&tasks).unwrap()),
+            "esc again to stop: 2 background agents stop too"
+        );
+        // a second press after the held-key window and within CONFIRM stops
+        let second = t + REPEAT + Duration::from_millis(200);
+        assert!(!Repeats { last: Some(t) }.key(true, second));
+        assert!(a.esc(&tasks, second));
+        assert!(!a.armed(second));
+    }
+
+    #[test]
+    fn a_second_esc_too_late_asks_again() {
+        let tasks = [bg("local_agent")];
+        let mut a = Arm::default();
+        let t = Instant::now();
+        assert!(!a.esc(&tasks, t));
+        assert!(!a.armed(t + CONFIRM));
+        assert!(!a.esc(&tasks, t + CONFIRM));
+        assert!(a.esc(&tasks, t + CONFIRM + REPEAT));
+    }
+
+    #[test]
+    fn anything_else_clears_the_ask() {
+        let tasks = [bg("local_bash")];
+        let mut a = Arm::default();
+        let t = Instant::now();
+        assert!(!a.esc(&tasks, t));
+        a.clear();
+        assert!(!a.armed(t));
+        assert!(!a.esc(&tasks, t + REPEAT + REPEAT));
+    }
+
+    #[test]
+    fn the_line_names_what_stops() {
+        assert_eq!(stops_too(&[]), None);
+        assert_eq!(
+            stops_too(&[bg("local_agent")]).as_deref(),
+            Some("1 background agent")
+        );
+        assert_eq!(
+            stops_too(&[bg("local_bash"), bg("local_bash")]).as_deref(),
+            Some("2 background shells")
+        );
+        assert_eq!(
+            stops_too(&[bg("local_agent"), bg("monitor_mcp"), bg("local_bash")]).as_deref(),
+            Some("3 background tasks")
+        );
+    }
 
     fn only(set: impl FnOnce(&mut Open)) -> Open {
         let mut o = Open::default();
