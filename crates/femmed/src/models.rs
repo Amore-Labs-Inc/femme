@@ -26,7 +26,7 @@ const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// The names `resolve` knows, for the error that says so.
 pub const KNOWN: &str = "opus, fable, sonnet, haiku (Claude Code); subq savant (opencode); \
-gemini 4 neon, carbon, hydrogen (Antigravity); deepseek, inkling (pi); codex, astra, terra, sol, luna \
+gemini 4 neon, carbon, hydrogen, orchestrator (neon) (Antigravity); deepseek, inkling (pi); codex, astra, terra, sol, luna \
 (Codex, with a version: \"astra 6.3\")";
 
 /// Codex's model families: `gpt-<version>-<family>`.
@@ -176,6 +176,14 @@ pub fn resolve(name: &str, effort: Option<&str>) -> Result<Spec, String> {
             Some("subq/subq-savant-1.4".to_owned()),
             effort.map(str::to_owned),
         )
+    } else if has("orchestrator") {
+        // Antigravity's orchestrators take no effort: Carbon's unless Neon's is said
+        let model = if has("neon") {
+            "gemini-pro-orchestrator-neon"
+        } else {
+            "gemini-pro-orchestrator"
+        };
+        (Agent::Antigravity, Some(model.to_owned()), None)
     } else if let Some(tier) = ["neon", "carbon", "hydrogen"].into_iter().find(|t| has(t)) {
         // Antigravity has the effort in the model's id, and no `max` (carbon stops at `high`).
         let top = if tier == "carbon" { "high" } else { "xhigh" };
@@ -312,6 +320,68 @@ mod tests {
         assert_eq!(of("gemini low").1.as_deref(), Some("gemini-4-neon-low"));
         // the version's digits are not an effort, and the label is the name as asked
         assert_eq!(resolve(" Opus 5.5 ", None).unwrap().label, "Opus 5.5");
+    }
+
+    #[test]
+    fn every_model_agy_lists() {
+        for tier in ["neon", "hydrogen"] {
+            for level in ["low", "medium", "high", "xhigh"] {
+                assert_eq!(
+                    of(&format!("{tier} {level}")),
+                    (
+                        Agent::Antigravity,
+                        Some(format!("gemini-4-{tier}-{level}")),
+                        None
+                    )
+                );
+            }
+        }
+        assert_eq!(
+            of("carbon medium").1.as_deref(),
+            Some("gemini-4-carbon-medium")
+        );
+        assert_eq!(
+            of("gemini 4 hydrogen").1.as_deref(),
+            Some("gemini-4-hydrogen-high")
+        );
+        // the orchestrators: no effort, Carbon's by default
+        let orch = |name: &str| (Agent::Antigravity, Some(name.to_owned()), None);
+        assert_eq!(of("orchestrator"), orch("gemini-pro-orchestrator"));
+        assert_eq!(of("orchestrator carbon"), orch("gemini-pro-orchestrator"));
+        assert_eq!(
+            of("orchestrator-neon"),
+            orch("gemini-pro-orchestrator-neon")
+        );
+        assert_eq!(
+            of("Orchestrator (Neon) high"),
+            orch("gemini-pro-orchestrator-neon")
+        );
+        assert_eq!(
+            resolve("orchestrator", Some("max"))
+                .unwrap()
+                .model
+                .as_deref(),
+            Some("gemini-pro-orchestrator")
+        );
+    }
+
+    #[test]
+    fn a_gemini_pick_switches_an_antigravity_chat_in_place() {
+        use crate::headless::{model_ask, ModelAsk};
+        let same = |m: &str| Some(ModelAsk::Same(m.to_owned()));
+        assert_eq!(
+            model_ask(Agent::Antigravity, "/model neon high"),
+            same("gemini-4-neon-high")
+        );
+        assert_eq!(
+            model_ask(Agent::Antigravity, "/model orchestrator-neon"),
+            same("gemini-pro-orchestrator-neon")
+        );
+        // elsewhere it moves the chat to Antigravity
+        assert!(matches!(
+            model_ask(Agent::Claude, "/model carbon low"),
+            Some(ModelAsk::Move(s)) if s.model.as_deref() == Some("gemini-4-carbon-low")
+        ));
     }
 
     #[test]
