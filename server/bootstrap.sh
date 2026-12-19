@@ -20,14 +20,10 @@ command -v gh >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y
 # Optional (MOSH=1): a phone terminal over mosh (docs/notifications.md); UDP 60000-61000 must reach the server.
 [ "${MOSH:-0}" != 1 ] || command -v mosh-server >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq mosh; } || echo "WARN: mosh did not install" >&2
 
-# Every Claude here runs as `claude --dangerously-skip-permissions` (same mode, no dialog): nobody is
-# at the keyboard to answer prompts. sync.sh copies the laptop's settings over this file first.
+# Claude's settings (server/claude-settings.jq says what and why): no permission prompts, debug logs,
+# and transcripts kept for ten years. sync.sh copies the laptop's settings over this file first.
 mkdir -p ~/.claude; f=~/.claude/settings.json; [ -s $f ] || echo {} > $f
-# Every session writes ~/.claude/debug/<session>.txt, so a turn that "hangs" has a timestamped record
-# (DEBUG_SDK is Claude's own switch; DEBUG=1 would leak into make and Django). A stream silent for
-# 60 s is retried, instead of the default 180 s.
-jq '.permissions.defaultMode = "bypassPermissions" | .skipDangerousModePermissionPrompt = true
-  | .env.DEBUG_SDK = "1" | .env.CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS = "60000"' $f > $f.tmp && mv $f.tmp $f
+jq --argjson box true -f server/claude-settings.jq $f > $f.tmp && mv $f.tmp $f
 
 mkdir -p ~/.local/bin
 # A macOS laptop's folders live under /Users/<you>; synced folders keep their path here, so /Users points at /home.
