@@ -270,6 +270,8 @@ only those lines are rewritten: what else the file holds (Codex's RTK rule, the 
 own `femme pc` block) stays. A harness that is not installed is skipped. To change the text,
 edit `server/rules/femme.md` and push: the next deploy rewrites all five.
 `sh server/test/rules.sh` tests the function that keeps the blocks.
+`sh server/test/claude-settings.sh` tests the filter that keeps `~/.claude/settings.json`
+(`server/claude-settings.jq`).
 
 ## Testing without the real machines
 

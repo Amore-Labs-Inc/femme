@@ -11,6 +11,15 @@ r() { rsync -az --mkpath "$@"; }
 r --delete --exclude=board/target --exclude=.git/index --exclude=.git/index.lock ./ "$HOST:femme/"  # bootstrap.sh builds the board there
 ssh "$HOST" 'cd ~/femme && [ -e .git/index ] || git reset -q'  # first copy: index from HEAD
 
+# The laptop's own Claude chats (`this laptop`) keep their transcripts too: Claude Code deletes them
+# after 30 days unless cleanupPeriodDays says otherwise (server/claude-settings.jq). Written in place,
+# so a symlinked settings.json stays one; the copy below carries the key to the VPS.
+f=~/.claude/settings.json
+if [ -d ~/.claude ] && ! jq -e '(.cleanupPeriodDays // 0) >= 3650' "$f" >/dev/null 2>&1; then
+  [ -s "$f" ] || echo {} > "$f"
+  new=$(jq --argjson box false -f server/claude-settings.jq "$f") && printf '%s\n' "$new" > "$f"
+fi
+
 cd ~
 r -R --ignore-missing-args \
   .claude/{CLAUDE.md,rules,skills,agents,hooks,settings.json,keybindings.json,plugins} \
