@@ -103,7 +103,10 @@ Keep it current: when your module's public API changes, edit your section in the
   asks the box (`femme` or `this laptop`) while both are connected, then lists that machine's Claude Code conversations no FEMME chat
   holds (`Req::Conversations { limit: 200 }`: the ones run in a plain terminal, and those of closed
   chats), grouped by project, projects and the chats within them newest first, a heading per
-  project. The project is the known project folder in the chat's path (a shared folder such as
+  project. Conversations of any age are there: Claude Code deletes a transcript 30 days after its
+  last write by default, and FEMME sets `cleanupPeriodDays` to 3650 in `~/.claude/settings.json`
+  on the box (`server/bootstrap.sh`) and on the laptop (`laptop/sync.sh`) to keep them
+  (`server/claude-settings.jq`). The project is the known project folder in the chat's path (a shared folder such as
   `Documents/Web_Apps` or home names none), else a known project named in its title, else `other`;
   typing filters the list to chats whose project or title contains the text (Backspace edits it). A
   chat row shows its title (`untitled` without one), then age (`3 m`, `2 h`, `4 d`),
