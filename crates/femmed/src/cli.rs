@@ -211,6 +211,9 @@ pub enum Command {
         #[arg(value_parser = ["spawn", "launched", "done", "hint", "asks"])]
         event: String,
     },
+    /// The subscriptions that run now (from the bank, ChatGPT and Claude), what they cost a
+    /// month, and AWS spend: the daemon's last read (`/api/subscriptions`).
+    Subs,
     /// What the router did with the subagents it saw, and how fast each setting ran.
     Speed {
         /// How many days back the table goes.
@@ -1190,6 +1193,16 @@ pub async fn run(cli: Cli) -> ExitCode {
                 }
             }
         }
+        Command::Subs => match crate::subs::print(&Config::load().state_path("subscriptions.json")) {
+            Ok(text) => {
+                println!("{text}");
+                ExitCode::SUCCESS
+            }
+            Err(why) => {
+                eprintln!("femmed subs: {why}");
+                ExitCode::FAILURE
+            }
+        },
         Command::Speed { days } => {
             finish("speed", crate::router::speed::print(&Config::load(), days))
         }
