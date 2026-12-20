@@ -2,7 +2,9 @@
 //! merged, through the daemon (`Req::Google`). The button sits under mail's in the right strip; the
 //! panel grows out of the strip like the team board's. Each event has its time, its calendar's
 //! colour, its place, a `join` link for a call, and yes / no / maybe when the user is invited. It is
-//! asked for again every five minutes while the panel is open.
+//! asked for again every five minutes while the panel is open. The accounts in the bottom row
+//! are switches: an account turned off is left out of the agenda, and stays off between runs
+//! (`calendar-hidden` beside the desktop's other state files, one address a line).
 
 use std::time::Duration;
 
@@ -29,6 +31,23 @@ pub(crate) struct Calendar {
     /// The last events that came in; kept when a reload fails.
     events: Option<Vec<CalEvent>>,
     loading: bool,
+    /// The accounts whose events are not shown.
+    hidden: Vec<String>,
+}
+
+/// Where the hidden accounts are kept (beside the board's file), none when no home is known.
+fn hidden_path() -> Option<std::path::PathBuf> {
+    crate::board::store::path_from(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME"))
+        .map(|p| p.with_file_name("calendar-hidden"))
+}
+
+/// The addresses in a `calendar-hidden` file: one a line, blank lines skipped.
+fn parse_hidden(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 impl Paned for Calendar {
@@ -101,7 +120,69 @@ impl Calendar {
             source,
             events: None,
             loading: false,
+            hidden: hidden_path()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map(|t| parse_hidden(&t))
+                .unwrap_or_default(),
         }
+    }
+
+    /// Shows or hides `account`'s events, and keeps the choice.
+    fn toggle(&mut self, account: String, cx: &mut Context<Self>) {
+        match self.hidden.iter().position(|a| *a == account) {
+            Some(i) => {
+                self.hidden.remove(i);
+            }
+            None => self.hidden.push(account),
+        }
+        if let Some(p) = hidden_path() {
+            let text: String = self.hidden.iter().map(|a| format!("{a}\n")).collect();
+            let _ = p.parent().map(std::fs::create_dir_all);
+            if let Err(e) = std::fs::write(&p, text) {
+                self.shell.notice = Some(format!("could not keep the choice: {e}"));
+            }
+        }
+        cx.notify();
+    }
+
+    /// One switch per account: dark when its events show, plain when they are hidden.
+    fn switches(&self, cx: &mut Context<Self>) -> Div {
+        let pills = self
+            .shell
+            .accounts()
+            .iter()
+            .enumerate()
+            .map(|(i, account)| {
+                let on = !self.hidden.contains(account);
+                let pick = account.clone();
+                let tip = SharedString::from(if on {
+                    format!("hide {account}'s calendar")
+                } else {
+                    format!("show {account}'s calendar")
+                });
+                let pill = ui::chip(account.clone())
+                    .h(px(20.))
+                    .px(px(6.))
+                    .max_w(px(220.))
+                    .font_family(FONT_MONO)
+                    .text_size(META_SIZE)
+                    .id(SharedString::from(format!("cal-acct-{i}")))
+                    .cursor_pointer()
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .on_click(cx.listener(move |t, _, _, cx| t.toggle(pick.clone(), cx)));
+                if on {
+                    pill.bg(accent_deep()).text_color(paper())
+                } else {
+                    pill.bg(paper()).text_color(muted()).line_through()
+                }
+            });
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(6.))
+            .flex_1()
+            .min_w_0()
+            .children(pills)
     }
 
     /// Answers the invitation `ev`: shown at once, put back by a reload when the daemon refuses.
@@ -259,7 +340,12 @@ impl Calendar {
         let now = when::now_ms();
         let offset = when::offset_at(now);
         let today = when::day_of(now, offset);
-        let days = when::agenda(events, today, DAYS, offset);
+        let shown: Vec<CalEvent> = events
+            .iter()
+            .filter(|e| !self.hidden.contains(&e.account))
+            .cloned()
+            .collect();
+        let days = when::agenda(&shown, today, DAYS, offset);
         if days.is_empty() {
             return list
                 .child(
@@ -314,7 +400,7 @@ impl Calendar {
                     .border_t_1()
                     .border_color(ink())
                     .bg(paper())
-                    .child(meta(self.shell.accounts().join(" · ")).flex_1().min_w_0())
+                    .child(self.switches(cx))
                     .child(gpanel::sign_in_row(self, "+ account", cx)),
             )
             .into_any_element()
@@ -338,5 +424,16 @@ impl Render for Calendar {
             window,
             cx,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_hidden;
+
+    #[test]
+    fn the_hidden_file_is_one_address_a_line() {
+        assert_eq!(parse_hidden("a@x\n\n  b@y  \n"), ["a@x", "b@y"]);
+        assert!(parse_hidden("").is_empty());
     }
 }

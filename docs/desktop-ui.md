@@ -332,6 +332,9 @@ Keep it current: when your module's public API changes, edit your section in the
     colour dot (its name and account on hover), the title (struck through when declined), the
     place, `↗ join` for a call, and when invited `going?` with `yes`, `no`, `maybe` (the current
     answer dark). Past events are faded. Asked for again every 5 minutes while open.
+    The bottom row has one switch per account: a click hides that account's events (the switch
+    turns plain and struck through) or shows them again; the choice is kept between runs in
+    `calendar-hidden` beside the desktop's state files.
   - `FEMME_GOOGLE_FIXTURE=in|out|unset` puts both panels on sample data (three accounts) instead
     of the daemon, for screenshots and try-outs; its sign-in runs the whole loopback flow.
 - **Apps and keys**: the `▦` button under the calendar's opens the apps FEMME knows of and the key
