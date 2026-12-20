@@ -517,6 +517,9 @@ pub enum SubsCmd {
         /// What pays it (`Mercury ••6965`).
         #[arg(long)]
         paid_by: Option<String>,
+        /// How often it renews, when the source does not say (a yearly team plan).
+        #[arg(long, value_parser = ["monthly", "yearly"])]
+        period: Option<String>,
     },
 }
 
@@ -1223,10 +1226,10 @@ pub async fn run(cli: Cli) -> ExitCode {
                     price,
                     currency,
                     paid_by,
+                    period,
                 }),
         } => {
-            let fields =
-                serde_json::json!({"amount": price, "currency": currency, "paid_by": paid_by});
+            let fields = serde_json::json!({"amount": price, "currency": currency, "paid_by": paid_by, "period": period});
             match crate::subs::set_override(
                 &Config::load().state_path("subscriptions.json"),
                 &which,

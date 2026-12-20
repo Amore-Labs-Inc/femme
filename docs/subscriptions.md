@@ -22,8 +22,10 @@ Desktop: the Subscriptions tab of the right-hand panel. Phone: Box → Subscript
   single charge of that name one period before its renewal: a plan bought again) takes the bank's
   price and card (`Mercury ••6965`); one Mercury does not show is marked **Cem's personal card**.
 - **By hand**: `femmed subs set <id or a word of its name> [--price N] [--currency USD]
-  [--paid-by "Mercury ••6965"]` for what no source tells (a plan that costs nothing, a card the
-  bank does not show). Kept in `<state>/subscriptions-overrides.json` by id, applied on every read.
+  [--paid-by "Mercury ••6965"] [--period yearly]` for what no source tells (a plan that costs
+  nothing, a card the
+  bank does not show, a yearly team plan: its renewal then moves to the next anniversary of its
+  start). Kept in `<state>/subscriptions-overrides.json` by id, applied on every read.
 - **AWS**: Cost Explorer through the box's role (`aws ce`), three calls per read ($0.01 each):
   usage, credits and what was paid per month for 12 months, this month's forecast (the whole month,
   spent so far included) and this month's five biggest services.

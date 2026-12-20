@@ -83,6 +83,9 @@ pub struct Sub {
     /// Set when the plan is cancelled and runs out on this day.
     pub ends: Option<NaiveDate>,
     pub manage_url: Option<String>,
+    /// When the plan began, when the source says: a plan set to another period by hand renews on
+    /// its anniversaries from here.
+    pub started: Option<NaiveDate>,
 }
 
 /// A friendly name and a page to manage it, for card lines worth naming.
@@ -216,6 +219,7 @@ pub fn detect(charges: &[Charge], today: NaiveDate) -> Vec<Sub> {
                 source: "mercury",
                 ends: None,
                 manage_url: url.map(str::to_string),
+                started: None,
             });
         }
     }
@@ -321,10 +325,25 @@ fn near_charges(a: &Sub, charges: &[Charge]) -> Vec<(usize, i64)> {
         .collect()
 }
 
-/// Applies what the owner set by hand (`femmed subs set`): per id, `amount`, `currency` and
-/// `paid_by`, each when present. What no source can tell (a plan that costs nothing, a card the
-/// bank does not show).
-pub fn apply_overrides(subs: &mut [Sub], overrides: &Value) {
+/// The next renewal on or after `today` of a plan that `started` and renews each `period`.
+pub fn next_from(started: NaiveDate, period: Period, today: NaiveDate) -> NaiveDate {
+    match period {
+        Period::Monthly => next_monthly(started.day(), today),
+        Period::Yearly => {
+            let mut d = started;
+            while d < today {
+                d = Period::Yearly.after(d);
+            }
+            d
+        }
+    }
+}
+
+/// Applies what the owner set by hand (`femmed subs set`): per id, `amount`, `currency`,
+/// `paid_by` and `period` (`monthly` / `yearly`), each when present. What no source can tell (a
+/// plan that costs nothing, a card the bank does not show, a yearly team plan). A period set on a
+/// plan whose start is known moves its renewal to that period's next one after `today`.
+pub fn apply_overrides(subs: &mut [Sub], overrides: &Value, today: NaiveDate) {
     for s in subs {
         let o = &overrides[s.id.as_str()];
         if let Some(a) = o["amount"].as_f64() {
@@ -335,6 +354,17 @@ pub fn apply_overrides(subs: &mut [Sub], overrides: &Value) {
         }
         if let Some(p) = o["paid_by"].as_str() {
             s.paid_by = p.to_string();
+        }
+        let period = match o["period"].as_str() {
+            Some("yearly") => Some(Period::Yearly),
+            Some("monthly") => Some(Period::Monthly),
+            _ => None,
+        };
+        if let Some(p) = period {
+            s.period = p;
+            if let Some(started) = s.started {
+                s.next = Some(next_from(started, p, today));
+            }
         }
     }
 }
@@ -533,7 +563,7 @@ pub fn set_override(
         }
     };
     let id = subs[i]["id"].as_str().unwrap_or_default().to_string();
-    for k in ["amount", "currency", "paid_by"] {
+    for k in ["amount", "currency", "paid_by", "period"] {
         if !fields[k].is_null() {
             subs[i][k] = fields[k].clone();
         }
@@ -544,7 +574,7 @@ pub fn set_override(
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_else(|| json!({}));
-    for k in ["amount", "currency", "paid_by"] {
+    for k in ["amount", "currency", "paid_by", "period"] {
         if !fields[k].is_null() {
             all[&id][k] = fields[k].clone();
         }
@@ -729,6 +759,7 @@ mod tests {
             source,
             ends: None,
             manage_url: None,
+            started: None,
         }
     }
 
@@ -796,14 +827,30 @@ mod tests {
     #[test]
     fn overrides_set_the_price_and_the_payer_by_id() {
         let mut subs = vec![account("Claude Team (Exposure AI)", "2027-01-07", "claude")];
+        subs[0].started = Some(d("2026-10-07"));
         apply_overrides(
             &mut subs,
-            &json!({"claude:x": {"amount": 0.0, "currency": "USD", "paid_by": "Mercury ••6965"}}),
+            &json!({"claude:x": {"amount": 0.0, "currency": "USD", "paid_by": "Mercury ••6965",
+                "period": "yearly"}}),
+            d("2026-12-20"),
         );
+        assert_eq!(subs[0].period, Period::Yearly);
+        assert_eq!(subs[0].next, Some(d("2027-10-07")));
+        // A year on, the next anniversary.
+        apply_overrides(
+            &mut subs,
+            &json!({"claude:x": {"period": "yearly"}}),
+            d("2027-10-08"),
+        );
+        assert_eq!(subs[0].next, Some(d("2028-10-07")));
         assert_eq!(subs[0].amount, Some(0.0));
         assert_eq!(subs[0].currency.as_deref(), Some("USD"));
         assert_eq!(subs[0].paid_by, "Mercury ••6965");
-        apply_overrides(&mut subs, &json!({"other": {"amount": 5.0}}));
+        apply_overrides(
+            &mut subs,
+            &json!({"other": {"amount": 5.0}}),
+            d("2026-12-20"),
+        );
         assert_eq!(subs[0].amount, Some(0.0));
     }
 

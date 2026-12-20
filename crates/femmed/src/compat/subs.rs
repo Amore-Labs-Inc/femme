@@ -119,7 +119,7 @@ async fn read(app: &Arc<App>) -> Result<Value, String> {
         Err(e) => errors.push(format!("claude: {e}")),
     }
     let mut list = subs::merge(bank, accounts, &charges);
-    subs::apply_overrides(&mut list, &overrides(app));
+    subs::apply_overrides(&mut list, &overrides(app), today);
     let cfg = app.cfg().clone();
     let aws = match tokio::task::spawn_blocking(move || aws(&cfg, today)).await {
         Ok(Ok(v)) => v,
@@ -535,6 +535,7 @@ fn chatgpt_sub(v: &Value, email: &str, today: NaiveDate) -> Option<Sub> {
         source: "chatgpt",
         ends: if ending { expires } else { None },
         manage_url: Some("https://chatgpt.com/#settings/Billing".into()),
+        started: None,
     })
 }
 
@@ -606,6 +607,7 @@ fn claude_sub(v: &Value, seats: usize, today: NaiveDate) -> Option<Sub> {
         source: "claude",
         ends: None,
         manage_url: Some("https://claude.ai/settings/billing".into()),
+        started: Some(started),
     })
 }
 
