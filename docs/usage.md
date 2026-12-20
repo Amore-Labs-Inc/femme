@@ -30,7 +30,8 @@ pr: merge          1        4  5 d ago     phone 3, laptop 1
   line of code where the person does it (`desktop/src/usage.rs`, `used("files panel", cx)`; on
   the phone `markUsed(context, 'files screen')`). The desktop reports: the menu's switches with the state they
   were put in (`eye care: on`, `screen warmth: off`, `dictation: on`, `local models: on`, `dark mode: on`), the pull
-  requests and accounts cards, `reconnect`, `check for updates`, the terminal and files panels,
+  requests and accounts cards, `reconnect`, `check for updates`, the terminal, files and
+  subscriptions panels,
   the drawing board, the split view, the project picker, folding the sidebar, the lightbox
   (`lightbox: picture`, `video`, `document`, `file`), each `dictation` spoken, and what becomes
   of eye care's two cards (`eye care: rest offered`, `rest, ok`, `rest, not now`, `exercise
