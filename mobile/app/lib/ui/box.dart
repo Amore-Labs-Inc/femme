@@ -7,11 +7,12 @@ import 'box/issues.dart';
 import 'box/keys.dart';
 import 'box/providers.dart';
 import 'box/prs.dart';
+import 'box/subscriptions.dart';
 import 'femme.dart';
 import 'widgets.dart';
 
 /// The machine: what femmed runs, the PRs waiting, the Claude accounts, the API keys, the key
-/// vault, the apps, the model providers, the issues.
+/// vault, the apps, the subscriptions, the model providers, the issues.
 class BoxTab extends StatelessWidget {
   const BoxTab({super.key});
 
@@ -29,6 +30,7 @@ class BoxTab extends StatelessWidget {
         SliverToBoxAdapter(child: KeysSection()),
         SliverToBoxAdapter(child: VaultKeysSection()),
         SliverToBoxAdapter(child: AppsSection()),
+        SliverToBoxAdapter(child: SubscriptionsSection()),
         SliverToBoxAdapter(child: ProvidersSection()),
         SliverToBoxAdapter(child: IssuesSection()),
       ],
