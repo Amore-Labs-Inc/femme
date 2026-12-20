@@ -20,6 +20,9 @@ xAI or Grok icon. `sionic.svg` is Sionic AI's own favicon (https://www.sionic.ai
 its one path drawn white instead of their navy (`#00304b`, the tile's colour). Both are their
 owners' trademarks, not under an open licence; used, like the rest, only to name the maker.
 
+`exposure.svg` is Exposure AI's own favicon (exposureai.org/favicon.svg, from the Exposure repo), dark on
+white, padded: the mark of Qwen Code chats, which run on Exposure Inference.
+
 Amazon has no mark here: Simple Icons removed Amazon's icons and Amazon's model pages
 (nova.amazon.com, amazon.science) serve only PNG favicons, so its tile is the letter `a` on
 Amazon's dark blue.

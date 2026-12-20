@@ -45,6 +45,8 @@ pub enum Brand {
     Amazon,
     /// Sionic AI.
     Sionic,
+    /// Exposure Inference: Qwen Code chats (`exposure-qwen`), whatever model it names.
+    Exposure,
     /// A terminal: no model.
     Shell,
     /// A model of a maker this table does not know.
@@ -53,7 +55,7 @@ pub enum Brand {
 
 impl Brand {
     /// Every brand, in the order the style sheet shows them.
-    pub const ALL: [Brand; 15] = [
+    pub const ALL: [Brand; 16] = [
         Brand::Claude,
         Brand::DeepSeek,
         Brand::OpenAi,
@@ -67,6 +69,7 @@ impl Brand {
         Brand::Qwen,
         Brand::Amazon,
         Brand::Sionic,
+        Brand::Exposure,
         Brand::Shell,
         Brand::Other,
     ];
@@ -90,6 +93,9 @@ impl Brand {
             .find_map(|s| Brand::of_maker(s));
         if agent == Agent::Shell {
             Brand::Shell
+        } else if agent == Agent::Qwen {
+            // its model reads `qwen4-35b-a3b(openai)`: the harness, not a maker, decides
+            Brand::Exposure
         } else if let Some(b) = maker {
             b
         } else if has(&["deepseek"]) {
@@ -123,7 +129,7 @@ impl Brand {
                 Agent::Claude => Brand::Claude,
                 Agent::Codex => Brand::OpenAi,
                 Agent::Antigravity => Brand::Gemini,
-                Agent::Qwen => Brand::Qwen,
+                Agent::Qwen => Brand::Exposure,
                 Agent::Pi | Agent::Opencode | Agent::Shell => Brand::Other,
             }
         }
@@ -165,6 +171,7 @@ impl Brand {
             Brand::Qwen => "qwen",
             Brand::Amazon => "amazon",
             Brand::Sionic => "sionic",
+            Brand::Exposure => "exposure",
             Brand::Shell => "shell",
             Brand::Other => "model",
         }
@@ -193,6 +200,7 @@ impl Brand {
             Brand::Qwen => solid(0x6950EF),
             Brand::Amazon => solid(0x232F3E),
             Brand::Sionic => solid(0x00304B),
+            Brand::Exposure => solid(0xFFFFFF),
             Brand::Shell => solid(0x1B1B1F),
             Brand::Other => solid(0x6F6F78),
         }
@@ -221,6 +229,7 @@ impl Brand {
             Brand::Zai => mark!("zai.svg"),
             Brand::Qwen => mark!("qwen.svg"),
             Brand::Sionic => mark!("sionic.svg"),
+            Brand::Exposure => mark!("exposure.svg"),
             Brand::Amazon | Brand::Shell | Brand::Other => return None,
         })
     }
@@ -330,6 +339,7 @@ mod tests {
         assert_eq!(of(Agent::Opencode, "kimi-k3"), Brand::Kimi);
         assert_eq!(of(Agent::Opencode, "MiniMax-M4"), Brand::MiniMax);
         assert_eq!(of(Agent::Opencode, "qwen3.8-max"), Brand::Qwen);
+        assert_eq!(of(Agent::Qwen, "qwen4-35b-a3b(openai)"), Brand::Exposure);
         // Short words do not match inside other words.
         assert_eq!(of(Agent::Pi, "someone/hexglmx-1"), Brand::Other);
         assert_eq!(of(Agent::Pi, "someone/agrokx"), Brand::Other);
