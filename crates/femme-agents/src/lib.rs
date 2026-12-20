@@ -96,6 +96,7 @@ pub mod hooks;
 pub mod items;
 pub mod opencode;
 pub mod pi;
+pub mod qwen;
 
 pub use common::uuid_v4;
 
@@ -671,6 +672,7 @@ pub fn driver_for(agent: Agent) -> Box<dyn Driver> {
         Agent::Pi => Box::new(pi::PiDriver::new()),
         Agent::Antigravity => Box::new(agy::AgyDriver::new()),
         Agent::Opencode => Box::new(opencode::OpencodeDriver::new()),
+        Agent::Qwen => Box::new(qwen::QwenDriver::new()),
         Agent::Shell => Box::new(common::ShellDriver),
     }
 }
