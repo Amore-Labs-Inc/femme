@@ -20,6 +20,7 @@ test-util = []
 [dependencies]
 femme-proto.workspace = true
 femme-store.workspace = true
+rusqlite.workspace = true
 femme-agents.workspace = true
 femme-transport.workspace = true
 femme-client = { path = "../femme-client" }

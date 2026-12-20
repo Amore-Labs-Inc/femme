@@ -859,6 +859,7 @@ dependencies = [
  "qrcode",
  "reqwest",
  "ring",
+ "rusqlite",
  "sd-notify",
  "serde",
  "serde_json",
