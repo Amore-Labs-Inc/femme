@@ -175,6 +175,9 @@ context bar, permission mode, cwd, agent sid, close/end).
   - At the bottom, the sources that failed as one grey line (`Couldn't read mercury: HTTP 401`);
     an empty list says `No current subscriptions found.`; a box without the route (404) shows the
     quiet grey line `Update FEMME on the box to see subscriptions.` and no pull to refresh.
+- Throughput (one row, `Throughput ›`; the page reads `GET /api/throughput/<days>` over
+  `Req::BoardApi`): every model ranked by median output tok/s, a period switch, a tap opens a row's
+  time and tokens, Exposure Inference's own servers below; counted as in `docs/router.md`.
 - Key vault (`docs/keys.md`): the keys of `femmed keys` by name with what each is for, and the
   same eye, check and 30 seconds for a value (`POST /api/apps/vault/<NAME>/reveal`). The list is
   `Req::Keys`, sent only after the box answered an apps route (a box that old would drop the

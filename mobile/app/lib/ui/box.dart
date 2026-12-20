@@ -8,6 +8,7 @@ import 'box/keys.dart';
 import 'box/providers.dart';
 import 'box/prs.dart';
 import 'box/subscriptions.dart';
+import 'box/throughput.dart';
 import 'femme.dart';
 import 'widgets.dart';
 
@@ -31,6 +32,7 @@ class BoxTab extends StatelessWidget {
         SliverToBoxAdapter(child: VaultKeysSection()),
         SliverToBoxAdapter(child: AppsSection()),
         SliverToBoxAdapter(child: SubscriptionsSection()),
+        SliverToBoxAdapter(child: ThroughputSection()),
         SliverToBoxAdapter(child: ProvidersSection()),
         SliverToBoxAdapter(child: IssuesSection()),
       ],
