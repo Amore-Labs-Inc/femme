@@ -18,6 +18,7 @@ mod keys;
 mod login;
 mod subs;
 mod terminals;
+mod throughput;
 #[cfg(test)]
 mod tests;
 mod util;
@@ -346,6 +347,9 @@ async fn route(app: &Arc<App>, req: &mut Req, parts: &[&str]) -> Response {
         // Subscriptions that run now (bank, ChatGPT, Claude) and AWS spend (`compat/subs.rs`).
         ("GET", ["api", "subscriptions"]) => subs::list(app).await,
         ("POST", ["api", "subscriptions", "refresh"]) => subs::refresh(app).await,
+        // The speed leaderboard: every model's turns and Exposure's own stats (`compat/throughput.rs`).
+        ("GET", ["api", "throughput"]) => throughput::get(app, None).await,
+        ("GET", ["api", "throughput", days]) => throughput::get(app, Some(days)).await,
         ("GET", ["api", "accounts"]) => accounts::list(app).await,
         // Codex's accounts: the same window's `codex` key; the DELETE of the sign-in is before the generic one below.
         ("POST", ["api", "accounts", "codex", "switch"]) => accounts::codex_switch(app, req).await,

@@ -19,11 +19,12 @@ use super::req::err;
 use crate::config::Config;
 
 /// The routes the desktop may call, and everything below them.
-const ALLOWED: [&str; 4] = [
+const ALLOWED: [&str; 5] = [
     "/api/accounts",
     "/api/keys",
     "/api/meta",
     "/api/subscriptions",
+    "/api/throughput",
 ];
 /// The most a request or an answer body may weigh (the board's own limit on what it takes).
 const BODY_MAX: usize = 1 << 20;
