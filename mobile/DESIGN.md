@@ -402,7 +402,7 @@ while a terminal has it open). `/model` (sent alone, or picked from the `/` list
 sheet grouped by engine, the chat's own model ticked: Claude (opus, sonnet, haiku, fable), Codex
 (codex, gpt astra, terra, sol, luna), Gemini (gemini neon, carbon, hydrogen, orchestrator (neon),
 orchestrator (carbon): Antigravity's, as `agy models` lists them), others (deepseek, subq savant,
-inkling, qwen4 35b (exposure): pi on Exposure Inference); Claude's and Codex's models and Gemini's tiers then ask their effort in a second sheet.
+inkling, qwen4 35b (exposure): Qwen Code on Exposure Inference); Claude's and Codex's models and Gemini's tiers then ask their effort in a second sheet.
 Claude's and Codex's levels carry their maker's own description (Claude Code's `/effort` wording,
 `codex debug models`); Gemini's are names only (agy describes none): low to xhigh on neon and
 hydrogen, low to high on carbon, none on the orchestrators, the chat's own level (from agy's model

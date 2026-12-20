@@ -95,10 +95,12 @@ Keep it current: when your module's public API changes, edit your section in the
   headless opencode chat (`opencode acp`, `crates/femme-agents/src/opencode.rs`) on
   `subq/subq-savant-1.4`, with the key opencode has on that machine. Inkling is pi's `inkling`
   provider, the Local models switch's server on the laptop (Strata or llama.cpp).
-  Qwen is Exposure's own Qwen4 35B A3B (Exposure Inference, `exposureai.org/api/v1`): pi's
-  `exposure` provider on the box (`~/.pi/agent/models.json`), keyed from the vault's
-  `EXPOSURE_INFERENCE_KEY` through a 0600 file `~/.config/exposure/inference-token`; its servers
-  start on demand, so a cold first answer takes about a minute.
+  Qwen is Exposure's own harness, Qwen Code on Exposure Inference's Qwen4 35B A3B
+  (`Agent::Qwen`, `exposure-qwen --acp` on the shared ACP driver, `crates/femme-agents/src/qwen.rs`),
+  installed on the box by `curl -fsSL https://exposureai.org/install-qwen.sh | sh -s -- exp_live_...`
+  (the token is the vault's `EXPOSURE_INFERENCE_KEY`); its servers start on demand, so a cold first
+  answer takes about a minute. Its approval mode is a session option (Exposure's default auto-edit:
+  a shell command comes as a question).
   `antigravity`
   starts a headless chat on Google's Antigravity CLI (`agy acp --dangerously-skip-permissions`, the
   Agent Client Protocol over stdio; `crates/femme-agents/src/agy.rs`) on the model agy starts with:
