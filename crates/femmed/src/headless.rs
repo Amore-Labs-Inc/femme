@@ -624,7 +624,11 @@ impl Actor {
             replay_until: None,
             dead_at_attach: None,
             boot_acts: Vec::new(),
-            fold: FoldState::default(),
+            fold: FoldState {
+                // until the agent says which model it runs on, the row's
+                model: s.model.clone(),
+                ..FoldState::default()
+            },
             pending_puts: Vec::new(),
             taking: None,
             tails: Vec::new(),
@@ -3102,6 +3106,8 @@ struct FoldState {
     done: bool,
     /// The `TurnEnd` item of the turn that ended last: a take-back removes it with the turn.
     last_end: Option<String>,
+    /// The model the agent said it runs on (`Started`, `ModelChanged`): each turn's end names it.
+    model: Option<String>,
 }
 
 /// One write to the transcript.
@@ -3241,6 +3247,7 @@ fn fold(st: &mut FoldState, sid: Sid, base: &str, events: Vec<AgentEvent>, now: 
             AgentEvent::Started { agent_sid, model } => {
                 f.agent_sid = Some(agent_sid);
                 if model.is_some() {
+                    st.model = model.clone();
                     f.model = model;
                 }
             }
@@ -3271,6 +3278,7 @@ fn fold(st: &mut FoldState, sid: Sid, base: &str, events: Vec<AgentEvent>, now: 
                     stop,
                     usage,
                     duration_ms,
+                    model: st.model.clone(),
                 });
                 let id = next_id();
                 st.last_end = Some(id.clone());
@@ -3391,7 +3399,10 @@ fn fold(st: &mut FoldState, sid: Sid, base: &str, events: Vec<AgentEvent>, now: 
                     });
                 }
             }
-            AgentEvent::ModelChanged(m) => f.model = Some(m),
+            AgentEvent::ModelChanged(m) => {
+                st.model = Some(m.clone());
+                f.model = Some(m);
+            }
             // the account switch that follows it is made by `apply`, not folded here
             AgentEvent::UsageLimit => {}
             AgentEvent::Commands(c) => f.commands = Some(c),

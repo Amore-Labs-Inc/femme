@@ -166,6 +166,9 @@ pub struct TurnEnd {
     pub usage: Option<Usage>,
     /// Duration as the agent measured it.
     pub duration_ms: Option<u64>,
+    /// The model the turn ran on, when the daemon knew it (since 2026-12-20; older turns have none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 #[cfg(test)]
