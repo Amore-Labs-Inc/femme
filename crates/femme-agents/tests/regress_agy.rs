@@ -241,6 +241,20 @@ fn a_turn_opens_at_its_marker_and_the_prompt_echoes() {
 }
 
 #[test]
+fn an_empty_chunk_makes_no_message() {
+    // Qwen Code sends an empty `agent_message_chunk` at each request's start and end.
+    let mut r = ready();
+    r.d.prompt("go", PromptHow::Queue, &mut r.out).unwrap();
+    r.feed(&chunk("agent_message_chunk", "x"));
+    let (_, ev) = r.feed(&chunk("agent_message_chunk", ""));
+    assert!(ev.is_empty(), "{ev:?}");
+    let (_, ev) = r.feed(&end("f3", "end_turn"));
+    let msgs = completed(&ev, ItemKind::AssistantMessage);
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].2, json!({"text": "x"}));
+}
+
+#[test]
 fn content_before_the_marker_opens_the_turn_and_the_echo_follows() {
     let mut r = ready();
     r.d.prompt("go", PromptHow::Queue, &mut r.out).unwrap();

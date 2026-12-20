@@ -19,8 +19,13 @@ impl<F: Flavor> AcpDriver<F> {
                     "agent_thought_chunk" => ItemKind::Thinking,
                     _ => ItemKind::UserMessage,
                 };
+                let text = flatten_block(&u["content"]);
+                // Qwen Code marks each request's start and end with an empty chunk: no item
+                if text.is_empty() {
+                    return;
+                }
                 self.content(offset, ev);
-                self.chunk(offset, kind, &flatten_block(&u["content"]), ev);
+                self.chunk(offset, kind, &text, ev);
             }
             "tool_call" | "tool_call_update" => {
                 self.content(offset, ev);
