@@ -266,37 +266,59 @@ pub fn merge(mut bank: Vec<Sub>, accounts: Vec<Sub>, charges: &[Charge]) -> Vec<
                 a.last_charged = b.last_charged;
                 a.paid_by = b.paid_by;
             }
-            None => match one_charge(&a, charges) {
-                Some(c) => {
-                    a.amount = Some(c.amount);
-                    a.currency = Some(c.currency.clone());
-                    a.last_charged = Some(c.date);
-                    a.paid_by = c.paid_by.clone();
-                }
-                None => a.paid_by = PERSONAL_CARD.into(),
-            },
+            None => a.paid_by = PERSONAL_CARD.into(),
         }
         out.push(a);
+    }
+    // Plans with no run: each single charge pays one plan at most, the closest pairs first.
+    let mut pairs: Vec<(i64, usize, usize)> = out
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.paid_by == PERSONAL_CARD)
+        .flat_map(|(ai, a)| {
+            near_charges(a, charges)
+                .into_iter()
+                .map(move |(ci, gap)| (gap, ai, ci))
+        })
+        .collect();
+    pairs.sort();
+    let (mut paid, mut used) = (Vec::new(), Vec::new());
+    for (_, ai, ci) in pairs {
+        if paid.contains(&ai) || used.contains(&ci) {
+            continue;
+        }
+        let (a, c) = (&mut out[ai], &charges[ci]);
+        a.amount = Some(c.amount);
+        a.currency = Some(c.currency.clone());
+        a.last_charged = Some(c.date);
+        a.paid_by = c.paid_by.clone();
+        paid.push(ai);
+        used.push(ci);
     }
     out.extend(bank);
     out.sort_by_key(|s| (s.next.is_none(), s.next, s.name.clone()));
     out
 }
 
-/// The newest charge named like plan `a` (`ChatGPT Plus` for a `ChatGPT` plan) one period before
-/// its renewal, four days either way.
-fn one_charge<'a>(a: &Sub, charges: &'a [Charge]) -> Option<&'a Charge> {
-    let next = a.next?;
-    let word = a.name.split(' ').next().unwrap_or(&a.name);
-    let due = next.checked_sub_months(Months::new(match a.period {
+/// The charges named like plan `a` (`ChatGPT Plus` for a `ChatGPT` plan) within four days of one
+/// period before its renewal: (index, days off).
+fn near_charges(a: &Sub, charges: &[Charge]) -> Vec<(usize, i64)> {
+    let (Some(next), word) = (a.next, a.name.split(' ').next().unwrap_or(&a.name)) else {
+        return Vec::new();
+    };
+    let Some(due) = next.checked_sub_months(Months::new(match a.period {
         Period::Monthly => 1,
         Period::Yearly => 12,
-    }))?;
+    })) else {
+        return Vec::new();
+    };
     charges
         .iter()
-        .filter(|c| known(&c.descriptor, &c.merchant).0.starts_with(word))
-        .filter(|c| (c.date - due).num_days().abs() <= 4)
-        .max_by_key(|c| c.date)
+        .enumerate()
+        .filter(|(_, c)| known(&c.descriptor, &c.merchant).0.starts_with(word))
+        .map(|(i, c)| (i, (c.date - due).num_days().abs()))
+        .filter(|(_, gap)| *gap <= 4)
+        .collect()
 }
 
 /// Applies what the owner set by hand (`femmed subs set`): per id, `amount`, `currency` and
@@ -729,6 +751,8 @@ mod tests {
             &charges,
         );
         assert_eq!(subs.len(), 3);
+        // Today's single charge is 0 days off the Jan 20 plan and 3 off the Jan 17 one, whose run
+        // pays it already; a second plan renewing on the 17th would not take it again.
         let again = subs
             .iter()
             .find(|s| s.next == Some(d("2027-01-20")))
@@ -749,6 +773,24 @@ mod tests {
         );
         // Sorted by the next renewal.
         assert_eq!(subs[0].source, "claude");
+    }
+
+    #[test]
+    fn one_charge_pays_one_plan_the_closest() {
+        let charges = [c("2026-12-20", 20.0, "USD", "OPENAI* CHATGPT SUBSCR")];
+        let subs = merge(
+            Vec::new(),
+            vec![
+                account("ChatGPT Plus", "2027-01-17", "chatgpt"),
+                account("ChatGPT Plus", "2027-01-20", "chatgpt"),
+            ],
+            &charges,
+        );
+        assert_eq!(
+            subs[0].paid_by, PERSONAL_CARD,
+            "Jan 17 is 3 days off and loses it"
+        );
+        assert_eq!(subs[1].paid_by, "Mercury ••6965");
     }
 
     #[test]
