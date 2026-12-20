@@ -290,7 +290,7 @@ pub fn exposure(rows: &[Value]) -> Value {
                 key,
                 json!({
                     "backend": backend,
-                    "model": rs[0]["model"],
+                    "model": rs[0]["model"].as_str().or(rs[0]["model_id"].as_str()).unwrap_or("?"),
                     "requests": rs.len(),
                     "errors": rs.len() - ok.len(),
                     "tps": tps,
