@@ -57,6 +57,7 @@ impl FemmeApp {
                 Tab::Terminal => "terminal panel",
                 Tab::Files => "files panel",
                 Tab::Subs => "subscriptions panel",
+                Tab::Speed => "speed panel",
             };
             crate::usage::used(name, cx);
             self.want_focus = false;
@@ -78,12 +79,18 @@ impl FemmeApp {
         } else {
             self.subs.update(cx, |subs, _| subs.hidden());
         }
+        if tab == Tab::Speed {
+            self.speed.update(cx, |s, cx| s.shown(cx));
+        } else {
+            self.speed.update(cx, |s, _| s.hidden());
+        }
     }
 
     pub(super) fn close_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let had_focus = self.right_focus.contains_focused(window, cx);
         self.right.hide();
         self.subs.update(cx, |subs, _| subs.hidden());
+        self.speed.update(cx, |s, _| s.hidden());
         if had_focus {
             self.land_focus(window, cx);
         }
@@ -105,6 +112,7 @@ impl FemmeApp {
             Some(Tab::Terminal) => self.terminal.focus_handle(cx),
             Some(Tab::Files) => self.files.focus_handle(cx),
             Some(Tab::Subs) => self.subs.focus_handle(cx),
+            Some(Tab::Speed) => self.speed.focus_handle(cx),
             None => self.right_focus.clone(),
         };
         window.focus(&own, cx);
@@ -140,6 +148,7 @@ impl FemmeApp {
             }
             Settle::Close => {
                 self.subs.update(cx, |subs, _| subs.hidden());
+                self.speed.update(cx, |s, _| s.hidden());
                 cx.notify()
             }
         }
@@ -151,6 +160,7 @@ impl FemmeApp {
             Tab::Terminal => Glyph::Terminal,
             Tab::Files => Glyph::Files,
             Tab::Subs => Glyph::Subs,
+            Tab::Speed => Glyph::Speed,
         };
         let button = if self.right.open() == Some(tab) {
             ui::icon_button_on(tab.label(), glyph)
@@ -162,7 +172,7 @@ impl FemmeApp {
                 let tip = Tooltip::new(tab.label());
                 match tab {
                     Tab::Terminal => tip.action(&ToggleTerminal, Some("Femme")),
-                    Tab::Files | Tab::Subs => tip,
+                    Tab::Files | Tab::Subs | Tab::Speed => tip,
                 }
                 .build(window, cx)
             })
@@ -219,6 +229,7 @@ impl FemmeApp {
             Tab::Terminal => self.terminal.clone().cached(full).into_any_element(),
             Tab::Files => self.files.clone().cached(full).into_any_element(),
             Tab::Subs => self.subs.clone().cached(full).into_any_element(),
+            Tab::Speed => self.speed.clone().cached(full).into_any_element(),
         };
         let grip = resize_handle::<RightGrip, RightGrip>("right-grip", Axis::Horizontal)
             .inside(HandleEdge::Leading)

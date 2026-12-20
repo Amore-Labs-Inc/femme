@@ -406,11 +406,13 @@ pub enum Glyph {
     Apps,
     /// `$` the subscriptions tab of the right strip: what is paid for each month.
     Subs,
+    /// `»` the speed tab of the right strip: every model ranked by tokens a second.
+    Speed,
 }
 
 impl Glyph {
     /// Every glyph, in the order the style sheet shows them.
-    pub const ALL: [Glyph; 18] = [
+    pub const ALL: [Glyph; 19] = [
         Glyph::Right,
         Glyph::Down,
         Glyph::Back,
@@ -429,6 +431,7 @@ impl Glyph {
         Glyph::Calendar,
         Glyph::Apps,
         Glyph::Subs,
+        Glyph::Speed,
     ];
 
     /// The glyph's name, for tooltips and the style sheet.
@@ -452,6 +455,7 @@ impl Glyph {
             Glyph::Calendar => "calendar",
             Glyph::Apps => "apps",
             Glyph::Subs => "subscriptions",
+            Glyph::Speed => "speed",
         }
     }
 
@@ -477,6 +481,7 @@ impl Glyph {
             Glyph::Calendar => ("⊞", FONT_MONO, true, 18., -0.5),
             Glyph::Apps => ("▦", FONT_MONO, true, 18., -0.5),
             Glyph::Subs => ("$", FONT_PIXEL, false, 24., -1.),
+            Glyph::Speed => ("»", FONT_MONO, true, 20., -0.5),
         };
         GlyphSpec {
             text,

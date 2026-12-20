@@ -206,11 +206,13 @@ pub enum Tab {
     Files,
     /// What is paid for each month ([`crate::subs`]).
     Subs,
+    /// Every model ranked by speed ([`crate::throughput`]).
+    Speed,
 }
 
 impl Tab {
     /// Every tab, in the order of the strip's icons.
-    pub const ALL: [Tab; 3] = [Tab::Terminal, Tab::Files, Tab::Subs];
+    pub const ALL: [Tab; 4] = [Tab::Terminal, Tab::Files, Tab::Subs, Tab::Speed];
 
     /// The tab's name: its icon's label and the panel's title.
     pub fn label(self) -> &'static str {
@@ -218,6 +220,7 @@ impl Tab {
             Tab::Terminal => "terminal",
             Tab::Files => "files",
             Tab::Subs => "subscriptions",
+            Tab::Speed => "speed",
         }
     }
 }

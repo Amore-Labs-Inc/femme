@@ -30,6 +30,7 @@ pub mod rng;
 pub mod session;
 pub mod sidebar;
 pub mod subs;
+pub mod throughput;
 pub mod terminal;
 pub mod theme;
 pub mod usage;

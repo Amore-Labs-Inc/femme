@@ -400,6 +400,13 @@ Keep it current: when your module's public API changes, edit your section in the
   the bottom (`couldn't read mercury: HTTP 401`). An empty list says `No current subscriptions
   found.`; a daemon that does not know the route (404) says `this box's FEMME is older than the
   app` and nothing more.
+- **Speed**: the `»` icon, fourth on the right strip, opens the `speed` tab (`desktop/src/throughput.rs`,
+  words in `throughput/model.rs`): every engine's models ranked by median output tokens a second of
+  model time (`GET /api/throughput/<days>` through `Req::BoardApi`, asked when the tab opens and
+  every 2 minutes while it shows). A period switch (`1d`, `7d`, `30d`, `all`); a row shows the
+  model, its engine, tok/s (median and p90), first token and turns; a click opens where its time
+  went (model, tools) and its tokens. Below: Exposure Inference's own per-server speed when the
+  box can read it, and any source that failed. How it is counted: `docs/router.md`.
 - **Chat ↔ terminal**: the desktop has no button or shortcut for handing a Claude chat to its own TUI
   (it had `open in terminal` and mod+shift+t; both are gone). The daemon still answers
   `Req::Takeover { sid, to }`.
