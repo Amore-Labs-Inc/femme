@@ -711,6 +711,14 @@ impl Daemon {
         if let (Agent::Pi, None, Some(uuid)) = (req.agent, &label, req.resume.as_deref()) {
             label = headless::pi_convs::about(&self.cfg.home, uuid).map(|(_, title)| title);
         }
+        // a resumed conversation keeps the name its last chat had
+        if let (None, Some(uuid), false) = (&label, req.resume.as_deref(), req.fork) {
+            label = self
+                .store
+                .read(|c| sessions::last_label(c, uuid))
+                .ok()
+                .flatten();
+        }
         let (session, pane) = self.write(|tx, now| {
             let s = tx.insert_session(&Session {
                 id: Id(0),

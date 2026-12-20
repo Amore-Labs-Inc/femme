@@ -52,7 +52,8 @@ Keep it current: when your module's public API changes, edit your section in the
   by its chat's title: Claude Code's own for a conversation that ran in its TUI (`ai-title` in the
   transcript, or the user's `/rename`), and for a headless chat one a fork of the conversation
   gives after its first turn (`headless/title.rs`, the small model, nothing saved); the agents
-  API's name and a label already set win; a chat with no title yet shows its folder. A row is one
+  API's name and a label already set win; a reopened conversation keeps the name its last chat
+  had (any agent); a chat with no title yet shows its folder. A row is one
   line: the status dot, the title, and at the right end the model's tile (`ui/brand.rs`), an 18 px
   ruled square in the colour of the maker's logo with the maker's mark (Claude, DeepSeek, OpenAI,
   Gemini on its blue-to-purple gradient, Inkling as its four black dots, SubQ as its five

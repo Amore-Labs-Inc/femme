@@ -148,6 +148,19 @@ pub fn session_by_name(conn: &Connection, name: &str) -> Result<Option<Session>>
     )
 }
 
+/// The label of the newest session on conversation `agent_sid` that had one: what a chat that
+/// resumes that conversation goes by.
+pub fn last_label(conn: &Connection, agent_sid: &str) -> Result<Option<String>> {
+    let sql = "SELECT label FROM sessions WHERE agent_sid = ?1 AND label IS NOT NULL \
+               AND trim(label) <> '' ORDER BY created DESC LIMIT 1";
+    let mut st = conn.prepare(sql)?;
+    let mut rows = st.query([agent_sid])?;
+    Ok(match rows.next()? {
+        Some(r) => Some(r.get(0)?),
+        None => None,
+    })
+}
+
 /// Sessions, oldest first. With `include_closed = false`, only those without a `closed` time.
 pub fn list_sessions(conn: &Connection, include_closed: bool) -> Result<Vec<Session>> {
     let sql = if include_closed {
