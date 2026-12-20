@@ -217,7 +217,8 @@ pub enum Command {
         #[command(subcommand)]
         cmd: Option<SubsCmd>,
     },
-    /// What the router did with the subagents it saw, and how fast each setting ran.
+    /// What the router did with the subagents it saw, and how fast each setting ran; then every
+    /// engine's models ranked by output speed (`crate::throughput`).
     Speed {
         /// How many days back the table goes.
         #[arg(long, default_value_t = 30)]
@@ -1258,7 +1259,19 @@ pub async fn run(cli: Cli) -> ExitCode {
             }
         }
         Command::Speed { days } => {
-            finish("speed", crate::router::speed::print(&Config::load(), days))
+            let cfg = Config::load();
+            let r = crate::router::speed::print(&cfg, days);
+            let since = chrono::Utc::now().timestamp_millis() - days as i64 * 86_400_000;
+            match crate::throughput::read(&cfg.state_dir.join("femme.db"), since) {
+                Ok(turns) => {
+                    println!("\nEvery model, by median output speed over model time ({days} days):");
+                    for l in crate::throughput::lines(&crate::throughput::board(&turns)) {
+                        println!("{l}");
+                    }
+                }
+                Err(e) => eprintln!("femmed speed: the store: {e}"),
+            }
+            finish("speed", r)
         }
     }
 }

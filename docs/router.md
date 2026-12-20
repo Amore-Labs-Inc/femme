@@ -66,12 +66,24 @@ lower were rated no worse, one step higher when the picks go badly three times i
 ## Commands
 
 ```
-femmed speed             # what the router did, how fast each setting ran, your own turns
+femmed speed             # every model ranked by speed, then what the router did and your own turns
 femmed speed --days 7
 femmed learn             # what the ratings say; writes <state>/router/learned.json
 echo '{"text":"where is the accent colour set","model":"claude-opus-5-5","effort":"max"}' | femmed route hint
 echo '{"text":"Which one do you want?"}' | femmed route asks
 ```
+
+## The speed leaderboard
+
+`femmed speed` starts with every engine's models (Claude, Codex, pi, Antigravity, opencode, Qwen)
+ranked by median output tokens a second of model time, from the chats' own transcripts
+(`crates/femmed/src/throughput.rs`). Model time is a turn's wall time less the time its tools ran
+(overlapping calls counted once); "first token" is from the message to the first thing the model
+wrote (its first finished block: an upper bound). Tokens come from each turn's end; a turn with
+none counts in time only. The box answers the same as JSON at `GET /api/throughput[/<days>]`
+(default 7, `0` = all; desktop and phone through `BoardApi`), with `exposure`: Exposure
+Inference's own per-server stats for the vault's `EXPOSURE_INFERENCE_KEY` (its `/api/v1/usage`),
+or an entry in `errors` when Exposure does not answer.
 
 ## Settings
 
