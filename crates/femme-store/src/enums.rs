@@ -26,6 +26,7 @@ text_enum!(agent_str, agent_parse, AGENTS, Agent {
     Agent::Pi => "pi",
     Agent::Antigravity => "antigravity",
     Agent::Opencode => "opencode",
+    Agent::Qwen => "qwen",
 });
 
 text_enum!(mode_str, mode_parse, MODES, Mode {
@@ -143,7 +144,7 @@ mod tests {
     fn variant_counts_match_the_proto() {
         // A new proto variant breaks the exhaustive `match` above at compile time; these counts
         // additionally catch a table that lists a variant twice or forgets one the match covers.
-        assert_eq!(AGENTS.len(), 6);
+        assert_eq!(AGENTS.len(), 7);
         assert_eq!(MODES.len(), 2);
         assert_eq!(SESSION_STATUSES.len(), 9);
         assert_eq!(ATTENTIONS.len(), 3);

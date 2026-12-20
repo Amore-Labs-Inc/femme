@@ -17,6 +17,9 @@ pub enum Agent {
     /// opencode, driven over its Agent Client Protocol server (`opencode acp`). Appended: postcard
     /// numbers variants in order.
     Opencode,
+    /// Qwen Code on Exposure Inference (`exposure-qwen --acp`, installed by exposureai.org's
+    /// `install-qwen.sh`), driven over the Agent Client Protocol. Appended like the others.
+    Qwen,
 }
 
 /// How the agent runs: headless (stream-json pipes, structured transcript) or in a PTY (its own TUI).
