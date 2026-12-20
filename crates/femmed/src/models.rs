@@ -26,7 +26,7 @@ const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// The names `resolve` knows, for the error that says so.
 pub const KNOWN: &str = "opus, fable, sonnet, haiku (Claude Code); subq savant (opencode); \
-gemini 4 neon, carbon, hydrogen, orchestrator (neon) (Antigravity); deepseek, inkling, qwen (Exposure's, pi); codex, astra, terra, sol, luna \
+gemini 4 neon, carbon, hydrogen, orchestrator (neon) (Antigravity); deepseek, inkling (pi); qwen (Qwen Code on Exposure Inference); codex, astra, terra, sol, luna \
 (Codex, with a version: \"astra 6.3\")";
 
 /// Codex's model families: `gpt-<version>-<family>`.
@@ -212,9 +212,9 @@ pub fn resolve(name: &str, effort: Option<&str>) -> Result<Spec, String> {
             None,
         )
     } else if has("qwen") || has("exposure") {
-        // Exposure's own Qwen4 (exposureai.org/api/v1 with the vault's EXPOSURE_INFERENCE_KEY):
-        // pi's `exposure` provider on the box. Its servers start on demand (~1 min cold).
-        (Agent::Pi, Some("exposure/qwen4-35b-a3b".to_owned()), None)
+        // Exposure's own Qwen4 35B in Qwen Code (`exposure-qwen --acp`, from exposureai.org's
+        // install-qwen.sh), on its one model; its servers start on demand (~1 min cold).
+        (Agent::Qwen, None, None)
     } else if has("inkling") {
         // the local model, where one is served (the laptop): pi's `inkling` provider
         (
@@ -294,10 +294,7 @@ mod tests {
     #[test]
     fn the_engines_the_model_menu_names() {
         assert_eq!(of("codex"), (Agent::Codex, None, None));
-        assert_eq!(
-            of("qwen"),
-            (Agent::Pi, Some("exposure/qwen4-35b-a3b".into()), None)
-        );
+        assert_eq!(of("qwen"), (Agent::Qwen, None, None));
         assert_eq!(
             of("inkling"),
             (Agent::Pi, Some("inkling/inkling-2-mini-sq-10".into()), None)

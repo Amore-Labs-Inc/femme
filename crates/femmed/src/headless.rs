@@ -2214,9 +2214,11 @@ impl Actor {
             {
                 Some(parent.clone())
             }
-            (Some((parent, _)), None, Agent::Codex | Agent::Antigravity | Agent::Opencode) => {
-                Some(parent.clone())
-            }
+            (
+                Some((parent, _)),
+                None,
+                Agent::Codex | Agent::Antigravity | Agent::Opencode | Agent::Qwen,
+            ) => Some(parent.clone()),
             _ => None,
         };
         // The desktop's chats think at medium until the row says otherwise (`/effort`, or the
@@ -2228,7 +2230,8 @@ impl Actor {
             .or_else(|| match self.agent {
                 // every opencode model is a `provider/model`: it thinks at its own default
                 // unless the chat was asked for with an effort (`femmed spawn`)
-                Agent::Opencode => known_effort(s.effort.clone()),
+                // so does Qwen Code (Exposure's one model has no levels)
+                Agent::Opencode | Agent::Qwen => known_effort(s.effort.clone()),
                 // Codex takes its models' own levels (`ultra` above `max`), as asked
                 Agent::Codex => s.effort.clone().filter(|e| !e.is_empty()),
                 _ => (s.owner.starts_with("device:") && !is_gateway(s.model.as_deref()))

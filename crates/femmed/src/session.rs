@@ -152,6 +152,7 @@ impl Sessions {
             // a terminal session: the plain TUI, with no hooks to report through
             Agent::Antigravity => ("agy".into(), vec![]),
             Agent::Opencode => ("opencode".into(), vec![]),
+            Agent::Qwen => ("exposure-qwen".into(), vec![]),
         };
         let prog = find_on_path(&prog, path)
             .ok_or_else(|| CoreError::Internal(format!("{prog}: not found on PATH")))?;
@@ -223,7 +224,9 @@ impl Sessions {
         let file = match agent {
             Agent::Claude => "claude.json",
             Agent::Pi => "pi.ts",
-            Agent::Shell | Agent::Codex | Agent::Antigravity | Agent::Opencode => return None,
+            Agent::Shell | Agent::Codex | Agent::Antigravity | Agent::Opencode | Agent::Qwen => {
+                return None
+            }
         };
         Some(self.hooks_dir.join(file).to_string_lossy().into_owned())
     }
@@ -327,6 +330,7 @@ pub(crate) fn agent_label(agent: Agent) -> &'static str {
         Agent::Pi => "pi",
         Agent::Antigravity => "Antigravity",
         Agent::Opencode => "opencode",
+        Agent::Qwen => "Qwen Code",
     }
 }
 
@@ -662,8 +666,11 @@ impl Daemon {
         if let Some(uuid) = req.resume.as_deref().filter(|_| headless && fork.is_none()) {
             if req.agent == Agent::Pi {
                 self.pi_resumable(uuid)?;
-            } else if matches!(req.agent, Agent::Antigravity | Agent::Opencode) {
-                // agy and opencode keep their conversations in their own store: the driver
+            } else if matches!(
+                req.agent,
+                Agent::Antigravity | Agent::Opencode | Agent::Qwen
+            ) {
+                // agy, opencode and Qwen Code keep their conversations in their own store: the driver
                 // resumes it, or loads it, or says it could not and starts a new one
                 self.not_open_in_a_chat(uuid)?;
             } else if headless::backfill::held(&self.cfg.home, uuid) {
@@ -698,8 +705,8 @@ impl Daemon {
         {
             if req.agent == Agent::Pi {
                 model = headless::pi_convs::last_model(&self.cfg.home, uuid);
-            } else if req.agent != Agent::Opencode {
-                // (opencode keeps the session's model and effort itself: `session/resume` goes on
+            } else if !matches!(req.agent, Agent::Opencode | Agent::Qwen) {
+                // (opencode and Qwen Code keep the session's model and effort itself: `session/resume` goes on
                 // with them, and the driver's `Started` names the model)
                 let (m, e) = headless::backfill::last_run(&self.cfg.home, uuid);
                 model = m.or_else(|| Some("claude-opus-5-5".to_owned()));

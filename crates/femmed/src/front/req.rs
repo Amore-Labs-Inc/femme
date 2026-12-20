@@ -547,11 +547,11 @@ fn owner(ctx: &Ctx) -> String {
     }
 }
 
-/// Whether a session of `agent` may take a conversation to go on with: Claude, pi, Antigravity and
-/// opencode resume theirs, and Codex takes one only as a fork (its `thread/fork`).
+/// Whether a session of `agent` may take a conversation to go on with: Claude, pi, Antigravity,
+/// opencode and Qwen Code resume theirs, and Codex takes one only as a fork (its `thread/fork`).
 fn may_resume(agent: Agent, fork: bool) -> bool {
     match agent {
-        Agent::Claude | Agent::Pi | Agent::Antigravity | Agent::Opencode => true,
+        Agent::Claude | Agent::Pi | Agent::Antigravity | Agent::Opencode | Agent::Qwen => true,
         Agent::Codex => fork,
         Agent::Shell => false,
     }

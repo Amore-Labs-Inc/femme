@@ -32,7 +32,7 @@ pub(crate) fn has(home: &Path, agent: Agent, id: &str) -> bool {
         Agent::Claude => backfill::find(home, id).is_some(),
         Agent::Pi => pi_convs::find(home, id).is_some(),
         Agent::Codex => codex_find(home, id).is_some(),
-        Agent::Antigravity | Agent::Opencode => true,
+        Agent::Antigravity | Agent::Opencode | Agent::Qwen => true,
         Agent::Shell => false,
     }
 }
@@ -85,7 +85,7 @@ pub(crate) fn give(
             carry: None,
         },
         Err(e) => {
-            if !matches!(to, Agent::Antigravity | Agent::Opencode) {
+            if !matches!(to, Agent::Antigravity | Agent::Opencode | Agent::Qwen) {
                 tracing::warn!(?to, %e, "hand-off: no conversation file written, the history rides with the next message");
             }
             Given {
