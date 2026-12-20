@@ -8,7 +8,7 @@ Desktop: the Subscriptions tab of the right-hand panel. Phone: Box → Subscript
 
 ## Where it comes from
 
-- **Mercury** (the company bank): card payments of the last 400 days, read with the read-only token
+- **Mercury** (the company bank): card payments, sent or pending, of the last 400 days, read with the read-only token
   `MERCURY_API_KEY` from the key vault (its IP allow-list holds the box's address). Per card line
   (`OPENAI *CHATGPT SUBSCR`), charges a month (26-35 days) or a year apart for about the same
   amount (within 35%, same currency) form a run; a run of two or more is a subscription. It
@@ -18,8 +18,12 @@ Desktop: the Subscriptions tab of the right-hand panel. Phone: Box → Subscript
   date, or the day a cancelled plan ends. An ended plan is left out.
 - **Claude**: the plan of the account Claude Code runs on (`api/oauth/profile`); a team counts the
   box's accounts in it as seats. It renews monthly on the day it started.
-- An account plan the bank pays (a run of the same name renewing within four days of it) takes the
-  bank's price; one Mercury does not show is marked **Cem's personal card**.
+- An account plan the bank pays (a run of the same name renewing within four days of it, else a
+  single charge of that name one period before its renewal: a plan bought again) takes the bank's
+  price and card (`Mercury ••6965`); one Mercury does not show is marked **Cem's personal card**.
+- **By hand**: `femmed subs set <id or a word of its name> [--price N] [--currency USD]
+  [--paid-by "Mercury ••6965"]` for what no source tells (a plan that costs nothing, a card the
+  bank does not show). Kept in `<state>/subscriptions-overrides.json` by id, applied on every read.
 - **AWS**: Cost Explorer through the box's role (`aws ce`), three calls per read ($0.01 each):
   usage, credits and what was paid per month for 12 months, this month's forecast (the whole month,
   spent so far included) and this month's five biggest services.

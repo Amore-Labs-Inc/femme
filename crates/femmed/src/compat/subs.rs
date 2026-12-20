@@ -84,6 +84,14 @@ fn saved(app: &App) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// What the owner set by hand (`femmed subs set`), by subscription id.
+fn overrides(app: &App) -> Value {
+    std::fs::read(app.cfg().state_path(subs::OVERRIDES))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or(Value::Null)
+}
+
 fn save(app: &App, v: &Value) -> Result<(), String> {
     let path = app.cfg().state_path(FILE);
     crate::keys::write_private(&path, v.to_string().as_bytes()).map_err(|e| e.to_string())
@@ -96,20 +104,22 @@ async fn read(app: &Arc<App>) -> Result<Value, String> {
     let today = Utc::now().date_naive();
     let http = client();
     let mut errors = Vec::new();
-    let bank = match mercury(app, &http, today).await {
-        Ok(charges) => subs::detect(&charges, today),
+    let charges = match mercury(app, &http, today).await {
+        Ok(charges) => charges,
         Err(e) => {
             errors.push(format!("mercury: {e}"));
             Vec::new()
         }
     };
+    let bank = subs::detect(&charges, today);
     let mut accounts = Vec::new();
     accounts.extend(chatgpt(app, &http, today, &mut errors).await);
     match claude(app, &http, today).await {
         Ok(s) => accounts.extend(s),
         Err(e) => errors.push(format!("claude: {e}")),
     }
-    let list = subs::merge(bank, accounts);
+    let mut list = subs::merge(bank, accounts, &charges);
+    subs::apply_overrides(&mut list, &overrides(app));
     let cfg = app.cfg().clone();
     let aws = match tokio::task::spawn_blocking(move || aws(&cfg, today)).await {
         Ok(Ok(v)) => v,
@@ -188,6 +198,7 @@ async fn mercury(
     let start = today
         .checked_sub_days(chrono::Days::new(BANK_DAYS))
         .unwrap_or(today);
+    let cards = mercury_cards(http, &key).await?;
     let mut all = Vec::new();
     const PAGE: usize = 500;
     loop {
@@ -211,12 +222,47 @@ async fn mercury(
             break;
         }
     }
-    Ok(all.iter().filter_map(charge).collect())
+    Ok(all.iter().filter_map(|t| charge(t, &cards)).collect())
 }
 
-/// A sent card payment as a [`Charge`]; anything else (transfers, fees, refunds, failed) is `None`.
-fn charge(t: &Value) -> Option<Charge> {
-    if t["kind"] != "debitCardTransaction" || t["status"] != "sent" {
+/// Every card of every Mercury account, card id -> its last four digits.
+async fn mercury_cards(
+    http: &reqwest::Client,
+    key: &str,
+) -> Result<HashMap<String, String>, String> {
+    let get = |url: String| async move {
+        let r = http
+            .get(url)
+            .bearer_auth(key)
+            .send()
+            .await
+            .map_err(|e| e.without_url().to_string())?;
+        if !r.status().is_success() {
+            return Err(format!("HTTP {}", r.status().as_u16()));
+        }
+        r.json::<Value>()
+            .await
+            .map_err(|e| e.without_url().to_string())
+    };
+    let accounts = get(format!("{MERCURY}/accounts")).await?;
+    let mut cards = HashMap::new();
+    for a in accounts["accounts"].as_array().into_iter().flatten() {
+        let Some(id) = a["id"].as_str() else { continue };
+        // Mercury's ids are UUIDs: nothing in them needs escaping.
+        let list = get(format!("{MERCURY}/account/{id}/cards")).await?;
+        for c in list["cards"].as_array().into_iter().flatten() {
+            if let (Some(id), Some(last)) = (c["cardId"].as_str(), c["lastFourDigits"].as_str()) {
+                cards.insert(id.to_string(), last.to_string());
+            }
+        }
+    }
+    Ok(cards)
+}
+
+/// A card payment, sent or pending (a plan bought today), as a [`Charge`], paid by the card
+/// `cards` names; anything else (transfers, fees, refunds, failed) is `None`.
+fn charge(t: &Value, cards: &HashMap<String, String>) -> Option<Charge> {
+    if t["kind"] != "debitCardTransaction" || !(t["status"] == "sent" || t["status"] == "pending") {
         return None;
     }
     let usd = t["amount"].as_f64().filter(|a| *a < 0.0)?;
@@ -234,12 +280,17 @@ fn charge(t: &Value) -> Option<Charge> {
         .filter(|d| !d.trim().is_empty())
         .unwrap_or(&merchant)
         .to_string();
+    let paid_by = match t["cardId"].as_str().and_then(|id| cards.get(id)) {
+        Some(last) => format!("Mercury ••{last}"),
+        None => "Mercury".to_string(),
+    };
     Some(Charge {
         date,
         amount,
         currency,
         descriptor,
         merchant,
+        paid_by,
     })
 }
 
@@ -570,21 +621,28 @@ mod tests {
     fn only_sent_card_payments_are_charges_in_the_merchants_currency() {
         let card = json!({"kind": "debitCardTransaction", "status": "sent", "amount": -21.43,
             "postedAt": "2026-10-02T10:00:00Z", "counterpartyName": "OpenAI",
-            "bankDescription": "OPENAI *CHATGPT SUBSCR",
+            "bankDescription": "OPENAI *CHATGPT SUBSCR", "cardId": "card-1",
             "merchant": {"amount": -1885, "currency": "EUR"}});
-        let c = charge(&card).unwrap();
+        let cards = HashMap::from([("card-1".to_string(), "6965".to_string())]);
+        let c = charge(&card, &cards).unwrap();
+        assert_eq!(c.paid_by, "Mercury ••6965");
         assert_eq!((c.amount, c.currency.as_str()), (18.85, "EUR"));
         assert_eq!(c.date, d("2026-10-02"));
         assert_eq!(c.descriptor, "OPENAI *CHATGPT SUBSCR");
+        let mut pending = card.clone();
+        pending["status"] = json!("pending");
+        pending["postedAt"] = Value::Null;
+        pending["createdAt"] = json!("2026-12-20T09:00:00Z");
+        assert_eq!(charge(&pending, &cards).unwrap().date, d("2026-12-20"));
         let mut failed = card.clone();
         failed["status"] = json!("failed");
-        assert!(charge(&failed).is_none());
+        assert!(charge(&failed, &cards).is_none());
         let mut wire = card.clone();
         wire["kind"] = json!("outgoingPayment");
-        assert!(charge(&wire).is_none());
+        assert!(charge(&wire, &cards).is_none());
         let mut refund = card;
         refund["amount"] = json!(5.0);
-        assert!(charge(&refund).is_none());
+        assert!(charge(&refund, &cards).is_none());
     }
 
     #[test]

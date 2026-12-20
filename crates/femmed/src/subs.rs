@@ -17,6 +17,8 @@ pub const GRACE: i64 = 7;
 pub const REMIND_DAYS: i64 = 3;
 /// How far two charges of one subscription may differ (prices change, currencies move).
 const SAME_AMOUNT: f64 = 0.35;
+/// The owner's own entries (`femmed subs set`), in the state dir: id -> {amount, currency, paid_by}.
+pub const OVERRIDES: &str = "subscriptions-overrides.json";
 /// What paid for an account plan the bank does not show.
 pub const PERSONAL_CARD: &str = "Cem's personal card";
 
@@ -30,6 +32,8 @@ pub struct Charge {
     pub descriptor: String,
     /// The bank's name for the merchant (`OpenAI`).
     pub merchant: String,
+    /// What paid it, as the list shows it (`Mercury ••6965`).
+    pub paid_by: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,7 +212,7 @@ pub fn detect(charges: &[Charge], today: NaiveDate) -> Vec<Sub> {
                 period,
                 last_charged: Some(last.date),
                 next: Some(next),
-                paid_by: "Mercury".into(),
+                paid_by: last.paid_by.clone(),
                 source: "mercury",
                 ends: None,
                 manage_url: url.map(str::to_string),
@@ -237,9 +241,10 @@ pub fn next_monthly(day: u32, today: NaiveDate) -> NaiveDate {
 }
 
 /// The bank's runs plus the account plans: an account plan the bank pays (a run of the same name
-/// renewing within four days of it) takes the bank's amount and last charge; one the bank does not
-/// show is paid by [`PERSONAL_CARD`]. The bank's runs not matched stay as they are.
-pub fn merge(mut bank: Vec<Sub>, accounts: Vec<Sub>) -> Vec<Sub> {
+/// renewing within four days of it, else a single charge of that name one period before its
+/// renewal, give or take four days: a plan bought again) takes the bank's amount and last charge;
+/// one the bank does not show is paid by [`PERSONAL_CARD`]. The bank's runs not matched stay.
+pub fn merge(mut bank: Vec<Sub>, accounts: Vec<Sub>, charges: &[Charge]) -> Vec<Sub> {
     let mut out = Vec::new();
     for mut a in accounts {
         let matched = bank.iter().position(|b| {
@@ -261,13 +266,55 @@ pub fn merge(mut bank: Vec<Sub>, accounts: Vec<Sub>) -> Vec<Sub> {
                 a.last_charged = b.last_charged;
                 a.paid_by = b.paid_by;
             }
-            None => a.paid_by = PERSONAL_CARD.into(),
+            None => match one_charge(&a, charges) {
+                Some(c) => {
+                    a.amount = Some(c.amount);
+                    a.currency = Some(c.currency.clone());
+                    a.last_charged = Some(c.date);
+                    a.paid_by = c.paid_by.clone();
+                }
+                None => a.paid_by = PERSONAL_CARD.into(),
+            },
         }
         out.push(a);
     }
     out.extend(bank);
     out.sort_by_key(|s| (s.next.is_none(), s.next, s.name.clone()));
     out
+}
+
+/// The newest charge named like plan `a` (`ChatGPT Plus` for a `ChatGPT` plan) one period before
+/// its renewal, four days either way.
+fn one_charge<'a>(a: &Sub, charges: &'a [Charge]) -> Option<&'a Charge> {
+    let next = a.next?;
+    let word = a.name.split(' ').next().unwrap_or(&a.name);
+    let due = next.checked_sub_months(Months::new(match a.period {
+        Period::Monthly => 1,
+        Period::Yearly => 12,
+    }))?;
+    charges
+        .iter()
+        .filter(|c| known(&c.descriptor, &c.merchant).0.starts_with(word))
+        .filter(|c| (c.date - due).num_days().abs() <= 4)
+        .max_by_key(|c| c.date)
+}
+
+/// Applies what the owner set by hand (`femmed subs set`): per id, `amount`, `currency` and
+/// `paid_by`, each when present. What no source can tell (a plan that costs nothing, a card the
+/// bank does not show).
+pub fn apply_overrides(subs: &mut [Sub], overrides: &Value) {
+    for s in subs {
+        let o = &overrides[s.id.as_str()];
+        if let Some(a) = o["amount"].as_f64() {
+            s.amount = Some(a);
+        }
+        if let Some(c) = o["currency"].as_str() {
+            s.currency = Some(c.to_string());
+        }
+        if let Some(p) = o["paid_by"].as_str() {
+            s.paid_by = p.to_string();
+        }
+    }
 }
 
 fn day(d: Option<NaiveDate>) -> Value {
@@ -421,6 +468,73 @@ pub fn print(path: &std::path::Path) -> Result<String, String> {
     Ok(out.join("\n"))
 }
 
+/// `femmed subs set`: what is known by hand about the subscription `which` names (its id, or a
+/// word of its name or detail that only it has), kept in [`OVERRIDES`] beside the daemon's file
+/// `answer_path`, and put into the last read at once (the next read applies it again).
+pub fn set_override(
+    answer_path: &std::path::Path,
+    which: &str,
+    fields: &Value,
+) -> Result<String, String> {
+    let dir = answer_path.parent().ok_or("no state dir")?;
+    let mut file: Value = std::fs::read(answer_path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or("nothing read yet: the daemon reads the sources a minute after it starts")?;
+    let needle = which.to_lowercase();
+    let subs = file["answer"]["subs"].as_array_mut().ok_or("no list")?;
+    let hits: Vec<usize> = subs
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| {
+            s["id"] == which
+                || ["name", "detail"].iter().any(|k| {
+                    s[*k]
+                        .as_str()
+                        .is_some_and(|v| v.to_lowercase().contains(&needle))
+                })
+        })
+        .map(|(i, _)| i)
+        .collect();
+    let i = match hits.as_slice() {
+        [i] => *i,
+        [] => return Err(format!("no subscription matches {which:?}")),
+        _ => {
+            let ids: Vec<&str> = hits
+                .iter()
+                .filter_map(|i| subs[*i]["id"].as_str())
+                .collect();
+            return Err(format!(
+                "{which:?} matches several, give one id: {}",
+                ids.join(", ")
+            ));
+        }
+    };
+    let id = subs[i]["id"].as_str().unwrap_or_default().to_string();
+    for k in ["amount", "currency", "paid_by"] {
+        if !fields[k].is_null() {
+            subs[i][k] = fields[k].clone();
+        }
+    }
+    let entry = subs[i].clone();
+    let path = dir.join(OVERRIDES);
+    let mut all: Value = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_else(|| json!({}));
+    for k in ["amount", "currency", "paid_by"] {
+        if !fields[k].is_null() {
+            all[&id][k] = fields[k].clone();
+        }
+    }
+    let write = |p: &std::path::Path, v: &Value| {
+        crate::keys::write_private(p, v.to_string().as_bytes()).map_err(|e| e.to_string())
+    };
+    write(&path, &all)?;
+    write(answer_path, &file)?;
+    Ok(format!("{id}: {}", lines(&json!({"subs": [entry]}))[0]))
+}
+
 /// The renewals of an [`answer`] due a push on `today`: within [`REMIND_DAYS`] and not yet in `sent`
 /// (keys `id@next`). Each comes as (key, title, message).
 pub fn reminders(
@@ -503,6 +617,7 @@ mod tests {
             currency: cur.into(),
             descriptor: line.into(),
             merchant: "M".into(),
+            paid_by: "Mercury ••6965".into(),
         }
     }
 
@@ -597,27 +712,87 @@ mod tests {
 
     #[test]
     fn an_account_the_bank_pays_takes_its_price_else_the_personal_card() {
-        let bank = detect(
-            &[
-                c("2026-11-17", 18.85, "EUR", "OPENAI *CHATGPT SUBSCR"),
-                c("2026-12-17", 18.85, "EUR", "OPENAI *CHATGPT SUBSCR"),
-            ],
-            d("2026-12-20"),
-        );
+        let charges = [
+            c("2026-11-17", 18.85, "EUR", "OPENAI *CHATGPT SUBSCR"),
+            c("2026-12-17", 18.85, "EUR", "OPENAI *CHATGPT SUBSCR"),
+            // Bought again today: one charge, no run yet.
+            c("2026-12-20", 20.0, "USD", "OPENAI* CHATGPT SUBSCR"),
+        ];
+        let bank = detect(&charges[..2], d("2026-12-20"));
         let subs = merge(
             bank,
             vec![
                 account("ChatGPT Plus", "2027-01-17", "chatgpt"),
                 account("Claude Team (Exposure AI)", "2027-01-07", "claude"),
+                account("ChatGPT Plus", "2027-01-20", "chatgpt"),
             ],
+            &charges,
         );
-        assert_eq!(subs.len(), 2);
+        assert_eq!(subs.len(), 3);
+        let again = subs
+            .iter()
+            .find(|s| s.next == Some(d("2027-01-20")))
+            .unwrap();
+        assert_eq!(
+            (again.paid_by.as_str(), again.amount, again.last_charged),
+            ("Mercury ••6965", Some(20.0), Some(d("2026-12-20")))
+        );
         let claude = subs.iter().find(|s| s.source == "claude").unwrap();
         assert_eq!(claude.paid_by, PERSONAL_CARD);
-        let gpt = subs.iter().find(|s| s.source == "chatgpt").unwrap();
-        assert_eq!((gpt.paid_by.as_str(), gpt.amount), ("Mercury", Some(18.85)));
+        let gpt = subs
+            .iter()
+            .find(|s| s.next == Some(d("2027-01-17")))
+            .unwrap();
+        assert_eq!(
+            (gpt.paid_by.as_str(), gpt.amount),
+            ("Mercury ••6965", Some(18.85))
+        );
         // Sorted by the next renewal.
         assert_eq!(subs[0].source, "claude");
+    }
+
+    #[test]
+    fn overrides_set_the_price_and_the_payer_by_id() {
+        let mut subs = vec![account("Claude Team (Exposure AI)", "2027-01-07", "claude")];
+        apply_overrides(
+            &mut subs,
+            &json!({"claude:x": {"amount": 0.0, "currency": "USD", "paid_by": "Mercury ••6965"}}),
+        );
+        assert_eq!(subs[0].amount, Some(0.0));
+        assert_eq!(subs[0].currency.as_deref(), Some("USD"));
+        assert_eq!(subs[0].paid_by, "Mercury ••6965");
+        apply_overrides(&mut subs, &json!({"other": {"amount": 5.0}}));
+        assert_eq!(subs[0].amount, Some(0.0));
+    }
+
+    #[test]
+    fn set_override_finds_one_by_a_word_and_keeps_it_for_the_next_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("subscriptions.json");
+        let mut a = account("ChatGPT Plus", "2027-01-17", "chatgpt");
+        a.id = "chatgpt:varro@x".into();
+        a.detail = "varro@x".into();
+        let mut b = account("ChatGPT Plus", "2027-01-20", "chatgpt");
+        b.id = "chatgpt:onur@x".into();
+        b.detail = "onur@x".into();
+        let file = json!({"answer": answer(&[a, b], 0, &[])});
+        std::fs::write(&path, file.to_string()).unwrap();
+        let set = json!({"amount": 20.0, "currency": "USD", "paid_by": "Mercury ••6965"});
+        assert!(set_override(&path, "chatgpt", &set)
+            .unwrap_err()
+            .contains("several"));
+        assert!(set_override(&path, "nobody", &set).is_err());
+        let line = set_override(&path, "varro", &set).unwrap();
+        assert!(
+            line.contains("20.00 USD") && line.contains("Mercury ••6965"),
+            "{line}"
+        );
+        let kept: Value =
+            serde_json::from_slice(&std::fs::read(dir.path().join(OVERRIDES)).unwrap()).unwrap();
+        assert_eq!(kept["chatgpt:varro@x"]["paid_by"], "Mercury ••6965");
+        let now: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(now["answer"]["subs"][0]["amount"], json!(20.0));
+        assert!(now["answer"]["subs"][1]["amount"].is_null());
     }
 
     #[test]

@@ -213,7 +213,10 @@ pub enum Command {
     },
     /// The subscriptions that run now (from the bank, ChatGPT and Claude), what they cost a
     /// month, and AWS spend: the daemon's last read (`/api/subscriptions`).
-    Subs,
+    Subs {
+        #[command(subcommand)]
+        cmd: Option<SubsCmd>,
+    },
     /// What the router did with the subagents it saw, and how fast each setting ran.
     Speed {
         /// How many days back the table goes.
@@ -495,6 +498,26 @@ pub enum KeysCmd {
     },
     /// Deletes a key.
     Rm { name: String },
+}
+
+/// What `femmed subs` changes.
+#[derive(Debug, Subcommand)]
+pub enum SubsCmd {
+    /// Sets what no source can tell about one subscription (its price, the card that pays it);
+    /// kept across reads.
+    Set {
+        /// Its id, or a word of its name or detail only it has (`claude`, `varrochannel`).
+        which: String,
+        /// What it costs each period, in `--currency`.
+        #[arg(long)]
+        price: Option<f64>,
+        /// `USD`, `EUR`, `TRY`, ...
+        #[arg(long)]
+        currency: Option<String>,
+        /// What pays it (`Mercury ••6965`).
+        #[arg(long)]
+        paid_by: Option<String>,
+    },
 }
 
 /// What `femmed team` changes.
@@ -1193,16 +1216,44 @@ pub async fn run(cli: Cli) -> ExitCode {
                 }
             }
         }
-        Command::Subs => match crate::subs::print(&Config::load().state_path("subscriptions.json")) {
-            Ok(text) => {
-                println!("{text}");
-                ExitCode::SUCCESS
+        Command::Subs {
+            cmd:
+                Some(SubsCmd::Set {
+                    which,
+                    price,
+                    currency,
+                    paid_by,
+                }),
+        } => {
+            let fields =
+                serde_json::json!({"amount": price, "currency": currency, "paid_by": paid_by});
+            match crate::subs::set_override(
+                &Config::load().state_path("subscriptions.json"),
+                &which,
+                &fields,
+            ) {
+                Ok(text) => {
+                    println!("{text}");
+                    ExitCode::SUCCESS
+                }
+                Err(why) => {
+                    eprintln!("femmed subs set: {why}");
+                    ExitCode::FAILURE
+                }
             }
-            Err(why) => {
-                eprintln!("femmed subs: {why}");
-                ExitCode::FAILURE
+        }
+        Command::Subs { cmd: None } => {
+            match crate::subs::print(&Config::load().state_path("subscriptions.json")) {
+                Ok(text) => {
+                    println!("{text}");
+                    ExitCode::SUCCESS
+                }
+                Err(why) => {
+                    eprintln!("femmed subs: {why}");
+                    ExitCode::FAILURE
+                }
             }
-        },
+        }
         Command::Speed { days } => {
             finish("speed", crate::router::speed::print(&Config::load(), days))
         }
