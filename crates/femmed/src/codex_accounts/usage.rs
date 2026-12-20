@@ -70,6 +70,12 @@ pub fn label_of(secs: i64) -> String {
 /// The windows of a wham/usage answer: `rate_limit.primary_window` (labelled by its length, `5h`
 /// when the length is missing) and `secondary_window` (`7d`). A null window is not a window.
 /// `None` when the answer has no `rate_limit` at all.
+/// Whether a usage answer says the account may run now: allowed, and no limit reached.
+pub fn may_run(answer: &Value) -> bool {
+    let r = &answer["rate_limit"];
+    r["allowed"] == true && r["limit_reached"] == false
+}
+
 pub fn windows_of(answer: &Value) -> Option<Vec<Window>> {
     let limits = &answer["rate_limit"];
     if !limits.is_object() {
@@ -98,6 +104,19 @@ pub fn windows_of(answer: &Value) -> Option<Vec<Window>> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn may_run_only_when_allowed_and_no_limit_reached() {
+        let ok = json!({"rate_limit": {"allowed": true, "limit_reached": false}});
+        assert!(may_run(&ok));
+        assert!(!may_run(
+            &json!({"rate_limit": {"allowed": true, "limit_reached": true}})
+        ));
+        assert!(!may_run(
+            &json!({"rate_limit": {"allowed": false, "limit_reached": false}})
+        ));
+        assert!(!may_run(&json!({"plan_type": "free"})));
+    }
     use super::*;
 
     #[test]

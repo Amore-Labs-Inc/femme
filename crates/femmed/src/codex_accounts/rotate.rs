@@ -134,7 +134,24 @@ impl CodexAccounts {
         lock(&self.state)
             .usage
             .insert(n, Cached { at: now(), windows });
+        if super::usage::may_run(&answer) {
+            self.end_hold(n);
+        }
         Ok(())
+    }
+
+    /// Ends account `n`'s usage-limit hold, if it has one: its reading says it may run again (a
+    /// plan bought again, a reset given early), so it need not wait for the window to end.
+    fn end_hold(&self, n: u32) {
+        let mut st = self.load();
+        let Some(a) = st.book.find_mut(n).filter(|a| a.limited_until.is_some()) else {
+            return;
+        };
+        a.limited_until = None;
+        match self.persist(&st) {
+            Ok(()) => tracing::info!("codex accounts: account {n} may run again: its hold ends"),
+            Err(e) => tracing::warn!("codex accounts: account {n}: {e}"),
+        }
     }
 
     /// The rotation rule, applied now (the caller holds `ops`): when the box is on an account it

@@ -526,6 +526,37 @@ async fn a_usage_limit_holds_the_account_until_the_window_that_is_full_resets() 
 }
 
 #[tokio::test]
+async fn a_reading_that_says_the_account_may_run_ends_its_hold() {
+    let f = three_accounts();
+    {
+        let mut st = f.ca.load();
+        st.book.find_mut(1).unwrap().limited_until = Some(now() + 5 * 3600);
+    }
+    let mut answer = usage_answer(0.0, now() + 5 * 3600, 0.0, now() + 7 * DAY);
+    // Still limited by its own word: the hold stays.
+    answer["rate_limit"]["allowed"] = json!(false);
+    answer["rate_limit"]["limit_reached"] = json!(true);
+    f.remote
+        .usage
+        .lock()
+        .unwrap()
+        .insert("acc-1".into(), answer.clone());
+    f.ca.usage_of(1).await.unwrap();
+    assert!(f.ca.load().book.find(1).unwrap().limited_until.is_some());
+    // The plan was bought again: allowed, no limit reached.
+    answer["rate_limit"]["allowed"] = json!(true);
+    answer["rate_limit"]["limit_reached"] = json!(false);
+    f.remote
+        .usage
+        .lock()
+        .unwrap()
+        .insert("acc-1".into(), answer);
+    f.ca.state.lock().unwrap().usage.clear();
+    f.ca.usage_of(1).await.unwrap();
+    assert_eq!(f.ca.load().book.find(1).unwrap().limited_until, None);
+}
+
+#[tokio::test]
 async fn a_finished_sign_in_adds_an_account_and_signing_in_again_replaces_that_login() {
     let f = three_accounts();
     let pending = f.root.join("pending-test");
