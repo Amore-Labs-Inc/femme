@@ -123,6 +123,7 @@ impl Brand {
                 Agent::Claude => Brand::Claude,
                 Agent::Codex => Brand::OpenAi,
                 Agent::Antigravity => Brand::Gemini,
+                Agent::Qwen => Brand::Qwen,
                 Agent::Pi | Agent::Opencode | Agent::Shell => Brand::Other,
             }
         }

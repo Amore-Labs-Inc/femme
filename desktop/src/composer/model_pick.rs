@@ -80,8 +80,8 @@ pub fn current(agent: Agent, model: Option<&str>) -> Option<&'static str> {
             .or(Some("neon")),
         Agent::Opencode if has("subq") || has("savant") => Some("subq"),
         Agent::Pi if has("inkling") => Some("inkling"),
-        Agent::Pi if has("qwen") => Some("qwen"),
         Agent::Pi if has("deepseek") => Some("deepseek"),
+        Agent::Qwen => Some("qwen"),
         _ => None,
     }
 }
@@ -207,7 +207,7 @@ mod tests {
         );
         assert_eq!(current(Agent::Pi, Some("inkling-2-mini")), Some("inkling"));
         assert_eq!(
-            current(Agent::Pi, Some("exposure/qwen4-35b-a3b")),
+            current(Agent::Qwen, Some("qwen4-35b-a3b(openai)")),
             Some("qwen")
         );
         assert_eq!(shown("qwen"), "qwen4 35b (exposure)");

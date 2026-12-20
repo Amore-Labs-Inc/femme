@@ -34,7 +34,8 @@ pub enum Choice {
     CreateClaude,
 }
 
-/// Claude, then Codex, then Pi, then Antigravity, then opencode; a shell is not an agent.
+/// Claude, then Codex, then Pi, then Antigravity, then opencode, then Qwen Code; a shell is not
+/// an agent.
 fn rank(agent: Agent) -> Option<u8> {
     match agent {
         Agent::Claude => Some(0),
@@ -42,6 +43,7 @@ fn rank(agent: Agent) -> Option<u8> {
         Agent::Pi => Some(2),
         Agent::Antigravity => Some(3),
         Agent::Opencode => Some(4),
+        Agent::Qwen => Some(5),
         Agent::Shell => None,
     }
 }
@@ -95,14 +97,10 @@ pub(crate) fn new_deepseek(cwd: &str) -> Req {
     create_in(cwd, Agent::Pi, Mode::Headless, Some(DEEPSEEK_MODEL))
 }
 
-/// Exposure's own Qwen4 35B, served by Exposure Inference (`exposureai.org/api/v1`): pi's `exposure`
-/// provider on the box, keyed with the vault's `EXPOSURE_INFERENCE_KEY`.
-pub(crate) const QWEN_MODEL: &str = "exposure/qwen4-35b-a3b";
-
-/// `/model qwen`'s chat: a headless pi session in `cwd` (empty: the daemon's home) on
-/// [`QWEN_MODEL`].
+/// `/model qwen`'s chat: a headless Qwen Code session (`exposure-qwen --acp`, Exposure's own
+/// harness on Exposure Inference's Qwen4 35B) in `cwd` (empty: the daemon's home).
 pub(crate) fn new_qwen(cwd: &str) -> Req {
-    create_in(cwd, Agent::Pi, Mode::Headless, Some(QWEN_MODEL))
+    create_in(cwd, Agent::Qwen, Mode::Headless, None)
 }
 
 /// The model of the `+` menu's `inkling 2 mini (uncensored)`: a provider of the laptop pi's own

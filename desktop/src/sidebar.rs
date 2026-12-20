@@ -156,6 +156,7 @@ fn agent_name(a: Agent) -> &'static str {
         Agent::Pi => "pi",
         Agent::Antigravity => "antigravity",
         Agent::Opencode => "opencode",
+        Agent::Qwen => "qwen",
     }
 }
 
@@ -1261,6 +1262,7 @@ mod tests {
             Agent::Pi,
             Agent::Antigravity,
             Agent::Opencode,
+            Agent::Qwen,
         ] {
             deep.agent = agent;
             assert!(Row::of(&deep).forks(), "{agent:?}");

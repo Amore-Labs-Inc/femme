@@ -465,6 +465,7 @@ impl Transcript {
             Some(femme_proto::state::Agent::Pi) => "pi",
             Some(femme_proto::state::Agent::Antigravity) => "Antigravity",
             Some(femme_proto::state::Agent::Opencode) => "opencode",
+            Some(femme_proto::state::Agent::Qwen) => "Qwen Code",
             Some(femme_proto::state::Agent::Shell) => "The shell",
             _ => "Claude",
         }
