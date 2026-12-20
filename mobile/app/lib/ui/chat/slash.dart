@@ -126,6 +126,13 @@ final models = [
   ),
   _gemini('orchestrator', 'gemini-pro-orchestrator', 'orchestrator (carbon)'),
   ModelChoice(
+    'qwen',
+    'exposure/qwen4-35b-a3b',
+    'qwen4 35b (exposure)',
+    claude: false,
+    engine: Agent.pi,
+  ),
+  ModelChoice(
     'subq',
     'subq/subq-savant-1.4',
     'subq savant',
@@ -291,6 +298,7 @@ ModelChoice? currentModel(Agent? agent, String? model) {
           named('neon'),
     Agent.opencode when id.contains('subq') => named('subq'),
     Agent.pi when id.contains('inkling') => named('inkling'),
+    Agent.pi when id.contains('qwen') => named('qwen'),
     Agent.pi when id.contains('deepseek') => named('deepseek'),
     _ => null,
   };

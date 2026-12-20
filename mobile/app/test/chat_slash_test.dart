@@ -60,6 +60,7 @@ void main() {
       'hydrogen',
       'orchestrator-neon',
       'orchestrator',
+      'qwen',
       'subq',
       'inkling',
     ]);
