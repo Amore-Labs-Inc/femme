@@ -8,7 +8,7 @@ import 'wire.dart';
 
 export 'rows.dart';
 
-enum Agent { shell, claude, codex, pi, antigravity, opencode }
+enum Agent { shell, claude, codex, pi, antigravity, opencode, qwen }
 
 enum Mode { headless, tui }
 

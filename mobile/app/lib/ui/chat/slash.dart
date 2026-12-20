@@ -127,10 +127,10 @@ final models = [
   _gemini('orchestrator', 'gemini-pro-orchestrator', 'orchestrator (carbon)'),
   ModelChoice(
     'qwen',
-    'exposure/qwen4-35b-a3b',
+    '',
     'qwen4 35b (exposure)',
     claude: false,
-    engine: Agent.pi,
+    engine: Agent.qwen,
   ),
   ModelChoice(
     'subq',
@@ -206,6 +206,7 @@ Object freshChat(ModelChoice m, String cwd, String? effort) =>
         model: m.id,
       ),
       Agent.pi => Req.sessionCreate(cwd: cwd, agent: Agent.pi, model: m.id),
+      Agent.qwen => Req.sessionCreate(cwd: cwd, agent: Agent.qwen),
       _ when m.name == 'deepseek' => Req.sessionCreate(
         cwd: cwd,
         agent: Agent.pi,
@@ -298,7 +299,7 @@ ModelChoice? currentModel(Agent? agent, String? model) {
           named('neon'),
     Agent.opencode when id.contains('subq') => named('subq'),
     Agent.pi when id.contains('inkling') => named('inkling'),
-    Agent.pi when id.contains('qwen') => named('qwen'),
+    Agent.qwen => named('qwen'),
     Agent.pi when id.contains('deepseek') => named('deepseek'),
     _ => null,
   };

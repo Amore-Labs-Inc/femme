@@ -52,6 +52,7 @@ String agentName(Agent a) => switch (a) {
   Agent.shell => 'The shell',
   Agent.antigravity => 'Antigravity',
   Agent.opencode => 'opencode',
+  Agent.qwen => 'Qwen Code',
 };
 
 /// Long-press menu of a message: copy, and resend for one of ours.
