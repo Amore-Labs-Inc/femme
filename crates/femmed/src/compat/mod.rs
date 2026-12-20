@@ -16,6 +16,7 @@ mod devlog;
 mod issues;
 mod keys;
 mod login;
+mod subs;
 mod terminals;
 #[cfg(test)]
 mod tests;
@@ -128,6 +129,7 @@ pub(crate) fn build(core: Arc<dyn Core>, background: bool) -> (Router, Arc<App>)
     if background {
         accounts::spawn_refresh(&app);
         app.codex_accounts.spawn_rotation();
+        subs::spawn(&app);
     }
     (
         Router::new().fallback(dispatch).with_state(app.clone()),
@@ -341,6 +343,9 @@ async fn route(app: &Arc<App>, req: &mut Req, parts: &[&str]) -> Response {
         // A pasted or dropped file lands in <state>/uploads; the page then types its path into the terminal.
         ("POST", ["api", "terminals", "upload"]) => terminals::upload(app, req).await,
         // Accounts: Claude's (cswap) with the usage of each, and the box's AWS CLI.
+        // Subscriptions that run now (bank, ChatGPT, Claude) and AWS spend (`compat/subs.rs`).
+        ("GET", ["api", "subscriptions"]) => subs::list(app).await,
+        ("POST", ["api", "subscriptions", "refresh"]) => subs::refresh(app).await,
         ("GET", ["api", "accounts"]) => accounts::list(app).await,
         // Codex's accounts: the same window's `codex` key; the DELETE of the sign-in is before the generic one below.
         ("POST", ["api", "accounts", "codex", "switch"]) => accounts::codex_switch(app, req).await,

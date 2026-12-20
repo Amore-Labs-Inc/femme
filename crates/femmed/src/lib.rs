@@ -37,6 +37,7 @@ pub mod team;
 pub mod scheduler;
 mod sent;
 mod spawn;
+pub mod subs;
 pub mod session;
 pub mod takeover;
 #[cfg(test)]
