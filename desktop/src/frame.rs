@@ -204,17 +204,20 @@ pub enum Tab {
     Terminal,
     /// The session's directory.
     Files,
+    /// What is paid for each month ([`crate::subs`]).
+    Subs,
 }
 
 impl Tab {
-    /// Both tabs, in the order of the strip's icons.
-    pub const ALL: [Tab; 2] = [Tab::Terminal, Tab::Files];
+    /// Every tab, in the order of the strip's icons.
+    pub const ALL: [Tab; 3] = [Tab::Terminal, Tab::Files, Tab::Subs];
 
     /// The tab's name: its icon's label and the panel's title.
     pub fn label(self) -> &'static str {
         match self {
             Tab::Terminal => "terminal",
             Tab::Files => "files",
+            Tab::Subs => "subscriptions",
         }
     }
 }

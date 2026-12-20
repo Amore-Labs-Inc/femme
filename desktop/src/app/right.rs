@@ -1,5 +1,5 @@
-//! The right-hand side of the frame: a 28 px strip on the window's edge with two icons (terminal,
-//! files) and the board's button, and the panel the first two open on hover. The pointer and focus
+//! The right-hand side of the frame: a 28 px strip on the window's edge with three icons (terminal,
+//! files, subscriptions) and the board's button, and the panel the icons open on hover. The pointer and focus
 //! rules are pure and live in [`crate::frame::Right`]; this file draws, and carries them out (delays,
 //! focus, the width drag).
 //!
@@ -56,6 +56,7 @@ impl FemmeApp {
             let name = match tab {
                 Tab::Terminal => "terminal panel",
                 Tab::Files => "files panel",
+                Tab::Subs => "subscriptions panel",
             };
             crate::usage::used(name, cx);
             self.want_focus = false;
@@ -71,11 +72,18 @@ impl FemmeApp {
         if tab == Tab::Files {
             self.files.update(cx, |files, cx| files.shown(cx));
         }
+        // The subscriptions tab asks for its list while it is on show, and stops when it is not.
+        if tab == Tab::Subs {
+            self.subs.update(cx, |subs, cx| subs.shown(cx));
+        } else {
+            self.subs.update(cx, |subs, _| subs.hidden());
+        }
     }
 
     pub(super) fn close_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let had_focus = self.right_focus.contains_focused(window, cx);
         self.right.hide();
+        self.subs.update(cx, |subs, _| subs.hidden());
         if had_focus {
             self.land_focus(window, cx);
         }
@@ -96,6 +104,7 @@ impl FemmeApp {
         let own = match self.right.open() {
             Some(Tab::Terminal) => self.terminal.focus_handle(cx),
             Some(Tab::Files) => self.files.focus_handle(cx),
+            Some(Tab::Subs) => self.subs.focus_handle(cx),
             None => self.right_focus.clone(),
         };
         window.focus(&own, cx);
@@ -129,7 +138,10 @@ impl FemmeApp {
                 }
                 cx.notify();
             }
-            Settle::Close => cx.notify(),
+            Settle::Close => {
+                self.subs.update(cx, |subs, _| subs.hidden());
+                cx.notify()
+            }
         }
     }
 
@@ -138,6 +150,7 @@ impl FemmeApp {
         let glyph = match tab {
             Tab::Terminal => Glyph::Terminal,
             Tab::Files => Glyph::Files,
+            Tab::Subs => Glyph::Subs,
         };
         let button = if self.right.open() == Some(tab) {
             ui::icon_button_on(tab.label(), glyph)
@@ -149,7 +162,7 @@ impl FemmeApp {
                 let tip = Tooltip::new(tab.label());
                 match tab {
                     Tab::Terminal => tip.action(&ToggleTerminal, Some("Femme")),
-                    Tab::Files => tip,
+                    Tab::Files | Tab::Subs => tip,
                 }
                 .build(window, cx)
             })
@@ -205,6 +218,7 @@ impl FemmeApp {
         let body: AnyElement = match tab {
             Tab::Terminal => self.terminal.clone().cached(full).into_any_element(),
             Tab::Files => self.files.clone().cached(full).into_any_element(),
+            Tab::Subs => self.subs.clone().cached(full).into_any_element(),
         };
         let grip = resize_handle::<RightGrip, RightGrip>("right-grip", Axis::Horizontal)
             .inside(HandleEdge::Leading)

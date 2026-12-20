@@ -344,6 +344,8 @@ pub struct FemmeApp {
     composer: Entity<Composer>,
     terminal: Entity<TerminalPanel>,
     files: Entity<FilesPanel>,
+    /// The right-hand panel's subscriptions tab.
+    subs: Entity<crate::subs::SubsPanel>,
     accounts: Entity<AccountsOverlay>,
     /// The pull requests card (femme ▸ Pull requests).
     prs: Entity<PrsOverlay>,
@@ -420,6 +422,7 @@ impl FemmeApp {
         let composer = cx.new(|cx| Composer::new(net.clone(), cx));
         let terminal = cx.new(|cx| TerminalPanel::new(net.clone(), cx));
         let files = cx.new(|cx| FilesPanel::new(net.clone(), cx));
+        let subs_panel = cx.new(|cx| crate::subs::SubsPanel::new(net.clone(), cx));
         let accounts = cx.new(|cx| AccountsOverlay::new(net.clone(), cx));
         let prs = cx.new(|cx| PrsOverlay::new(net.clone(), cx));
         let picker = cx.new(|cx| Picker::new(net.clone(), cx));
@@ -570,6 +573,7 @@ impl FemmeApp {
             composer,
             terminal,
             files,
+            subs: subs_panel,
             accounts,
             prs,
             picker,
