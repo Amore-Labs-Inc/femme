@@ -345,11 +345,16 @@ fn aws_answer(months: &Value, services: &Value, forecast: Option<&Value>) -> Val
                 "month": r["TimePeriod"]["Start"].as_str().and_then(|s| s.get(..7)),
                 "usage": usage,
                 "credits": credits,
-                "paid": (total * 100.0).round() / 100.0,
+                // `+ 0.0` turns a -0.0 (credits that cancel the usage) into 0.
+                "paid": (total * 100.0).round() / 100.0 + 0.0,
                 "estimated": r["Estimated"].as_bool().unwrap_or(false),
             })
         })
         .collect();
+    // The months before the account spent anything say nothing.
+    while list.len() > 1 && list[0]["usage"].as_f64() == Some(0.0) {
+        list.remove(0);
+    }
     list.reverse();
     let mut top: Vec<(String, f64)> = services["ResultsByTime"][0]["Groups"]
         .as_array()
@@ -597,6 +602,7 @@ mod tests {
     #[test]
     fn aws_spend_per_month_newest_first_with_the_top_services() {
         let months = json!({"ResultsByTime": [
+            {"TimePeriod": {"Start": "2026-10-01"}, "Estimated": false, "Groups": []},
             {"TimePeriod": {"Start": "2026-11-01"}, "Estimated": false, "Groups": [
                 {"Keys": ["Credit"], "Metrics": {"UnblendedCost": {"Amount": "-4934.07"}}},
                 {"Keys": ["Usage"], "Metrics": {"UnblendedCost": {"Amount": "4934.07"}}}]},
@@ -615,6 +621,12 @@ mod tests {
         assert_eq!(a["months"][0]["paid"], json!(473.07));
         assert_eq!(a["months"][0]["estimated"], true);
         assert_eq!(a["months"][1]["paid"], json!(0.0));
+        assert_eq!(
+            a["months"].as_array().unwrap().len(),
+            2,
+            "the empty month before is left out"
+        );
+        assert!(a["months"][1]["paid"].as_f64().unwrap().is_sign_positive());
         assert_eq!(a["forecast"], json!(8491.36));
         let top: Vec<_> = a["top_services"]
             .as_array()
