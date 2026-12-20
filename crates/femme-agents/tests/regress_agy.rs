@@ -634,6 +634,43 @@ fn resume_falls_back_to_load_whose_history_becomes_items() {
 }
 
 #[test]
+fn a_permission_that_carries_questions_asks_them_and_answers_with_them() {
+    // Qwen Code's ask_user_question: Submit/Cancel, the questions in rawInput, answers back in the reply
+    let mut r = ready();
+    r.d.prompt("p", PromptHow::Queue, &mut r.out).unwrap();
+    r.feed(&marker("f3", "p"));
+    r.wrote();
+    let (_, ev) = r.feed(&json!({"jsonrpc": "2.0", "id": 6, "method": "session/request_permission", "params": {"sessionId": "s1",
+        "options": [{"optionId": "proceed_once", "name": "Submit", "kind": "allow_once"}, {"optionId": "cancel", "name": "Cancel", "kind": "reject_once"}],
+        "toolCall": {"toolCallId": "B1", "title": "Ask user 2 questions", "kind": "think", "rawInput": {"questions": [
+            {"question": "Time split?", "header": "Time", "options": [{"label": "50/50", "description": "d"}, {"label": "mostly data", "description": "d"}], "multiSelect": false},
+            {"question": "Which months?", "header": "Months", "options": [{"label": "Aug"}, {"label": "Sep"}], "multiSelect": true}]}}}}));
+    let asked: Vec<_> = ev
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::QuestionAsked { item_id, q } => Some((item_id.clone(), q.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked.len(), 2, "{ev:?}");
+    assert_eq!(asked[0].0, "B1:perm#0");
+    assert_eq!(asked[0].1.prompt, "Time split?");
+    assert_eq!(asked[0].1.options, ["50/50", "mostly data"]);
+    assert!(asked[1].1.multi && asked[1].1.free_text);
+    r.d.answer("B1:perm#0", &Answer::Option(1), &mut r.out)
+        .unwrap();
+    assert!(r.wrote().is_empty(), "nothing goes out while one is open");
+    r.d.answer("B1:perm#1", &Answer::Options(vec![0, 1]), &mut r.out)
+        .unwrap();
+    assert_eq!(
+        r.wrote(),
+        [json!({"jsonrpc": "2.0", "id": 6, "result": {
+            "outcome": {"outcome": "selected", "optionId": "proceed_once"},
+            "answers": {"0": "mostly data", "1": "Aug, Sep"}}})]
+    );
+}
+
+#[test]
 fn permission_requests_are_questions() {
     let mut r = ready();
     r.d.prompt("p", PromptHow::Queue, &mut r.out).unwrap();

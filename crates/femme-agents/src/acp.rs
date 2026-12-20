@@ -79,7 +79,9 @@
 //! one call: one `question: answer` line each, sent once all are answered). `Cancel` sends
 //! nothing. A plain prompt sent while questions are open answers them: they complete `Answered`
 //! with its text. Permission requests (`session/request_permission`) take the option by index or
-//! label, `Cancel` is the `cancelled` outcome. `QuestionResolved` for an answer comes with the
+//! label, `Cancel` is the `cancelled` outcome. One whose tool call carries `rawInput.questions`
+//! (Qwen Code's `ask_user_question`) asks those instead, and once all are answered allows it with
+//! `answers` (`{"0": "<label>"}`) beside the outcome. `QuestionResolved` for an answer comes with the
 //! next line, as in Pi; a question nobody answered (the turn was interrupted, the agent exited)
 //! completes `Failed` with a reason.
 //!
@@ -248,6 +250,26 @@ enum AskKind {
     },
     /// A `session/request_permission`: its JSON-RPC id and the option ids, in order.
     Perm { rpc_id: Value, ids: Vec<String> },
+    /// Question `index` of a permission request that carries questions (Qwen Code's
+    /// `ask_user_question`): once all of `call`'s are answered, the request is answered `allow`
+    /// with `answers` (`{"0": "<label>"}`); `answer` as in `Tool`.
+    PermAsk {
+        rpc_id: Value,
+        allow: String,
+        call: String,
+        index: usize,
+        answer: Option<Option<String>>,
+    },
+}
+
+impl AskKind {
+    /// The JSON-RPC id of the permission request this answers, if it is one.
+    fn perm_rpc(&self) -> Option<&Value> {
+        match self {
+            AskKind::Perm { rpc_id, .. } | AskKind::PermAsk { rpc_id, .. } => Some(rpc_id),
+            AskKind::Tool { .. } => None,
+        }
+    }
 }
 
 impl<F: Flavor> AcpDriver<F> {
@@ -329,13 +351,18 @@ impl<F: Flavor> AcpDriver<F> {
         let perms: Vec<String> = self
             .questions
             .iter()
-            .filter(|(_, a)| matches!(a.kind, AskKind::Perm { .. }))
+            .filter(|(_, a)| a.kind.perm_rpc().is_some())
             .map(|(id, _)| id.clone())
             .collect();
+        let mut replied = Vec::new();
         for id in perms {
             if let Some(a) = self.questions.remove(&id) {
-                if let AskKind::Perm { rpc_id, .. } = &a.kind {
-                    out.line(&perm_reply(rpc_id, json!({"outcome": "cancelled"})));
+                if let Some(rpc_id) = a.kind.perm_rpc() {
+                    // one reply a request, however many questions it carried
+                    if !replied.contains(rpc_id) {
+                        out.line(&perm_reply(rpc_id, json!({"outcome": "cancelled"})));
+                        replied.push(rpc_id.clone());
+                    }
                 }
                 self.off.item_close(&id);
                 self.later.push(unanswered(&a.q, "interrupted"));
@@ -543,7 +570,7 @@ impl<F: Flavor> AcpDriver<F> {
         let perms: Vec<String> = self
             .questions
             .iter()
-            .filter(|(_, a)| matches!(a.kind, AskKind::Perm { .. }))
+            .filter(|(_, a)| a.kind.perm_rpc().is_some())
             .map(|(id, _)| id.clone())
             .collect();
         for id in perms {

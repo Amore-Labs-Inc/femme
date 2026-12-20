@@ -79,6 +79,41 @@ impl<F: Flavor> AcpDriver<F> {
             format!("{call}:perm")
         };
         let opts: Vec<&Value> = p["options"].as_array().into_iter().flatten().collect();
+        // Qwen Code's ask_user_question: the questions ride in the request, the answers go back in it
+        let qs = tc["rawInput"]["questions"]
+            .as_array()
+            .filter(|q| !q.is_empty());
+        if let Some(qs) = qs {
+            let allow = opts
+                .iter()
+                .find(|o| str_of(o, "kind") == "allow_once")
+                .or(opts.first())
+                .map(|o| str_of(o, "optionId").to_owned())
+                .unwrap_or_default();
+            for (i, q) in qs.iter().enumerate() {
+                let question = Question {
+                    request_id: format!("{rid}#{i}"),
+                    prompt: str_of(q, "question").to_owned(),
+                    options: q["options"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|o| o["label"].as_str().map(str::to_owned))
+                        .collect(),
+                    multi: q["multiSelect"].as_bool().unwrap_or(false),
+                    free_text: true,
+                };
+                let kind = AskKind::PermAsk {
+                    rpc_id: v["id"].clone(),
+                    allow: allow.clone(),
+                    call: rid.clone(),
+                    index: i,
+                    answer: None,
+                };
+                self.ask(offset, question, kind, ev);
+            }
+            return;
+        }
         let title = match str_of(tc, "title") {
             "" => str_of(tc, "name"),
             t => t,
@@ -235,7 +270,68 @@ impl<F: Flavor> AcpDriver<F> {
             }
             AskKind::Tool {
                 answer: Some(_), ..
+            }
+            | AskKind::PermAsk {
+                answer: Some(_), ..
             } => return Err(Error::UnknownRequest(request_id.to_owned())),
+            AskKind::PermAsk {
+                rpc_id,
+                allow,
+                call,
+                ..
+            } => {
+                let (rpc_id, allow, call) = (rpc_id.clone(), allow.clone(), call.clone());
+                let text = match answer {
+                    Answer::Cancel => None,
+                    Answer::Option(i) => Some(pick(*i)?),
+                    Answer::Options(v) => Some(
+                        v.iter()
+                            .map(|i| pick(*i))
+                            .collect::<Result<Vec<_>, _>>()?
+                            .join(", "),
+                    ),
+                    Answer::Text(t) => Some(t.clone()),
+                };
+                if let Some(Ask {
+                    kind: AskKind::PermAsk { answer, .. },
+                    ..
+                }) = self.questions.get_mut(request_id)
+                {
+                    *answer = Some(text);
+                }
+                let mine: Vec<(String, usize, Option<Option<String>>)> = self
+                    .questions
+                    .iter()
+                    .filter_map(|(id, a)| match &a.kind {
+                        AskKind::PermAsk {
+                            call: c,
+                            index,
+                            answer,
+                            ..
+                        } if *c == call => Some((id.clone(), *index, answer.clone())),
+                        _ => None,
+                    })
+                    .collect();
+                if mine.iter().all(|(_, _, a)| a.is_some()) {
+                    let answers: serde_json::Map<String, Value> = mine
+                        .iter()
+                        .filter_map(|(_, i, a)| Some((i.to_string(), json!(a.clone()??))))
+                        .collect();
+                    let reply = if answers.is_empty() {
+                        perm_reply(&rpc_id, json!({"outcome": "cancelled"}))
+                    } else {
+                        json!({"jsonrpc": "2.0", "id": rpc_id, "result": {
+                            "outcome": {"outcome": "selected", "optionId": allow},
+                            "answers": answers,
+                        }})
+                    };
+                    out.line(&reply);
+                    for (id, ..) in mine {
+                        self.questions.remove(&id);
+                        self.off.item_close(&id);
+                    }
+                }
+            }
             AskKind::Tool { call, .. } => {
                 let call = call.clone();
                 let text = match answer {
