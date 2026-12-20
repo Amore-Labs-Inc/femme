@@ -68,8 +68,8 @@ Keep it current: when your module's public API changes, edit your section in the
   (`composer/model_pick.rs`), grouped by engine, with the chat's own model marked `now`: Claude
   (opus, sonnet, haiku, fable), Codex (gpt astra, terra, sol, luna, and `codex` on Codex's
   default), Gemini (gemini neon, carbon, hydrogen, orchestrator (neon), orchestrator (carbon):
-  Antigravity's, as `agy models` lists them), others (deepseek, subq savant, inkling 2 mini
-  (uncensored)). Claude's, Codex's and Gemini's tiers then ask their effort; Claude's and Codex's
+  Antigravity's, as `agy models` lists them), others (deepseek, qwen4 35b (exposure), subq
+  savant, inkling 2 mini (uncensored)). Claude's, Codex's and Gemini's tiers then ask their effort; Claude's and Codex's
   levels carry their maker's own description (Claude Code's `/effort` wording, `codex debug
   models`), Gemini's are names only (agy describes none): low to xhigh on neon and hydrogen, low to
   high on carbon, none on the orchestrators. An Antigravity chat is marked on its tier
@@ -95,6 +95,10 @@ Keep it current: when your module's public API changes, edit your section in the
   headless opencode chat (`opencode acp`, `crates/femme-agents/src/opencode.rs`) on
   `subq/subq-savant-1.4`, with the key opencode has on that machine. Inkling is pi's `inkling`
   provider, the Local models switch's server on the laptop (Strata or llama.cpp).
+  Qwen is Exposure's own Qwen4 35B A3B (Exposure Inference, `exposureai.org/api/v1`): pi's
+  `exposure` provider on the box (`~/.pi/agent/models.json`), keyed from the vault's
+  `EXPOSURE_INFERENCE_KEY` through a 0600 file `~/.config/exposure/inference-token`; its servers
+  start on demand, so a cold first answer takes about a minute.
   `antigravity`
   starts a headless chat on Google's Antigravity CLI (`agy acp --dangerously-skip-permissions`, the
   Agent Client Protocol over stdio; `crates/femme-agents/src/agy.rs`) on the model agy starts with:

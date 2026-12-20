@@ -28,6 +28,7 @@ pub const MODELS: &[&str] = &[
     "model luna",
     "model subq",
     "model inkling",
+    "model qwen",
 ];
 
 /// The `/model` names that are another engine, not a model Claude Code switches to: picking one
@@ -37,6 +38,7 @@ const ENGINES: &[(&str, &str)] = &[
     ("codex", "codex"),
     ("subq", "subq savant"),
     ("inkling", "inkling 2 mini (uncensored)"),
+    ("qwen", "qwen4 35b (exposure)"),
 ];
 
 /// Codex's model families (`gpt-<version>-<family>`): the daemon takes `/model astra high` and
@@ -139,6 +141,7 @@ pub fn fresh_chat(row: &str, cwd: &str) -> Option<Req> {
         n if CODEX.contains(&n) => session::new_codex(cwd),
         "subq" => session::new_subq(cwd),
         "inkling" => session::new_inkling(cwd),
+        "qwen" => session::new_qwen(cwd),
         "deepseek" => session::new_deepseek(cwd),
         _ => {
             let (_, id) = IDS.iter().find(|(n, _)| *n == name)?;

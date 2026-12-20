@@ -95,6 +95,16 @@ pub(crate) fn new_deepseek(cwd: &str) -> Req {
     create_in(cwd, Agent::Pi, Mode::Headless, Some(DEEPSEEK_MODEL))
 }
 
+/// Exposure's own Qwen4 35B, served by Exposure Inference (`exposureai.org/api/v1`): pi's `exposure`
+/// provider on the box, keyed with the vault's `EXPOSURE_INFERENCE_KEY`.
+pub(crate) const QWEN_MODEL: &str = "exposure/qwen4-35b-a3b";
+
+/// `/model qwen`'s chat: a headless pi session in `cwd` (empty: the daemon's home) on
+/// [`QWEN_MODEL`].
+pub(crate) fn new_qwen(cwd: &str) -> Req {
+    create_in(cwd, Agent::Pi, Mode::Headless, Some(QWEN_MODEL))
+}
+
 /// The model of the `+` menu's `inkling 2 mini (uncensored)`: a provider of the laptop pi's own
 /// `models.json` that points at a llama.cpp server on that machine, so it runs only there.
 pub(crate) const INKLING_MODEL: &str = "inkling/inkling-2-mini-sq-10";
