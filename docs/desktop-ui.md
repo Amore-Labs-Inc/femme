@@ -321,7 +321,10 @@ Keep it current: when your module's public API changes, edit your section in the
     `more` loads the next page. A click opens the mail (marked read) with `archive`,
     `mark read`/`mark unread`, `star`/`unstar`, `trash` and `reply`; actions show at once and a
     refusal reloads the list. `new` and `reply` open a form (from, to, subject, text, `send`);
-    a reply goes out from the account the mail came to, threaded. The list is asked for again
+    a reply goes out from the account the mail came to, threaded. An HTML mail reads as text with
+    each link's address after its words (`Download data <https://…>`) and character codes
+    decoded; web addresses in a mail's text are underlined and open in the browser on a click.
+    The list is asked for again
     every minute while the panel is open, keeping pages already loaded.
   - Calendar: today and the next 7 days of every account's calendars, merged, under day headings
     (`today · Wed Dec 16`, `tomorrow · …`); days with nothing are left out. A row is the time

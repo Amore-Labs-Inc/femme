@@ -338,7 +338,24 @@ impl Mail {
         let text = match &r.text {
             None => meta("loading…").into_any_element(),
             Some(t) if t.trim().is_empty() => meta("(no text)").into_any_element(),
-            Some(t) => div().child(t.clone()).into_any_element(),
+            Some(t) => {
+                // Web addresses (the box writes a link's after its words) open in the browser.
+                let ranges = model::links(t);
+                let urls: Vec<String> = ranges.iter().map(|r| t[r.clone()].to_string()).collect();
+                let style = gpui::HighlightStyle {
+                    color: Some(theme::accent_text().into()),
+                    underline: Some(gpui::UnderlineStyle {
+                        thickness: px(1.),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                };
+                let text = gpui::StyledText::new(t.clone())
+                    .with_highlights(ranges.iter().map(|r| (r.clone(), style)));
+                gpui::InteractiveText::new("mail-body", text)
+                    .on_click(ranges, move |i, _, cx| cx.open_url(&urls[i]))
+                    .into_any_element()
+            }
         };
         div()
             .flex()

@@ -82,8 +82,45 @@ pub(crate) fn reply_subject(subject: &str) -> String {
     }
 }
 
+/// Where the web addresses are in a mail's text: from `http://` or `https://` to the next space,
+/// without the `<>`, quotes or end punctuation around one.
+pub(crate) fn links(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(at) = ["https://", "http://"]
+        .iter()
+        .filter_map(|p| text[from..].find(p))
+        .min()
+    {
+        let start = from + at;
+        let len = text[start..]
+            .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\''))
+            .unwrap_or(text.len() - start);
+        let url = text[start..start + len].trim_end_matches(['.', ',', ')', ';', ':', '!', '?']);
+        out.push(start..start + url.len());
+        from = start + len.max(1);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn links_are_found_without_what_surrounds_them() {
+        let t =
+            "Download data <https://x.test/d?a=1&b=2>\nsee http://y.test/p. or (https://z.test)";
+        let found: Vec<&str> = links(t).into_iter().map(|r| &t[r]).collect();
+        assert_eq!(
+            found,
+            [
+                "https://x.test/d?a=1&b=2",
+                "http://y.test/p",
+                "https://z.test"
+            ]
+        );
+        assert!(links("no address here").is_empty());
+    }
     use super::*;
 
     fn head(id: &str, date: i64) -> MailHead {
