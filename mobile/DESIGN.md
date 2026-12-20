@@ -159,6 +159,22 @@ context bar, permission mode, cwd, agent sid, close/end).
     sheet for a new value (a secret's old value is never filled in; *Apply now* off writes it and
     leaves the app running); Remove asks first; a conflict is settled by taking Dokploy's values
     or writing the vault's.
+- Subscriptions (one row, `Subscriptions ›`, which reads nothing until opened; the page reads
+  `GET /api/subscriptions` over `Req::BoardApi`, again each minute while shown, and pull down
+  sends `POST /api/subscriptions/refresh`, which reads every source now):
+  - At the top, the monthly total per currency (`40 USD · 18.85 EUR`, a yearly one counted as a
+    twelfth) and `a month · updated 5 min ago`.
+  - One row per subscription in the box's order (next renewal first): the name, `20 USD / month ·
+    renews Dec 9` (`ends Dec 19` in amber when it is being cancelled), the card descriptor or
+    account email in grey, and who pays as a small grey tag (`Mercury`, `<name>'s card`). A
+    renewal today or in the next 3 days tints the row pink and sets its date in bold pink. A row
+    with a page to manage it has a chevron and opens that page in the browser.
+  - Under them, an AWS section when the box could read it: `AWS this month: $6,473 (forecast
+    $8,491) · paid $0, credits $6,473`, this month's top services with their amounts, then a bar
+    per past month (gross spend, scaled to the biggest month) with `$4,934 · paid $34`.
+  - At the bottom, the sources that failed as one grey line (`Couldn't read mercury: HTTP 401`);
+    an empty list says `No current subscriptions found.`; a box without the route (404) shows the
+    quiet grey line `Update FEMME on the box to see subscriptions.` and no pull to refresh.
 - Key vault (`docs/keys.md`): the keys of `femmed keys` by name with what each is for, and the
   same eye, check and 30 seconds for a value (`POST /api/apps/vault/<NAME>/reveal`). The list is
   `Req::Keys`, sent only after the box answered an apps route (a box that old would drop the
