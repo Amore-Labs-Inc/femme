@@ -164,8 +164,7 @@ void main() {
     testWidgets('ranks the models, opens a row, shows Exposure and errors', (
       t,
     ) async {
-      final box = FakeBox()
-        ..answers['GET /api/throughput/7'] = (200, _body);
+      final box = FakeBox()..answers['GET /api/throughput/7'] = (200, _body);
       await pumpBox(t, box, const ThroughputScreen());
       expect(box.calls, ['GET /api/throughput/7']);
       expect(find.text('opus 5.5'), findsOneWidget);
