@@ -468,27 +468,107 @@ fn part(p: &Value, mime: &str) -> Option<String> {
     p["parts"].as_array()?.iter().find_map(|c| part(c, mime))
 }
 
+/// HTML's character references: the named ones mail uses, and every numeric one (`&#160;`,
+/// `&#x2019;`). An unknown one stays as it is.
 fn html_unescape(s: &str) -> String {
-    s.replace("&nbsp;", " ")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&amp;", "&")
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        rest = &rest[amp..];
+        let end = rest.find(';').filter(|e| *e <= 10);
+        let ch = end.and_then(|e| {
+            let name = &rest[1..e];
+            let num = |n: &str, radix| u32::from_str_radix(n, radix).ok().and_then(char::from_u32);
+            match name {
+                _ if name.starts_with("#x") || name.starts_with("#X") => num(&name[2..], 16),
+                _ if name.starts_with('#') => num(&name[1..], 10),
+                "nbsp" => Some('\u{a0}'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "amp" => Some('&'),
+                "middot" => Some('·'),
+                "copy" => Some('©'),
+                "reg" => Some('®'),
+                "trade" => Some('™'),
+                "hellip" => Some('…'),
+                "mdash" => Some('—'),
+                "ndash" => Some('–'),
+                "lsquo" => Some('‘'),
+                "rsquo" => Some('’'),
+                "ldquo" => Some('“'),
+                "rdquo" => Some('”'),
+                "bull" => Some('•'),
+                "euro" => Some('€'),
+                "zwnj" | "zwj" | "shy" => Some('\u{200b}'),
+                _ => None,
+            }
+        });
+        match (ch, end) {
+            (Some(c), Some(e)) => {
+                // A non-breaking space reads as a space; zero-width marks are dropped.
+                match c {
+                    '\u{a0}' => out.push(' '),
+                    '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{ad}' => {}
+                    c => out.push(c),
+                }
+                rest = &rest[e + 1..];
+            }
+            _ => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The `href` of an `<a ...>` tag's text (lowercased tag, original case kept from `raw`), when it
+/// is a web address.
+fn href_of(tag: &str, raw: &str) -> Option<String> {
+    let at = tag.find("href=")? + 5;
+    let v = &raw[at..];
+    let (quote, v) = match v.chars().next()? {
+        q @ ('"' | '\'') => (Some(q), &v[1..]),
+        _ => (None, v),
+    };
+    let end = match quote {
+        Some(q) => v.find(q)?,
+        None => v.find([' ', '>']).unwrap_or(v.len()),
+    };
+    let url = html_unescape(&v[..end]);
+    (url.starts_with("https://") || url.starts_with("http://")).then_some(url)
 }
 
 /// HTML reduced to its text. ponytail: drops tags, styles and scripts, keeps line breaks at
-/// block ends; a real HTML-to-text crate if mails read badly.
+/// block ends, and a link's address after its words (`Download data <https://...>`) so the app can
+/// open it; a real HTML-to-text crate if mails read badly.
 fn html_text(html: &str) -> String {
     let mut out = String::new();
     let mut rest = html;
+    // The open link's address and where its words began in `out`.
+    let mut link: Option<(String, usize)> = None;
     while let Some(lt) = rest.find('<') {
         out.push_str(&rest[..lt]);
         let Some(gt) = rest[lt..].find('>') else {
             break;
         };
-        let tag = rest[lt + 1..lt + gt].to_ascii_lowercase();
+        let raw = &rest[lt + 1..lt + gt];
+        let tag = raw.to_ascii_lowercase();
         rest = &rest[lt + gt + 1..];
+        if tag == "a" || tag.starts_with("a ") || tag.starts_with("a\n") {
+            link = href_of(&tag, raw).map(|u| (u, out.len()));
+        } else if tag.trim() == "/a" {
+            if let Some((url, from)) = link.take() {
+                // The words were the address itself: it is not written twice.
+                if html_unescape(out[from..].trim()) != url {
+                    out.push_str(&format!(" <{url}>"));
+                }
+            }
+        }
         for skip in ["style", "script", "head"] {
             if tag.starts_with(skip) {
                 if let Some(end) = rest.to_ascii_lowercase().find(&format!("</{skip}")) {
@@ -801,6 +881,17 @@ async fn rsvp(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_links_address_follows_its_words_and_references_decode() {
+        let h = "<p>Get it: <a href=\"https://x.test/d?a=1&amp;b=2\" style=\"c\">Download data</a></p>\
+                 <p>&#160;</p><p>Help &#183; Privacy &rsquo;&#x2019; <a href='https://y.test'>https://y.test</a></p>\
+                 <a href=\"mailto:a@b\">mail</a> &bogus; & done";
+        assert_eq!(
+            html_text(h),
+            "Get it: Download data <https://x.test/d?a=1&b=2>\n\nHelp · Privacy ’’ https://y.test\nmail &bogus; & done"
+        );
+    }
 
     #[test]
     fn html_mail_reads_as_text() {
