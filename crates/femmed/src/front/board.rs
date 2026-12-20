@@ -3,7 +3,8 @@
 //!
 //! The call goes to the board's own address ([`base`]) with the owner's bearer, read from
 //! `<state>/worker.token` on every call (the file changes when the token is rotated). Only GET,
-//! POST and DELETE are made, and only below `/api/accounts`, `/api/keys` and `/api/meta`: a
+//! POST and DELETE are made, and only below `/api/accounts`, `/api/keys`, `/api/meta` and
+//! `/api/subscriptions`: a
 //! desktop is a trusted device, but this is a way to act as the owner on the board's routes, and
 //! it is narrowed to the ones the overlay needs. What the board answers goes back whatever its
 //! status: a 404 or a 409 is for the desktop to show, not an error of ours.
@@ -18,7 +19,12 @@ use super::req::err;
 use crate::config::Config;
 
 /// The routes the desktop may call, and everything below them.
-const ALLOWED: [&str; 3] = ["/api/accounts", "/api/keys", "/api/meta"];
+const ALLOWED: [&str; 4] = [
+    "/api/accounts",
+    "/api/keys",
+    "/api/meta",
+    "/api/subscriptions",
+];
 /// The most a request or an answer body may weigh (the board's own limit on what it takes).
 const BODY_MAX: usize = 1 << 20;
 /// How long the board has to answer.
@@ -105,7 +111,7 @@ async fn call_within(
         _ => return bad("method must be GET, POST or DELETE"),
     };
     if !path_allowed(path) {
-        return bad("path must be under /api/accounts, /api/keys or /api/meta");
+        return bad("path must be under /api/accounts, /api/keys, /api/meta or /api/subscriptions");
     }
     if body.len() > BODY_MAX {
         return bad("a body is at most 1048576 bytes");
@@ -117,7 +123,7 @@ async fn call_within(
     };
     // What the parser made of the path is what is sent: it must still be an allowed route.
     if !under_allowed(url.path()) {
-        return bad("path must be under /api/accounts, /api/keys or /api/meta");
+        return bad("path must be under /api/accounts, /api/keys, /api/meta or /api/subscriptions");
     }
     let file = cfg.state_path("worker.token");
     let token = match tokio::fs::read_to_string(&file).await {
@@ -349,6 +355,8 @@ mod tests {
             "/api/keys/my-key",
             "/api/meta",
             "/api/meta?x=1",
+            "/api/subscriptions",
+            "/api/subscriptions/refresh",
             "/api/accounts?next=../x&a=%2e",
         ] {
             assert!(path_allowed(path), "{path}");

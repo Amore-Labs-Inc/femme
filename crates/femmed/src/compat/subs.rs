@@ -42,11 +42,24 @@ pub(super) async fn list(app: &Arc<App>) -> Response {
     }
 }
 
-/// `POST /api/subscriptions/refresh`: reads every source now.
+/// How long a refresh is waited for: the apps' call through `BoardApi` gives up at 10 s.
+const REFRESH_WAIT: Duration = Duration::from_secs(8);
+
+/// `POST /api/subscriptions/refresh`: reads every source now. A read slower than [`REFRESH_WAIT`]
+/// goes on in the background and the last read is answered meanwhile (a read takes ~5 s).
 pub(super) async fn refresh(app: &Arc<App>) -> Response {
-    match read(app).await {
-        Ok(a) => ok(a),
-        Err(e) => err(500, &e),
+    let reading = tokio::spawn({
+        let app = app.clone();
+        async move { read(&app).await }
+    });
+    match tokio::time::timeout(REFRESH_WAIT, reading).await {
+        Ok(Ok(Ok(a))) => ok(a),
+        Ok(Ok(Err(e))) => err(500, &e),
+        Ok(Err(e)) => err(500, &e.to_string()),
+        Err(_) => match saved(app)["answer"].clone() {
+            Value::Null => err(504, "still reading: try again in a minute"),
+            a => ok(a),
+        },
     }
 }
 
