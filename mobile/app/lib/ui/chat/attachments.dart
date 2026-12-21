@@ -264,8 +264,11 @@ Future<List<String>> pickInto(BuildContext context, DraftFiles into) async {
         final x = await ImagePicker().pickImage(source: ImageSource.camera);
         if (x != null) picked.add((x.name, await x.readAsBytes()));
       case 'photos':
-        for (final x in await ImagePicker().pickMultipleMedia()) {
-          picked.add((x.name, await x.readAsBytes()));
+        // image_picker_ios 0.8.13+15's pickMultipleMedia came back empty on the owner's
+        // iPhone (picker opened, nothing attached, no error); file_picker's own PHPicker
+        // copies the originals and works.
+        for (final f in await FilePicker.pickFiles(type: FileType.media)) {
+          picked.add((f.name, await f.readAsBytes()));
         }
       case 'files':
         for (final f in await FilePicker.pickFiles()) {
