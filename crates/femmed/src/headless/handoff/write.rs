@@ -211,8 +211,10 @@ fn claude_lines(
 }
 
 /// The model named on the agent's lines: the one the chat goes on with.
-fn claude_model(model: Option<&str>) -> &str {
-    model.filter(|m| !m.is_empty()).unwrap_or("claude-opus-5-5")
+fn claude_model(model: Option<&str>) -> String {
+    model
+        .filter(|m| !m.is_empty())
+        .map_or_else(|| crate::models::claude_latest("opus"), str::to_owned)
 }
 
 /// A new conversation of `turns` in `cwd`: its uuid, for `claude --resume`.
@@ -227,7 +229,7 @@ fn claude_new(
     write_lines(
         &path,
         false,
-        &claude_lines(turns, &sid, cwd, None, claude_model(model)),
+        &claude_lines(turns, &sid, cwd, None, &claude_model(model)),
     )?;
     Ok(sid)
 }
@@ -255,7 +257,7 @@ fn claude_add(
     write_lines(
         &path,
         true,
-        &claude_lines(turns, id, cwd, parent, claude_model(model)),
+        &claude_lines(turns, id, cwd, parent, &claude_model(model)),
     )?;
     Ok(id.to_owned())
 }

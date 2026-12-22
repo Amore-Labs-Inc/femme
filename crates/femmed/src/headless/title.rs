@@ -11,8 +11,6 @@ use super::is_gateway;
 use crate::daemon::Daemon;
 use crate::session::{find_on_path, gateway_env};
 
-/// The model that titles, for a Claude chat (a gateway chat keeps its own).
-const SMALL: &str = "claude-haiku-5-5";
 /// What the fork is asked.
 const ASK: &str = "Give this conversation a title of three to six words, as the subject of what it is about. Answer with the title only: no quotes, no full stop, nothing else.";
 /// A title longer than this is cut.
@@ -45,7 +43,8 @@ pub(crate) fn ask(d: &Daemon, s: &Session) {
     }
     let model = match s.model.as_deref() {
         Some(m) if is_gateway(Some(m)) => m.to_owned(),
-        _ => SMALL.to_owned(),
+        // the model that titles a Claude chat: the newest Haiku (a gateway chat keeps its own)
+        _ => crate::models::claude_latest("haiku"),
     };
     let mut cmd = tokio::process::Command::new(claude);
     cmd.args([

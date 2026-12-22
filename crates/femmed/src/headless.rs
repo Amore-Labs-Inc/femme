@@ -2684,10 +2684,7 @@ pub(crate) fn model_switch(text: &str) -> Option<String> {
     let name = text.trim().strip_prefix("/model ")?.trim();
     Some(match name {
         "deepseek" => DEEPSEEK.to_owned(),
-        "opus" => "claude-opus-5-5".to_owned(),
-        "sonnet" => "claude-sonnet-5-5".to_owned(),
-        "haiku" => "claude-haiku-5-5".to_owned(),
-        "fable" => "claude-fable-5-2".to_owned(),
+        f @ ("opus" | "sonnet" | "haiku" | "fable") => crate::models::claude_latest(f),
         m if m.contains('/') || m.starts_with("claude-") => m.to_owned(),
         _ => return None,
     })

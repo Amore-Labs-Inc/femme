@@ -3001,12 +3001,13 @@ fn base_model(m: &str) -> &str {
 
 /// The window of a model the CLI has reported one for. Its `result` line says the real one at
 /// the turn's end (and wins), but a transcript read from disk never has that line.
-// ponytail: the two models seen so far; extend as the result lines report others
+// ponytail: Fable 5.x and Opus 5.5 on have 1M; extend as the result lines report others
 fn known_window(model: Option<&str>) -> Option<u64> {
-    match base_model(model?) {
-        "claude-fable-5-1" | "claude-fable-5-2" | "claude-opus-5-5" => Some(1_000_000),
-        _ => None,
-    }
+    let m = base_model(model?);
+    let opus_minor = m
+        .strip_prefix("claude-opus-5-")
+        .and_then(|n| n.parse::<u32>().ok());
+    (m.starts_with("claude-fable-5-") || opus_minor.is_some_and(|n| n >= 5)).then_some(1_000_000)
 }
 
 fn stop_reason(r: &Value) -> StopReason {
@@ -3692,6 +3693,7 @@ mod tests {
         assert!(ev.contains(&AgentEvent::ModelChanged("claude-opus-5-5".into())));
         assert_eq!(contexts(ev), [ctx(40_502, Some(1_000_000))]);
         assert_eq!(known_window(Some("claude-opus-5-5[1m]")), Some(1_000_000));
+        assert_eq!(known_window(Some("claude-opus-5-6")), Some(1_000_000));
         assert_eq!(
             known_window(Some("deepseek/deepseek-v4.1-flash-ultrafast")),
             None

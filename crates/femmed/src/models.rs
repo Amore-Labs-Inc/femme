@@ -29,6 +29,40 @@ pub const KNOWN: &str = "opus, fable, sonnet, haiku (Claude Code); subq savant (
 gemini 4 neon, carbon, hydrogen, orchestrator (neon) (Antigravity); deepseek, inkling (pi); qwen (Qwen Code on Exposure Inference); codex, astra, terra, sol, luna \
 (Codex, with a version: \"astra 6.3\")";
 
+/// Each Claude family's model when `claude-models.json` has none; keep in step with
+/// `server/claude-models.sh`.
+const BUILT_IN: [(&str, &str); 4] = [
+    ("opus", "claude-opus-5-5"),
+    ("sonnet", "claude-sonnet-5-5"),
+    ("haiku", "claude-haiku-5-5"),
+    ("fable", "claude-fable-5-2"),
+];
+
+/// The newest model of a Claude family (`opus`, `sonnet`, `haiku`, `fable`): what the nightly
+/// `server/claude-models.sh` found in `<state>/claude-models.json`, else the built-in id.
+pub(crate) fn claude_latest(family: &str) -> String {
+    let state = match std::env::var("FEMME_STATE") {
+        Ok(s) if !s.is_empty() => std::path::PathBuf::from(s),
+        _ => std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default())
+            .join(".local/state/femme"),
+    };
+    // (tests stay on the built-in ids, whatever this machine's state says)
+    let file = state.join("claude-models.json");
+    let found = (!cfg!(test))
+        .then(|| std::fs::read_to_string(file).ok())
+        .flatten()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v[family].as_str().map(str::to_owned))
+        .filter(|id| id.starts_with(&format!("claude-{family}-")));
+    found.unwrap_or_else(|| {
+        BUILT_IN
+            .iter()
+            .find(|(f, _)| *f == family)
+            .map_or("claude-opus-5-5", |(_, id)| id)
+            .to_owned()
+    })
+}
+
 /// Codex's model families: `gpt-<version>-<family>`.
 const CODEX_FAMILIES: [&str; 5] = ["astra", "terra", "sol", "luna", "reserve"];
 
@@ -222,16 +256,20 @@ pub fn resolve(name: &str, effort: Option<&str>) -> Result<Spec, String> {
             Some("inkling/inkling-2-mini-sq-10".to_owned()),
             None,
         )
-    } else if has("opus") {
-        claude("claude-opus-5-5")
-    } else if has("fable") {
-        claude("claude-fable-5-2")
-    } else if has("sonnet") {
-        claude("claude-sonnet-5-5")
-    } else if has("haiku") {
-        claude("claude-haiku-5-5")
-    } else if has("claude") {
-        claude("claude-opus-5-5")
+    } else if let Some(fam) = ["opus", "fable", "sonnet", "haiku", "claude"]
+        .into_iter()
+        .find(|f| has(f))
+    {
+        let fam = if fam == "claude" { "opus" } else { fam };
+        // a version said ("opus 5.5") is that model; none is the family's newest
+        let said = words.iter().find(|w| {
+            w.split_once('.')
+                .is_some_and(|(a, b)| a.parse::<u8>().is_ok() && b.parse::<u8>().is_ok())
+        });
+        claude(&match said {
+            Some(v) => format!("claude-{fam}-{}", v.replace('.', "-")),
+            None => claude_latest(fam),
+        })
     } else if has("codex") || has("gpt") || has("openai") || CODEX_FAMILIES.iter().any(|f| has(f)) {
         let said = |w: &str| has(w) || given.as_deref() == Some(w);
         let special = if said("persistent") {

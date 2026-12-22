@@ -691,7 +691,13 @@ impl Daemon {
             None => (
                 req.label.clone(),
                 req.resume.clone().filter(|_| headless),
-                req.model.clone(),
+                // a bare family (`opus`, what the app sends) is that family's newest model
+                req.model.clone().map(|m| match m.as_str() {
+                    "opus" | "sonnet" | "haiku" | "fable" if req.agent == Agent::Claude => {
+                        crate::models::claude_latest(&m)
+                    }
+                    _ => m,
+                }),
                 // asked for with the chat (`femmed spawn`); a resumed one's is read below
                 req.effort.clone().filter(|_| req.resume.is_none()),
             ),
@@ -709,7 +715,7 @@ impl Daemon {
                 // (opencode and Qwen Code keep the session's model and effort itself: `session/resume` goes on
                 // with them, and the driver's `Started` names the model)
                 let (m, e) = headless::backfill::last_run(&self.cfg.home, uuid);
-                model = m.or_else(|| Some("claude-opus-5-5".to_owned()));
+                model = m.or_else(|| Some(crate::models::claude_latest("opus")));
                 effort = e;
             }
         }
