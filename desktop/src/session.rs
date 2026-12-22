@@ -72,8 +72,9 @@ pub fn pick_shell(model: &Model) -> Option<Sid> {
         .map(|s| s.id)
 }
 
-/// The model a new Claude session starts on (Opus 5.5; `femmed` adds `--effort=medium` itself).
-pub(crate) const CLAUDE_MODEL: &str = "claude-opus-5-5";
+/// The model a new Claude session starts on: the newest Opus, which the daemon picks for the bare
+/// family name (`femmed` adds `--effort=medium` itself).
+pub(crate) const CLAUDE_MODEL: &str = "opus";
 
 /// A new session of `agent` in the daemon's home directory (an empty `cwd` is what `femmed` takes as
 /// "your home": `~` is refused as not absolute), on `model` (`None`: the agent's default).
@@ -614,7 +615,7 @@ mod tests {
                 "/srv/x",
                 Agent::Claude,
                 Mode::Headless,
-                Some("claude-opus-5-5")
+                Some("opus")
             )
         );
     }

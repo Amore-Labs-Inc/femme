@@ -144,13 +144,14 @@ pub fn fresh_chat(row: &str, cwd: &str) -> Option<Req> {
         "qwen" => session::new_qwen(cwd),
         "deepseek" => session::new_deepseek(cwd),
         _ => {
-            let (_, id) = IDS.iter().find(|(n, _)| *n == name)?;
+            IDS.iter().find(|(n, _)| *n == name)?;
             let mut req = session::new_claude(cwd);
             if let Req::SessionCreate {
                 model, effort: e, ..
             } = &mut req
             {
-                *model = Some((*id).to_owned());
+                // the bare family: the daemon starts it on that family's newest model
+                *model = Some(name.to_owned());
                 *e = (!effort.is_empty()).then(|| effort.to_owned());
             }
             req
@@ -192,10 +193,10 @@ pub fn engine_pick(row: &str, ran: bool, local: bool, cwd: &str) -> Option<Pick>
 
 /// The id each `/model` name stands for, as the daemon's `model_switch` maps it: the menu names
 /// the model in full.
-// ponytail: a copy of model_switch's table; move it to femme-proto if they ever drift
+// ponytail: labels only (the daemon picks the newest id itself, server/claude-models.sh); bump with new models
 const IDS: &[(&str, &str)] = &[
-    ("opus", "claude-opus-5-5"),
-    ("sonnet", "claude-sonnet-5-5"),
+    ("opus", "claude-opus-5-6"),
+    ("sonnet", "claude-sonnet-5-6"),
     ("haiku", "claude-haiku-5-5"),
     ("fable", "claude-fable-5-2"),
     ("deepseek", "deepseek/deepseek-v4.1-flash-ultrafast"),
@@ -443,7 +444,7 @@ mod tests {
                 ..
             } => {
                 assert_eq!(agent, Agent::Claude);
-                assert_eq!(model.as_deref(), Some("claude-sonnet-5-5"));
+                assert_eq!(model.as_deref(), Some("sonnet"));
                 assert_eq!(effort.as_deref(), Some("low"));
                 assert_eq!(cwd, "/home/cem/x");
             }
@@ -733,7 +734,7 @@ mod tests {
         );
         assert_eq!(model_and_effort("model opus"), None);
         assert!(!exact("/model", &n), "Enter on /model opens the list");
-        assert_eq!(label("model opus"), "model opus 5.5");
+        assert_eq!(label("model opus"), "model opus 5.6");
         assert_eq!(label("model fable xhigh"), "model fable 5.2 xhigh");
         assert_eq!(
             label("model deepseek"),
