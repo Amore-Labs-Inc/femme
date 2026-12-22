@@ -245,40 +245,54 @@ impl CodexAccounts {
     }
 
     /// A chat hit a usage limit on the account with `account_id`. That account is held out until its
-    /// weekly reset (an hour when unknown); when it was the active one and another has room, the box
-    /// moves there and its tokens come back for the chat to retry on. `None` otherwise: see
+    /// window that is full resets (see [`hold_until`]). The chat then goes on with the box's active
+    /// account when that one has room, else with the best other account; the tokens come back for
+    /// the chat to retry on. `None` only when every account is out: see
     /// [`CodexAccounts::soonest_reset`] for when one frees up.
     pub async fn on_usage_limit(&self, account_id: &str) -> Option<AccountTokens> {
         let _op = self.ops.lock().await;
-        let n = {
-            let st = self.load();
-            st.book
+        let held = {
+            let mut st = self.load();
+            let n = st
+                .book
                 .accounts
                 .iter()
-                .find(|a| a.account_id == account_id)?
-                .number
+                .find(|a| a.account_id == account_id)
+                .map(|a| a.number);
+            if let Some(n) = n {
+                let until = hold_until(&st, n, now());
+                if let Some(a) = st.book.find_mut(n) {
+                    a.limited_until = Some(until);
+                }
+                if let Err(e) = self.persist(&st) {
+                    tracing::warn!("codex accounts: saving a limit failed: {e}");
+                }
+            }
+            n
         };
-        {
-            let mut st = self.load();
-            let now = now();
-            let until = hold_until(&st, n, now);
-            if let Some(a) = st.book.find_mut(n) {
-                a.limited_until = Some(until);
-            }
-            if let Err(e) = self.persist(&st) {
-                tracing::warn!("codex accounts: saving a limit failed: {e}");
+        let skip: Vec<u32> = held.into_iter().collect();
+        let active = self.load().book.active;
+        if let Some(m) = active.filter(|m| !skip.contains(m)) {
+            if self.usable(m) {
+                if let Ok(t) = self.fresh(m).await {
+                    return Some(t);
+                }
             }
         }
-        if self.load().book.active != Some(n) {
-            return None;
-        }
-        match self.switch_to_best(&[n]).await {
+        match self.switch_to_best(&skip).await {
             Ok(t) => t,
             Err(e) => {
                 tracing::warn!("codex accounts: moving off a limit failed: {e}");
                 None
             }
         }
+    }
+
+    /// Whether account `n` may be run on now: enabled, signed in, not held and not past a cap.
+    fn usable(&self, n: u32) -> bool {
+        let st = self.load();
+        let now = now();
+        st.book.find(n).is_some_and(|a| !must_leave(&st, a, now))
     }
 
     /// When the first account frees up, when every account is out: the account number and the unix

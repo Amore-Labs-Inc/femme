@@ -517,7 +517,12 @@ async fn a_usage_limit_holds_the_account_until_the_window_that_is_full_resets() 
     // Account 1's 5-hour window is full, so a tick moves the box off it and the hold for the chat's
     // limit is the 5-hour reset, not the week's.
     f.ca.tick().await;
-    assert!(f.ca.on_usage_limit("acc-1").await.is_none());
+    // The box is already on another account with room: the chat goes on there.
+    let t =
+        f.ca.on_usage_limit("acc-1")
+            .await
+            .expect("tokens of the active account");
+    assert_ne!(t.account_id, "acc-1");
     assert_eq!(
         f.ca.load().book.find(1).unwrap().limited_until,
         Some(five),
