@@ -24,7 +24,7 @@ state=${FEMME_STATE:-$HOME/.local/state/femme}
 reports=$state/reports/claude-updates
 work=${FEMME_UPDATES_DIR:-$HOME/femme-updates}
 dry=${DRY:-0}
-scout_model=${SCOUT_MODEL:-opus} impl_model=${IMPL_MODEL:-claude-fable-5-2}
+scout_model=${SCOUT_MODEL:-opus} impl_model=${IMPL_MODEL:-}
 min_free_gb=${MIN_FREE_GB:-25}  # a feature needs a fresh target/ (several GB): stop below this
 started=$(date +%s)
 end=$((started + ${BUDGET_MIN:-495} * 60)) fix_reserve=$((45 * 60))
@@ -50,6 +50,12 @@ log=$reports/upgrade.log  # until the version is known
 say() { printf '%s %s\n' "$(date '+%F %T')" "$*" | tee -a "$log"; }
 version() { claude --version 2>/dev/null | awk '{print $1}'; }
 cd "$HOME" || exit 1  # mise reads the config of the current dir: none of a project's
+
+# 0. Every night, update or not: move FEMME and settings.json onto the newest model of each family.
+if [ "$dry" = 1 ]; then DRY=1 "$here/claude-models.sh" 2>&1 | tee -a "$log"
+else "$here/claude-models.sh" >>"$log" 2>&1; say "claude-models.sh: exit $?"; fi
+impl_model=${impl_model:-$(jq -r '.fable // empty' "$state/claude-models.json" 2>/dev/null)}
+impl_model=${impl_model:-claude-fable-5-2}
 
 # 1. Upgrade, only when mise knows a newer claude: no pending update, no run (--force runs anyway).
 if [ -z "$to" ]; then
