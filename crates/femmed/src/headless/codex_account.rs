@@ -98,8 +98,11 @@ impl Actor {
                     if !self.limit_retry {
                         if let Some((last, _)) = self.last_prompt.clone() {
                             self.limit_retry = true;
-                            if let Err(e) = self.driver.prompt(&last, PromptHow::Queue, &mut self.out) {
-                                text = format!("usage limit reached: the retry did not start ({e})");
+                            if let Err(e) =
+                                self.driver.prompt(&last, PromptHow::Queue, &mut self.out)
+                            {
+                                text =
+                                    format!("usage limit reached: the retry did not start ({e})");
                             }
                         }
                     }

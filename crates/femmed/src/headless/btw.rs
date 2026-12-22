@@ -54,10 +54,7 @@ fn empty_success(stdout: &[u8]) -> bool {
     let Ok(v) = serde_json::from_slice::<Value>(stdout) else {
         return false;
     };
-    v["is_error"] != true
-        && v["result"]
-            .as_str()
-            .is_none_or(|r| r.trim().is_empty())
+    v["is_error"] != true && v["result"].as_str().is_none_or(|r| r.trim().is_empty())
 }
 
 /// Writes the question now and the answer when the fork has it.
@@ -218,9 +215,7 @@ mod tests {
         assert!(!empty_success(
             br#"{"is_error":false,"subtype":"success","result":"4"}"#
         ));
-        assert!(!empty_success(
-            br#"{"is_error":true,"result":"an error"}"#
-        ));
+        assert!(!empty_success(br#"{"is_error":true,"result":"an error"}"#));
         assert!(!empty_success(b"not json"));
         assert_eq!(
             why_of(br#"{"is_error":true,"result":"credit balance"}"#, b"warn"),
