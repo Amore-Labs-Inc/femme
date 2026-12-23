@@ -1180,18 +1180,15 @@ impl Transcript {
     }
 
     /// The strip above the composer while the session has a `/goal`: `▸ ◎ goal · <condition> ·
-    /// working | not met yet`, then `✓ goal · … · achieved` until the next prompt. Hovering shows
+    /// working | not met yet`, then `✓ goal · … · achieved` (or `◎ goal · … · stopped at its
+    /// limit, not met`, [`goal_words`]) until the next prompt. Hovering shows
     /// the condition and the checker's last reason (cut at [`GOAL_CARD_H`]); a click opens them
     /// under the strip (`▾`, scrolling past [`GOAL_CARD_H`]) and a second click minimizes it again.
     fn goal_strip(&self, cx: &mut Context<Self>) -> Option<Div> {
         let g = self.goal.as_ref()?;
-        let (mark, colour, verdict) = match g.state {
-            GoalState::Active => ("◎", goal(), "working"),
-            GoalState::NotMet => ("◎", goal(), "not met yet"),
-            GoalState::Met => ("✓", goal_met(), "achieved"),
-            GoalState::Cleared => return None,
-        };
-        let card = (g.condition.clone(), g.reason.clone());
+        let (mark, colour, verdict) = goal_words(g)?;
+        // the strip says it stopped at its limit: the card gives the checker's reason alone
+        let card = (g.condition.clone(), g.said().map(str::to_owned));
         let row = div()
             .id("goal")
             .flex()
@@ -1258,11 +1255,7 @@ impl Transcript {
                             .id("goal-card")
                             .max_h(px(GOAL_CARD_H))
                             .overflow_y_scroll()
-                            .child(
-                                goal_card(&g.condition, g.reason.as_deref())
-                                    .px(px(6.))
-                                    .pb(px(6.)),
-                            ),
+                            .child(goal_card(&g.condition, g.said()).px(px(6.)).pb(px(6.))),
                     )
                 }),
         )
@@ -1419,6 +1412,18 @@ impl Render for Transcript {
     }
 }
 
+/// The strip's mark, its colour and its verdict for a goal; none once it is cleared. A goal that
+/// only its own limit ended (Claude Code 2.1.354) never gets the tick or the colour of one met.
+fn goal_words(g: &Goal) -> Option<(&'static str, Rgba, &'static str)> {
+    Some(match g.state {
+        GoalState::Active => ("◎", goal(), "working"),
+        GoalState::NotMet => ("◎", goal(), "not met yet"),
+        GoalState::Met if g.stopped_short() => ("◎", goal(), "stopped at its limit, not met"),
+        GoalState::Met => ("✓", goal_met(), "achieved"),
+        GoalState::Cleared => return None,
+    })
+}
+
 /// A goal's whole condition and the checker's last reason: the strip's tooltip, and what a click
 /// on it keeps on show.
 fn goal_card(condition: &str, reason: Option<&str>) -> Div {
@@ -1443,4 +1448,39 @@ pub(super) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use femme_proto::state::GOAL_STOPPED;
+
+    #[test]
+    fn the_goal_strip_never_calls_a_goal_its_limit_ended_achieved() {
+        let words = |state, reason: Option<&str>| {
+            goal_words(&Goal {
+                condition: "c".into(),
+                state,
+                reason: reason.map(str::to_owned),
+            })
+        };
+        assert_eq!(
+            words(GoalState::Active, None),
+            Some(("◎", goal(), "working"))
+        );
+        assert_eq!(
+            words(GoalState::NotMet, Some("r")),
+            Some(("◎", goal(), "not met yet"))
+        );
+        assert_eq!(
+            words(GoalState::Met, Some("r")),
+            Some(("✓", goal_met(), "achieved"))
+        );
+        let stopped = format!("{GOAL_STOPPED}the 2-turn limit was reached");
+        assert_eq!(
+            words(GoalState::Met, Some(&stopped)),
+            Some(("◎", goal(), "stopped at its limit, not met"))
+        );
+        assert_eq!(words(GoalState::Cleared, None), None);
+    }
 }
