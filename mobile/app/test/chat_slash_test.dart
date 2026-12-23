@@ -74,10 +74,7 @@ void main() {
     ]);
     expect((modelStep('/model opus z') as PickEffort?), isNull);
     expect(modelStep('/model deepseek '), isNull);
-    expect(modelPrompts(e.model, 'high'), [
-      '/model opus',
-      '/effort high',
-    ]);
+    expect(modelPrompts(e.model, 'high'), ['/model opus', '/effort high']);
     expect(modelPrompts(models[4], null), [
       '/model deepseek/deepseek-v4.1-flash-ultrafast',
     ]);
