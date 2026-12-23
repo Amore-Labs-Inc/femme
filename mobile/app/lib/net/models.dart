@@ -111,6 +111,25 @@ class Goal {
   final GoalState state;
   final String? reason;
 
+  /// How the reason of a goal starts that only its own limit ended (femme-proto `GOAL_STOPPED`;
+  /// Claude Code 2.1.354): its state is `met`, the condition is not.
+  static const stopped = 'Stopped at its own limit, not met: ';
+
+  bool get stoppedShort =>
+      state == GoalState.met && (reason?.startsWith(stopped) ?? false);
+
+  /// The checker's reason without [stopped], which [verdict] already says.
+  String? get said => stoppedShort ? reason!.substring(stopped.length) : reason;
+
+  /// The goal's state in words, as the desktop's strip says it.
+  String get verdict => switch (state) {
+    GoalState.active => 'working',
+    GoalState.notMet => 'not met yet',
+    GoalState.met =>
+      stoppedShort ? 'stopped at its limit, not met' : 'achieved',
+    GoalState.cleared => 'cleared',
+  };
+
   factory Goal.fromJson(Json j) => Goal(
     condition: j['condition'] as String,
     state: wireEnum(GoalState.values, j['state'], GoalState.active),
