@@ -131,6 +131,25 @@ pub struct Goal {
     pub reason: Option<String>,
 }
 
+/// How the reason of a goal starts that only its own limit ended ("or stop after 20 turns", a
+/// budget; Claude Code 2.1.354 writes `"met":true,"unfinished":true`). The state stays `Met` (the
+/// goal is over) and no variant is added, so an app older than the daemon still decodes it and
+/// shows a truthful reason.
+pub const GOAL_STOPPED: &str = "Stopped at its own limit, not met: ";
+
+impl Goal {
+    /// The goal is over because its own limit ran out, not because the condition was met.
+    pub fn stopped_short(&self) -> bool {
+        self.state == GoalState::Met && self.said() != self.reason.as_deref()
+    }
+
+    /// The checker's reason as it gave it, without [`GOAL_STOPPED`].
+    pub fn said(&self) -> Option<&str> {
+        let r = self.reason.as_deref()?;
+        Some(r.strip_prefix(GOAL_STOPPED).unwrap_or(r))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum GoalState {
     /// Set, no verdict yet (or Claude is working on after a `NotMet`).
@@ -312,6 +331,68 @@ impl Row {
             Row::Item(i) => i.rev,
             Row::Issue(i) => i.rev,
             Row::Tombstone { rev, .. } => *rev,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `Goal` and `GoalState` as apps built before 2.1.354's ending read them.
+    #[derive(Debug, PartialEq, Deserialize)]
+    struct OldGoal {
+        condition: String,
+        state: OldGoalState,
+        reason: Option<String>,
+    }
+
+    #[derive(Debug, PartialEq, Deserialize)]
+    enum OldGoalState {
+        Active,
+        NotMet,
+        Met,
+        Cleared,
+    }
+
+    #[test]
+    fn a_goal_stopped_at_its_limit_is_met_on_the_wire_and_says_so_in_its_reason() {
+        let goal = |state, reason: Option<String>| Goal {
+            condition: "c".into(),
+            state,
+            reason,
+        };
+        let stopped = goal(
+            GoalState::Met,
+            Some(format!("{GOAL_STOPPED}2 turns ran out")),
+        );
+        assert!(stopped.stopped_short());
+        assert_eq!(stopped.said(), Some("2 turns ran out"));
+        let met = goal(GoalState::Met, Some("done".into()));
+        assert!(!met.stopped_short());
+        assert_eq!(met.said(), Some("done"));
+        assert!(!goal(GoalState::Met, None).stopped_short());
+        // only an ending is one: the same words on a goal still pursued are the checker's own
+        assert!(!goal(GoalState::NotMet, stopped.reason.clone()).stopped_short());
+
+        // an app older than the daemon decodes it: no fifth variant, the same three fields
+        let old: OldGoal = postcard::from_bytes(&postcard::to_stdvec(&stopped).unwrap()).unwrap();
+        assert_eq!(old.state, OldGoalState::Met);
+        assert_eq!(old.reason, stopped.reason);
+        for (i, s) in [
+            GoalState::Active,
+            GoalState::NotMet,
+            GoalState::Met,
+            GoalState::Cleared,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // exhaustive: a new variant fails to compile here before it breaks an old app
+            match s {
+                GoalState::Active | GoalState::NotMet | GoalState::Met | GoalState::Cleared => {}
+            }
+            assert_eq!(postcard::to_stdvec(&s).unwrap(), [i as u8]);
         }
     }
 }

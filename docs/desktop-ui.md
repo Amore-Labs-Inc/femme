@@ -544,10 +544,17 @@ Keep it current: when your module's public API changes, edit your section in the
   the subagent strip's dress sits at the foot of the transcript box, above the composer:
   `▸ ◎ goal · <condition, one line, cut with …> · working`, `· not met yet` after the checker said no
   (Claude goes on by itself), then `✓ goal · … · achieved` (mark and verdict in `goal_met`), which
-  stays until the next prompt; `/goal clear` or `/clear` take it down at once. Hovering the strip
+  stays until the next prompt; `/goal clear` or `/clear` take it down at once. A goal that only
+  its own limit ended ("or stop after 20 turns", a budget; Claude Code 2.1.354 writes
+  `"met":true,"unfinished":true`) is not achieved: its strip reads
+  `◎ goal · … · stopped at its limit, not met` in the `goal` colour, without the tick, and the
+  transcript keeps the row `◎ goal stopped at its limit, not met · <the checker's reason>` after
+  the strip has gone with the next prompt (a headless chat; a mirrored pane has the strip only).
+  On the wire it is `Met` with a reason that starts with `GOAL_STOPPED` (femme-proto), so an app
+  older than the daemon shows `achieved` beside a reason that says it was not. Hovering the strip
   shows the condition and the checker's last reason, cut at 220 px; a click opens them under the
   strip (`▾`, a scrolling card at most 220 px tall, so a long goal never pushes the transcript out
-  of the pane) and the next click minimizes it again. A goal is at most 4000 characters: Claude
+  of the pane) and the next click minimizes it again. A goal is at most 8000 characters (4000 before 2.1.354): Claude
   refuses a longer one and the strip does not show it. Each "not yet" is also a muted row in the transcript,
   `◎ goal not met yet · <the checker's reason, whole>` (a note row shows all its lines now, not the
   first). A Monitor event (Claude's `<task-notification>` line, never a "you" bubble) is such a

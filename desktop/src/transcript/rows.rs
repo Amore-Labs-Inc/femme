@@ -1458,6 +1458,8 @@ mod tests {
             note_text("◎ goal not met yet · r"),
             "◎ goal not met yet · r"
         );
+        let stopped = "◎ goal stopped at its limit, not met · r";
+        assert_eq!(note_text(stopped), stopped);
     }
 
     #[test]

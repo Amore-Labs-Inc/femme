@@ -85,7 +85,9 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use femme_proto::rpc::{Answer, PromptHow};
-use femme_proto::state::{Agent, BgTask, Goal, GoalState, ItemKind, ItemStatus, Question, Usage};
+use femme_proto::state::{
+    Agent, BgTask, Goal, GoalState, ItemKind, ItemStatus, Question, Usage, GOAL_STOPPED,
+};
 use serde_json::{json, Value};
 
 use crate::common::{
@@ -2774,7 +2776,8 @@ fn goal_feedback(text: &str) -> Option<(&str, &str)> {
 }
 
 /// The transcript's `goal_status` attachment as a [`Goal`]: the `sentinel` line (the goal was
-/// set) is `Active`, a verdict `NotMet` or `Met` with the checker's reason.
+/// set) is `Active`, a verdict `NotMet` or `Met` with the checker's reason. A goal its own limit
+/// ended (`unfinished`) is `Met` with a reason that starts with [`GOAL_STOPPED`].
 pub fn goal_status(a: &Value) -> Option<Goal> {
     if a["type"] != "goal_status" {
         return None;
@@ -2785,7 +2788,14 @@ pub fn goal_status(a: &Value) -> Option<Goal> {
         (false, true) => GoalState::Met,
         (false, false) => GoalState::NotMet,
     };
-    Some(goal(condition, state, a["reason"].as_str()))
+    let reason = a["reason"].as_str();
+    // 2.1.354: only the goal's own limit ended it ("or stop after 20 turns", a budget)
+    if state == GoalState::Met && a["unfinished"] == true {
+        let mut g = goal(condition, state, reason);
+        g.reason = Some(format!("{GOAL_STOPPED}{}", g.reason.unwrap_or_default()));
+        return Some(g);
+    }
+    Some(goal(condition, state, reason))
 }
 
 fn goal(condition: &str, state: GoalState, reason: Option<&str>) -> Goal {
@@ -3610,6 +3620,36 @@ mod tests {
         assert_eq!(
             state(f.line(out("Goal cleared: c"))),
             Some((GoalState::Cleared, None))
+        );
+        // 2.1.354, as probed: the goal's own limit ended it, the condition is unmet
+        let said = "The 2-turn limit was reached, so the goal stops. The user never typed banana, so the banana condition is still unmet.";
+        let ended = |unfinished: bool| {
+            let mut a = json!({"type":"goal_status","met":true,"condition":"c","reason":said,"iterations":2});
+            if unfinished {
+                a["unfinished"] = json!(true);
+            }
+            goal_status(&a).unwrap()
+        };
+        let stopped = ended(true);
+        assert_eq!(stopped.state, GoalState::Met);
+        assert_eq!(stopped.reason, Some(format!("{GOAL_STOPPED}{said}")));
+        assert!(stopped.stopped_short());
+        assert_eq!(stopped.said(), Some(said));
+        // 2.1.353 wrote the same ending without the mark: a plain `Met`
+        let plain = ended(false);
+        assert_eq!(
+            (plain.state, plain.reason.as_deref()),
+            (GoalState::Met, Some(said))
+        );
+        assert!(!plain.stopped_short());
+        // `unfinished` on a verdict that is not the end changes nothing
+        let not_met = goal_status(
+            &json!({"type":"goal_status","met":false,"unfinished":true,"condition":"c","reason":"r1"}),
+        )
+        .unwrap();
+        assert_eq!(
+            (not_met.state, not_met.reason.as_deref()),
+            (GoalState::NotMet, Some("r1"))
         );
         assert_eq!(state(f.line(att(json!({"type":"other"})))), None);
     }

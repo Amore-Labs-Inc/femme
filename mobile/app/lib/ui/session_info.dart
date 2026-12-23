@@ -166,9 +166,8 @@ class _Body extends StatelessWidget {
             header: const _Header('Goal'),
             children: [
               _Row('condition', g.condition),
-              _Row('state', _goalState(g.state)),
-              if (g.reason != null && g.reason!.isNotEmpty)
-                _Row('reason', g.reason!),
+              _Row('state', g.verdict),
+              if (g.said != null && g.said!.isNotEmpty) _Row('reason', g.said!),
             ],
           ),
         _section(
@@ -247,13 +246,6 @@ class _Body extends StatelessWidget {
     Navigator.of(context).pop();
     if (outer.mounted) Navigator.of(outer).push(route);
   }
-
-  static String _goalState(GoalState g) => switch (g) {
-    GoalState.active => 'working',
-    GoalState.notMet => 'not met yet',
-    GoalState.met => 'achieved',
-    GoalState.cleared => 'cleared',
-  };
 
   Future<void> _editLabel(BuildContext context) async {
     final link = Femme.of(context).link;

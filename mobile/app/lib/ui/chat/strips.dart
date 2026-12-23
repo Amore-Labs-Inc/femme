@@ -212,7 +212,8 @@ class _XpBarState extends State<XpBar> with SingleTickerProviderStateMixin {
   }
 }
 
-/// `◎ goal · <condition> · working | not met yet`, `✓ <condition> achieved`; hidden when cleared.
+/// `◎ goal · <condition> · working | not met yet | stopped at its limit, not met`,
+/// `✓ <condition> · achieved`; hidden when cleared.
 class GoalStrip extends StatelessWidget {
   const GoalStrip(this.goal, {super.key});
   final Goal? goal;
@@ -223,17 +224,16 @@ class GoalStrip extends StatelessWidget {
     if (g == null || g.state == GoalState.cleared) {
       return const SizedBox.shrink();
     }
-    final text = switch (g.state) {
-      GoalState.met => '✓ ${g.condition} · achieved',
-      GoalState.notMet => '◎ goal · ${g.condition} · not met yet',
-      _ => '◎ goal · ${g.condition} · working',
-    };
+    final achieved = g.state == GoalState.met && !g.stoppedShort;
+    final text = achieved
+        ? '✓ ${g.condition} · achieved'
+        : '◎ goal · ${g.condition} · ${g.verdict}';
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () => _note(
         context,
         'Goal',
-        '${g.condition}${g.reason == null ? '' : '\n\n${g.reason}'}',
+        '${g.condition}${g.said == null ? '' : '\n\n${g.said}'}',
       ),
       child: Container(
         width: double.infinity,
@@ -246,7 +246,7 @@ class GoalStrip extends StatelessWidget {
           style: mono(
             context,
             size: 12,
-            color: g.state == GoalState.met ? FemmeColors.work : muted(context),
+            color: achieved ? FemmeColors.work : muted(context),
           ),
         ),
       ),
