@@ -293,7 +293,7 @@ async fn start_fix(d: &Daemon, owner: String, number: u64) -> Result<Sid, WireEr
             label: Some(format!("fix #{number}")),
             name: Some(format!("pr-fix-{number}")),
             owner,
-            model: Some("claude-opus-5-5".into()),
+            model: Some(crate::models::claude_latest_in(&d.cfg.state_dir, "opus")),
             resume: None,
             fork: false,
         })
