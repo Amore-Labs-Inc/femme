@@ -1029,7 +1029,18 @@ impl Actor {
         let Some(data) = tail_read(t, d, self.sid).await else {
             return;
         };
-        let last = data.split(|b| *b == b'\n').rev().find_map(goal_line);
+        let lines = || data.split(|b| *b == b'\n');
+        // A goal its own limit ended: the strip goes with the next prompt, this row stays. Its id
+        // is the line's own, so a line read twice is one row.
+        for (id, text) in lines().filter_map(goal_stopped_line) {
+            let item = event_item(self.sid, id, &text, now_ms());
+            if let Err(e) =
+                d.write_items(|tx, _, published| put(tx, self.sid, &Put::Done(item), published))
+            {
+                tracing::warn!(sid = %self.sid, %e, "goal's ending not stored");
+            }
+        }
+        let last = lines().rev().find_map(goal_line);
         if let Some(g) = last {
             if matches!(g.state, GoalState::Met | GoalState::Cleared) {
                 self.goal = None;
@@ -2803,8 +2814,8 @@ fn effort_switch(text: &str) -> Option<String> {
 }
 
 /// The longest `/goal` condition Claude Code takes: it answers a longer one with "Goal condition is
-/// limited to 4000 characters" and sets no goal.
-const GOAL_MAX_CHARS: usize = 4000;
+/// limited to 8000 characters (got 8001)" and sets no goal (4000 before 2.1.354).
+const GOAL_MAX_CHARS: usize = 8000;
 
 /// What a `/goal` prompt does to the session's goal: `/goal <condition>` sets one (`Active`,
 /// the checker's sentinel confirms it), `/goal clear` ends it; `/goal` alone only asks.
@@ -2973,6 +2984,19 @@ fn monitor_line(line: &[u8]) -> Option<(String, String)> {
     Some((
         v["uuid"].as_str()?.to_owned(),
         femme_agents::claude::monitor_event(text)?,
+    ))
+}
+
+/// A transcript line that ends a goal at its own limit, not met (2.1.354): its id and row.
+fn goal_stopped_line(line: &[u8]) -> Option<(String, String)> {
+    let v: Value = serde_json::from_slice(line).ok()?;
+    let g = femme_agents::claude::goal_status(&v["attachment"]).filter(Goal::stopped_short)?;
+    Some((
+        v["uuid"].as_str()?.to_owned(),
+        format!(
+            "◎ goal stopped at its limit, not met · {}",
+            g.said().unwrap_or_default()
+        ),
     ))
 }
 
@@ -5368,6 +5392,70 @@ mod tests {
         assert_eq!(rig.d.session(SID).unwrap().status, SessionStatus::Idle);
     }
 
+    #[tokio::test]
+    async fn a_goal_its_own_limit_ended_is_over_and_leaves_one_row_however_often_it_is_read() {
+        let mut rig = Rig::new(Mode::Headless).await;
+        rig.row();
+        let path = rig._dir.path().join("transcript.jsonl");
+        let line = |uuid: &str, a: Value| {
+            format!(
+                "{}\n",
+                json!({"type":"attachment","uuid":uuid,"attachment":a})
+            )
+        };
+        let said = "The 2-turn limit was reached, so the goal stops.";
+        let text = [
+            line("u1", json!({"type":"goal_status","met":false,"condition":"c","reason":"not yet"})),
+            line("u2", json!({"type":"goal_status","met":true,"unfinished":true,"condition":"c","reason":said,"iterations":2})),
+        ]
+        .concat();
+        std::fs::write(&path, &text).unwrap();
+        let tail = || GoalTail {
+            path: Some(path.clone()),
+            read: 0,
+        };
+        let rows = |rig: &Rig| {
+            let all = rig
+                .d
+                .store
+                .read(|c| store_items::page_items(c, SID, None, 100));
+            let texts = all.unwrap().into_iter().filter_map(|i| {
+                let b: Value = serde_json::from_str(i.body.as_deref()?).ok()?;
+                Some(b["text"].as_str()?.to_owned())
+            });
+            texts.filter(|t| t.contains("goal")).collect::<Vec<_>>()
+        };
+        rig.a.goal = Some(tail());
+        rig.a.tail_goal(&rig.d).await;
+        let g = rig.d.session(SID).unwrap().goal.unwrap();
+        assert_eq!(g.state, GoalState::Met);
+        assert!(g.stopped_short());
+        assert_eq!(g.said(), Some(said));
+        assert!(
+            rig.a.goal.is_none(),
+            "the goal is over: nothing more to follow"
+        );
+        let row = format!("◎ goal stopped at its limit, not met · {said}");
+        assert_eq!(rows(&rig), std::slice::from_ref(&row));
+        assert_eq!(rig.item("u2").kind, ItemKind::Event);
+
+        // the same lines read again (a file rewritten starts over): still one row
+        rig.a.goal = Some(tail());
+        rig.a.tail_goal(&rig.d).await;
+        assert_eq!(rows(&rig), [row]);
+
+        // a goal achieved leaves no such row
+        let met = line(
+            "u3",
+            json!({"type":"goal_status","met":true,"condition":"c","reason":"done"}),
+        );
+        std::fs::write(&path, &met).unwrap();
+        rig.a.goal = Some(tail());
+        rig.a.tail_goal(&rig.d).await;
+        assert!(!rig.d.session(SID).unwrap().goal.unwrap().stopped_short());
+        assert_eq!(rows(&rig).len(), 1);
+    }
+
     /// A rig whose chat may be restarted for a new Claude Code at once (no quiet time asked): its
     /// process runs 2.1.330 and has ended a turn, and the box's `claude` says 2.1.331.
     async fn upgradable(idle_secs: u64) -> Rig {
@@ -5519,12 +5607,22 @@ mod tests {
             rig.a.upgrade_check(&rig.d).await;
             assert_eq!(closed_stdin(&rig), 0, "{what}");
         }
-        // an achieved goal is nothing to lose
-        let rig = upgradable(0).await;
-        rig.d
-            .update(SID, |s| s.goal = Some(goal(GoalState::Met)))
-            .unwrap();
-        assert!(rig.a.restartable(&rig.d));
+        // an achieved goal is nothing to lose, nor is one its own limit ended
+        for reason in [
+            None,
+            Some(format!(
+                "{}2 turns ran out",
+                femme_proto::state::GOAL_STOPPED
+            )),
+        ] {
+            let rig = upgradable(0).await;
+            let g = Goal {
+                reason,
+                ..goal(GoalState::Met)
+            };
+            rig.d.update(SID, |s| s.goal = Some(g)).unwrap();
+            assert!(rig.a.restartable(&rig.d));
+        }
 
         // what the agent's own lines say: a wakeup asked for, a scheduled task made
         for (tool, input) in [
