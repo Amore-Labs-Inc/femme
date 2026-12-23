@@ -66,7 +66,10 @@ Keep it current: when your module's public API changes, edit your section in the
   `previous chat…` lists past chats (below). The model is picked in the chat with `/model`
   (typed, or picked from the `/` menu): it opens a picker over the input
   (`composer/model_pick.rs`), grouped by engine, with the chat's own model marked `now`: Claude
-  (opus, sonnet, haiku, fable), Codex (gpt astra, terra, sol, luna, and `codex` on Codex's
+  (opus, sonnet, haiku, fable, each named with the version the daemon starts it on: `opus 5.6`.
+  The app asks the daemon for that list when it connects and each time the picker opens, so the
+  night a newer model ships the rows name it without a restart; a daemon too old to answer
+  leaves the versions built into the app), Codex (gpt astra, terra, sol, luna, and `codex` on Codex's
   default), Gemini (gemini neon, carbon, hydrogen, orchestrator (neon), orchestrator (carbon):
   Antigravity's, as `agy models` lists them), others (deepseek, qwen4 35b (exposure), subq
   savant, inkling 2 mini (uncensored)). Claude's, Codex's and Gemini's tiers then ask their effort; Claude's and Codex's
