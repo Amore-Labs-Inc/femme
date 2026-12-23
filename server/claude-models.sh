@@ -15,8 +15,8 @@ cd "$HOME" || exit 1
 
 # ponytail: the built-in table; keep in step with models.rs `BUILT_IN`
 cur=$(cat "$out" 2>/dev/null || echo '{}')
-cur=$(jq -c '{opus:"claude-opus-5-5",sonnet:"claude-sonnet-5-5",haiku:"claude-haiku-5-5",fable:"claude-fable-5-2"} + .' <<<"$cur" 2>/dev/null) \
-  || cur='{"opus":"claude-opus-5-5","sonnet":"claude-sonnet-5-5","haiku":"claude-haiku-5-5","fable":"claude-fable-5-2"}'
+cur=$(jq -c '{opus:"claude-opus-5-6",sonnet:"claude-sonnet-5-6",haiku:"claude-haiku-5-5",fable:"claude-fable-5-2"} + .' <<<"$cur" 2>/dev/null) \
+  || cur='{"opus":"claude-opus-5-6","sonnet":"claude-sonnet-5-6","haiku":"claude-haiku-5-5","fable":"claude-fable-5-2"}'
 
 works() {
   timeout 120 claude -p --model "$1" --max-turns 1 --output-format json "Reply with: ok" 2>/dev/null \

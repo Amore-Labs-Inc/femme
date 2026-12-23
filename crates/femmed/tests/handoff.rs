@@ -280,7 +280,7 @@ async fn a_chat_from_another_engine_gets_a_claude_conversation_of_its_history() 
         s.agent == Agent::Claude && s.status == SessionStatus::Idle
     })
     .await;
-    assert_eq!(s.model.as_deref(), Some("claude-opus-5-5"));
+    assert_eq!(s.model.as_deref(), Some("claude-opus-5-6"));
     assert_eq!(s.effort.as_deref(), Some("high"));
     let conv = s.agent_sid.expect("a conversation was written");
     let args = b.claude_args();
