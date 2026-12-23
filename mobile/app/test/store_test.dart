@@ -308,7 +308,11 @@ void main() {
       expect(store.globalRev, isNull);
       link.sent.clear();
       store.onOnline();
-      expect(link.sent.single.$2, Req.subscribe(Scope.global));
+      // the global scope again, then the box's list of Claude models
+      expect(link.sent.map((s) => s.$2), [
+        Req.subscribe(Scope.global),
+        Req.boardApi('GET', '/api/models'),
+      ]);
     },
   );
 

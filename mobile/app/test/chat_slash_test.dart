@@ -75,7 +75,7 @@ void main() {
     expect((modelStep('/model opus z') as PickEffort?), isNull);
     expect(modelStep('/model deepseek '), isNull);
     expect(modelPrompts(e.model, 'high'), [
-      '/model claude-opus-5-5',
+      '/model opus',
       '/effort high',
     ]);
     expect(modelPrompts(models[4], null), [

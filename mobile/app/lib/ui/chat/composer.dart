@@ -184,6 +184,9 @@ class _ComposerState extends State<Composer> {
     await _sendText(text, how, files: sent);
   }
 
+  /// [m] as the pickers show it: a Claude family by the box's list of newest models.
+  String _label(ModelChoice m) => m.labelIn(_store.claudeModels);
+
   /// A finished `/model` pick: a switch within the engine sends [modelPrompts]; another engine
   /// moves a chat that ran ([movePrompt]) and swaps one that never ran for a new chat.
   Future<void> _pickModel(ModelChoice m, String? effort) async {
@@ -204,7 +207,7 @@ class _ComposerState extends State<Composer> {
       if (ran) {
         final err = await _sendText(movePrompt(m, effort), PromptHow.queue);
         if (err != null && mounted) {
-          toast(context, 'could not move to ${m.label}: ${errorText(err)}');
+          toast(context, 'could not move to ${_label(m)}: ${errorText(err)}');
         }
         return;
       }
@@ -220,7 +223,7 @@ class _ComposerState extends State<Composer> {
           CupertinoPageRoute<void>(builder: (_) => ChatScreen(sid: sid)),
         );
       } catch (e) {
-        if (mounted) toast(context, 'could not start ${m.label}: $e');
+        if (mounted) toast(context, 'could not start ${_label(m)}: $e');
       }
       return;
     }
@@ -257,7 +260,7 @@ class _ComposerState extends State<Composer> {
                 key: ValueKey('model-${c.name}'),
                 isDefaultAction: c == now,
                 onPressed: () => Navigator.pop(ctx, c),
-                child: Text(c == now ? '${c.label}  ✓' : c.label),
+                child: Text(c == now ? '${_label(c)}  ✓' : _label(c)),
               ),
           ],
         ],
@@ -278,7 +281,7 @@ class _ComposerState extends State<Composer> {
     final e = await showCupertinoModalPopup<String>(
       context: context,
       builder: (ctx) => CupertinoActionSheet(
-        title: Text('${m.label}: how hard it thinks'),
+        title: Text('${_label(m)}: how hard it thinks'),
         actions: [
           for (final e in m.efforts)
             CupertinoActionSheetAction(
@@ -397,7 +400,7 @@ class _ComposerState extends State<Composer> {
       PickModel(:final choices) => [
         for (final m in choices)
           (
-            'model ${m.label}',
+            'model ${_label(m)}',
             m.takesEffort ? 'then pick an effort' : 'switches now',
             () => m.takesEffort
                 ? _setText('/model ${m.name} ')

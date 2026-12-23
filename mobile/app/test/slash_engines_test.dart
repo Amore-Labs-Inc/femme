@@ -81,7 +81,7 @@ void main() {
     final opus = create(freshChat(m('opus'), '/w', 'high'));
     expect(
       (opus['agent'], opus['model'], opus['effort']),
-      ('Claude', 'claude-opus-5-5', 'high'),
+      ('Claude', 'opus', 'high'),
     );
     final ds = create(freshChat(m('deepseek'), '/w', null));
     expect(

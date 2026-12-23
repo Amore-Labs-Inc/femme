@@ -7,6 +7,7 @@ import '../net/ids.dart';
 import '../net/link.dart';
 import '../net/models.dart';
 import '../net/rpc.dart';
+import 'box.dart';
 import 'outbox.dart';
 import 'prefs.dart';
 import 'transcript.dart';
@@ -43,6 +44,10 @@ class Store extends ChangeNotifier {
   final panes = <String, Pane>{};
   final _transcripts = <String, Transcript>{};
   final _outbox = <String, OutboxEntry>{};
+
+  /// Each Claude family's newest model as the box lists it (`opus` → `claude-opus-5-6`); empty
+  /// until it answers, and for an older box that has no list.
+  Map<String, String> claudeModels = const {};
 
   /// Connects the store to [link]: its cursors, its Welcome, its events.
   void attach(Link link) {
@@ -106,6 +111,35 @@ class Store extends ChangeNotifier {
       if ((o.state == OutboxState.failed && o.retryable) || o.unsent) {
         retry(o.op).ignore();
       }
+    }
+    _readModels();
+  }
+
+  /// Reads [claudeModels] from the box (`GET /api/models`). An older box refuses: what is held
+  /// stays, and the labels come from the built-in table.
+  Future<void> _readModels() async {
+    final link = _link;
+    if (link == null || !link.isOnline) return;
+    try {
+      // `track: false`: an older box's refusal must not show as the link's last failed request.
+      final body = await boardCall(
+        (r) => link is Link
+            ? link.req(r, resend: false, track: false)
+            : link.req(r, resend: false),
+        'GET',
+        '/api/models',
+      );
+      final v = jsonDecode(body);
+      final c = v is Map ? v['claude'] : null;
+      if (c is! Map) return;
+      claudeModels = {
+        for (final e in c.entries)
+          if (e.key is String && e.value is String)
+            e.key as String: e.value as String,
+      };
+      notifyListeners();
+    } catch (_) {
+      // no list: the built-in table
     }
   }
 
