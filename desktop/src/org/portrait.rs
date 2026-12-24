@@ -31,13 +31,22 @@ pub fn poke(seats: &[Seat], cell: f32) -> f32 {
 /// ([`poke`]).
 pub fn faces(seats: &[Seat], cell: f32, motion: Motion) -> Div {
     let side = GRID as f32 * cell;
+    // The rule of a box is painted over what is in it, which would draw a line across every head
+    // that pokes out: the box only keeps the rule's room, and the first thing in it draws it.
     let mut frame = ruled(
         div()
             .relative()
             .flex_none()
             .w(px(side * seats.len().max(1) as f32))
-            .h(px(STAND as f32 * cell))
-            .bg(panel()),
+            .h(px(STAND as f32 * cell)),
+    )
+    .border_color(gpui::transparent_black())
+    .child(
+        ruled(div().absolute().bg(panel()))
+            .top(-RULE)
+            .bottom(-RULE)
+            .left(-RULE)
+            .right(-RULE),
     );
     // A pair's box has a seam, which their marks and the `vs` sit on.
     for i in 1..seats.len() {
