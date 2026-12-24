@@ -434,6 +434,10 @@ pub trait Core: Send + Sync + 'static {
 
     /// The daemon's Codex accounts: one instance, shared by the chats and the compat layer.
     fn codex_accounts(&self) -> Arc<CodexAccounts>;
+
+    /// Claude's accounts on the box as `cswap list --json` just said them (read every 30 seconds):
+    /// the chats that wait at a usage limit look at the active one's usage.
+    fn claude_accounts(&self, _cswap: &serde_json::Value) {}
 }
 
 #[cfg(test)]

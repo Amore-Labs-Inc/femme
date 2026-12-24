@@ -71,6 +71,9 @@ pub struct Config {
     /// `FEMME_UPGRADE_IDLE_SECS` (default 3600): how long a chat must have been quiet before it is
     /// restarted on a newly installed Claude Code. An hour: its prompt cache has expired by then.
     pub upgrade_idle: Duration,
+    /// How long after a usage limit's reset a chat that waits for it is told to go on (a minute;
+    /// tests shorten it).
+    pub limit_margin: Duration,
     /// `FEMME_HOLDER_BIN`: the `femme-holder` binary; default next to `femmed`, else `~/.local/bin/femme-holder`.
     pub holder_bin: Option<PathBuf>,
     /// `FEMME_BIN`: the `femmed` binary the agents' hooks run; default this executable.
@@ -152,6 +155,7 @@ impl Config {
             upgrade_idle: Duration::from_secs(
                 get("FEMME_UPGRADE_IDLE_SECS").parse().unwrap_or(3600),
             ),
+            limit_margin: Duration::from_secs(60),
             holder_bin: (!get("FEMME_HOLDER_BIN").is_empty())
                 .then(|| PathBuf::from(get("FEMME_HOLDER_BIN"))),
             femmed_bin: (!get("FEMME_BIN").is_empty()).then(|| PathBuf::from(get("FEMME_BIN"))),

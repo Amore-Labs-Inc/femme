@@ -23,8 +23,8 @@ fn tokens_of(t: &AccountTokens) -> ChatgptTokens {
 }
 
 /// Resolves when the daemon's accounts changed; `false` once they cannot change any more. Pends
-/// forever for a chat that has no accounts (not Codex).
-pub(super) async fn account_changed(rx: &mut Option<watch::Receiver<u64>>) -> bool {
+/// forever for a chat that has no accounts (not Codex; for Claude's usage, not Claude).
+pub(super) async fn account_changed<T>(rx: &mut Option<watch::Receiver<T>>) -> bool {
     match rx {
         Some(rx) => rx.changed().await.is_ok(),
         None => std::future::pending().await,
