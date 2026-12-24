@@ -15,7 +15,7 @@ use super::{DraggedChat, Group, Row, Sidebar};
 use crate::org::model::{self, Person};
 use crate::org::portrait::{self, Motion};
 use crate::org::Org;
-use crate::theme::{accent_soft, ink, neon, on_bar, FONT_PIXEL};
+use crate::theme::{accent, accent_soft, ink, neon, on_bar, FONT_PIXEL};
 use crate::ui::{icon, meta, title_button_box, Glyph};
 
 /// The button in the title bar (or on top of the strip): the shell opens or closes the org.
@@ -23,6 +23,18 @@ pub struct OpenOrg;
 
 /// A click on a person's header: the shell goes to them.
 pub struct OpenPerson(pub String);
+
+/// What has the centre: the session the list marks, or the org in its place.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) enum OnShow {
+    /// The selected session.
+    #[default]
+    Session,
+    /// The select screen: nobody is picked yet.
+    Everyone,
+    /// The versus screen of the pair with this id.
+    Pair(String),
+}
 
 impl EventEmitter<OpenOrg> for Sidebar {}
 impl EventEmitter<OpenPerson> for Sidebar {}
@@ -145,6 +157,27 @@ impl Sidebar {
         self.refresh(cx);
     }
 
+    /// The org took the centre, or gave it back.
+    pub(crate) fn set_on_show(&mut self, now: OnShow, cx: &mut Context<Self>) {
+        if self.on_show != now {
+            self.on_show = now;
+            cx.notify();
+        }
+    }
+
+    /// Whether the centre shows chat `sid` itself.
+    pub(super) fn is_selected(&self, sid: Sid) -> bool {
+        self.selected == Some(sid) && self.on_show == OnShow::Session
+    }
+
+    /// Whether `sid` is a seat of the pair on show: the strip has no header to mark.
+    pub(super) fn is_seated(&self, sid: Sid) -> bool {
+        let (OnShow::Pair(id), Some(filing)) = (&self.on_show, &self.shown.filing) else {
+            return false;
+        };
+        filing.people.iter().any(|p| p.id == *id && p.holds(sid))
+    }
+
     /// The button that opens the org, when the daemon has one.
     pub(super) fn org_button(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
         self.shown.filing.as_ref()?;
@@ -184,6 +217,7 @@ impl Sidebar {
     ) -> Stateful<Div> {
         let (id, fold) = (person.id.clone(), g.cwd.clone());
         let dropped = id.clone();
+        let on = matches!(&self.on_show, OnShow::Pair(on) if *on == id);
         let chevron = div()
             .id(SharedString::from(format!("sbo-f-{}", person.id)))
             .flex()
@@ -212,7 +246,13 @@ impl Sidebar {
             .pb(px(4.))
             .mt(px(4.))
             .cursor_pointer()
-            .hover(|s| s.bg(accent_soft()))
+            .map(|d| {
+                if on {
+                    d.bg(accent())
+                } else {
+                    d.hover(|s| s.bg(accent_soft()))
+                }
+            })
             .on_hover(cx.listener(Self::hover_changed))
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenPerson(id.clone()))))
             .drag_over::<DraggedChat>(|d, _, _, _| {
@@ -236,6 +276,11 @@ impl Sidebar {
                     .child(person.title.clone()),
             )
             .when(!g.rows.is_empty(), |d| d.child(chevron))
+            // As on a selected row.
+            .when(on, |d| {
+                let bar = div().absolute().top_0().bottom_0().left_0();
+                d.relative().child(bar.w(px(4.)).bg(ink()))
+            })
     }
 }
 

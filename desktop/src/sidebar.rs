@@ -61,6 +61,7 @@ mod ctx;
 mod new;
 mod org;
 
+pub(crate) use org::OnShow;
 pub use org::{OpenOrg, OpenPerson};
 
 const ROW_H: f32 = 32.;
@@ -488,6 +489,8 @@ pub struct Sidebar {
     /// The org chart, which groups the chats when the daemon has one (`sidebar/org.rs`).
     org: Option<Entity<crate::org::Org>>,
     _org: Option<Subscription>,
+    /// What the org shows over the selected session.
+    on_show: OnShow,
     /// Redraws on focus in and out, so the cursor shows only while the keyboard is here.
     _focus: Vec<Subscription>,
 }
@@ -525,6 +528,7 @@ impl Sidebar {
             _net: watch,
             org: None,
             _org: None,
+            on_show: OnShow::default(),
             menu: None,
             new_menu: None,
             _keys: keys,
@@ -822,7 +826,7 @@ impl Sidebar {
     /// A row of the expanded list: status dot, title, and the model's tile at the right end.
     fn entry(&self, r: &Row, focused: bool, cx: &Context<Self>) -> Stateful<Div> {
         let sid = r.sid;
-        let on = self.selected == Some(sid);
+        let on = self.is_selected(sid);
         let cursor = focused && self.cursor == Some(sid);
         // The model's tile says whose model it is by colour and mark; its name is the tooltip.
         let model = SharedString::from(r.model.clone());
@@ -968,7 +972,7 @@ impl Sidebar {
     /// A dot of the collapsed strip. A click opens the session and expands the sidebar.
     fn cell(&self, r: &Row, focused: bool, cx: &Context<Self>) -> Stateful<Div> {
         let sid = r.sid;
-        let on = self.selected == Some(sid);
+        let on = self.is_selected(sid) || self.is_seated(sid);
         let cursor = focused && self.cursor == Some(sid);
         let tip = SharedString::from(format!("{} ({} {})", r.title, r.agent, r.dir));
         row(SharedString::from(format!("sbd-{sid}")), on)
@@ -1471,6 +1475,11 @@ mod tests {
             sidebar.update(cx, |s, cx| s.set_selected(Some(Id(7)), cx));
             assert_eq!(sidebar.read(cx).selected, Some(Id(7)));
             assert_eq!(sidebar.read(cx).cursor, Some(Id(7)));
+            // Under the org's screens the session is not on show, so its row is not marked.
+            assert!(sidebar.read(cx).is_selected(Id(7)));
+            sidebar.update(cx, |s, cx| s.set_on_show(OnShow::Everyone, cx));
+            assert!(!sidebar.read(cx).is_selected(Id(7)));
+            sidebar.update(cx, |s, cx| s.set_on_show(OnShow::Session, cx));
             sidebar.update(cx, |s, cx| s.set_selected(None, cx));
             assert_eq!(sidebar.read(cx).selected, None);
             // The platform loop clears a stop request made before it starts, so quit from a task.
