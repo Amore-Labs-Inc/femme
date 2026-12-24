@@ -1066,7 +1066,13 @@ impl FemmeApp {
                 .into_any_element(),
             // No box of its own: the people stand on the desk.
             Centre::Org => self.org_view.clone().into_any_element(),
-            Centre::Transcript(sid) => div()
+            Centre::Transcript(sid) => {
+                let (strip, corner) = match self.org_corner(*sid, window, cx) {
+                    Some(org::Corner::Above(strip)) => (Some(strip), None),
+                    Some(org::Corner::Over(head)) => (None, Some(head)),
+                    None => (None, None),
+                };
+                div()
                 .size_full()
                 .flex()
                 .flex_col()
@@ -1086,6 +1092,7 @@ impl FemmeApp {
                         cx.stop_propagation();
                     }
                 }))
+                .children(strip)
                 .child(
                     // The box says when the transcript has the keyboard (F6): it takes PageUp and co.
                     ruled(div().relative().flex_1().min_h_0().bg(surface()).overflow_hidden())
@@ -1096,12 +1103,13 @@ impl FemmeApp {
                             |d| d.border_color(neon()),
                         )
                         .child(self.transcript.clone().cached(full))
-                        .children(self.org_corner(*sid, window, cx)),
+                        .children(corner),
                 )
                 .children(self.org_offer(*sid, cx))
                 // The composer sizes itself and draws its own box.
                 .child(div().flex_none().child(self.composer.clone()))
-                .into_any_element(),
+                .into_any_element()
+            }
             Centre::Terminal(sid) => ruled(div().size_full().bg(surface()).overflow_hidden())
                 .child(match self.terminal.read(cx).main_pane(*sid) {
                     Some(pane) => div()
@@ -1199,6 +1207,7 @@ impl Render for FemmeApp {
             .on_action(cx.listener(|t, _: &FocusPrev, window, cx| t.focus_cycle(true, window, cx)))
             .on_action(cx.listener(|t, _: &ToggleBoard, window, cx| t.toggle_board(window, cx)))
             .on_action(cx.listener(|t, _: &ToggleOrg, window, cx| t.toggle_org(window, cx)))
+            .on_key_down(cx.listener(Self::org_key))
             .size_full()
             .relative()
             .font_family(FONT_UI)

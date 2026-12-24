@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use femme_proto::Sid;
 use gpui::{
     canvas, div, px, relative, AnyElement, AppContext as _, Context, Entity,
-    InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
 };
 use gpui_component::tooltip::Tooltip;
 
@@ -19,7 +19,9 @@ use crate::net::Net;
 use crate::org::model::Place;
 use crate::org::view::{OrgEvent, OrgView};
 use crate::org::{corner, head, offer, Org};
-use crate::sidebar::{OpenOrg, OpenPerson, Sidebar};
+use crate::sidebar::{OnShow, OpenOrg, OpenPerson, Sidebar};
+use crate::theme::surface;
+use crate::ui::ruled;
 
 /// How long the centre takes to slide over to another person: a screen's width, not a panel's
 /// 16 px, so longer than [`crate::motion`]'s.
@@ -57,7 +59,16 @@ pub(super) fn subscribe(
 ) -> [Subscription; 5] {
     [
         cx.observe(org, |_, _, cx| cx.notify()),
-        cx.observe(view, |_, _, cx| cx.notify()),
+        cx.observe(view, |t, view, cx| {
+            let view = view.read(cx);
+            let now = match view.pair() {
+                Some(id) => OnShow::Pair(id.to_owned()),
+                None if view.is_open() => OnShow::Everyone,
+                None => OnShow::Session,
+            };
+            t.sidebar.update(cx, |s, cx| s.set_on_show(now, cx));
+            cx.notify();
+        }),
         cx.subscribe_in(view, window, |t, _, ev: &OrgEvent, window, cx| {
             t.on_org(ev, window, cx)
         }),
@@ -69,6 +80,14 @@ pub(super) fn subscribe(
             t.org_view.update(cx, |v, cx| v.go_to(&ev.0, cx));
         }),
     ]
+}
+
+/// The head of whom the user is talking with, and where it goes.
+pub(super) enum Corner {
+    /// In a strip above the transcript.
+    Above(AnyElement),
+    /// Over the transcript, beside its text.
+    Over(AnyElement),
 }
 
 impl FemmeApp {
@@ -105,6 +124,21 @@ impl FemmeApp {
         cx.notify();
     }
 
+    /// Esc that nobody took, from the sidebar say: the org's screens go back a step by it.
+    pub(super) fn org_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let k = &ev.keystroke;
+        let esc = k.key == "escape" && !k.modifiers.modified();
+        if esc && matches!(self.centre_now(cx), Centre::Org) {
+            self.org_view.update(cx, |v, cx| v.back(window, cx));
+            cx.stop_propagation();
+        }
+    }
+
     /// Another session is on show. The org gives the centre back, unless the session is one of the
     /// chats of the very pair on the versus screen (the daemon has just made it).
     pub(super) fn leave_org_for(&mut self, sid: Option<Sid>, cx: &mut Context<Self>) {
@@ -124,13 +158,13 @@ impl FemmeApp {
         sid: Sid,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<Corner> {
         let org = self.org.read(cx).data()?;
         let wide = match self.org_ui.wide.get() {
             w if w > 0. => w,
             _ => f32::from(window.viewport_size().width) - 290.,
         };
-        let (_, picture) = corner::corner(org, sid, wide, self.org_beats(cx))?;
+        let corner = corner::corner(org, sid, wide, self.org_beats(cx))?;
         let tip = corner::tip(org, sid);
         let (measured, me) = (self.org_ui.wide.clone(), cx.entity().downgrade());
         let measure = canvas(
@@ -145,26 +179,28 @@ impl FemmeApp {
             },
             |_, _, _, _| {},
         );
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .w_full()
-                .child(measure.absolute().w_full().h(px(1.)))
-                .child(
-                    div()
-                        .id("org-corner")
-                        .absolute()
-                        .top_0()
-                        .left(px(10.))
-                        .cursor_pointer()
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                        .on_click(cx.listener(|t, _, window, cx| t.toggle_org(window, cx)))
-                        .child(picture),
-                )
-                .into_any_element(),
-        )
+        let measure = measure.absolute().w_full().h(px(1.));
+        let head = div()
+            .id("org-corner")
+            .cursor_pointer()
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .on_click(cx.listener(|t, _, window, cx| t.toggle_org(window, cx)))
+            .child(corner.picture);
+        Some(if corner.strip {
+            let strip = ruled(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_none()
+                    .px(px(10.))
+                    .bg(surface()),
+            );
+            Corner::Above(strip.child(measure).child(head).into_any_element())
+        } else {
+            let over = div().absolute().top_0().left_0().w_full().child(measure);
+            let head = head.absolute().top_0().left(px(10.));
+            Corner::Over(over.child(head).into_any_element())
+        })
     }
 
     /// The seat on show is working: its head in the corner moves, slowly, beside the text.
