@@ -1,4 +1,175 @@
 //! The org chart (docs/org.md): a few people the user talks with instead of forty chats.
+//!
+//! [`Org`] keeps the daemon's answer and carries out what the views ask. With no org on the daemon
+//! (it is older than the app) there is nothing to show and the app looks as it did.
 
 pub mod fixture;
 pub mod model;
+pub mod source;
+
+use std::time::Duration;
+
+use femme_proto::Sid;
+use gpui::{Context, Entity, Task};
+use serde_json::{json, Value};
+
+use crate::net::Net;
+use model::LineId;
+use source::{Fetched, Source};
+
+/// How long to leave a daemon that has no org alone: it may be deployed anew meanwhile.
+const LOOK_AGAIN: Duration = Duration::from_secs(60);
+/// How long after an answer that failed the next question goes out.
+const RETRY: Duration = Duration::from_secs(5);
+/// The least time between two answers that say the same: a daemon that does not hold the request
+/// must not be asked in a circle.
+const PAUSE: Duration = Duration::from_millis(500);
+
+/// The org as the daemon last said it.
+pub struct Org {
+    source: Source,
+    data: Option<model::Org>,
+    /// What the last action failed with, in words for the user; the next one that works clears it.
+    trouble: Option<String>,
+    _poll: Task<()>,
+}
+
+impl Org {
+    /// Starts asking `net`'s daemon (or the fixture) and goes on for as long as it lives.
+    pub fn new(net: Option<Entity<Net>>, cx: &mut Context<Self>) -> Self {
+        let poll = cx.spawn(async move |this, cx| loop {
+            let Ok(asked) = this.update(cx, |t, cx| {
+                let since = t.data.as_ref().map(|d| d.rev);
+                t.source.ask(since, cx)
+            }) else {
+                break;
+            };
+            let answer = asked.await;
+            let Ok(wait) = this.update(cx, |t, cx| t.take(answer, cx)) else {
+                break;
+            };
+            cx.background_executor().timer(wait).await;
+        });
+        Org {
+            source: Source::pick(net),
+            data: None,
+            trouble: None,
+            _poll: poll,
+        }
+    }
+
+    /// Takes an answer in; how long to wait before the next question.
+    fn take(&mut self, answer: Fetched, cx: &mut Context<Self>) -> Duration {
+        match answer {
+            Fetched::Data(org) => {
+                let same = self.data.as_ref().is_some_and(|d| *d == org);
+                if same {
+                    return match self.source {
+                        Source::Fixture(..) => Duration::ZERO,
+                        _ => PAUSE,
+                    };
+                }
+                self.data = Some(org);
+                cx.notify();
+                Duration::ZERO
+            }
+            Fetched::Missing => {
+                if self.data.take().is_some() {
+                    cx.notify();
+                }
+                LOOK_AGAIN
+            }
+            // The daemon is away or restarting: the org on show stays.
+            Fetched::Failed(_) => RETRY,
+        }
+    }
+
+    /// The org, when the daemon has one.
+    pub fn data(&self) -> Option<&model::Org> {
+        self.data.as_ref().filter(|d| !d.people.is_empty())
+    }
+
+    /// Why the last action did not work.
+    pub fn trouble(&self) -> Option<&str> {
+        self.trouble.as_deref()
+    }
+
+    /// Sends an action; its failure is kept for [`Self::trouble`].
+    pub fn post(
+        &mut self,
+        what: &'static str,
+        body: Value,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Value, String>> {
+        let sent = self.source.post(what, body, cx);
+        cx.spawn(async move |this, cx| {
+            let answer = sent.await;
+            this.update(cx, |t, cx| {
+                let trouble = answer.as_ref().err().cloned();
+                if t.trouble != trouble {
+                    t.trouble = trouble;
+                    cx.notify();
+                }
+            })
+            .ok();
+            answer
+        })
+    }
+
+    /// Puts a line of round `round` into the plan, or takes it out. It shows at once; the daemon's
+    /// next answer has the last word.
+    pub fn keep(&mut self, round: &str, line: &LineId, on: bool, cx: &mut Context<Self>) {
+        let id = line.to_string();
+        if let Some(r) = self.data.as_mut().and_then(|d| d.round_mut(round)) {
+            r.kept.retain(|k| *k != id);
+            if on {
+                r.kept.push(id.clone());
+            }
+            cx.notify();
+        }
+        let sent = self.post("keep", json!({"round": round, "line": id, "on": on}), cx);
+        let (round, line) = (round.to_owned(), line.clone());
+        cx.spawn(async move |this, cx| {
+            if sent.await.is_err() {
+                // Refused: what showed at once is taken back.
+                this.update(cx, |t, cx| {
+                    let id = line.to_string();
+                    if let Some(r) = t.data.as_mut().and_then(|d| d.round_mut(&round)) {
+                        r.kept.retain(|k| *k != id);
+                        if !on {
+                            r.kept.push(id);
+                        }
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Files a chat under a person, or nowhere.
+    pub fn file(&mut self, sid: Sid, person: Option<&str>, cx: &mut Context<Self>) {
+        crate::usage::used("org: file a chat", cx);
+        self.post(
+            "file",
+            json!({"sid": sid.to_string(), "person": person}),
+            cx,
+        )
+        .detach();
+    }
+
+    /// Makes sure `person`'s seats have chats; their sids.
+    pub fn open(&mut self, person: &str, cx: &mut Context<Self>) -> Task<Result<Vec<Sid>, String>> {
+        let sent = self.post("open", json!({"person": person}), cx);
+        cx.spawn(async move |_, _| {
+            let answer = sent.await?;
+            let sids = answer.get("sids").and_then(Value::as_array);
+            Ok(sids
+                .into_iter()
+                .flatten()
+                .filter_map(|s| s.as_str()?.parse().ok())
+                .collect())
+        })
+    }
+}
