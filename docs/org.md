@@ -1,0 +1,101 @@
+# The org chart: a few managers instead of forty chats
+
+The user talks with a few **people**. Each person owns an area, has one or two **seats** (a seat is
+an ordinary chat on one model) and a notebook of what the user wants. Every other chat is a
+**branch**, filed under a person. Nothing is ever deleted or merged by this: filing is a label.
+
+## Rules
+
+- A manager **never builds**. It works out what the user wants, writes the brief (the user's own
+  words, their screenshots by path), hands it to a worker with `femmed spawn` or `femmed send`, and
+  checks what comes back against the request before the user sees it. It may read and look things up.
+- A person with two seats is a pair of **co-leads**: every message goes to both, neither sees the
+  other's answer, and each answers with a short roast of the idea and a pitch of its own
+  (a **round**, below). Small things belong in a one-off chat, not here.
+- Inference has no Claude: not in its seats, not among its workers.
+- When a topic belongs to someone else, a manager offers to move the user there (an **offer**).
+  It does so once per topic, and never for a quick question.
+
+## People
+
+| id | title | seats (`key`: model, effort) |
+|---|---|---|
+| `desk` (top) | Desk | `opus`: opus, medium |
+| `femme` | FEMME | `opus`: opus, medium · `astra`: codex astra, medium |
+| `inference` | Inference | `deepseek`: deepseek · `neon`: gemini neon, high |
+| `academy` | Academy | `fable`: fable, medium |
+| `cola` | Coca-Cola | `opus`: opus, medium |
+| `exposure` | Exposure & art | `astra`: codex astra, medium |
+
+## Where it lives
+
+- `<state>/org.json`: people, seats and their chats, filing, offers, the last rounds.
+- `~/org/<person>/NOTEBOOK.md`: the requirements, shared by co-leads. Private; never in a repo.
+- `~/org/<person>/<seat>/`: the seat's folder. `CLAUDE.md` and `AGENTS.md` in it say who it is.
+
+## The API (over `Req::BoardApi`, so an older daemon answers 404 and the app hides the org)
+
+`GET /api/org?since=<rev>&wait=<seconds, 25 at most>`: everything; held until `rev` moves.
+
+```json
+{ "v": 1, "rev": 12,
+  "people": [ { "id": "femme", "title": "FEMME", "area": "the app itself", "top": false,
+      "seats": [ { "key": "opus", "name": "Opus", "look": "femme-opus", "color": "#d97757",
+                   "model": "claude-opus-5-6", "effort": "medium", "sid": "01M...",
+                   "state": "none|asleep|idle|working|waiting" } ],
+      "branches": ["01M..."] } ],
+  "filed": { "<sid>": "femme" },
+  "offers": [ { "id": "01M...", "from": "<sid>", "to": "cola", "why": "the contract is theirs",
+                "at": 1798136000000 } ],
+  "rounds": { "femme": [ { "...": "a round, oldest first, the last 20" } ] } }
+```
+
+A round:
+
+```json
+{ "id": "01M...", "person": "femme", "text": "what the user said", "at": 1798136000000,
+  "stage": "blind|open|fight|running",
+  "sides": { "opus": { "state": "thinking|ready|failed", "roast": ["line"], "pitch": ["line"],
+                       "shot": ["line"] },
+             "astra": { "...": "same" } },
+  "same": [ ["opus:roast:0", "astra:roast:1"] ],
+  "kept": ["opus:pitch:0", "astra:roast:1"],
+  "winner": null,
+  "notes": [ { "seat": "opus", "text": "markdown", "at": 1798136000000 } ] }
+```
+
+- A line's id is `<seat>:<roast|pitch|shot>:<index>`. A line is markdown.
+- `blind`: a side that is `ready` carries no lines yet; both flip at once when neither is
+  `thinking`. `peek` opens it early.
+- `same`: roasts that say the same thing though neither side saw the other.
+- `shot`: what each side said in the fight, once it has seen the other.
+- `notes`: what the winner reported and the checker found after `run`.
+
+| Call | Body | Does |
+|---|---|---|
+| `POST /api/org/say` | `{person, text, files: ["/path"]}` | co-leads: starts a round; one seat: prompts it. Answers `{round}` or `{sid}` |
+| `POST /api/org/keep` | `{round, line, on}` | puts a line in the plan, or takes it out |
+| `POST /api/org/peek` | `{round}` | opens a blind round early |
+| `POST /api/org/fight` | `{round}` | shows each side the other's answer; each takes one shot |
+| `POST /api/org/run` | `{round, winner?}` | the winner (default: the side with more kept lines) briefs a worker; the other checks |
+| `POST /api/org/offer` | `{id, go: bool}` | go: the user's message moves to that person; stay: the asking chat answers it |
+| `POST /api/org/file` | `{sid, person}` | files a chat (`person: null`: nowhere) |
+| `POST /api/org/open` | `{person}` | makes sure its seats have chats; answers `{sids}` |
+
+An error is `{ "error": "words for the user" }` with a 4xx status.
+
+## Commands for the agents
+
+- `femmed org`: who there is, what each owns, which chats are filed there.
+- `femmed org move <person> "<why>"`: offers the user to move there. The agent then ends its turn.
+- `femmed org file <chat> <person>`: files a chat.
+
+A new chat is filed after its first turn, by the small model, among the areas above. A chat
+spawned by a manager or a branch is filed where its parent is.
+
+## Looks
+
+A head is a text grid, `desktop/assets/org/<look>.txt`: a palette (`<char> #rrggbb`, one per line),
+a blank line, then the rows, one character per pixel, `.` clear. 32 wide, 32 to 40 high; what is
+above the 32nd row from the bottom pokes out of its box. `<look>-b.txt`, when there, is the second
+frame of the idle animation.
