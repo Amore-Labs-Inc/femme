@@ -320,6 +320,9 @@ pub struct ClaudeDriver {
     wake_reason: Option<String>,
     /// A `ScheduleWakeup` was called and has not fired yet.
     wake_pending: bool,
+    /// The running turn's request was refused for the account's usage limit: which limit and when
+    /// it resets. Said as [`AgentEvent::UsageLimit`] once the turn is over.
+    limit: Option<(Option<String>, Option<i64>)>,
     /// A `CronCreate` was called.
     // ponytail: never cleared, a `CronDelete` is not followed; count them if a chat with a
     // deleted cron should count as having none
@@ -405,6 +408,7 @@ impl ClaudeDriver {
             typed: None,
             wake_reason: None,
             wake_pending: false,
+            limit: None,
             cron_made: false,
             version: None,
             fired: None,
@@ -1329,6 +1333,15 @@ impl ClaudeDriver {
             }
         }
         self.context(&m["usage"], ev);
+        // the main thread's request was refused for the account's usage limit: said when the turn
+        // is over (a subagent's refusal comes back to the main thread as a tool result)
+        if self.parent.is_none() && !self.mirror && v["api_error"] == "usage_limit_reached" {
+            let info = &v["api_error_params"]["rate_limit_info"];
+            self.limit = Some((
+                info["rateLimitType"].as_str().map(str::to_owned),
+                info["resetsAt"].as_i64(),
+            ));
+        }
         let mid = m["id"]
             .as_str()
             .map_or_else(|| format!("o{offset}"), str::to_owned);
@@ -1641,6 +1654,7 @@ impl ClaudeDriver {
     }
 
     fn result(&mut self, offset: u64, v: &Value, ev: &mut Vec<AgentEvent>) {
+        let limit = self.limit.take();
         // the window, before the turn's end: the row that says the turn is over carries it
         if let (Some(used), Some(window)) = (self.ctx_used, self.window_of(&v["modelUsage"])) {
             ev.push(AgentEvent::Context {
@@ -1673,6 +1687,9 @@ impl ClaudeDriver {
             });
             self.turn = false;
             self.off.turn_end();
+            if let Some((window, resets_at)) = limit {
+                ev.push(AgentEvent::UsageLimit { window, resets_at });
+            }
         } else if v["is_error"].as_bool() == Some(true) {
             // A failure with no turn behind it: resuming a session the CLI does not know fails before
             // any turn begins. `TurnEnded` needs an open turn and a `TurnStarted` made up to carry the
@@ -5195,5 +5212,66 @@ mod tests {
             "wakeup_source":"loop_wakeup","taskId":null}),
         );
         assert_eq!(fire_rows(&ev), ["⏰ wakeup"]);
+    }
+
+    /// The lines claude 2.1.356 writes when the account's usage limit stops a turn, as recorded.
+    fn limit_lines(parent: Value) -> [Value; 3] {
+        let info = json!({"status":"rejected","resetsAt":1797044400,"rateLimitType":"five_hour"});
+        [
+            json!({"type":"rate_limit_event","rate_limit_info":info}),
+            json!({"type":"assistant","message":{"model":"<synthetic>","role":"assistant",
+                "content":[{"type":"text","text":"You've hit your 5-hour limit · resets 3am (UTC)"}]},
+                "parent_tool_use_id":parent,"error":"rate_limit","is_api_error_message":true,
+                "api_error_status":429,"api_error":"usage_limit_reached",
+                "api_error_params":{"rate_limit_info":info}}),
+            json!({"type":"result","subtype":"success","is_error":true,"api_error_status":429,
+                "terminal_reason":"api_error","stop_reason":"stop_sequence",
+                "result":"You've hit your 5-hour limit · resets 3am (UTC)"}),
+        ]
+    }
+
+    fn limits(ev: &[AgentEvent]) -> Vec<&AgentEvent> {
+        ev.iter()
+            .filter(|e| matches!(e, AgentEvent::UsageLimit { .. }))
+            .collect()
+    }
+
+    /// A usage limit that stops the turn is said once, after the turn's end, with the limit's
+    /// window and reset.
+    #[test]
+    fn a_usage_limit_is_said_once_after_the_turns_end() {
+        let (mut d, mut out, mut at) = sent_prompt();
+        let mut ev = Vec::new();
+        for l in limit_lines(Value::Null) {
+            ev.extend(feed(&mut d, &mut at, &mut out, l));
+        }
+        let limit = AgentEvent::UsageLimit {
+            window: Some("five_hour".into()),
+            resets_at: Some(1_797_044_400),
+        };
+        assert_eq!(limits(&ev), [&limit], "{ev:?}");
+        let ended = ev
+            .iter()
+            .position(|e| matches!(e, AgentEvent::TurnEnded { .. }))
+            .expect("the turn ended");
+        let said = ev.iter().position(|e| *e == limit).unwrap();
+        assert!(ended < said, "{ev:?}");
+        // the next turn, which ends well, says none
+        d.prompt("y", PromptHow::Queue, &mut out).unwrap();
+        let ok =
+            json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"});
+        assert!(limits(&feed(&mut d, &mut at, &mut out, ok)).is_empty());
+    }
+
+    /// A subagent's refused request is not the chat's stop: the main thread goes on with the
+    /// `Agent` call's result.
+    #[test]
+    fn a_subagents_usage_limit_is_not_the_chats() {
+        let (mut d, mut out, mut at) = sent_prompt();
+        let mut ev = Vec::new();
+        for l in limit_lines(json!("toolu_agent")) {
+            ev.extend(feed(&mut d, &mut at, &mut out, l));
+        }
+        assert!(limits(&ev).is_empty(), "{ev:?}");
     }
 }

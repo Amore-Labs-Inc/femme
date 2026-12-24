@@ -1756,7 +1756,7 @@ impl Actor {
     async fn apply(&mut self, d: &Daemon, src: Src, mut events: Vec<AgentEvent>) {
         let replay = self.replay_until.is_some();
         if !replay {
-            if events.iter().any(|e| matches!(e, AgentEvent::UsageLimit)) {
+            if events.iter().any(|e| matches!(e, AgentEvent::UsageLimit { .. })) {
                 self.account_limit_seen();
             }
             self.account_sync(d).await;
@@ -3401,7 +3401,7 @@ fn fold(st: &mut FoldState, sid: Sid, base: &str, events: Vec<AgentEvent>, now: 
                 f.model = Some(m);
             }
             // the account switch that follows it is made by `apply`, not folded here
-            AgentEvent::UsageLimit => {}
+            AgentEvent::UsageLimit { .. } => {}
             AgentEvent::Commands(c) => f.commands = Some(c),
             AgentEvent::PermissionMode(m) => f.permission = Some(m),
             AgentEvent::Status(AgentStatus::Working) => {

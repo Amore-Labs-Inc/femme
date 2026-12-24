@@ -1180,10 +1180,10 @@ fn a_usage_limit_error_says_so_and_other_errors_do_not() {
         "willRetry": false, "error": {"message": "usage limit reached",
                                       "codexErrorInfo": "usageLimitExceeded"}}});
     let (ev, _) = feed(&mut d, &mut off, limit);
-    assert!(ev.contains(&AgentEvent::UsageLimit), "{ev:?}");
+    assert!(ev.iter().any(|e| matches!(e, AgentEvent::UsageLimit { .. })), "{ev:?}");
     let other = json!({"method": "error", "params": {"threadId": "t1", "turnId": "u1",
         "willRetry": false, "error": {"message": "boom",
                                       "codexErrorInfo": "internalServerError"}}});
     let (ev, _) = feed(&mut d, &mut off, other);
-    assert!(!ev.contains(&AgentEvent::UsageLimit), "{ev:?}");
+    assert!(!ev.iter().any(|e| matches!(e, AgentEvent::UsageLimit { .. })), "{ev:?}");
 }
