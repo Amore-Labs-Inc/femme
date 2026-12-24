@@ -4842,7 +4842,7 @@ mod tests {
         };
         let same = |m: &str| Some(ModelAsk::Same(m.to_owned()));
         // a Claude chat: Claude's models and the gateway's stay in Claude Code
-        assert_eq!(ask(Agent::Claude, "/model opus"), same("claude-opus-5-5"));
+        assert_eq!(ask(Agent::Claude, "/model opus"), same("claude-opus-5-6"));
         assert_eq!(ask(Agent::Claude, "/model deepseek"), same(DEEPSEEK));
         assert_eq!(ask(Agent::Claude, "/model opusplan"), None);
         assert_eq!(ask(Agent::Claude, "/model nope"), None);
@@ -4868,7 +4868,7 @@ mod tests {
             moved(Agent::Pi, "/model opus high"),
             Some((
                 Agent::Claude,
-                Some("claude-opus-5-5".into()),
+                Some("claude-opus-5-6".into()),
                 Some("high".into())
             ))
         );
@@ -4929,11 +4929,16 @@ mod tests {
         assert_eq!(model_switch("/model deepseek").as_deref(), Some(DEEPSEEK));
         assert_eq!(
             model_switch("/model opus").as_deref(),
-            Some("claude-opus-5-5")
+            Some("claude-opus-5-6")
         );
         assert_eq!(
             model_switch("/model claude-haiku-5-5").as_deref(),
             Some("claude-haiku-5-5")
+        );
+        // a full id is that version, whatever the family's newest is
+        assert_eq!(
+            model_switch("/model claude-opus-5-5").as_deref(),
+            Some("claude-opus-5-5")
         );
         assert_eq!(model_switch("/model whatever"), None);
         assert_eq!(

@@ -694,7 +694,7 @@ impl Daemon {
                 // a bare family (`opus`, what the app sends) is that family's newest model
                 req.model.clone().map(|m| match m.as_str() {
                     "opus" | "sonnet" | "haiku" | "fable" if req.agent == Agent::Claude => {
-                        crate::models::claude_latest(&m)
+                        crate::models::claude_latest_in(&self.cfg.state_dir, &m)
                     }
                     _ => m,
                 }),
@@ -715,7 +715,8 @@ impl Daemon {
                 // (opencode and Qwen Code keep the session's model and effort itself: `session/resume` goes on
                 // with them, and the driver's `Started` names the model)
                 let (m, e) = headless::backfill::last_run(&self.cfg.home, uuid);
-                model = m.or_else(|| Some(crate::models::claude_latest("opus")));
+                model = m
+                    .or_else(|| Some(crate::models::claude_latest_in(&self.cfg.state_dir, "opus")));
                 effort = e;
             }
         }

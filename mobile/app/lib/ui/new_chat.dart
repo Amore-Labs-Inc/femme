@@ -3,17 +3,19 @@ import 'package:flutter/cupertino.dart';
 import '../net/models.dart';
 import '../net/rpc.dart';
 import '../state/box.dart';
+import '../state/chat.dart';
 import 'chat.dart';
 import 'femme.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
-/// The models the picker offers: label → id.
+/// The models the picker offers: name → id. A Claude model's id is its family (the daemon picks
+/// the family's newest model) and it is shown by [familyLabel] (`opus 5.6`).
 const chatModels = [
-  ('opus 5.5', 'claude-opus-5-5'),
-  ('sonnet 5.5', 'claude-sonnet-5-5'),
-  ('haiku 5.5', 'claude-haiku-5-5'),
-  ('fable 5.2', 'claude-fable-5-2'),
+  ('opus', 'opus'),
+  ('sonnet', 'sonnet'),
+  ('haiku', 'haiku'),
+  ('fable', 'fable'),
   ('deepseek', 'deepseek/deepseek-v4.1-flash-ultrafast'),
 ];
 
@@ -510,7 +512,10 @@ class _NewChatSheetState extends State<NewChatSheet> {
                 CupertinoListTile(
                   title: const Text('Model'),
                   additionalInfo: Text(
-                    chatModels.firstWhere((m) => m.$2 == _model).$1,
+                    familyLabel(
+                      chatModels.firstWhere((m) => m.$2 == _model).$1,
+                      Femme.of(context).store.claudeModels,
+                    ),
                   ),
                   trailing: const CupertinoListTileChevron(),
                   onTap: _pickModel,
@@ -562,6 +567,7 @@ class _NewChatSheetState extends State<NewChatSheet> {
   );
 
   Future<void> _pickModel() async {
+    final newest = Femme.of(context).store.claudeModels;
     final m = await showCupertinoModalPopup<String>(
       context: context,
       builder: (c) => CupertinoActionSheet(
@@ -571,7 +577,7 @@ class _NewChatSheetState extends State<NewChatSheet> {
             CupertinoActionSheetAction(
               isDefaultAction: id == _model,
               onPressed: () => Navigator.pop(c, id),
-              child: Text(label),
+              child: Text(familyLabel(label, newest)),
             ),
         ],
         cancelButton: CupertinoActionSheetAction(

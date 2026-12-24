@@ -32,35 +32,57 @@ gemini 4 neon, carbon, hydrogen, orchestrator (neon) (Antigravity); deepseek, in
 /// Each Claude family's model when `claude-models.json` has none; keep in step with
 /// `server/claude-models.sh`.
 const BUILT_IN: [(&str, &str); 4] = [
-    ("opus", "claude-opus-5-5"),
-    ("sonnet", "claude-sonnet-5-5"),
+    ("opus", "claude-opus-5-6"),
+    ("sonnet", "claude-sonnet-5-6"),
     ("haiku", "claude-haiku-5-5"),
     ("fable", "claude-fable-5-2"),
 ];
 
-/// The newest model of a Claude family (`opus`, `sonnet`, `haiku`, `fable`): what the nightly
-/// `server/claude-models.sh` found in `<state>/claude-models.json`, else the built-in id.
+/// The newest model of each Claude family, as `state`'s `claude-models.json` names it (written
+/// by the nightly `server/claude-models.sh`); the built-in id for a family the file does not
+/// name, names wrongly (another family's id), or when there is no readable file.
+pub(crate) fn claude_models(state: &std::path::Path) -> [(&'static str, String); 4] {
+    let found = std::fs::read_to_string(state.join("claude-models.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .unwrap_or_default();
+    BUILT_IN.map(|(family, built_in)| {
+        let id = found[family]
+            .as_str()
+            .filter(|id| id.starts_with(&format!("claude-{family}-")));
+        (family, id.unwrap_or(built_in).to_owned())
+    })
+}
+
+/// `GET /api/models`, the list the apps label their model menus from:
+/// `{"claude":{"opus":"claude-opus-5-6",...}}`.
+pub(crate) fn claude_models_json(state: &std::path::Path) -> serde_json::Value {
+    let claude: serde_json::Map<_, _> = claude_models(state)
+        .into_iter()
+        .map(|(family, id)| (family.to_owned(), id.into()))
+        .collect();
+    serde_json::json!({ "claude": claude })
+}
+
+/// The newest model of a Claude family (`opus`, `sonnet`, `haiku`, `fable`) as `state` has it
+/// ([`claude_models`]); Opus's for a family nobody knows.
+pub(crate) fn claude_latest_in(state: &std::path::Path, family: &str) -> String {
+    let models = claude_models(state);
+    let pick = |f: &str| models.iter().find(|m| m.0 == f).map(|m| m.1.clone());
+    pick(family).or_else(|| pick("opus")).unwrap_or_default()
+}
+
+/// [`claude_latest_in`] the state directory of the environment (`FEMME_STATE`, else
+/// `~/.local/state/femme`), for a caller with no `Config` at hand.
 pub(crate) fn claude_latest(family: &str) -> String {
+    // (tests stay on the built-in ids, whatever this machine's state says)
     let state = match std::env::var("FEMME_STATE") {
+        _ if cfg!(test) => std::path::PathBuf::new(),
         Ok(s) if !s.is_empty() => std::path::PathBuf::from(s),
         _ => std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default())
             .join(".local/state/femme"),
     };
-    // (tests stay on the built-in ids, whatever this machine's state says)
-    let file = state.join("claude-models.json");
-    let found = (!cfg!(test))
-        .then(|| std::fs::read_to_string(file).ok())
-        .flatten()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .and_then(|v| v[family].as_str().map(str::to_owned))
-        .filter(|id| id.starts_with(&format!("claude-{family}-")));
-    found.unwrap_or_else(|| {
-        BUILT_IN
-            .iter()
-            .find(|(f, _)| *f == family)
-            .map_or("claude-opus-5-5", |(_, id)| id)
-            .to_owned()
-    })
+    claude_latest_in(&state, family)
 }
 
 /// Codex's model families: `gpt-<version>-<family>`.
@@ -299,6 +321,55 @@ mod tests {
     fn of(name: &str) -> (Agent, Option<String>, Option<String>) {
         let s = resolve(name, None).unwrap();
         (s.agent, s.model, s.effort)
+    }
+
+    #[test]
+    fn a_bare_family_is_its_newest_model_and_a_version_said_is_that_one() {
+        assert_eq!(of("opus").1.as_deref(), Some("claude-opus-5-6"));
+        assert_eq!(of("sonnet high").1.as_deref(), Some("claude-sonnet-5-6"));
+        assert_eq!(of("opus 5.5").1.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(claude_latest("nobody"), "claude-opus-5-6");
+    }
+
+    #[test]
+    fn the_list_is_what_the_state_directory_says_else_built_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let list = || claude_models(tmp.path()).map(|(_, id)| id);
+        let built_in = [
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
+            "claude-haiku-5-5",
+            "claude-fable-5-2",
+        ];
+        // no file
+        assert_eq!(list(), built_in);
+        let write = |text: &str| std::fs::write(tmp.path().join("claude-models.json"), text);
+        // a broken one
+        write("{\"opus\":").unwrap();
+        assert_eq!(list(), built_in);
+        // what it says; a family it names by another family's id, or not at all, is built in
+        write(
+            r#"{"opus":"claude-opus-5-7","sonnet":"claude-opus-5-7","fable":"claude-fable-6-0"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            list(),
+            [
+                "claude-opus-5-7",
+                "claude-sonnet-5-6",
+                "claude-haiku-5-5",
+                "claude-fable-6-0"
+            ]
+        );
+        assert_eq!(
+            claude_models_json(tmp.path()),
+            serde_json::json!({"claude": {
+                "opus": "claude-opus-5-7",
+                "sonnet": "claude-sonnet-5-6",
+                "haiku": "claude-haiku-5-5",
+                "fable": "claude-fable-6-0",
+            }})
+        );
     }
 
     #[test]

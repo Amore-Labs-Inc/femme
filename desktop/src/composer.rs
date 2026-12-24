@@ -204,6 +204,7 @@ impl Composer {
                 if up && !this.link_up {
                     this.asked = None;
                     this.ask_commands(cx);
+                    this.ask_models(cx);
                 }
                 this.link_up = up;
                 if this.target(cx) != this.last_target
@@ -992,6 +993,27 @@ impl Composer {
         .detach();
     }
 
+    /// `GET /api/models` for the versions the `/model` rows name ([`slash::set_latest`]): asked
+    /// on every connection and each time the picker opens. A daemon that does not know the path
+    /// answers with an error, and the rows keep the built-in versions.
+    fn ask_models(&mut self, cx: &mut Context<Self>) {
+        let Some(net) = self.net.clone() else { return };
+        let req = Req::BoardApi {
+            method: "GET".into(),
+            path: "/api/models".into(),
+            body: String::new(),
+        };
+        let answer = request(&net, req, cx);
+        cx.spawn(async move |this, cx| {
+            if let Ok(Resp::BoardApi { status: 200, body }) = answer.await {
+                if slash::set_latest(&body) {
+                    this.update(cx, |_, cx| cx.notify()).ok();
+                }
+            }
+        })
+        .detach();
+    }
+
     /// The `/` menu's rows for the input's text: none while it is closed, the session takes no
     /// prompts, or the text is not a command word being typed.
     fn menu(&self, cx: &App) -> Vec<String> {
@@ -1209,6 +1231,8 @@ impl Composer {
         if let Some(sid) = self.session {
             self.keep(sid, "");
         }
+        // the daemon's nightly check may have moved a family since the app connected
+        self.ask_models(cx);
         let on = self.chat_model(cx);
         self.model_picker = Some(model_pick::Picker::open(on));
         cx.notify();

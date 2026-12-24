@@ -1,9 +1,10 @@
 /// The `/` menu (PARITY §7): matching the daemon's commands, and the client-side `/model`
-/// picker that sends `/model <id>` then `/effort <e>`.
+/// picker that sends `/model <family>` then `/effort <e>`.
 library;
 
 import '../../net/models.dart';
 import '../../net/rpc.dart';
+import '../../state/chat.dart';
 
 /// The command names matching [text] while it is `/word` with no space: prefix matches in
 /// alphabetical order, then substring matches, at most [max]. Empty when [text] is not a
@@ -63,6 +64,11 @@ class ModelChoice {
       ? _efforts
       : (gemini ? geminiLevels[name] : codexLevels[name]) ?? const [];
 
+  /// What the picker shows: a Claude family reads as its newest model (`opus 5.6`), by the box's
+  /// list [newest] first.
+  String labelIn(Map<String, String> newest) =>
+      claude ? familyLabel(name, newest) : label;
+
   /// Which group of the picker it is in.
   String get group => claude
       ? 'Claude'
@@ -97,10 +103,8 @@ ModelChoice _gemini(String name, String id, String label) => ModelChoice(
 );
 
 final models = [
-  ModelChoice('opus', 'claude-opus-5-5', 'opus 5.5'),
-  ModelChoice('sonnet', 'claude-sonnet-5-5', 'sonnet 5.5'),
-  ModelChoice('haiku', 'claude-haiku-5-5', 'haiku 5.5'),
-  ModelChoice('fable', 'claude-fable-5-2', 'fable 5.2'),
+  // Claude's: the id is the family, the daemon picks its newest model
+  for (final f in claudeNewest.keys) ModelChoice(f, f, familyLabel(f)),
   ModelChoice(
     'deepseek',
     'deepseek/deepseek-v4.1-flash-ultrafast',
@@ -273,7 +277,7 @@ const _codexNotes = {
   'persistent': 'Keep working on long-running tasks',
 };
 
-/// The model the chat runs on now, to mark in the picker: Claude's by its id, Codex's by its
+/// The model the chat runs on now, to mark in the picker: Claude's by its family, Codex's by its
 /// family (`gpt-6.1-terra`), Gemini's by its tier (`gemini-4-neon-high`; agy's default is Neon),
 /// the other engines by what they are.
 ModelChoice? currentModel(Agent? agent, String? model) {

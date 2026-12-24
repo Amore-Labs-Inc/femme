@@ -147,7 +147,7 @@ class _ChatsTabState extends State<ChatsTab> {
           cwd: dir,
           agent: Agent.claude,
           mode: Mode.headless,
-          model: 'claude-opus-5-5',
+          model: 'opus',
         ),
       )).session;
       if (mounted) await pushChat(context, sid);

@@ -13,7 +13,11 @@ and pushed. In the morning each one is mergeable as it stands.
    (`x.y+1`, then `x+1.0`; an id the CLI does not know costs nothing) and writes the newest that
    answer to `<state>/claude-models.json`. The daemon starts chats on them: a bare `opus`, `sonnet`,
    `haiku` or `fable` (what the app's `+` and `/model` rows send, and `femmed spawn opus`) is that
-   family's newest; a version said (`opus 5.5`) is that one. `~/.claude/settings.json`'s `model`,
+   family's newest; a version said (`opus 5.5`) is that one. A Claude chat made with no model
+   starts on the newest Opus. Both apps ask the daemon for the list (`GET /api/models`, docs/api.md)
+   and name those versions in their model menus, so a switch shows there without a new build; a
+   daemon with no file yet uses the ids built into `crates/femmed/src/models.rs`.
+   `~/.claude/settings.json`'s `model`,
    when it is an older id of a family, moves up too. Run it by hand any time; `DRY=1` only prints.
 1. `mise outdated claude`: with no newer Claude Code it logs one line to `upgrade.log` and stops
    (no upgrade, no clone, no claude). Otherwise `mise upgrade claude`, and on.

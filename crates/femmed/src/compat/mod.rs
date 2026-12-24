@@ -18,9 +18,9 @@ mod keys;
 mod login;
 mod subs;
 mod terminals;
-mod throughput;
 #[cfg(test)]
 mod tests;
+mod throughput;
 mod util;
 
 use std::collections::HashMap;
@@ -350,6 +350,8 @@ async fn route(app: &Arc<App>, req: &mut Req, parts: &[&str]) -> Response {
         // The speed leaderboard: every model's turns and Exposure's own stats (`compat/throughput.rs`).
         ("GET", ["api", "throughput"]) => throughput::get(app, None).await,
         ("GET", ["api", "throughput", days]) => throughput::get(app, Some(days)).await,
+        // The newest model of each Claude family (`models.rs`), for the apps' model menus.
+        ("GET", ["api", "models"]) => ok(crate::models::claude_models_json(&app.cfg().state_dir)),
         ("GET", ["api", "accounts"]) => accounts::list(app).await,
         // Codex's accounts: the same window's `codex` key; the DELETE of the sign-in is before the generic one below.
         ("POST", ["api", "accounts", "codex", "switch"]) => accounts::codex_switch(app, req).await,

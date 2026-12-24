@@ -1385,7 +1385,11 @@ async fn an_event_too_big_for_a_frame_is_skipped_and_the_connection_goes_on() {
     let rig = rig().await;
     let dev = rig.enroll("laptop");
     rig.d
-        .issue_create("o/r", "too big", &"x".repeat(femme_proto::codec::MAX_FRAME + (1 << 20)))
+        .issue_create(
+            "o/r",
+            "too big",
+            &"x".repeat(femme_proto::codec::MAX_FRAME + (1 << 20)),
+        )
         .await
         .unwrap();
     rig.d.issue_create("o/r", "small", "b").await.unwrap();
@@ -2508,6 +2512,54 @@ async fn uses_are_written_under_the_devices_name_and_a_client_reports_its_own() 
     );
 }
 
+/// `GET /api/models` over the wire: the newest model of each Claude family, from the state
+/// directory's `claude-models.json` or built in. The daemon answers it itself (no board, no owner
+/// token); anything below or beside it is still refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_models_list_is_answered_without_a_board_and_follows_the_nightly_file() {
+    let rig = rig().await;
+    let dev = rig.enroll("phone");
+    let mut c = rig.desktop(&dev, Cursors::default()).await;
+    let call = |method: &str, path: &str| Req::BoardApi {
+        method: method.into(),
+        path: path.into(),
+        body: String::new(),
+    };
+    let list = |r: Result<Resp, femme_proto::rpc::Err>| match r {
+        Ok(Resp::BoardApi { status: 200, body }) => {
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        list(c.call(call("GET", "/api/models")).await),
+        serde_json::json!({"claude": {
+            "opus": "claude-opus-5-6",
+            "sonnet": "claude-sonnet-5-6",
+            "haiku": "claude-haiku-5-5",
+            "fable": "claude-fable-5-2",
+        }})
+    );
+    std::fs::write(
+        rig.b.dir.path().join("state/claude-models.json"),
+        r#"{"opus":"claude-opus-5-7","fable":"claude-fable-5-3"}"#,
+    )
+    .unwrap();
+    let after = list(c.call(call("get", "/api/models")).await);
+    assert_eq!(after["claude"]["opus"], "claude-opus-5-7");
+    assert_eq!(after["claude"]["sonnet"], "claude-sonnet-5-6");
+    assert_eq!(after["claude"]["fable"], "claude-fable-5-3");
+    for (method, path) in [
+        ("GET", "/api/models/opus"),
+        ("GET", "/api/modelsx"),
+        ("GET", "/api/model"),
+        ("POST", "/api/models"),
+    ] {
+        let refused = c.call(call(method, path)).await;
+        assert_eq!(refused.unwrap_err().code, ErrCode::Bad, "{method} {path}");
+    }
+}
+
 /// A suggestion taken for one message goes out as `/effort`, the message and `/effort` back, all
 /// before the first of their turns ends: the router's log has the message's turn once, at the
 /// effort it was sent at, and no turn of the two commands.
@@ -2821,9 +2873,19 @@ async fn a_resumed_conversation_keeps_its_model_and_effort() {
         ),
     )
     .unwrap();
-    for (resume, model, effort) in [
-        (Some("u-7"), "claude-fable-5-2", "xhigh"),
-        (None, "claude-opus-5-5", "medium"),
+    // A new chat: no model and a bare family are the newest of the state directory's list, a
+    // full id is that version.
+    std::fs::write(
+        rig.b.dir.path().join("state/claude-models.json"),
+        r#"{"opus":"claude-opus-5-7"}"#,
+    )
+    .unwrap();
+    for (resume, asked, model, effort) in [
+        (Some("u-7"), None, "claude-fable-5-2", "xhigh"),
+        (None, None, "claude-opus-5-7", "medium"),
+        (None, Some("opus"), "claude-opus-5-7", "medium"),
+        (None, Some("sonnet"), "claude-sonnet-5-6", "medium"),
+        (None, Some("claude-opus-5-5"), "claude-opus-5-5", "medium"),
     ] {
         let create = Req::SessionCreate {
             effort: None,
@@ -2834,7 +2896,7 @@ async fn a_resumed_conversation_keeps_its_model_and_effort() {
             label: None,
             name: None,
             prompt: None,
-            model: None,
+            model: asked.map(str::to_owned),
             resume: resume.map(str::to_owned),
             fork: false,
         };

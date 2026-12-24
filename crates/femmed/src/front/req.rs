@@ -326,6 +326,17 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
                 body: String::new(),
             })
         }
+        // The newest model of each Claude family, for the apps' model menus: answered here, so
+        // it needs no board and no token. Only this path: one below it goes on to the board's
+        // allow-list, which refuses it.
+        Req::BoardApi { method, path, .. }
+            if path == "/api/models" && method.eq_ignore_ascii_case("GET") =>
+        {
+            Ok(Resp::BoardApi {
+                status: 200,
+                body: crate::models::claude_models_json(&d.cfg.state_dir).to_string(),
+            })
+        }
         // The router's own paths (ratings, suggestions): the board has no such routes either.
         Req::BoardApi { method, path, body } if crate::router::api::is_ours(&path) => {
             let (status, body) = crate::router::api::call(d, &method, &path, &body).await;
@@ -596,10 +607,13 @@ async fn create(
     let label = label
         .map(|l| l.trim().chars().take(LABEL_MAX).collect::<String>())
         .filter(|l| !l.is_empty());
-    // a desktop chat starts on Opus 5.5 (at medium effort, `spawn_process`); a resumed
-    // conversation (a fork too) goes on with what it last ran on (`open_session`)
+    // a new Claude chat with no model named starts on the newest Opus (at medium effort,
+    // `spawn_process`); a resumed conversation (a fork too) goes on with what it last ran on
+    // (`open_session`)
     let model = match model {
-        None if agent == Agent::Claude && resume.is_none() => Some("claude-opus-5-5".to_owned()),
+        None if agent == Agent::Claude && resume.is_none() => {
+            Some(crate::models::claude_latest_in(&d.cfg.state_dir, "opus"))
+        }
         m => m,
     };
     let cwd = match cwd.trim() {

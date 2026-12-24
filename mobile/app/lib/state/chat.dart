@@ -40,6 +40,20 @@ String modelLabel(String? model) {
   return m;
 }
 
+/// Each Claude family's newest model, until the box says ([Store.claudeModels]). The app sends
+/// the family (`opus`) and the daemon picks the model, so this is only for the labels.
+const claudeNewest = {
+  'opus': 'claude-opus-5-6',
+  'sonnet': 'claude-sonnet-5-6',
+  'haiku': 'claude-haiku-5-5',
+  'fable': 'claude-fable-5-2',
+};
+
+/// What a picker calls [family]: `opus` → `opus 5.6`, by the box's list [newest] first, then
+/// the built-in one; any other name as [modelLabel] reads it.
+String familyLabel(String family, [Map<String, String> newest = const {}]) =>
+    modelLabel(newest[family] ?? claudeNewest[family] ?? family);
+
 /// `opus 5.5 · high`, or the agent's name when the model is unknown.
 String modelEffort(Session s) {
   final m = modelLabel(s.model);

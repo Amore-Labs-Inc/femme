@@ -191,9 +191,9 @@ pub fn engine_pick(row: &str, ran: bool, local: bool, cwd: &str) -> Option<Pick>
     Some(Pick::Move(format!("/{row}")))
 }
 
-/// The id each `/model` name stands for, as the daemon's `model_switch` maps it: the menu names
+/// The id each `/model` name stands for when the daemon has not said ([`LATEST`]): the menu names
 /// the model in full.
-// ponytail: labels only (the daemon picks the newest id itself, server/claude-models.sh); bump with new models
+// ponytail: labels only, and only for a daemon too old for `GET /api/models`; bump with new models
 const IDS: &[(&str, &str)] = &[
     ("opus", "claude-opus-5-6"),
     ("sonnet", "claude-sonnet-5-6"),
@@ -202,8 +202,40 @@ const IDS: &[(&str, &str)] = &[
     ("deepseek", "deepseek/deepseek-v4.1-flash-ultrafast"),
 ];
 
-/// A menu row as shown: `model opus xhigh` is `model opus 5.5 xhigh`; any other row as it is.
+/// The daemon's own list (`GET /api/models`): the id it starts each Claude family on, which its
+/// nightly model check moves. One for the app: the labels are the same in every pane.
+static LATEST: std::sync::RwLock<Vec<(String, String)>> = std::sync::RwLock::new(Vec::new());
+
+/// The families and ids in the daemon's answer to `GET /api/models`
+/// (`{"claude":{"opus":"claude-opus-5-6",...}}`); none for anything else.
+fn latest_in(body: &str) -> Vec<(String, String)> {
+    let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let families = v["claude"].as_object().into_iter().flatten();
+    families
+        .filter_map(|(family, id)| Some((family.clone(), id.as_str()?.to_owned())))
+        .collect()
+}
+
+/// Keeps the daemon's answer to `GET /api/models` for [`label`]; whether the labels changed. An
+/// answer that names no model changes nothing.
+pub fn set_latest(body: &str) -> bool {
+    let list = latest_in(body);
+    let mut kept = LATEST.write().unwrap_or_else(|e| e.into_inner());
+    if list.is_empty() || *kept == list {
+        return false;
+    }
+    *kept = list;
+    true
+}
+
+/// A menu row as shown: `model opus xhigh` is `model opus 5.6 xhigh`, with the version the daemon
+/// starts the family on; any other row as it is.
 pub fn label(row: &str) -> String {
+    label_with(row, &LATEST.read().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// [`label`] with the daemon's list given: a name is looked up there first, in [`IDS`] second.
+fn label_with(row: &str, latest: &[(String, String)]) -> String {
     let Some(rest) = row.strip_prefix("model ") else {
         return row.to_owned();
     };
@@ -222,8 +254,13 @@ pub fn label(row: &str) -> String {
     if let Some((_, shown)) = ENGINES.iter().find(|(n, _)| *n == m) {
         return format!("model {shown}");
     }
-    match IDS.iter().find(|(name, _)| *name == m) {
-        Some((_, id)) => format!("model {} {effort}", super::draft::model_name(id))
+    let said = latest
+        .iter()
+        .find(|(name, _)| name == m)
+        .map(|l| l.1.as_str());
+    let built_in = || IDS.iter().find(|(name, _)| *name == m).map(|(_, id)| *id);
+    match said.or_else(built_in) {
+        Some(id) => format!("model {} {effort}", super::draft::model_name(id))
             .trim_end()
             .to_owned(),
         None => row.to_owned(),
@@ -741,6 +778,32 @@ mod tests {
             "model deepseek-v4.1-flash-ultrafast"
         );
         assert_eq!(label("compact"), "compact");
+    }
+
+    #[test]
+    fn a_claude_row_names_the_version_the_daemon_says_else_the_built_in_one() {
+        // no answer (an older daemon, or none yet): the built-in table
+        assert_eq!(label_with("model opus", &[]), "model opus 5.6");
+        assert_eq!(
+            label_with("model sonnet high", &[]),
+            "model sonnet 5.6 high"
+        );
+        assert!(latest_in("").is_empty());
+        assert!(latest_in(r#"{"error":"no such route"}"#).is_empty());
+        // the daemon's list, as it stands after a nightly model check
+        let said = latest_in(
+            r#"{"claude":{"opus":"claude-opus-5-7","sonnet":"claude-sonnet-5-5","fable":7}}"#,
+        );
+        assert_eq!(label_with("model opus", &said), "model opus 5.7");
+        assert_eq!(
+            label_with("model sonnet xhigh", &said),
+            "model sonnet 5.5 xhigh"
+        );
+        // a family it does not name, and a model that is not Claude's
+        assert_eq!(label_with("model fable", &said), "model fable 5.2");
+        assert_eq!(label_with("model haiku", &said), "model haiku 5.5");
+        assert_eq!(label_with("model astra", &said), "model gpt astra");
+        assert_eq!(label_with("compact", &said), "compact");
     }
 
     #[test]
