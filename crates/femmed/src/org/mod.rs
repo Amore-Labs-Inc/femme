@@ -1,0 +1,390 @@
+//! The org chart (docs/org.md): a few people the user talks with, each with one or two seats
+//! (ordinary chats) and a notebook, and every other chat filed under one of them.
+//!
+//! | file | holds |
+//! |---|---|
+//! | `mod.rs` | the state (`<state>/org.json`), its long poll, the calls under `/api/org` |
+//! | `people.rs` | who there is, and the folder and instructions of a seat |
+//! | `rounds.rs` | what co-leads answer blind, the fight, and who runs it |
+//! | `filing.rs` | which person a chat belongs to, and the offers to move there |
+//! | `cli.rs` | `femmed org` |
+
+pub(crate) mod cli;
+mod filing;
+mod people;
+mod rounds;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use femme_proto::rpc::Attachment;
+use femme_proto::state::{Session, SessionStatus};
+use femme_proto::Sid;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::daemon::{now_ms, Daemon};
+pub(crate) use people::{Person, Seat};
+pub(crate) use rounds::Round;
+
+const PREFIX: &str = "/api/org";
+/// The longest a read is held.
+const WAIT_MAX: u64 = 25;
+/// Rounds kept per person.
+const ROUNDS_KEPT: usize = 20;
+
+/// An agent's offer to move the user to another person.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Offer {
+    pub id: String,
+    pub from: Sid,
+    pub to: String,
+    pub why: String,
+    pub at: i64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct State {
+    pub rev: u64,
+    pub people: Vec<Person>,
+    pub filed: BTreeMap<Sid, String>,
+    /// Chats the small model has looked at: one it could not place is not asked about again.
+    pub looked: BTreeSet<Sid>,
+    pub offers: Vec<Offer>,
+    pub rounds: BTreeMap<String, Vec<Round>>,
+}
+
+impl State {
+    pub(crate) fn person(&self, id: &str) -> Option<&Person> {
+        self.people.iter().find(|p| p.id == id)
+    }
+
+    /// The person whose seat `sid` is, and the seat's key.
+    pub(crate) fn seat_of(&self, sid: Sid) -> Option<(&Person, &Seat)> {
+        self.people
+            .iter()
+            .find_map(|p| Some((p, p.seats.iter().find(|s| s.sid == Some(sid))?)))
+    }
+
+    /// The person `sid` belongs to: its own seat, where it is filed, else where its parent is.
+    pub(crate) fn person_of(&self, sid: Sid, parent: impl Fn(Sid) -> Option<Sid>) -> Option<&str> {
+        let mut at = Some(sid);
+        // a chain of spawned chats is short; the bound only stops a loop in bad data
+        for _ in 0..16 {
+            let s = at?;
+            if let Some((p, _)) = self.seat_of(s) {
+                return Some(&p.id);
+            }
+            if let Some(p) = self.filed.get(&s) {
+                return Some(p);
+            }
+            at = parent(s);
+        }
+        None
+    }
+
+    fn round_mut(&mut self, id: &str) -> Option<&mut Round> {
+        self.rounds.values_mut().flatten().find(|r| r.id == id)
+    }
+}
+
+/// The state, kept in memory and written on every change.
+pub(crate) struct Org {
+    path: PathBuf,
+    /// `~/org`: the notebooks and the seats' folders.
+    pub(crate) root: PathBuf,
+    st: Mutex<State>,
+    rev: tokio::sync::watch::Sender<u64>,
+    /// One at a time: two calls must not start two chats for one seat.
+    opening: tokio::sync::Mutex<()>,
+}
+
+impl Org {
+    pub(crate) fn load(state_dir: &Path, home: &Path) -> Org {
+        let path = state_dir.join("org.json");
+        let mut st: State = match std::fs::read(&path) {
+            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
+                // never written over: the filing is the user's
+                let aside = path.with_extension("json.bad");
+                tracing::error!(%e, "org.json does not read: put aside as {}", aside.display());
+                let _ = std::fs::rename(&path, &aside);
+                State::default()
+            }),
+            Err(_) => State::default(),
+        };
+        people::seat_everyone(&mut st.people);
+        let rev = tokio::sync::watch::Sender::new(st.rev);
+        Org {
+            path,
+            root: home.join("org"),
+            st: Mutex::new(st),
+            rev,
+            opening: Default::default(),
+        }
+    }
+
+    pub(crate) fn read<T>(&self, f: impl FnOnce(&State) -> T) -> T {
+        f(&self.st.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// A change: saved, and told to whoever waits for one.
+    pub(crate) fn change<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
+        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
+        let out = f(&mut st);
+        st.rev += 1;
+        if let Err(e) = save(&self.path, &st) {
+            tracing::error!(%e, "org.json not saved");
+        }
+        self.rev.send_replace(st.rev);
+        out
+    }
+}
+
+fn save(path: &Path, st: &State) -> std::io::Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(st)?)?;
+    std::fs::rename(tmp, path)
+}
+
+/// Whether a `BoardApi` call is for the org chart.
+pub(crate) fn is_ours(path: &str) -> bool {
+    path.strip_prefix(PREFIX)
+        .is_some_and(|r| r.is_empty() || r.starts_with(['/', '?']))
+}
+
+/// The feature a call is a use of, for the usage log: what the user did, not a read.
+pub(crate) fn feature(method: &str, path: &str) -> Option<&'static str> {
+    if !is_ours(path) || method.eq_ignore_ascii_case("GET") {
+        return None;
+    }
+    Some(match path.rsplit('/').next()? {
+        "say" => "org: say",
+        "fight" => "org: fight",
+        "run" => "org: run",
+        "offer" => "org: offer",
+        "file" => "org: file",
+        _ => return None,
+    })
+}
+
+type Said = Result<Value, (u16, String)>;
+
+pub(crate) fn bad<T>(why: impl Into<String>) -> Result<T, (u16, String)> {
+    Err((400, why.into()))
+}
+
+fn field<'a>(v: &'a Value, name: &str) -> Result<&'a str, (u16, String)> {
+    match v[name].as_str().map(str::trim) {
+        Some(s) if !s.is_empty() => Ok(s),
+        _ => bad(format!("{name} is missing")),
+    }
+}
+
+fn sid_in(v: &Value, name: &str) -> Result<Sid, (u16, String)> {
+    let s = field(v, name)?;
+    s.parse().or_else(|_| bad(format!("{s}: not a chat's id")))
+}
+
+/// `files` of a `say`: uploaded blobs as attachments, paths as lines under the text.
+fn files(v: &Value) -> Result<(Vec<Attachment>, Vec<String>), (u16, String)> {
+    let (mut blobs, mut paths) = (Vec::new(), Vec::new());
+    for f in v["files"].as_array().into_iter().flatten() {
+        if let Some(p) = f.as_str() {
+            paths.push(p.to_owned());
+            continue;
+        }
+        let name = field(f, "name")?.to_owned();
+        let hex = field(f, "blob")?;
+        let mut blob = [0u8; 32];
+        let good = hex.len() == 64
+            && hex.is_ascii()
+            && blob.iter_mut().enumerate().all(|(i, b)| {
+                u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)
+                    .map(|x| *b = x)
+                    .is_ok()
+            });
+        if !good {
+            return bad(format!("{name}: its upload is not named by a hash"));
+        }
+        blobs.push(Attachment { name, blob });
+    }
+    Ok((blobs, paths))
+}
+
+/// Answers a call under `/api/org`.
+pub(crate) async fn call(d: &Daemon, method: &str, path: &str, body: &str) -> (u16, String) {
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let rest = path
+        .strip_prefix(PREFIX)
+        .unwrap_or_default()
+        .trim_matches('/');
+    let said = if method.eq_ignore_ascii_case("GET") && rest.is_empty() {
+        Ok(get(d, query).await)
+    } else if method.eq_ignore_ascii_case("POST") {
+        match serde_json::from_str::<Value>(body) {
+            Ok(v) => post(d, rest, &v).await,
+            Err(e) => bad(format!("not JSON: {e}")),
+        }
+    } else {
+        Err((404, "not an org route".to_owned()))
+    };
+    match said {
+        Ok(v) => (200, v.to_string()),
+        Err((status, why)) => (status, json!({ "error": why }).to_string()),
+    }
+}
+
+async fn post(d: &Daemon, what: &str, v: &Value) -> Said {
+    match what {
+        "say" => {
+            let (blobs, paths) = files(v)?;
+            rounds::say(d, field(v, "person")?, field(v, "text")?, blobs, &paths).await
+        }
+        "keep" => {
+            let on = v["on"].as_bool().unwrap_or(true);
+            rounds::keep(d, field(v, "round")?, field(v, "line")?, on)
+        }
+        "peek" => rounds::peek(d, field(v, "round")?),
+        "fight" => rounds::fight(d, field(v, "round")?).await,
+        "run" => rounds::run(d, field(v, "round")?, v["winner"].as_str()).await,
+        "offer" => filing::answer(d, field(v, "id")?, v["go"].as_bool().unwrap_or(false)).await,
+        "move" => filing::offer(d, sid_in(v, "from")?, field(v, "to")?, field(v, "why")?),
+        "file" => filing::file(d, sid_in(v, "sid")?, v["person"].as_str()),
+        "open" => {
+            let sids = people::open(d, field(v, "person")?).await?;
+            Ok(json!({ "sids": sids }))
+        }
+        _ => Err((404, "not an org route".to_owned())),
+    }
+}
+
+fn sessions(d: &Daemon) -> Vec<Session> {
+    d.store
+        .read(|c| femme_store::sessions::list_sessions(c, false))
+        .unwrap_or_default()
+}
+
+/// How a seat's chat reads on its head.
+fn seat_state(s: Option<&Session>) -> &'static str {
+    match s.map(|s| s.status) {
+        None => "none",
+        Some(SessionStatus::Blocked) => "waiting",
+        Some(SessionStatus::Working | SessionStatus::Starting) => "working",
+        Some(SessionStatus::Idle) => "idle",
+        Some(_) => "asleep",
+    }
+}
+
+async fn get(d: &Daemon, query: &str) -> Value {
+    let q = |name: &str| {
+        query
+            .split('&')
+            .find_map(|p| p.strip_prefix(name)?.strip_prefix('='))
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    let (since, wait) = (q("since"), q("wait").min(WAIT_MAX));
+    let mut rev = d.org.rev.subscribe();
+    if since > 0 && wait > 0 {
+        let moved = rev.wait_for(|r| *r != since);
+        let _ = tokio::time::timeout(Duration::from_secs(wait), moved).await;
+    }
+    view(d)
+}
+
+/// Everything, as the apps read it.
+pub(crate) fn view(d: &Daemon) -> Value {
+    let chats = sessions(d);
+    let by: BTreeMap<Sid, &Session> = chats.iter().map(|s| (s.id, s)).collect();
+    let parent = |s: Sid| by.get(&s).and_then(|s| s.parent);
+    d.org.read(|st| {
+        let mut filed: BTreeMap<String, &str> = BTreeMap::new();
+        let mut branches: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for s in &chats {
+            let Some(p) = st.person_of(s.id, parent) else {
+                continue;
+            };
+            filed.insert(s.id.to_string(), p);
+            if st.seat_of(s.id).is_none() {
+                branches.entry(p).or_default().push(s.id.to_string());
+            }
+        }
+        let people: Vec<Value> = st
+            .people
+            .iter()
+            .map(|p| {
+                let seats: Vec<Value> = p
+                    .seats
+                    .iter()
+                    .map(|s| {
+                        let chat = s.sid.and_then(|sid| by.get(&sid).copied());
+                        json!({
+                            "key": s.key, "name": s.name, "look": s.look, "color": s.color,
+                            "model": chat.and_then(|c| c.model.clone()).unwrap_or(s.pick.clone()),
+                            "effort": s.effort, "sid": chat.map(|c| c.id.to_string()),
+                            "state": seat_state(chat),
+                        })
+                    })
+                    .collect();
+                json!({
+                    "id": p.id, "title": p.title, "area": p.area, "top": p.top, "seats": seats,
+                    "branches": branches.get(p.id.as_str()).cloned().unwrap_or_default(),
+                })
+            })
+            .collect();
+        let rounds: BTreeMap<&str, Vec<Value>> = st
+            .rounds
+            .iter()
+            .map(|(p, all)| (p.as_str(), all.iter().map(Round::shown).collect()))
+            .collect();
+        json!({
+            "v": 1, "rev": st.rev, "people": people, "filed": filed,
+            "offers": st.offers.iter().map(|o| json!({
+                "id": o.id, "from": o.from.to_string(), "to": o.to, "why": o.why, "at": o.at,
+            })).collect::<Vec<_>>(),
+            "rounds": rounds,
+        })
+    })
+}
+
+/// A turn of `sid` ended: an answer in a round, news from the one who runs it, or a new chat to
+/// file. Called for every chat, so what costs anything is done on a task of its own.
+pub(crate) fn turn_ended(d: &Daemon, sid: Sid) {
+    let me = d.me.clone();
+    let seat = d.org.read(|st| st.seat_of(sid).is_some());
+    // the apps draw the seat's state from the poll
+    if seat {
+        d.org.change(|_| ());
+    }
+    tokio::spawn(async move {
+        // the turn's last lines are stored by the caller, after this returns
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let Some(d) = me.upgrade() else { return };
+        if seat {
+            rounds::turn_ended(&d, sid).await;
+        } else {
+            filing::turn_ended(&d, sid).await;
+        }
+    });
+}
+
+/// A seat's turn started: its head wakes up.
+pub(crate) fn turn_started(d: &Daemon, sid: Sid) {
+    if d.org.read(|st| st.seat_of(sid).is_some()) {
+        d.org.change(|_| ());
+    }
+}
+
+/// A short id for a round or an offer.
+fn new_id() -> String {
+    ulid::Ulid::generate().to_string()
+}
+
+fn at() -> i64 {
+    now_ms()
+}
