@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use super::filing::{named, pairs, unmarked};
-use super::people::{instructions, seat_everyone};
+use super::people::{furnish, instructions, seat_everyone};
 use super::rounds::parse;
 use super::*;
 
@@ -91,13 +91,16 @@ fn the_file_keeps_filing_and_adds_who_is_new() {
     let sid = Sid::new();
     org.change(|st| {
         st.people.retain(|p| p.id != "cola");
-        st.people[1].title = "Renamed".into();
+        st.people[0].area = "what it said last month".into();
+        st.people[0].seats[0].sid = Some(sid);
         st.filed.insert(sid, "femme".into());
     });
     let again = Org::load(dir.path(), dir.path());
     again.read(|st| {
         assert_eq!(st.filed.get(&sid).map(String::as_str), Some("femme"));
-        assert_eq!(st.people[1].title, "Renamed");
+        // the roster says what a person is about, the file who sits there
+        assert_ne!(st.people[0].area, "what it said last month");
+        assert_eq!(st.people[0].seats[0].sid, Some(sid));
         assert!(st.person("cola").is_some());
         assert_eq!(st.people.iter().filter(|p| p.top).count(), 1);
     });
@@ -118,7 +121,8 @@ fn a_spawned_chat_belongs_where_its_parent_does() {
     let mut st = state();
     let (boss, worker, helper, stray) = (Sid::new(), Sid::new(), Sid::new(), Sid::new());
     assert!(!st.in_use());
-    st.people[2].seats[0].sid = Some(boss);
+    let at = st.people.iter().position(|p| p.id == "inference").unwrap();
+    st.people[at].seats[0].sid = Some(boss);
     assert!(st.in_use());
     let parent = |s: Sid| {
         [(worker, boss), (helper, worker)]
@@ -169,6 +173,43 @@ fn a_co_lead_is_told_about_rounds_and_a_single_manager_is_not() {
     assert!(femme.contains("`cola` (Coca-Cola)") && !femme.contains("- `femme`"));
     assert!(!of("cola").contains("[round …]"));
     assert!(of("inference").contains("never a Claude"));
+    let accountant = of("accountant");
+    assert!(accountant.contains("only Qwen") && accountant.contains("stays empty"));
+    assert!(accountant.contains("marked as partial"));
+    assert!(!of("cola").contains("above all"));
+}
+
+#[test]
+fn a_seats_folder_takes_the_editing_tools_away_in_both_harnesses() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut org = Org::load(dir.path(), dir.path());
+    org.root = dir.path().join("org");
+    let st = state();
+    let p = st.person("accountant").unwrap();
+    furnish(&org, p, &p.seats[0], &st.people).unwrap();
+    let rules = |file: &str| -> serde_json::Value {
+        let at = org.root.join("accountant/qwen").join(file);
+        serde_json::from_str(&std::fs::read_to_string(at).unwrap()).unwrap()
+    };
+    let (claude, qwen) = (rules(".claude/settings.json"), rules(".qwen/settings.json"));
+    for r in [&claude, &qwen] {
+        let deny = r["permissions"]["deny"].as_array().unwrap();
+        assert!(["Edit", "Write", "Agent"]
+            .iter()
+            .all(|t| deny.contains(&json!(t))));
+    }
+    // Qwen asks before a command; a manager's own ones go through, and only those
+    let allow = qwen["permissions"]["allow"].as_array().unwrap();
+    assert!(allow.contains(&json!("Bash(femmed spawn *)")));
+    assert!(allow
+        .iter()
+        .all(|a| a.as_str().unwrap().starts_with("Bash(femmed ")));
+    for private in ["keys", "apps", "*"] {
+        assert!(!allow
+            .iter()
+            .any(|a| a.as_str().unwrap().contains(&format!("femmed {private}"))));
+    }
+    assert!(claude["permissions"].get("allow").is_none());
 }
 
 #[test]

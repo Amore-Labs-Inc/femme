@@ -17,9 +17,13 @@ an ordinary chat on one model) and a notebook of what the user wants. Every othe
   other side a point is a good answer, and for whoever checks the work.
 - Inference has no Claude: not in its seats, not among its workers, not as the small model that
   looks over its messages (DeepSeek does).
-- Workers are FEMME chats the user can open, never a manager's own subagents. In the Claude
-  harness a manager's editing and subagent tools are taken away (`.claude/settings.json` in its
-  folder); on the other harnesses its instructions say so.
+- The accountant is Qwen and has only Qwen workers. Every figure names its source; one without a
+  source stays empty and marked as missing, and a month a statement covers in part is marked so.
+- Workers are FEMME chats the user can open, never a manager's own subagents. In the Claude and
+  Qwen harnesses a manager's editing and subagent tools are taken away (`.claude/settings.json` and
+  `.qwen/settings.json` in its folder); on the other harnesses its instructions say so.
+- Qwen asks the user before it runs a command. A manager on Qwen may run the ones its job is made
+  of without asking (`femmed org`, `chats`, `read`, `send`, `spawn`, `wait`); the rest still ask.
 - When a topic belongs to someone else, the user is offered to be moved there (an **offer**). The
   daemon sees to it: the small model looks at each message to a manager and the card shows about
   two seconds later, whatever the manager is doing (a model deep in the work does not stop to ask
@@ -32,6 +36,7 @@ an ordinary chat on one model) and a notebook of what the user wants. Every othe
 | id | title | seats (`key`: model, effort) |
 |---|---|---|
 | `desk` (top) | Desk | `opus`: opus, medium |
+| `accountant` | Accountant | `qwen`: qwen |
 | `femme` | FEMME | `opus`: opus, medium · `astra`: codex astra, medium |
 | `inference` | Inference | `deepseek`: deepseek · `neon`: gemini neon, high |
 | `academy` | Academy | `fable`: fable, medium |
@@ -40,7 +45,9 @@ an ordinary chat on one model) and a notebook of what the user wants. Every othe
 
 ## Where it lives
 
-- `<state>/org.json`: people, seats and their chats, filing, offers, the last rounds.
+- `<state>/org.json`: which chat sits in which seat, filing, offers, the last rounds. Who there is
+  and what each owns is the roster in `crates/femmed/src/org/people.rs`; a change there reaches
+  everyone at the next deploy.
 - `~/org/<person>/NOTEBOOK.md`: the requirements, shared by co-leads. Private; never in a repo.
 - `~/org/<person>/<seat>/`: the seat's folder. `CLAUDE.md` and `AGENTS.md` in it say who it is.
 

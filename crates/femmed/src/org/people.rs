@@ -38,6 +38,9 @@ pub(crate) struct Person {
     /// What its workers run on, as a line of its instructions.
     #[serde(default)]
     pub workers: String,
+    /// What holds in this area above all, as a part of its instructions.
+    #[serde(default)]
+    pub rules: String,
     pub seats: Vec<Seat>,
 }
 
@@ -69,6 +72,7 @@ fn person(id: &str, title: &str, area: &str, workers: &str, seats: Vec<Seat>) ->
         area: area.into(),
         top: id == "desk",
         workers: workers.into(),
+        rules: String::new(),
         seats,
     }
 }
@@ -78,17 +82,46 @@ const ANY: &str = "`--model \"opus medium\"` for ordinary work, `--model \"fable
     or visual work, `--model \"codex astra\"` or `--model \"gemini neon high\"` for a second pair \
     of eyes";
 
-/// The people as they are at first.
+/// What an accountant is held to.
+const SOURCES: &str = "\
+- Every figure names its source: a statement, an invoice, an export, a file, or who said it and
+  when. Tell your workers the same, and check their figures against the source yourself.
+- A figure without a source stays empty and is marked as missing. Never estimate it into place,
+  and never take such a mark away because a paper should look finished.
+- A statement covers the days from its first row to its last and no others. A month it covers only
+  in part is marked as partial, with the last day covered: no row after that day is not a zero.
+- When two records disagree, show both and ask. Do not pick the one that reads better.
+- Nothing goes to a tax office, a bank, the CPA or anyone else, and no money moves, before the
+  user has said yes to exactly that.
+- You see no pictures. Ask for the PDF or the numbers as text, or read the picture with
+  `tesseract` and say that you did.
+";
+
+/// The people. What a person is about is said here and nowhere else: the state file keeps who
+/// sits where.
 fn roster() -> Vec<Person> {
     vec![
         person(
             "desk",
             "Desk",
-            "money, tax, Revolut, subscriptions, mail and calendar, one-off questions, what \
-             everyone is doing right now, and jobs that need two managers at once",
+            "mail and calendar, one-off questions, what everyone is doing right now, and jobs \
+             that need two managers at once",
             ANY,
             vec![seat("opus", "Opus", "desk", CLAY, "claude opus", "medium", "")],
         ),
+        Person {
+            rules: SOURCES.into(),
+            ..person(
+                "accountant",
+                "Accountant",
+                "money: company books and tax, invoices, bank accounts (Mercury, Wise, Revolut, \
+                 Stripe), subscriptions and what things cost, payments that fail, papers for the \
+                 CPA",
+                "only Qwen: `--model qwen`. It sees no pictures and holds about 130k tokens, so \
+                 give each worker one document or one account, as text",
+                vec![seat("qwen", "Qwen", "accountant", "#6a5cf0", "qwen", "", "")],
+            )
+        },
         person(
             "femme",
             "FEMME",
@@ -97,12 +130,12 @@ fn roster() -> Vec<Person> {
             vec![
                 seat(
                     "opus", "Opus", "femme", CLAY, "claude opus", "medium",
-                    "the simplest version that does what he wants, and what it touches that \
+                    "the simplest version that does what they want, and what it touches that \
                      could break",
                 ),
                 seat(
                     "astra", "Astra", "femme", "#10a37f", "codex astra", "medium",
-                    "how it feels to use, and the bolder version he may not have thought of",
+                    "how it feels to use, and the bolder version they may not have thought of",
                 ),
             ],
         ),
@@ -151,13 +184,17 @@ fn roster() -> Vec<Person> {
     ]
 }
 
-/// Everyone of the roster who is not there yet, added; who is there stays as the file has them.
+/// The roster with the chats of `have`: a change of the roster reaches those who already use it,
+/// and a seat keeps its chat.
 pub(super) fn seat_everyone(have: &mut Vec<Person>) {
-    for p in roster() {
-        if !have.iter().any(|h| h.id == p.id) {
-            have.push(p);
+    let mut now = roster();
+    for p in &mut now {
+        let before = have.iter().find(|h| h.id == p.id);
+        for s in &mut p.seats {
+            s.sid = before.and_then(|b| b.seats.iter().find(|x| x.key == s.key)?.sid);
         }
     }
+    *have = now;
 }
 
 /// Makes sure every seat of `person` has a chat, and says which.
@@ -225,8 +262,8 @@ async fn start(d: &Daemon, p: &Person, s: &Seat) -> Result<Sid, (u16, String)> {
 }
 
 /// The seat's folder: its instructions, in the file each harness reads by itself, and for the
-/// Claude harness the rule that takes its editing tools away.
-fn furnish(org: &Org, p: &Person, s: &Seat, others: &[Person]) -> std::io::Result<()> {
+/// Claude and Qwen harnesses the rules that take its editing tools away.
+pub(super) fn furnish(org: &Org, p: &Person, s: &Seat, others: &[Person]) -> std::io::Result<()> {
     let home = org.root.join(&p.id);
     let dir = home.join(&s.key);
     std::fs::create_dir_all(dir.join(".claude"))?;
@@ -242,10 +279,32 @@ fn furnish(org: &Org, p: &Person, s: &Seat, others: &[Person]) -> std::io::Resul
     for name in ["CLAUDE.md", "AGENTS.md", "GEMINI.md"] {
         std::fs::write(dir.join(name), &text)?;
     }
-    std::fs::write(
-        dir.join(".claude/settings.json"),
-        "{\n  \"permissions\": { \"deny\": [\"Edit\", \"Write\", \"NotebookEdit\", \"Agent\", \"Workflow\"] }\n}\n",
-    )
+    std::fs::write(dir.join(".claude/settings.json"), rules_file(&[]))?;
+    std::fs::create_dir_all(dir.join(".qwen"))?;
+    std::fs::write(dir.join(".qwen/settings.json"), rules_file(ORG_COMMANDS))
+}
+
+/// What a manager's job needs of the shell. Qwen Code asks the user before every other command.
+const ORG_COMMANDS: &[&str] = &[
+    "Bash(femmed org)",
+    "Bash(femmed org *)",
+    "Bash(femmed chats)",
+    "Bash(femmed chats *)",
+    "Bash(femmed read *)",
+    "Bash(femmed send *)",
+    "Bash(femmed spawn *)",
+    "Bash(femmed wait *)",
+];
+
+/// A harness's project settings: a manager's editing and subagent tools are taken away. Claude
+/// Code and Qwen Code read the same form and names.
+fn rules_file(allow: &[&str]) -> String {
+    let deny = ["Edit", "Write", "NotebookEdit", "Agent", "Workflow"];
+    let rules = match allow {
+        [] => serde_json::json!({ "deny": deny }),
+        _ => serde_json::json!({ "allow": allow, "deny": deny }),
+    };
+    format!("{:#}\n", serde_json::json!({ "permissions": rules }))
 }
 
 /// The notebooks quote private chats.
@@ -306,7 +365,7 @@ deploys, no changes to live systems. You may read, search and look things up, an
 Tell the user things in plain words and briefly: what you understood, who is on it, what came
 out. Never say something is done that you have not checked.
 
-## The notebook
+{rules}## The notebook
 
 `{book}` holds what the user wants in this area, in their own words: requirements,
 tastes, decisions, what is open and who is on it. Read it at the start of a chat and after your
@@ -317,6 +376,10 @@ under about 200 lines: replace what is outdated. No passwords, keys or account n
         title = p.title,
         area = p.area,
         workers = p.workers,
+        rules = match p.rules.as_str() {
+            "" => String::new(),
+            r => format!("## What holds here above all\n\n{r}\n"),
+        },
     )
 }
 
