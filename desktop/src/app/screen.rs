@@ -8,10 +8,14 @@ use crate::appscreen::ScreenEvent;
 use crate::frame::Centre;
 
 impl FemmeApp {
-    /// What the centre shows now: an app's screen when one is open, else what the session on
-    /// show makes of it.
+    /// What the centre shows now: an app's screen when one is open, or the org chart, else what the
+    /// session on show makes of it.
     pub(super) fn centre_now(&self, cx: &App) -> Centre {
-        self.shown.centre_with(self.screen.read(cx).app())
+        let screen = self.screen.read(cx).app();
+        if screen.is_none() && self.org_view.read(cx).is_open() {
+            return Centre::Org;
+        }
+        self.shown.centre_with(screen)
     }
 
     /// The apps card's `open screen`: app `id`'s own screen takes the centre.

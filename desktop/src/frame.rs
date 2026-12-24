@@ -87,6 +87,8 @@ pub enum Centre {
     /// An app's own screen, by the app's id ([`crate::appscreen`]). No session decides this
     /// one: the person opened the screen, and it covers the session until it is closed.
     App(String),
+    /// The org chart ([`crate::org::view`]): over the session too, until somebody is picked.
+    Org,
 }
 
 /// The session on show: what the modules below the shell are told about it.

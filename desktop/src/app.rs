@@ -65,6 +65,7 @@ use crate::ui::{self, ruled, DotGrid};
 mod apps;
 pub(crate) mod btw;
 mod diffs;
+mod org;
 mod right;
 mod screen;
 mod split;
@@ -86,6 +87,7 @@ mod actions_def {
             FocusNext,
             FocusPrev,
             ToggleBoard,
+            ToggleOrg,
             BackgroundAll
         ]
     );
@@ -110,7 +112,7 @@ macro_rules! modkey {
 /// Binds the shell's keys: mod+b moves the shown chat's foreground tasks to the background (as
 /// in Claude Code), mod+shift+b the sidebar, mod+j the terminal tab, mod+k closes the right-hand panel, F6 and shift+F6
 /// walk the focus, mod+shift+d the
-/// drawing board. (The accounts card and the
+/// drawing board, mod+shift+o the org chart. (The accounts card and the
 /// board hear escape themselves.) The board has the keyboard while it is open, so the "Femme"
 /// context, which holds all of these but the last, is off then; the board's key has no context, so it
 /// closes the board too.
@@ -125,6 +127,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("f6", FocusNext, Some("Femme")),
         KeyBinding::new("shift-f6", FocusPrev, Some("Femme")),
         KeyBinding::new(modkey!("shift-d"), ToggleBoard, None),
+        KeyBinding::new(modkey!("shift-o"), ToggleOrg, Some("Femme")),
     ]);
 }
 
@@ -366,6 +369,12 @@ pub struct FemmeApp {
     apps: Entity<apps::Apps>,
     /// An app's own screen: while one is open it has the centre ([`Centre::App`]).
     screen: Entity<AppScreen>,
+    /// The org chart: the people the daemon knows, and their screens, which take the centre
+    /// ([`Centre::Org`], `app/org.rs`).
+    org: Entity<crate::org::Org>,
+    org_view: Entity<crate::org::view::OrgView>,
+    /// How the org sits in this window: the corner's beat and the slide to another person.
+    org_ui: org::OrgUi,
     /// The drawing board: a layer over the whole window, empty while it is closed.
     board: Entity<Board>,
     /// A picture opened over the whole window (a click on a transcript thumbnail).
@@ -440,6 +449,7 @@ impl FemmeApp {
         let hole = crate::ui::Hole::default();
         let screen = cx.new(|cx| AppScreen::new(net.clone(), hole.clone(), window, cx));
         composer.update(cx, |c, _| c.set_transcript(transcript.clone()));
+        let (org, org_view) = org::install(net.clone(), &sidebar, cx);
         let board = cx.new(Board::new);
         let lightbox = crate::lightbox::Lightbox::install(cx);
         // Synthetic terminals exist for the benchmark only; the app itself has no mock.
@@ -469,6 +479,7 @@ impl FemmeApp {
             cx.subscribe_in(&sidebar, window, |t, _, ev: &OpenSession, window, cx| {
                 // Picking a session, even the one under it, leaves an app's screen.
                 t.screen.update(cx, |s, cx| s.close(window, cx));
+                t.org_view.update(cx, |v, cx| v.close(cx));
                 t.open_session(ev.0, cx)
             }),
             // The column's width is the sidebar's to say: collapsing it resizes the frame.
@@ -529,10 +540,12 @@ impl FemmeApp {
                 }
             }));
         }
+        subs.extend(org::subscribe(&org, &org_view, &sidebar, window, cx));
         let (eyecare, eye_subs) = EyeCare::new(&menu, window, cx);
         subs.extend(eye_subs);
         let dictation = cx.new(crate::dictation::Dictation::new);
         composer.update(cx, |c, _| c.set_dictation(dictation.clone()));
+        org_view.update(cx, |v, _| v.set_dictation(dictation.clone()));
         let dictation_row = {
             let menu = menu.clone();
             move |d: &Entity<crate::dictation::Dictation>, cx: &mut App| {
@@ -587,6 +600,9 @@ impl FemmeApp {
             calendar,
             apps,
             screen,
+            org,
+            org_view,
+            org_ui: org::OrgUi::default(),
             board,
             lightbox,
             eyecare,
@@ -646,6 +662,7 @@ impl FemmeApp {
             if old.sid != sid {
                 // Another session was asked for: an app's screen gives the centre back to it.
                 self.screen.update(cx, |s, cx| s.close(window, cx));
+                self.leave_org_for(sid, cx);
                 self.sidebar.update(cx, |s, cx| s.set_selected(sid, cx));
                 self.terminal.update(cx, |t, cx| t.set_session(sid, cx));
                 new_session = sid.is_some();
@@ -691,6 +708,7 @@ impl FemmeApp {
     fn focus_centre(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let handle = match self.centre_now(cx) {
             Centre::App(_) => Some(self.screen.focus_handle(cx)),
+            Centre::Org => Some(self.org_view.focus_handle(cx)),
             Centre::Transcript(_) => Some(self.composer.focus_handle(cx)),
             Centre::Terminal(sid) => self
                 .terminal
@@ -832,7 +850,14 @@ impl FemmeApp {
     /// The board's say. A picture goes to the composer of the session on show; with no composer to take
     /// it (a shell, no session) the board opens again, drawing and all, and the top bar says why.
     fn on_board(&mut self, ev: &BoardEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let pair = self.org_view.read(cx).message_box().cloned();
         match ev {
+            BoardEvent::Send { name, png } if pair.is_some() => {
+                let (name, png) = (name.clone(), png.clone());
+                if let Some(composer) = pair {
+                    composer.update(cx, |c, cx| c.add_attachment(name, png, cx));
+                }
+            }
             // The `Closed` that follows brings the keyboard to the composer, to type the message.
             BoardEvent::Send { name, png } if self.shown.takes_diagram() => {
                 let (name, png) = (name.clone(), png.clone());
@@ -893,7 +918,7 @@ impl FemmeApp {
     /// F6 and shift+F6: sidebar, the transcript (when the centre has one), the composer or terminal,
     /// the right-hand panel (which the cycle opens).
     fn focus_cycle(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let transcript = matches!(self.shown.centre, Centre::Transcript(_));
+        let transcript = matches!(self.centre_now(cx), Centre::Transcript(_));
         let at = if self.sidebar.focus_handle(cx).contains_focused(window, cx) {
             Some(Stop::Sidebar)
         } else if self.right.open().is_some() && self.right_focus.contains_focused(window, cx) {
@@ -1023,6 +1048,11 @@ impl FemmeApp {
                 .into_any_element();
         }
         let first = self.centre_body(window, cx);
+        let first = self.shifted(first, window);
+        // The org has the whole centre, and takes a dropped chat itself.
+        if self.centre_now(cx) == Centre::Org {
+            return first;
+        }
         self.tiled(first, cx)
     }
 
@@ -1034,7 +1064,9 @@ impl FemmeApp {
             Centre::App(_) => ruled(div().size_full().overflow_hidden())
                 .child(self.screen.clone())
                 .into_any_element(),
-            Centre::Transcript(_) => div()
+            // No box of its own: the people stand on the desk.
+            Centre::Org => self.org_view.clone().into_any_element(),
+            Centre::Transcript(sid) => div()
                 .size_full()
                 .flex()
                 .flex_col()
@@ -1056,15 +1088,17 @@ impl FemmeApp {
                 }))
                 .child(
                     // The box says when the transcript has the keyboard (F6): it takes PageUp and co.
-                    ruled(div().flex_1().min_h_0().bg(surface()).overflow_hidden())
+                    ruled(div().relative().flex_1().min_h_0().bg(surface()).overflow_hidden())
                         .when(
                             self.transcript
                                 .focus_handle(cx)
                                 .contains_focused(window, cx),
                             |d| d.border_color(neon()),
                         )
-                        .child(self.transcript.clone().cached(full)),
+                        .child(self.transcript.clone().cached(full))
+                        .children(self.org_corner(*sid, window, cx)),
                 )
+                .children(self.org_offer(*sid, cx))
                 // The composer sizes itself and draws its own box.
                 .child(div().flex_none().child(self.composer.clone()))
                 .into_any_element(),
@@ -1091,6 +1125,7 @@ impl Render for FemmeApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::bench::probe::frame();
         self.verify_focus(window);
+        self.org_tick(cx);
         let viewport = f32::from(window.viewport_size().width);
         self.right.fit(viewport);
         let right = motion::appear("right-panel", self.right.open().is_some(), window, cx);
@@ -1163,6 +1198,7 @@ impl Render for FemmeApp {
             .on_action(cx.listener(|t, _: &FocusNext, window, cx| t.focus_cycle(false, window, cx)))
             .on_action(cx.listener(|t, _: &FocusPrev, window, cx| t.focus_cycle(true, window, cx)))
             .on_action(cx.listener(|t, _: &ToggleBoard, window, cx| t.toggle_board(window, cx)))
+            .on_action(cx.listener(|t, _: &ToggleOrg, window, cx| t.toggle_org(window, cx)))
             .size_full()
             .relative()
             .font_family(FONT_UI)
