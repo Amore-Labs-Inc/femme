@@ -47,8 +47,8 @@ Keep it current: when your module's public API changes, edit your section in the
   The sidebar's `+` menu offers `this laptop` as the place of a claude or deepseek chat. Every
   request goes to the box of its session; the phone never sees local sessions (it cannot reach the
   laptop). Design: docs/plan-local.md.
-- **Left**: sessions only (live ones), newest first, current one marked, grouped by folder under
-  a header that says the folder's way from home (`~/Documents/Web_Apps/Platform`). A row is named
+- **Left**: sessions only (live ones), newest first, current one marked, grouped by folder (with an
+  org, first by person: **Org chart** below) under a header that says the folder's way from home (`~/Documents/Web_Apps/Platform`). A row is named
   by its chat's title: Claude Code's own for a conversation that ran in its TUI (`ai-title` in the
   transcript, or the user's `/rename`), and for a headless chat one a fork of the conversation
   gives after its first turn (`headless/title.rs`, the small model, nothing saved); the agents
@@ -834,6 +834,52 @@ teal for the hourly rest, yellow for the blinking exercise (`heart::colour`).
   `FEMME_WARMTH_NOW=21:15` pretends it is 21:15. Without hyprsunset the row shows a red dot and
   `needs hyprsunset (Hyprland)`.
 
+## Org chart
+
+With an org on the daemon (`docs/org.md`: a few people the user talks with, each owning an area) the
+app gets its own screens for it, in the look of a fighting game's character select. A daemon without
+one answers 404 and the app is as it was. Pictures only: `FEMME_ORG_FIXTURE=<scene>` (`start`, `blind`,
+`open`, `fight`, `run`) puts an invented org in the app that thinks, answers and moves by itself and
+sends nothing anywhere.
+
+- **Heads** (`org/head.rs`): each seat is a pixel head kept as a text grid (`desktop/assets/org/`, its
+  `README.md` has the format), painted square by square on whole device pixels. The box is lower than
+  any head, so every head breaks out over its top edge. Working: the head moves between two frames.
+  Waiting for the user: a yellow `!`. Asleep: greyed, with a `z`, and in full colour again under the
+  cursor. A seat with no chat yet is in full colour. A look with no file is a robot in the seat's colour.
+- **The select screen** (`org/view/select.rs`, `tree.rs`): `ctrl-shift-o`, the small tree in the
+  sidebar's title bar (on top of the strip when it is folded), or a click on the head in the corner.
+  The top person above, the managers in a row, wires between them, all as large as the window allows;
+  beside the top one, whom the cursor is on and who sits there (model, effort in five pips, what they
+  are doing); below, that person's branches as small boxes, newest first, which scroll. Two seats share
+  a box with a `vs`. Arrows move the `1P` cursor (Down goes into the branches), Enter or a click opens,
+  the pointer resting on somebody moves the cursor there, Esc goes back to the chat. A chat dragged
+  from the sidebar or from the branches onto a person is filed there.
+- **The versus screen** (`org/view/versus.rs`, `round.rs`): what opens for a person with two seats. The
+  leads stand left and right with their score (lines kept), the idea is in the middle, and one composer
+  below speaks to both (`say it to both`; pictures, files, dictation and the draft work as in a chat).
+  Each message is a round. Until both have answered their cards lie face down, then both turn over at
+  once; `peek` opens them early. An answer is `Counterpoint` (or `No counterpoint: this holds.`; when
+  neither has one the middle says so once) and `Pitch`. A click on a line puts it in the plan in the
+  middle and a second one takes it out, as does the `×` in the plan; the text can be selected, and the
+  end of a drag is not a click. What both said without seeing each other is yellow on both sides.
+  `fight` shows each the other's answer and brings one reply each (`After reading the other`), which may
+  well be a point given away; `run with <name>` hands the plan to whoever has more lines in it, or asks
+  which of the two at a tie. From then on the plan is settled, and what the winner and the checker
+  report stands under the round. Older rounds are above. Esc goes back to the select screen.
+- **The head in the corner** (`org/corner.rs`): over the top left of a transcript stands whose chat it
+  is: large for a manager's own chat, small with `a branch` for one filed under them. In a window with
+  no room beside the text (under about 1,330 px with the sidebar open) it stands in a strip of its own
+  above the transcript, so it never covers a word. A click opens the select screen.
+- **The move card** (`org/offer.rs`): when the daemon finds that a message belongs to somebody else, a
+  card over the composer says `This is <name>'s. Move you there?` with the reason, during the turn too.
+  `Go` takes the message along and slides the view over to them, from the side they stand on; `Stay`
+  keeps it here. It goes by itself when the daemon takes the offer back.
+- **The sidebar** (`sidebar/org.rs`): a header per person with their head, their own chats first, then
+  the branches; what nobody owns follows in its folders as before. A click on the header goes to them,
+  the chevron folds. A chat dropped on a header is filed there, dropped on a folder it is nobody's. While
+  the versus screen is on, that person's header is the one marked; on the select screen nothing is.
+
 ## Modules and owners
 
 | Agent | Branch | Owns (only these files) | Public API (stubs are in place, compile-clean) |
@@ -850,6 +896,7 @@ teal for the hourly rest, yellow for the blinking exercise (`heart::colour`).
 | subs | (main) | `desktop/src/subs.rs`, `subs/model.rs` | `SubsPanel::new(net, cx)`, `shown(cx)` / `hidden()` (called by `app/right.rs` as the tab comes and goes: it polls only while shown), `Focusable`; data from `Req::BoardApi{GET /api/subscriptions, POST /api/subscriptions/refresh}`; parsing and every shown string are pure in `subs/model.rs` |
 | viewer | `ui/viewer` | `desktop/src/viewer.rs`, `desktop/Cargo.toml` (deps it adds) | `FileView::new(name, data, cx)`: png/jpg/gif/webp/bmp via gpui `img`, SVG, PDF pages (pure-Rust renderer, no system libs), text/code with syntect, markdown; unknown → hex/size notice |
 | eyecare | (main) | `desktop/src/eyecare.rs`, `eyecare/*`, `crates/femme-blink/**` | `EyeCare::new(menu, window, cx)` (eye care, the screen warmth and the heart's layer of one window, plus the subscriptions that tie them to the menu and the window's activation), `toggle_blink(cx)`, `toggle_warmth(cx)`, `set_waiting(bool, cx)` (the session on show is working: a good moment for a nudge), `indicator(cx)` (the top bar's camera eye, `None` while the camera is off); `femme_blink::Watch::start(Options, on_event)` gives `Event::{Watching, Face, Blink, Dry, Rest, Stopped}` and turns the camera off when dropped; `femme_blink::Breaks` decides when an hour at the screen is owed a rest |
+| org | (main) | `desktop/src/org.rs`, `org/*`, `app/org.rs`, `sidebar/org.rs`, `composer/say.rs` | `Org::new(net, cx)` long-polls `GET /api/org` through `Req::BoardApi` (404: `data()` is `None`) and posts the actions (`post`, `keep`, `file`, `open`; `trouble()` is why the last one failed, in words); `OrgView::new(org, net, cx)`, `select(sid, cx)`, `go_to(person, cx)`, `move_to(from, person, cx)`, `close(cx)`, emits `OrgEvent::{Show(sid), Closed, Page, Shift(side)}`; `Composer::set_say(key, fn, cx)` hands a message to that function instead of a session. What is on show is `Centre::Org`. `org/model.rs` and `view/tree.rs` are pure and hold the rules |
 | usage | (main) | `desktop/src/usage.rs` | `usage::install(net, cx)` once, then `usage::used("files panel", cx)` (or `usage::switched(on, "x: on", "x: off", cx)`) wherever the person does something only this app knows of: a line in the daemon's usage log (`docs/usage.md`), sent by `Net::used` and never waited for. A new feature that sends no request of its own gets one such line; one that does (a message, a model switch) is counted by the daemon already and must not be reported again |
 | theme | `ui/theme` | `desktop/src/theme.rs`, `desktop/src/ui.rs`, `desktop/assets/*` | tokens and helpers; **add or change values, never rename or remove** existing items (every other agent compiles against them); paper work surface, pink desk margin, hover/active states for buttons. The one rename, made with dark mode: a colour token is a function (`ink()`, `paper()`, ...) reading the live palette, and the old `INK`/`PAPER`/... constants are gone |
 | daemon | `ui/daemon` | `crates/femmed/**`, `crates/femme-proto/**` (only to extend), `server/fable-cap.sh`, `server/systemd/femme-cswap.service` | serves the new requests below |
@@ -887,6 +934,10 @@ VS Code (`docs/smooth.md` has the sources):
 - A panel slides in 16 px from its edge; a menu drops 4 px; a card rises 6 px with its scrim; the
   sidebar column slides over 160 ms. Each leaves the way it came, drawn until it is gone, and can be
   reversed mid-way. Nothing is longer than 200 ms and nothing bounces.
+- The org's screens are the exception, because the movement is the news there: the two cards of a round
+  turn over in 420 ms, the view slides to another person in 320 ms, `ROUND 2` and `FIGHT!` stand for
+  1.1 s over the page (they take no input), and the heads change frame every 420 ms (every second beside
+  a transcript, and only while somebody works or waits). Low power and "reduce motion" stop all of it.
 - Motion runs at the display's own rate: never cap a transition's frame rate, and let it dirty only
   what it moves (the panels are `.cached` leaves). A leaving element keeps no hover handler.
 - Hover, selection, tab switches and typing are instant. Motion never blocks input.
