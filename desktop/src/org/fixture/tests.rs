@@ -1,0 +1,72 @@
+use super::*;
+
+fn at(secs: u64, from: Instant) -> Instant {
+    from + Duration::from_secs(secs)
+}
+
+fn last(org: &Org) -> &Round {
+    org.rounds_of("femme").last().expect("a round")
+}
+
+#[test]
+fn a_blind_round_shows_neither_side_until_both_are_ready() {
+    let now = Instant::now();
+    let mut fake = Fixture::new("blind", now);
+    let early = fake.look(at(3, now));
+    let round = last(&early);
+    assert_eq!(round.stage, Stage::Blind);
+    assert_eq!(round.sides["astra"].state, SideState::Ready);
+    assert!(
+        round.sides["astra"].pitch.is_empty(),
+        "ready, and held back"
+    );
+    let both = fake.look(at(6, now));
+    assert_eq!(last(&both).stage, Stage::Open);
+    assert!(last(&both).sides.values().all(|s| !s.pitch.is_empty()));
+    assert!(both.rev > early.rev);
+}
+
+#[test]
+fn a_message_a_kept_line_a_fight_and_a_run() {
+    let now = Instant::now();
+    let mut fake = Fixture::new("start", now);
+    assert!(fake.look(now).rounds_of("femme").is_empty());
+    let answer = fake
+        .post("say", &json!({"person": "femme", "text": "hello"}), now)
+        .unwrap();
+    let id = answer["round"].as_str().unwrap().to_owned();
+    assert!(fake.post("fight", &json!({"round": id}), now).is_err());
+    fake.post("peek", &json!({"round": id}), now).unwrap();
+    assert!(last(&fake.look(now)).is_open());
+    let keep = json!({"round": id, "line": "astra:pitch:0", "on": true});
+    fake.post("keep", &keep, now).unwrap();
+    fake.post("fight", &json!({"round": id}), at(10, now))
+        .unwrap();
+    assert!(last(&fake.look(at(13, now))).shots_pending());
+    let shots = fake.look(at(16, now));
+    assert!(last(&shots).sides.values().all(|s| !s.shot.is_empty()));
+    fake.post("run", &json!({"round": id}), at(20, now))
+        .unwrap();
+    let done = fake.look(at(60, now));
+    assert_eq!(last(&done).winner.as_deref(), Some("astra"));
+    assert_eq!(last(&done).notes.len(), 2);
+}
+
+#[test]
+fn filing_moves_a_chat_and_the_people_sit_in_a_daemons_chats() {
+    let now = Instant::now();
+    let mut fake = Fixture::new("start", now);
+    let live: Vec<Sid> = (10..24).map(Id).collect();
+    fake.sit(&live);
+    let org = fake.look(now);
+    assert_eq!(org.people[0].seats[0].sid, Some(Id(10)));
+    assert_eq!(org.place(Id(23)), None, "the last two stay unfiled");
+    let (offer, to) = org.offer_from(&[Id(15)]).expect("the academy's offer");
+    assert_eq!(to.id, "cola");
+    let body = json!({"sid": Id(23).to_string(), "person": "cola"});
+    fake.post("file", &body, now).unwrap();
+    assert_eq!(fake.look(now).place(Id(23)).unwrap().person().id, "cola");
+    let body = json!({"id": offer.id, "go": true});
+    fake.post("offer", &body, now).unwrap();
+    assert!(fake.look(now).offers.is_empty());
+}
