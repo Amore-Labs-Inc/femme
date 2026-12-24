@@ -3,6 +3,9 @@
 //! The sources, in order: the `FEMME_COMMIT` environment variable (the PC's updater builds from
 //! `git archive`, so there is no `.git` to ask, and passes the commit it extracted), else
 //! `git rev-parse --short HEAD`, else `dev`. The menu compares it with the commit the box runs.
+//!
+//! It also embeds the org chart's heads: whatever `assets/org/*.txt` there is, so a head that is
+//! drawn later needs no line of code (`src/org/head.rs`).
 
 use std::path::Path;
 use std::process::Command;
@@ -14,6 +17,29 @@ fn main() {
     println!("cargo:rerun-if-env-changed=FEMME_COMMIT");
     let commit = from_env().or_else(from_git).unwrap_or_else(|| "dev".into());
     println!("cargo:rustc-env=FEMME_COMMIT={commit}");
+    embed_heads();
+}
+
+/// Writes `$OUT_DIR/org_heads.rs`: a slice of `(name, text)` for every `assets/org/*.txt`.
+fn embed_heads() {
+    let root = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets it");
+    let out = std::env::var("OUT_DIR").expect("cargo sets it");
+    let dir = Path::new(&root).join("assets/org");
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "txt"))
+        .collect();
+    files.sort();
+    let entries: String = files
+        .iter()
+        .filter_map(|p| Some((p.file_stem()?.to_str()?, p.to_str()?)))
+        .map(|(name, path)| format!("    ({name:?}, include_str!({path:?})),\n"))
+        .collect();
+    let code = format!("&[\n{entries}]\n");
+    std::fs::write(Path::new(&out).join("org_heads.rs"), code).expect("write the heads");
 }
 
 /// The environment's commit, when it is set and looks like one.

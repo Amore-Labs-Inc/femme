@@ -4,7 +4,9 @@
 //! (it is older than the app) there is nothing to show and the app looks as it did.
 
 pub mod fixture;
+pub mod head;
 pub mod model;
+pub mod portrait;
 pub mod source;
 
 use std::time::Duration;
