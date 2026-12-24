@@ -12,6 +12,7 @@ pub mod model;
 pub mod offer;
 pub mod portrait;
 pub mod source;
+pub mod view;
 
 use std::time::Duration;
 
