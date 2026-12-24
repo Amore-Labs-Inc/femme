@@ -137,6 +137,15 @@ impl Round {
         v
     }
 
+    /// Both first answers are in: the round is open, if a peek had not opened it already.
+    pub(super) fn all_in(&mut self) -> bool {
+        if !matches!(self.stage, Stage::Blind | Stage::Open) || self.anyone_thinking() {
+            return false;
+        }
+        self.stage = Stage::Open;
+        true
+    }
+
     /// Whether the user has done nothing with it yet.
     pub(super) fn untouched(&self) -> bool {
         self.kept.is_empty() && matches!(self.stage, Stage::Blind | Stage::Open)
@@ -283,11 +292,7 @@ pub(super) fn oops(e: CoreError) -> (u16, String) {
 fn settle(d: &Daemon, round: &str) {
     let opened = d.org.change(|st| {
         let r = st.round_mut(round)?;
-        if r.stage != Stage::Blind || r.anyone_thinking() {
-            return None;
-        }
-        r.stage = Stage::Open;
-        Some(r.clone())
+        r.all_in().then(|| r.clone())
     });
     let Some(r) = opened else { return };
     let me = d.me.clone();

@@ -198,3 +198,17 @@ fn a_round_the_user_worked_with_is_not_thrown_away() {
     r.kept.push("opus:pitch:0".into());
     assert!(!r.untouched());
 }
+
+#[test]
+fn a_round_opened_early_is_still_looked_over_once_both_are_in() {
+    let stage = |s: &str| serde_json::from_value(json!(s)).unwrap();
+    let mut r = round();
+    r.sides.get_mut("astra").unwrap().state = serde_json::from_value(json!("thinking")).unwrap();
+    assert!(!r.all_in());
+    r.stage = stage("open"); // a peek
+    assert!(!r.all_in());
+    r.sides.get_mut("astra").unwrap().state = serde_json::from_value(json!("ready")).unwrap();
+    assert!(r.all_in());
+    r.stage = stage("fight");
+    assert!(!r.all_in());
+}
