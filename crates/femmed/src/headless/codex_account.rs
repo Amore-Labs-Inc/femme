@@ -2,12 +2,15 @@
 //! `account/login/start` (never during a running turn): when the daemon's accounts change, when the
 //! turn ends, and before the chat's next message. A usage limit moves the chat to an account that
 //! has room and sends its last message once more; when every account is out the chat says which
-//! one resets first, and when. The chat never waits for a reset while an account has room.
+//! one resets first, and when, and waits ([`super::limit_wait`]): at that reset, or when the
+//! daemon's active account changes, it sends its last message once more. The chat never waits for
+//! a reset while an account has room.
 
 use chrono::DateTime;
 use femme_agents::{AgentStatus, ChatgptTokens, Error};
 use femme_proto::rpc::PromptHow;
 use femme_proto::state::Agent;
+use femme_proto::Id;
 use tokio::sync::watch;
 
 use super::{Actor, Daemon};
@@ -66,9 +69,14 @@ impl Actor {
         };
         match self.driver.set_account(&tokens_of(&t), &mut self.out) {
             Ok(()) => {
+                let moved = self.account_id.as_deref() != Some(t.account_id.as_str());
                 self.account_gen = Some(gen);
                 self.account_id = Some(t.account_id);
                 self.flush().await;
+                // another account: a chat that waited for usage goes on with it
+                if moved {
+                    self.limit_go(d).await;
+                }
             }
             // not initialized yet: the next call tries again
             Err(Error::State(_)) => {}
@@ -111,13 +119,21 @@ impl Actor {
                 }
                 Err(e) => format!("usage limit reached; the account could not be switched ({e})"),
             },
-            None => match d.codex_accounts.soonest_reset() {
-                Some((n, at)) => format!(
-                    "every account is out of usage: account {n} resets first, {}",
-                    when(at)
-                ),
-                None => "every account is out of usage".to_owned(),
-            },
+            None => {
+                let reset = d.codex_accounts.soonest_reset();
+                let text = match reset {
+                    Some((n, at)) => format!(
+                        "every account is out of usage: account {n} resets first, {}",
+                        when(at)
+                    ),
+                    None => "every account is out of usage".to_owned(),
+                };
+                self.event(d, &text);
+                // the chat waits for that reset, or for another account, and goes on by itself
+                let id = format!("x{}", Id::new());
+                self.limit_stopped(d, &id, None, reset.map(|(_, at)| at));
+                return;
+            }
         };
         self.event(d, &text);
     }

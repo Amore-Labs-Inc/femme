@@ -8,6 +8,10 @@
 //! `gave_up` (three automatic tries in a row hit the limit again). A daemon restart arms it again
 //! from that row. `"autoContinueAtUsageLimit": false` in `~/.claude/settings.json`, Claude Code's
 //! own setting, turns it off.
+//!
+//! A Codex chat waits the same way when every Codex account is out ([`super::codex_account`]):
+//! until the soonest reset, or until the daemon's active account changes; it then gets its last
+//! message once more.
 
 use std::path::Path;
 use std::time::Duration;
@@ -195,7 +199,9 @@ impl Actor {
         resets_at: Option<i64>,
     ) {
         let at = now();
-        let account = d.claude_reading.borrow().as_ref().map(|r| r.account);
+        let account = (self.agent == Agent::Claude)
+            .then(|| d.claude_reading.borrow().as_ref().map(|r| r.account))
+            .flatten();
         if let Some(old) = self.wait.take() {
             let w = LimitWait {
                 window: window.or(old.w.window),
@@ -239,12 +245,11 @@ impl Actor {
             && (self.wait.is_some() || auto_continue(&d.cfg.home))
     }
 
-    /// Sends the "continue" when the wait is over (the active account has room, or the reset has
-    /// passed) and the chat can take it: idle, no compaction running.
+    /// Goes on when the wait is over: the active account has room (Claude), or the reset has
+    /// passed. A Codex chat is brought onto the daemon's active account first.
     pub(super) async fn limit_check(&mut self, d: &Daemon) {
         let Some(w) = &self.wait else { return };
-        let now = Instant::now();
-        let due = w.timer.is_some_and(|t| t <= now);
+        let due = w.timer.is_some_and(|t| t <= Instant::now());
         let room = self.agent == Agent::Claude
             && d.claude_reading
                 .borrow()
@@ -253,26 +258,47 @@ impl Actor {
         if !due && !room {
             return;
         }
+        // an account that changed goes on from there ([`Actor::account_sync`])
+        self.account_sync(d).await;
+        self.limit_go(d).await;
+    }
+
+    /// The wait is over: sends what makes the chat go on, when it can take it (idle, no
+    /// compaction running). Claude gets the "continue" (its conversation holds the message that
+    /// stopped); Codex gets its last message once more, as after an account switch.
+    pub(super) async fn limit_go(&mut self, d: &Daemon) {
+        if self.wait.is_none() {
+            return;
+        }
+        let text = match (self.agent, &self.last_prompt) {
+            (Agent::Codex, Some((last, _))) => last.clone(),
+            _ => RESUME.to_owned(),
+        };
         let takes = self.live
             && self.ready().is_ok()
             && self.driver.status() == AgentStatus::Idle
             && self.recompact.is_none()
             && self.moving.is_none();
-        let sent = takes.then(|| self.driver.prompt(RESUME, PromptHow::Queue, &mut self.out));
+        let sent = takes.then(|| self.driver.prompt(&text, PromptHow::Queue, &mut self.out));
         if let Some(Err(e)) = &sent {
             tracing::warn!(sid = %self.sid, %e, "the chat was not continued after its usage limit");
         }
+        let now = Instant::now();
         if !matches!(sent, Some(Ok(()))) {
             // a turn that runs ends the wait itself, or stops at the limit and renews it; a
             // reading with room comes again by itself
-            if let Some(w) = self.wait.as_mut().filter(|_| due) {
-                w.timer = Some(now + RETRY);
+            if let Some(w) = self.wait.as_mut() {
+                if w.timer.is_some_and(|t| t <= now) {
+                    w.timer = Some(now + RETRY);
+                }
             }
             return;
         }
         self.flush().await;
         self.quiet_since = now;
         self.limit_tries += 1;
+        // Codex: not sent a third time by the switch a new limit would bring
+        self.limit_retry = true;
         self.limit_end(d, LimitState::WentOn);
         self.update(d, None, |s| {
             s.status = SessionStatus::Working;
@@ -439,6 +465,56 @@ mod tests {
         assert_eq!((v.len(), v[0].0), (1, ItemStatus::Completed));
         assert_eq!(v[0].1.state, LimitState::WentOn);
         assert!(rig.a.wait.is_none() && rig.a.limit_push().is_none());
+    }
+
+    /// Every Codex account is out: the chat waits like a Claude one, and at the reset its last
+    /// message goes to the agent once more, once.
+    #[tokio::test]
+    async fn a_codex_chat_sends_its_last_message_again_after_the_reset_once() {
+        let rig = &mut Rig::new(Mode::Headless).await;
+        rig.row();
+        let d = rig.d.clone();
+        rig.a.agent = Agent::Codex;
+        rig.a.driver = femme_agents::driver_for(Agent::Codex);
+        rig.a.live = true;
+        // the process started and answered `initialize`
+        let launch = femme_agents::Launch {
+            cwd: "/w".into(),
+            ..Default::default()
+        };
+        rig.a.driver.on_start(&launch, &mut rig.a.out);
+        let init: Value = serde_json::from_str(&rig.a.out.lines()[0]).unwrap();
+        let answer = json!({"id": init["id"], "result": {}}).to_string();
+        rig.a.driver.on_line(0, answer.as_bytes(), &mut rig.a.out);
+        rig.a.flush().await;
+        rig.a.account_id = Some("acc-1".into());
+        rig.a.account_prompted("sort the photos", PromptHow::Queue);
+
+        // the turn failed at the limit, and no account has room
+        rig.a.account_limit_seen();
+        rig.a.account_sync(&d).await;
+        let v = rows(rig);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(
+            (v[0].0, v[0].1.state),
+            (ItemStatus::InProgress, LimitState::Waiting)
+        );
+        let sent = |rig: &Rig| -> Vec<String> {
+            let held = rig.a.driver.held_prompts();
+            held.into_iter().map(|h| h.text).collect()
+        };
+        rig.a.limit_check(&d).await;
+        assert!(sent(rig).is_empty(), "not before the reset");
+
+        // the reset passes
+        rig.a.wait.as_mut().unwrap().timer = Some(Instant::now());
+        rig.a.on_timer(&d).await;
+        assert_eq!(sent(rig), ["sort the photos"], "the last message again");
+        assert!(rig.a.limit_retry && rig.a.wait.is_none());
+        assert_eq!(rows(rig)[0].1.state, LimitState::WentOn);
+        rig.a.on_timer(&d).await;
+        rig.a.limit_check(&d).await;
+        assert_eq!(sent(rig).len(), 1, "once");
     }
 
     /// A gateway model has no account of the box behind it: nothing waits for one.
