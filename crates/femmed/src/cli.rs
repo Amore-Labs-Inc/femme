@@ -237,6 +237,11 @@ pub enum Command {
         #[command(subcommand)]
         cmd: Option<TeamCmd>,
     },
+    /// The org chart: with no more words, who there is, what each owns and the chats filed there.
+    Org {
+        #[command(subcommand)]
+        cmd: Option<crate::org::cli::OrgCmd>,
+    },
     /// Puts a question to a guest's gateway chat (the one their femme MCP `ask` reaches) and
     /// prints its answer: how Exposure Instinct hands on a teammate's WhatsApp message.
     Ask {
@@ -1197,6 +1202,7 @@ pub async fn run(cli: Cli) -> ExitCode {
                 }
             }
         }
+        Command::Org { cmd } => finish("org", crate::org::cli::run(cmd).await),
         Command::Team { all, cmd } => {
             let ask = match cmd {
                 None => crate::team::Ask::List { all },

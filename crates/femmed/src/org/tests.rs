@@ -1,0 +1,180 @@
+use std::path::Path;
+
+use super::filing::{named, pairs, unmarked};
+use super::people::{instructions, seat_everyone};
+use super::rounds::parse;
+use super::*;
+
+fn state() -> State {
+    let mut st = State::default();
+    seat_everyone(&mut st.people);
+    st
+}
+
+#[test]
+fn an_answer_is_cut_into_lines_the_user_can_pick() {
+    let (roast, pitch) = parse(
+        "## Counterpoint\n- the sidebar already\n  shows this\n\n## Pitch\n- one button\n* and a key\n",
+    );
+    assert_eq!(roast, ["the sidebar already shows this"]);
+    assert_eq!(pitch, ["one button", "and a key"]);
+    // bold headings, and paragraphs instead of bullets
+    let (roast, pitch) =
+        parse("**Counterpoint:**\nToo slow.\n\n**Pitch**\nCache it.\n\nThen measure.");
+    assert_eq!(roast, ["Too slow."]);
+    assert_eq!(pitch, ["Cache it.", "Then measure."]);
+}
+
+#[test]
+fn an_idea_that_holds_has_no_counterpoint() {
+    for none in ["none", "- none", "None.", "- *none*", "- No counterpoint."] {
+        let (roast, pitch) = parse(&format!("## Counterpoint\n{none}\n## Pitch\n- do it"));
+        assert!(roast.is_empty(), "{none}: {roast:?}");
+        assert_eq!(pitch, ["do it"]);
+    }
+    // one that only starts with the word is one
+    let (roast, _) = parse("## Counterpoint\n- none of the phones can draw this\n## Pitch\n- x");
+    assert_eq!(roast.len(), 1);
+}
+
+#[test]
+fn an_answer_without_headings_is_all_pitch() {
+    let (roast, pitch) = parse("- first\n- second");
+    assert!(roast.is_empty());
+    assert_eq!(pitch, ["first", "second"]);
+}
+
+fn round() -> Round {
+    let side = |roast: &str, pitch: &str| json!({"state": "ready", "roast": [roast], "pitch": [pitch, "more"], "shot": ["hit"]});
+    serde_json::from_value(json!({
+        "id": "01MAMJNSMNQCRFREE9MTK3F9AB", "person": "femme", "text": "an idea", "at": 1,
+        "stage": "blind", "sides": {"opus": side("a", "b"), "astra": side("c", "d")},
+        "same": [], "kept": [], "winner": null, "notes": []
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_blind_round_shows_who_is_ready_and_nothing_they_said() {
+    let mut r = round();
+    let v = r.shown();
+    assert_eq!(v["sides"]["opus"]["state"], "ready");
+    assert_eq!(v["sides"]["opus"]["roast"], json!([]));
+    assert_eq!(v["sides"]["astra"]["pitch"], json!([]));
+    assert!(!v.to_string().contains("seen"));
+    r.stage = serde_json::from_value(json!("open")).unwrap();
+    assert_eq!(r.shown()["sides"]["astra"]["pitch"][0], "d");
+}
+
+#[test]
+fn a_shot_is_held_back_until_both_are_in() {
+    let mut r = round();
+    r.stage = serde_json::from_value(json!("fight")).unwrap();
+    let thinking = serde_json::from_value(json!("thinking")).unwrap();
+    r.sides.get_mut("astra").unwrap().state = thinking;
+    let v = r.shown();
+    assert_eq!(v["sides"]["opus"]["shot"], json!([]));
+    // the first answers stay on show
+    assert_eq!(v["sides"]["opus"]["pitch"][0], "b");
+}
+
+#[test]
+fn the_file_keeps_filing_and_adds_who_is_new() {
+    let dir = tempfile::tempdir().unwrap();
+    let org = Org::load(dir.path(), dir.path());
+    let sid = Sid::new();
+    org.change(|st| {
+        st.people.retain(|p| p.id != "cola");
+        st.people[1].title = "Renamed".into();
+        st.filed.insert(sid, "femme".into());
+    });
+    let again = Org::load(dir.path(), dir.path());
+    again.read(|st| {
+        assert_eq!(st.filed.get(&sid).map(String::as_str), Some("femme"));
+        assert_eq!(st.people[1].title, "Renamed");
+        assert!(st.person("cola").is_some());
+        assert_eq!(st.people.iter().filter(|p| p.top).count(), 1);
+    });
+}
+
+#[test]
+fn a_file_that_does_not_read_is_put_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("org.json"), "{ half").unwrap();
+    let org = Org::load(dir.path(), dir.path());
+    org.change(|_| ());
+    let bad = std::fs::read_to_string(dir.path().join("org.json.bad")).unwrap();
+    assert_eq!(bad, "{ half");
+}
+
+#[test]
+fn a_spawned_chat_belongs_where_its_parent_does() {
+    let mut st = state();
+    let (boss, worker, helper, stray) = (Sid::new(), Sid::new(), Sid::new(), Sid::new());
+    st.people[2].seats[0].sid = Some(boss);
+    let parent = |s: Sid| {
+        [(worker, boss), (helper, worker)]
+            .iter()
+            .find(|(c, _)| *c == s)
+            .map(|(_, p)| *p)
+    };
+    assert_eq!(st.person_of(boss, parent), Some("inference"));
+    assert_eq!(st.person_of(helper, parent), Some("inference"));
+    assert_eq!(st.person_of(stray, parent), None);
+    // filed by hand wins over the parent
+    st.filed.insert(worker, "cola".into());
+    assert_eq!(st.person_of(helper, parent), Some("cola"));
+    // a loop in the data ends
+    assert_eq!(st.person_of(stray, Some), None);
+}
+
+#[test]
+fn the_small_models_answers_are_read_strictly() {
+    let st = state();
+    assert_eq!(named(&st, " Cola.\n").as_deref(), Some("cola"));
+    assert_eq!(named(&st, "none"), None);
+    assert_eq!(named(&st, "I think it is femme"), None);
+    assert_eq!(pairs("A0=B1, A1=B0", 2, 2), [(0, 1), (1, 0)]);
+    assert_eq!(pairs("A0=B7 none B1=A0", 2, 2), []);
+}
+
+#[test]
+fn a_moved_message_leaves_its_mark_behind() {
+    assert_eq!(unmarked("[round k3f9ab]\nfix it\nnow"), "fix it\nnow");
+    assert_eq!(unmarked("fix it\nnow"), "fix it\nnow");
+}
+
+#[test]
+fn a_co_lead_is_told_about_rounds_and_a_single_manager_is_not() {
+    let st = state();
+    let book = Path::new("/home/x/org/femme/NOTEBOOK.md");
+    let of = |id: &str| {
+        let p = st.person(id).unwrap();
+        instructions(p, &p.seats[0], &st.people, book)
+    };
+    let femme = of("femme");
+    assert!(femme.contains("[round …]") && femme.contains("disagree for the sake of it"));
+    assert!(femme.contains("`cola` (Coca-Cola)") && !femme.contains("- `femme`"));
+    assert!(!of("cola").contains("[round …]"));
+    assert!(of("inference").contains("never a Claude"));
+}
+
+#[test]
+fn files_are_uploads_or_paths() {
+    let hex = "0f".repeat(32);
+    let v = json!({"files": ["/tmp/a.png", {"name": "b.png", "blob": hex}]});
+    let (blobs, paths) = files(&v).unwrap();
+    assert_eq!(paths, ["/tmp/a.png"]);
+    assert_eq!(blobs[0].blob, [15u8; 32]);
+    for bad in ["zz".repeat(32), "0f".into(), "é".repeat(32)] {
+        assert!(files(&json!({"files": [{"name": "x", "blob": bad}]})).is_err());
+    }
+}
+
+#[test]
+fn only_its_own_paths_are_the_orgs() {
+    assert!(is_ours("/api/org") && is_ours("/api/org?since=1") && is_ours("/api/org/say"));
+    assert!(!is_ours("/api/organs"));
+    assert_eq!(feature("POST", "/api/org/fight"), Some("org: fight"));
+    assert_eq!(feature("GET", "/api/org"), None);
+}

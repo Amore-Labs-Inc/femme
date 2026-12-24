@@ -1941,6 +1941,9 @@ impl Actor {
         }
         if f.turn_started {
             let _ = self.machine.step(Ev::TurnStarted);
+            if live_line {
+                crate::org::turn_started(d, self.sid);
+            }
         }
         if live_line {
             self.log_turns(d, &f.puts);
@@ -1959,6 +1962,9 @@ impl Actor {
         }
         if f.turn_ended {
             let _ = self.machine.step(Ev::TurnEnded { now: self.ms() });
+            if live_line {
+                crate::org::turn_ended(d, self.sid);
+            }
             // the first turn done: a chat with no title yet gets one
             if !self.titled {
                 if let Ok(s) = d.session(self.sid) {

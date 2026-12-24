@@ -47,6 +47,8 @@ pub struct Daemon {
     pub(crate) me: Weak<Daemon>,
     /// The Codex accounts: the chats and the compat layer share this one.
     pub codex_accounts: Arc<CodexAccounts>,
+    /// The org chart: who the user talks with, and whose each chat is.
+    pub(crate) org: crate::org::Org,
 }
 
 impl Daemon {
@@ -72,7 +74,9 @@ impl Daemon {
             .with_base(cfg.ntfy_url.clone())
             .with_store(store.clone());
         let codex_accounts = CodexAccounts::new(cfg.home.clone(), cfg.state_dir.clone());
+        let org = crate::org::Org::load(&cfg.state_dir, &cfg.home);
         Ok(Arc::new_cyclic(|me| Daemon {
+            org,
             cfg,
             store,
             hub,

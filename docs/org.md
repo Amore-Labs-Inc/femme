@@ -10,8 +10,11 @@ an ordinary chat on one model) and a notebook of what the user wants. Every othe
   words, their screenshots by path), hands it to a worker with `femmed spawn` or `femmed send`, and
   checks what comes back against the request before the user sees it. It may read and look things up.
 - A person with two seats is a pair of **co-leads**: every message goes to both, neither sees the
-  other's answer, and each answers with a short roast of the idea and a pitch of its own
-  (a **round**, below). Small things belong in a one-off chat, not here.
+  other's answer, and each answers with its counterpoint, if it has a real one, and a pitch of its
+  own (a **round**, below). Small things belong in a one-off chat, not here.
+- Nobody disagrees for the sake of it. A counterpoint names what would go wrong and why; with
+  none, the honest answer is that the idea holds. The same goes for the fight, where giving the
+  other side a point is a good answer, and for whoever checks the work.
 - Inference has no Claude: not in its seats, not among its workers.
 - When a topic belongs to someone else, a manager offers to move the user there (an **offer**).
   It does so once per topic, and never for a quick question.
@@ -67,13 +70,15 @@ A round:
 - A line's id is `<seat>:<roast|pitch|shot>:<index>`. A line is markdown.
 - `blind`: a side that is `ready` carries no lines yet; both flip at once when neither is
   `thinking`. `peek` opens it early.
-- `same`: roasts that say the same thing though neither side saw the other.
+- `roast` holds the counterpoints. Empty on a side that is `ready` means it has none.
+- `same`: counterpoints that say the same thing though neither side saw the other.
 - `shot`: what each side said in the fight, once it has seen the other.
+- In `fight` a side that is `thinking` is still taking its shot; both shots show at once too.
 - `notes`: what the winner reported and the checker found after `run`.
 
 | Call | Body | Does |
 |---|---|---|
-| `POST /api/org/say` | `{person, text, files: ["/path"]}` | co-leads: starts a round; one seat: prompts it. Answers `{round}` or `{sid}` |
+| `POST /api/org/say` | `{person, text, files: [{name, blob}]}` | co-leads: starts a round; one seat: prompts it. Answers `{round}` or `{sid}` |
 | `POST /api/org/keep` | `{round, line, on}` | puts a line in the plan, or takes it out |
 | `POST /api/org/peek` | `{round}` | opens a blind round early |
 | `POST /api/org/fight` | `{round}` | shows each side the other's answer; each takes one shot |
@@ -82,6 +87,9 @@ A round:
 | `POST /api/org/file` | `{sid, person}` | files a chat (`person: null`: nowhere) |
 | `POST /api/org/open` | `{person}` | makes sure its seats have chats; answers `{sids}` |
 
+A file is `{name, blob}` with the blob's hash in hex, uploaded first (`Req::BlobPut`), or a path on
+the box as a string. An offer's `from` may be either seat of a pair of co-leads.
+
 An error is `{ "error": "words for the user" }` with a 4xx status.
 
 ## Commands for the agents
@@ -89,6 +97,7 @@ An error is `{ "error": "words for the user" }` with a 4xx status.
 - `femmed org`: who there is, what each owns, which chats are filed there.
 - `femmed org move <person> "<why>"`: offers the user to move there. The agent then ends its turn.
 - `femmed org file <chat> <person>`: files a chat.
+- `femmed org notebook [--set]`: prints the notebook of the seat it runs in, or replaces it with stdin.
 
 A new chat is filed after its first turn, by the small model, among the areas above. A chat
 spawned by a manager or a branch is filed where its parent is.

@@ -31,6 +31,7 @@ mod mcp;
 mod models;
 mod providers;
 pub mod notify;
+mod org;
 pub mod router;
 pub mod guest;
 pub mod team;
