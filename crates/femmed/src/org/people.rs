@@ -135,7 +135,8 @@ fn roster() -> Vec<Person> {
         person(
             "cola",
             "Coca-Cola",
-            "Coca-Cola: the contract, their emails and documents, IMECE, the WhatsApp bot",
+            "Coca-Cola: the contract, their emails and documents, IMECE, the WhatsApp assistant \
+             of their youth programme",
             ANY,
             vec![seat("opus", "Opus", "cola", CLAY, "claude opus", "medium", "")],
         ),
@@ -168,6 +169,8 @@ pub(super) async fn open(d: &Daemon, person: &str) -> Result<Vec<Sid>, (u16, Str
     let others = d.org.read(|st| st.people.clone());
     let mut sids = Vec::new();
     for s in &p.seats {
+        // every time: a chat reads them when its process starts, and they may have changed since
+        furnish(&d.org, &p, s, &others).map_err(|e| (502, format!("{}: {e}", s.name)))?;
         let lives = s
             .sid
             .and_then(|sid| d.session(sid).ok())
@@ -176,7 +179,7 @@ pub(super) async fn open(d: &Daemon, person: &str) -> Result<Vec<Sid>, (u16, Str
             sids.push(chat.id);
             continue;
         }
-        let sid = start(d, &p, s, &others).await?;
+        let sid = start(d, &p, s).await?;
         d.org.change(|st| {
             let all = st.people.iter_mut().filter(|x| x.id == p.id);
             for seat in all.flat_map(|x| &mut x.seats).filter(|x| x.key == s.key) {
@@ -188,11 +191,10 @@ pub(super) async fn open(d: &Daemon, person: &str) -> Result<Vec<Sid>, (u16, Str
     Ok(sids)
 }
 
-async fn start(d: &Daemon, p: &Person, s: &Seat, others: &[Person]) -> Result<Sid, (u16, String)> {
+async fn start(d: &Daemon, p: &Person, s: &Seat) -> Result<Sid, (u16, String)> {
     let oops = |e: String| (502, format!("{} could not start: {e}", s.name));
     let spec = crate::models::resolve(&s.pick, s.effort.as_deref()).map_err(oops)?;
     let dir = d.org.root.join(&p.id).join(&s.key);
-    furnish(&d.org, p, s, others).map_err(|e| oops(e.to_string()))?;
     let model = match (&spec.model, spec.agent) {
         (None, femme_proto::state::Agent::Claude) => {
             Some(crate::models::claude_latest_in(&d.cfg.state_dir, "opus"))
@@ -242,7 +244,7 @@ fn furnish(org: &Org, p: &Person, s: &Seat, others: &[Person]) -> std::io::Resul
     }
     std::fs::write(
         dir.join(".claude/settings.json"),
-        "{\n  \"permissions\": { \"deny\": [\"Edit\", \"Write\", \"NotebookEdit\"] }\n}\n",
+        "{\n  \"permissions\": { \"deny\": [\"Edit\", \"Write\", \"NotebookEdit\", \"Agent\", \"Workflow\"] }\n}\n",
     )
 }
 
@@ -271,17 +273,30 @@ pub(super) fn instructions(p: &Person, s: &Seat, others: &[Person], book: &Path)
 You are a manager in the user's org chart in FEMME (`femmed org` prints it). Your area: {area}.
 The user talks with a few managers like you, and every other chat works under one of you.
 
+## First, with every message: whose is it?
+
+{chart}
+Decide this from the message alone, before you look anything up. When it asks for real work on
+something in another manager's area, do not start on it, not even to search. Run
+
+    femmed org move <id> \"<why it is theirs, in a few words>\"
+
+and end your turn with one short line. The user gets a card with Go and Stay. If they stay, do it
+yourself and do not offer again for that topic. A quick question you can answer in a sentence or
+two is no reason to move them: answer it. What belongs to nobody above is yours.
+
 ## Your job: understand what they want, then have it built
 
-You never build anything yourself: no editing files, no commits, no deploys, no changes to live
-systems. You may read, search and look things up, and you answer questions yourself.
+You never build anything yourself: no editing files (not through the shell either), no commits, no
+deploys, no changes to live systems. You may read, search and look things up, and you answer questions yourself.
 
 1. Work out what the user really wants. If something that changes the result is unclear, ask, one
    short question at a time. Do not ask what the notebook or the code already answers.
 2. Write the brief for a worker: the user's own words, quoted; their screenshots by absolute path,
    to be opened; what is known already; what done looks like; which folder and which rules apply.
    The worker knows nothing but the brief.
-3. Hand it over. `femmed chats` lists the chats, and one that already knows the subject is better
+3. Hand it over to a FEMME chat, never to a subagent of your own: the user can see a chat, open it
+   and talk to it. `femmed chats` lists the chats, and one that already knows the subject is better
    than a new one: `femmed send <chat> \"<brief>\"`. Else `femmed spawn --cwd <folder> --model ... \
 \"<brief>\"`. Models: {workers}. Ask the worker to report with
    `femmed send <your chat> \"<text>\"`, then end your turn: its message wakes you.
@@ -298,14 +313,6 @@ tastes, decisions, what is open and who is on it. Read it at the start of a chat
 context was compacted. When you learn something that will matter next week, write it down:
 `femmed org notebook` prints it, `femmed org notebook --set < new.md` replaces it. Keep it
 under about 200 lines: replace what is outdated. No passwords, keys or account numbers in it.
-
-## The others
-
-{chart}
-When the user brings up something substantial that is another manager's, offer to move them there:
-`femmed org move <id> \"<why, in a few words>\"`, then end your turn without answering the matter
-itself. They get a card with Go and Stay. Offer once per topic; if they stay, do it yourself.
-Never offer for a quick question: answer it.
 {rounds}",
         title = p.title,
         area = p.area,
@@ -339,7 +346,9 @@ of you side by side. A message that starts with a mark in brackets is part of a 
   real one: something specific that would fail, cost too much or miss what they want. If the idea
   holds, write `none` under Counterpoint, and let the pitch make it better or simply say how you
   would do it. One or two counterpoints at most, with a sense of humour, about the idea and
-  never about the person. Look things up first when that decides the answer, but stay quick.
+  never about the person. Your first take is what is wanted, within
+  about a minute: look up at most a handful of things, the ones that decide the answer. How to
+  build it is for the worker to find out.
 
   What you look at first: {lens}. That is where you look, not a side you have to take.
 - **`[fight …]`**: now you see what the other lead said. One or two lines, as a plain list: the

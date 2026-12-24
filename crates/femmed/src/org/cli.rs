@@ -25,6 +25,16 @@ pub enum OrgCmd {
         chat: String,
         person: String,
     },
+    /// Say something to a person as the user would: co-leads answer it as a round
+    Say { person: String, text: String },
+    /// One call of the org's API, as the apps make it (docs/org.md)
+    #[command(hide = true)]
+    Call {
+        method: String,
+        path: String,
+        #[arg(default_value = "{}")]
+        body: String,
+    },
     /// Print the notebook of the manager this runs in, or replace it with stdin
     Notebook {
         /// Replace it with what stdin holds
@@ -97,6 +107,16 @@ pub async fn run(cmd: Option<OrgCmd>) -> anyhow::Result<String> {
                     .into(),
             )
         }
+        Some(OrgCmd::Say { person, text }) => {
+            let body = json!({"person": person, "text": text});
+            ask(&srv, "POST", "/api/org/say", body).await?;
+            Ok(format!("said to {person}"))
+        }
+        Some(OrgCmd::Call { method, path, body }) => {
+            let method = method.to_uppercase();
+            let v = ask(&srv, &method, &path, serde_json::from_str(&body)?).await?;
+            Ok(serde_json::to_string(&v)?)
+        }
         Some(OrgCmd::File { chat, person }) => {
             let chats = srv.open().await;
             let s = find(&chats, &chat)?;
@@ -149,7 +169,7 @@ fn list(org: &Value, chats: &[femme_proto::state::Session]) -> String {
 
 /// The notebook of the seat whose folder this runs in: `~/org/<person>/NOTEBOOK.md`.
 fn notebook(set: bool) -> anyhow::Result<String> {
-    let root = crate::cli::home_dir()?.join("org");
+    let root = super::root(&crate::cli::home_dir()?);
     let here = std::env::current_dir()?;
     let person = here
         .strip_prefix(&root)

@@ -38,6 +38,12 @@ fn an_idea_that_holds_has_no_counterpoint() {
 }
 
 #[test]
+fn a_draft_before_the_answer_is_left_out() {
+    let twice = "## Counterpoint\n- draft\n## Pitch\n- draft\n(fine.)## Counterpoint\n- real\n## Pitch\n- go";
+    assert_eq!(parse(twice), (vec!["real".into()], vec!["go".into()]));
+}
+
+#[test]
 fn an_answer_without_headings_is_all_pitch() {
     let (roast, pitch) = parse("- first\n- second");
     assert!(roast.is_empty());
@@ -133,7 +139,9 @@ fn the_small_models_answers_are_read_strictly() {
     let st = state();
     assert_eq!(named(&st, " Cola.\n").as_deref(), Some("cola"));
     assert_eq!(named(&st, "none"), None);
-    assert_eq!(named(&st, "I think it is femme"), None);
+    assert_eq!(named(&st, "I think it is femme").as_deref(), Some("femme"));
+    assert_eq!(named(&st, "none, or maybe femme"), None);
+    assert_eq!(named(&st, "either femme or cola"), None);
     assert_eq!(pairs("A0=B1, A1=B0", 2, 2), [(0, 1), (1, 0)]);
     assert_eq!(pairs("A0=B7 none B1=A0", 2, 2), []);
 }
@@ -177,4 +185,12 @@ fn only_its_own_paths_are_the_orgs() {
     assert!(!is_ours("/api/organs"));
     assert_eq!(feature("POST", "/api/org/fight"), Some("org: fight"));
     assert_eq!(feature("GET", "/api/org"), None);
+}
+
+#[test]
+fn a_round_the_user_worked_with_is_not_thrown_away() {
+    let mut r = round();
+    assert!(r.untouched());
+    r.kept.push("opus:pitch:0".into());
+    assert!(!r.untouched());
 }

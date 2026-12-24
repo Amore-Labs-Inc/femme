@@ -45,6 +45,17 @@ pub(crate) struct Offer {
     pub to: String,
     pub why: String,
     pub at: i64,
+    /// The agent itself offered and ended its turn: a Stay has to tell it to go on.
+    #[serde(default)]
+    pub asked: bool,
+}
+
+/// The user chose to stay: that chat, the person not to offer for a while, and when.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Stayed {
+    pub from: Sid,
+    pub to: String,
+    pub at: i64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -56,6 +67,7 @@ pub(crate) struct State {
     /// Chats the small model has looked at: one it could not place is not asked about again.
     pub looked: BTreeSet<Sid>,
     pub offers: Vec<Offer>,
+    pub stayed: Vec<Stayed>,
     pub rounds: BTreeMap<String, Vec<Round>>,
 }
 
@@ -121,7 +133,7 @@ impl Org {
         let rev = tokio::sync::watch::Sender::new(st.rev);
         Org {
             path,
-            root: home.join("org"),
+            root: root(home),
             st: Mutex::new(st),
             rev,
             opening: Default::default(),
@@ -143,6 +155,11 @@ impl Org {
         self.rev.send_replace(st.rev);
         out
     }
+}
+
+/// Where the notebooks and the seats' folders are (`FEMME_ORG` names another place, for a test).
+fn root(home: &Path) -> PathBuf {
+    std::env::var_os("FEMME_ORG").map_or_else(|| home.join("org"), PathBuf::from)
 }
 
 fn save(path: &Path, st: &State) -> std::io::Result<()> {
@@ -373,11 +390,23 @@ pub(crate) fn turn_ended(d: &Daemon, sid: Sid) {
     });
 }
 
-/// A seat's turn started: its head wakes up.
+/// A seat's turn started: its head wakes up, and what the user said to a manager who is alone is
+/// looked over for whose it is (a round is looked over where it starts).
 pub(crate) fn turn_started(d: &Daemon, sid: Sid) {
-    if d.org.read(|st| st.seat_of(sid).is_some()) {
-        d.org.change(|_| ());
+    let Some(seats) = d.org.read(|st| Some(st.seat_of(sid)?.0.seats.len())) else {
+        return;
+    };
+    d.org.change(|_| ());
+    if seats > 1 {
+        return;
     }
+    let me = d.me.clone();
+    tokio::spawn(async move {
+        // the message is stored by the caller, after this returns
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let Some(d) = me.upgrade() else { return };
+        filing::look(&d, sid, &filing::newest_words(&d, sid)).await;
+    });
 }
 
 /// A short id for a round or an offer.

@@ -20,6 +20,11 @@ use crate::core::{CoreError, PaneRef};
 use crate::daemon::Daemon;
 use crate::session::MAIN;
 
+/// Said with every round, on the mark's line: a model that is good at its job reads the whole
+/// codebase before it has an opinion.
+const QUICK: &str = "Your first take, within a minute, five lookups at most, nothing built. \
+    Answer only with `## Counterpoint` (bullets, or none if the idea holds) and `## Pitch` \
+    (two to four bullets), 120 words in all, no code.";
 /// How long a chat that is still starting is asked again.
 const START_WAIT: Duration = Duration::from_secs(60);
 
@@ -132,6 +137,11 @@ impl Round {
         v
     }
 
+    /// Whether the user has done nothing with it yet.
+    pub(super) fn untouched(&self) -> bool {
+        self.kept.is_empty() && matches!(self.stage, Stage::Blind | Stage::Open)
+    }
+
     /// The line an id (`opus:pitch:0`) names.
     fn line(&self, id: &str) -> Option<&str> {
         let mut parts = id.split(':');
@@ -192,8 +202,20 @@ pub(super) async fn say(
         let over = all.len().saturating_sub(ROUNDS_KEPT);
         all.drain(..over);
     });
+    let (me, first, said) = (d.me.clone(), sids[0], text.clone());
+    tokio::spawn(async move {
+        let Some(d) = me.upgrade() else { return };
+        super::filing::look(&d, first, &said).await;
+    });
     for (key, sid) in keys.into_iter().zip(sids) {
-        post(d, &id, key, sid, format!("{mark}\n{text}"), blobs.clone());
+        post(
+            d,
+            &id,
+            key,
+            sid,
+            format!("{mark} {QUICK}\n{text}"),
+            blobs.clone(),
+        );
     }
     Ok(json!({ "round": id }))
 }
@@ -403,7 +425,10 @@ pub(super) async fn run(d: &Daemon, round: &str, winner: Option<&str>) -> Said {
         .collect();
     let text = format!(
         "{}\nThe user picked you to run this. What they said:\n\n{}\n\nThe lines they kept, as \
-         the plan:\n{}\n\nBrief a worker and see it through.",
+         the plan:\n{}\n\nBrief a worker (`femmed send` to a chat that \
+         knows the subject, or `femmed spawn`; not a subagent) and end your turn: its report wakes \
+         you. Check what it made yourself. Once it is right, start your message with `DONE:` and \
+         say what came out and where to see it.",
         r.mark("run"),
         r.text,
         match plan.is_empty() {
@@ -484,6 +509,13 @@ pub(super) fn text_of(d: &Daemon, i: &Item) -> String {
 /// The lines under each heading of an answer: (counterpoints, pitch). A line goes on over the
 /// indented ones after it; an answer with no headings is all pitch.
 pub(super) fn parse(answer: &str) -> (Vec<String>, Vec<String>) {
+    // a model that wrote a draft first, then the answer: the last one counts, even when it starts
+    // at the end of the draft's line
+    let last = ["## Counterpoint", "## Roast"]
+        .iter()
+        .filter_map(|h| answer.rfind(h))
+        .max();
+    let answer = &answer[last.unwrap_or(0)..];
     let (mut roast, mut pitch) = (Vec::new(), Vec::new());
     let (mut in_roast, mut open) = (false, false);
     for raw in answer.lines() {

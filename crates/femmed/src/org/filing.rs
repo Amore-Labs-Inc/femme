@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 
 use super::rounds::{oops, say, send, text_of};
 use super::{at, bad, new_id, Offer, Round, Said, State};
+use crate::core::Core;
 use crate::daemon::Daemon;
 use crate::session::{find_on_path, gateway_env};
 
@@ -140,12 +141,26 @@ fn question(st: &State, label: Option<&str>, cwd: &str, said: &str) -> String {
     )
 }
 
-/// The person an answer names, if it names one.
+/// The person an answer names: its first word, else the only one it names at all.
 pub(super) fn named(st: &State, answer: &str) -> Option<String> {
-    let word = answer
-        .trim_matches(|c: char| !c.is_alphanumeric())
-        .to_lowercase();
-    st.person(&word).map(|p| p.id.clone())
+    let low = answer.to_lowercase();
+    let mut words = low
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty());
+    let first = words.next()?;
+    if first == "none" {
+        return None;
+    }
+    if let Some(p) = st.person(first) {
+        return Some(p.id.clone());
+    }
+    let mut all: Vec<&str> = words.filter(|w| st.person(w).is_some()).collect();
+    all.sort_unstable();
+    all.dedup();
+    match all[..] {
+        [one] => Some(one.to_owned()),
+        _ => None,
+    }
 }
 
 /// The counterpoints of a round that say the same thing, as pairs of line ids.
@@ -192,8 +207,93 @@ pub(super) fn pairs(answer: &str, left: usize, right: usize) -> Vec<(usize, usiz
         .collect()
 }
 
+/// Words too few to say whose they are ("yes, do it").
+const FEW: usize = 25;
+/// How long a Stay keeps the same offer away.
+const STAYED_MS: i64 = 6 * 3600 * 1000;
+
+/// Whose the user's message to a manager is, by the small model, and an offer when it is clearly
+/// someone else's. A model busy with the work itself does not stop to ask this reliably, so the
+/// daemon does; the agent may still offer by itself.
+pub(super) async fn look(d: &Daemon, from: Sid, text: &str) {
+    let text = unmarked(text).trim();
+    let ours = [
+        "(FEMME:",
+        "[from FEMME chat",
+        "[run ",
+        "[check ",
+        "[fight ",
+        "/",
+    ];
+    if text.chars().count() < FEW || ours.iter().any(|o| text.starts_with(o)) {
+        return;
+    }
+    // what was offered for the message before is of no use for this one
+    d.org.change(|st| st.offers.retain(|o| o.from != from));
+    let Some((here, ask)) = d.org.read(|st| {
+        let here = st.seat_of(from)?.0;
+        Some((here.id.clone(), whose(st, here, text)))
+    }) else {
+        return;
+    };
+    let model = match here.as_str() {
+        NO_CLAUDE => DEEPSEEK.to_owned(),
+        _ => crate::models::claude_latest("haiku"),
+    };
+    let Some(answer) = small(d, &model, &ask).await else {
+        return;
+    };
+    let (who, why) = answer.split_once('|').unwrap_or((&answer, ""));
+    let Some(to) = d.org.read(|st| named(st, who)).filter(|to| *to != here) else {
+        return;
+    };
+    let now = at();
+    let stayed = d.org.read(|st| {
+        let same = |s: &&super::Stayed| s.from == from && s.to == to && now - s.at < STAYED_MS;
+        st.stayed.iter().any(|s| same(&s))
+    });
+    if !stayed {
+        let _ = put(d, from, &to, why.trim().trim_end_matches('.'), false);
+    }
+}
+
+/// The question whose a message is, as the small model reads it.
+fn whose(st: &State, here: &super::Person, text: &str) -> String {
+    let who: String = st
+        .people
+        .iter()
+        .map(|p| format!("{}: {}\n", p.id, p.area))
+        .collect();
+    let said: String = text.chars().take(1500).collect();
+    format!(
+        "The user wrote this to {}, one of the people below.\n\n{who}\nThe message:\n\"\"\"\n\
+         {said}\n\"\"\"\n\nIs it work or a question that clearly belongs to another of them? \
+         Answer `<id> | <why, in at most ten words>`. Answer `none` when it belongs to {}, when \
+         it is a small question anyone can answer, when it goes on with something said before, \
+         or when you are not sure.",
+        here.id, here.id,
+    )
+}
+
+/// The newest message a chat was given.
+pub(super) fn newest_words(d: &Daemon, sid: Sid) -> String {
+    let items = d
+        .store
+        .read(|c| femme_store::items::page_items(c, sid, None, 60))
+        .unwrap_or_default();
+    items
+        .iter()
+        .find(|i| i.kind == ItemKind::UserMessage && i.parent.is_none())
+        .map(|i| text_of(d, i))
+        .unwrap_or_default()
+}
+
 /// An agent offers to move the user from its chat to `to`.
 pub(super) fn offer(d: &Daemon, from: Sid, to: &str, why: &str) -> Said {
+    put(d, from, to, why, true)
+}
+
+fn put(d: &Daemon, from: Sid, to: &str, why: &str, asked: bool) -> Said {
     let parent = |s: Sid| d.session(s).ok().and_then(|s| s.parent);
     d.org.change(|st| {
         if st.person(to).is_none() {
@@ -215,6 +315,7 @@ pub(super) fn offer(d: &Daemon, from: Sid, to: &str, why: &str) -> Said {
             to: to.to_owned(),
             why: why.chars().take(200).collect(),
             at: at(),
+            asked,
         });
         Ok(json!({ "id": id }))
     })
@@ -223,23 +324,36 @@ pub(super) fn offer(d: &Daemon, from: Sid, to: &str, why: &str) -> Said {
 /// The user pressed Go or Stay.
 pub(super) async fn answer(d: &Daemon, id: &str, go: bool) -> Said {
     let taken = d.org.change(|st| {
-        let at = st.offers.iter().position(|o| o.id == id)?;
-        Some(st.offers.remove(at))
+        let i = st.offers.iter().position(|o| o.id == id)?;
+        let o = st.offers.remove(i);
+        if !go {
+            let now = at();
+            st.stayed.retain(|s| now - s.at < STAYED_MS);
+            st.stayed.push(super::Stayed {
+                from: o.from,
+                to: o.to.clone(),
+                at: now,
+            });
+        }
+        Some(o)
     });
     let Some(o) = taken else {
         return Err((404, "that offer is gone".to_owned()));
     };
     if !go {
-        let text = format!(
-            "(FEMME: the user stays here. Answer their last message yourself, and do not offer \
-             `{}` for this topic again.)",
-            o.to
-        );
-        send(d, o.from, &text, &[]).await.map_err(oops)?;
+        if o.asked {
+            let text = format!(
+                "(FEMME: the user stays here. Answer their last message yourself, and do not \
+                 offer `{}` for this topic again.)",
+                o.to
+            );
+            send(d, o.from, &text, &[]).await.map_err(oops)?;
+        }
         return Ok(json!({}));
     }
     let said = last_words(d, o.from);
     let from = d.session(o.from).map_err(oops)?;
+    leave(d, o.from).await;
     let text = format!(
         "{said}\n\n(FEMME: the user was moved here from chat {} \"{}\": {}. `femmed read {}` \
          shows what was said there.)",
@@ -249,6 +363,35 @@ pub(super) async fn answer(d: &Daemon, id: &str, go: bool) -> Said {
         from.handle,
     );
     say(d, &o.to, &text, Vec::new(), &[]).await
+}
+
+/// The user goes elsewhere with their message: whoever works on it here stops, both leads if it
+/// was a round, and the round goes.
+async fn leave(d: &Daemon, from: Sid) {
+    let sids: Vec<Sid> = d.org.change(|st| {
+        let Some((id, sids)) = st.seat_of(from).map(|(p, _)| {
+            let all = p.seats.iter().filter_map(|s| s.sid).collect();
+            (p.id.clone(), all)
+        }) else {
+            return vec![from];
+        };
+        if let Some(rounds) = st.rounds.get_mut(&id) {
+            if rounds.last().is_some_and(Round::untouched) {
+                rounds.pop();
+            }
+        }
+        sids
+    });
+    for sid in sids {
+        let works = d
+            .session(sid)
+            .is_ok_and(|s| s.status == femme_proto::state::SessionStatus::Working);
+        if works {
+            if let Err(e) = d.interrupt(sid).await {
+                tracing::debug!(%sid, %e, "not stopped");
+            }
+        }
+    }
 }
 
 /// The last thing the user wrote in a chat, without a round's mark.
