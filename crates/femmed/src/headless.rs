@@ -527,11 +527,13 @@ struct Actor {
     limit_pending: bool,
     /// The chat stopped at a usage limit and goes on by itself ([`limit_wait`]): the wait, the
     /// automatic tries in a row that hit the limit again, whether waiting is off until the user's
-    /// next message (they pressed the row's button, or the tries ran out), and the active Claude
-    /// account's usage as the daemon reads it.
+    /// next message (they pressed the row's button, or the tries ran out), whether the turn that
+    /// runs or just ended hit the limit (Codex says so lines before the turn's end), and the
+    /// active Claude account's usage as the daemon reads it.
     wait: Option<limit_wait::Wait>,
     limit_tries: u8,
     limit_off: bool,
+    limit_hit: bool,
     limit_rx: Option<tokio::sync::watch::Receiver<Option<limit_wait::Reading>>>,
     /// The agent's stderr tail from its last exit.
     stderr: String,
@@ -656,6 +658,7 @@ impl Actor {
             wait: None,
             limit_tries: 0,
             limit_off: false,
+            limit_hit: false,
             limit_rx: None,
             stderr: String::new(),
             takeover_reply: None,
@@ -707,7 +710,7 @@ impl Actor {
                 self.tick_at,
                 self.upgrade_at,
                 self.moving.as_ref().map(|(_, kill_at)| *kill_at),
-                self.wait.as_ref().and_then(|w| w.timer),
+                self.wait.as_ref().and_then(|w| w.look),
             ]
             .into_iter()
             .flatten()
@@ -1506,7 +1509,7 @@ impl Actor {
         if self
             .wait
             .as_ref()
-            .and_then(|w| w.timer)
+            .and_then(|w| w.look)
             .is_some_and(|t| t <= now)
         {
             self.limit_check(d).await;
@@ -1860,7 +1863,9 @@ impl Actor {
         }
         if f.turn_started {
             let _ = self.machine.step(Ev::TurnStarted);
+            self.limit_hit = false;
         }
+        self.limit_hit |= limit.is_some();
         if live_line {
             self.log_turns(d, &f.puts);
         }
@@ -1930,7 +1935,7 @@ impl Actor {
             Some((window, resets_at)) if live_line && self.limit_waits(d) => {
                 self.limit_stopped(d, &base, window, resets_at);
             }
-            None if ended => self.limit_turn_ok(d),
+            None if ended && !self.limit_hit => self.limit_turn_ok(d),
             _ => {}
         }
         if !first {

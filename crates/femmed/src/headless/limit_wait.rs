@@ -33,7 +33,7 @@ const TRIES: u8 = 3;
 /// A reset further away than this ends no wait: only an account with room does (Claude Code's
 /// own rule for its terminal).
 const FAR: i64 = 24 * 3600;
-/// When the wait is due and the chat cannot take a message yet (a replay, a compaction): the next look.
+/// When the wait is over and the chat cannot take a message yet (a replay, a compaction): the next look.
 const RETRY: Duration = Duration::from_secs(5);
 
 /// The box's active Claude account as cswap last read its usage.
@@ -99,7 +99,10 @@ pub(super) struct Wait {
     id: String,
     w: LimitWait,
     /// The reset plus the margin, when the reset is at most [`FAR`] away.
-    pub(super) timer: Option<Instant>,
+    timer: Option<Instant>,
+    /// The actor's next look at the wait: at the reset, or shortly after a look that found the
+    /// wait over while the chat could not take a message.
+    pub(super) look: Option<Instant>,
 }
 
 impl Wait {
@@ -108,7 +111,12 @@ impl Wait {
             let left = w.resets_at.unwrap_or(0) - now();
             Instant::now() + Duration::from_secs(u64::try_from(left).unwrap_or(0)) + margin
         });
-        Wait { id, w, timer }
+        Wait {
+            id,
+            w,
+            timer,
+            look: timer,
+        }
     }
 }
 
@@ -248,8 +256,12 @@ impl Actor {
     /// Goes on when the wait is over: the active account has room (Claude), or the reset has
     /// passed. A Codex chat is brought onto the daemon's active account first.
     pub(super) async fn limit_check(&mut self, d: &Daemon) {
-        let Some(w) = &self.wait else { return };
-        let due = w.timer.is_some_and(|t| t <= Instant::now());
+        let Some(w) = &mut self.wait else { return };
+        let now = Instant::now();
+        if w.look.is_some_and(|t| t <= now) {
+            w.look = None;
+        }
+        let due = w.timer.is_some_and(|t| t <= now);
         let room = self.agent == Agent::Claude
             && d.claude_reading
                 .borrow()
@@ -285,12 +297,10 @@ impl Actor {
         }
         let now = Instant::now();
         if !matches!(sent, Some(Ok(()))) {
-            // a turn that runs ends the wait itself, or stops at the limit and renews it; a
-            // reading with room comes again by itself
+            // a replay or a compaction is soon over; a turn that runs ends the wait itself, or
+            // stops at the limit and renews it
             if let Some(w) = self.wait.as_mut() {
-                if w.timer.is_some_and(|t| t <= now) {
-                    w.timer = Some(now + RETRY);
-                }
+                w.look = Some(now + RETRY);
             }
             return;
         }
@@ -490,9 +500,19 @@ mod tests {
         rig.a.account_id = Some("acc-1".into());
         rig.a.account_prompted("sort the photos", PromptHow::Queue);
 
-        // the turn failed at the limit, and no account has room
-        rig.a.account_limit_seen();
-        rig.a.account_sync(&d).await;
+        // the turn fails at the limit, and no account has room; then it ends
+        let limit = AgentEvent::UsageLimit {
+            window: None,
+            resets_at: None,
+        };
+        let end = AgentEvent::TurnEnded {
+            stop: StopReason::Error("usage limit".into()),
+            usage: None,
+            duration_ms: None,
+        };
+        let turn = vec![AgentEvent::TurnStarted, limit];
+        rig.a.apply(&d, Src::Line(100), turn).await;
+        rig.a.apply(&d, Src::Line(200), vec![end]).await;
         let v = rows(rig);
         assert_eq!(v.len(), 1, "{v:?}");
         assert_eq!(
@@ -507,7 +527,9 @@ mod tests {
         assert!(sent(rig).is_empty(), "not before the reset");
 
         // the reset passes
-        rig.a.wait.as_mut().unwrap().timer = Some(Instant::now());
+        let w = rig.a.wait.as_mut().unwrap();
+        w.timer = Some(Instant::now());
+        w.look = w.timer;
         rig.a.on_timer(&d).await;
         assert_eq!(sent(rig), ["sort the photos"], "the last message again");
         assert!(rig.a.limit_retry && rig.a.wait.is_none());
@@ -633,7 +655,7 @@ mod tests {
             "waiting for usage: goes on by itself when an account has room"
         );
         assert!(Wait::new("i".into(), w.clone(), Duration::ZERO)
-            .timer
+            .look
             .is_none());
         w.state = LimitState::WentOn;
         assert_eq!(text(&w), "usage is back: went on at 01:46 UTC");
