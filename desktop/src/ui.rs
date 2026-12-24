@@ -546,6 +546,11 @@ pub fn title_button(id: impl Into<ElementId>, glyph: Glyph) -> Stateful<Div> {
     control(Kind::OnInk, id).child(icon(glyph))
 }
 
+/// An empty [`title_button`], for a picture no [`Glyph`] has: add it with `.child(..)`.
+pub fn title_button_box(id: impl Into<ElementId>) -> Stateful<Div> {
+    control(Kind::OnInk, id)
+}
+
 /// The 28 px vertical hover strip for the right edge: panel grey with the ink rule, [`icon_button`]s
 /// stacked top to bottom (add them with `.child(..)`). It fills the height of its row, washes soft pink
 /// while the pointer is on it (so it reads as live) and each icon goes full pink under the pointer;

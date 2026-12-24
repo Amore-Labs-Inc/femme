@@ -59,6 +59,9 @@ const _: () = assert!(STRIP < WIDTH);
 mod carry;
 mod ctx;
 mod new;
+mod org;
+
+pub use org::{OpenOrg, OpenPerson};
 
 const ROW_H: f32 = 32.;
 /// Height of a dot cell of the collapsed strip.
@@ -85,7 +88,8 @@ pub struct CollapsedChanged(pub bool);
 pub struct DraggedChat {
     /// The chat.
     pub sid: Sid,
-    title: String,
+    /// What the chip says.
+    pub(crate) title: String,
 }
 
 impl gpui::Render for DraggedChat {
@@ -202,6 +206,8 @@ struct Group {
     name: String,
     dir: String,
     rows: Vec<Row>,
+    /// The group is a person's of the org chart, not a folder.
+    person: Option<crate::org::model::Person>,
 }
 
 /// The rows by folder, the project of the newest session first (t3code's sidebar).
@@ -215,6 +221,7 @@ fn groups(rows: &[Row]) -> Vec<Group> {
                 name: project_name(&r.dir),
                 dir: r.dir.clone(),
                 rows: vec![r.clone()],
+                person: None,
             }),
         }
     }
@@ -348,6 +355,8 @@ struct Shown {
     link: Link,
     /// `femmed local` is connected: chats can start on this laptop.
     local_up: bool,
+    /// Whose each chat is, when the daemon has an org chart.
+    filing: Option<org::Filing>,
 }
 
 impl Shown {
@@ -356,6 +365,25 @@ impl Shown {
             rows: rows(model),
             link: model.link.clone(),
             local_up: matches!(model.local_link, Some(Link::Up(_))),
+            filing: None,
+        }
+    }
+
+    /// The same with each chat's person, when the daemon has an org chart.
+    fn filed(mut self, org: Option<&crate::org::model::Org>) -> Self {
+        self.filing = org.map(|o| org::Filing::of(o, &self.rows));
+        self
+    }
+
+    /// The groups of the expanded list: the people of the org first, then the folders.
+    fn groups(&self) -> Vec<Group> {
+        match &self.filing {
+            Some(filing) => {
+                let (mut people, loose) = filing.split(&self.rows);
+                people.extend(groups(&loose));
+                people
+            }
+            None => groups(&self.rows),
         }
     }
 
@@ -457,6 +485,9 @@ pub struct Sidebar {
     focus: FocusHandle,
     scroll: ScrollHandle,
     _net: Option<Subscription>,
+    /// The org chart, which groups the chats when the daemon has one (`sidebar/org.rs`).
+    org: Option<Entity<crate::org::Org>>,
+    _org: Option<Subscription>,
     /// Redraws on focus in and out, so the cursor shows only while the keyboard is here.
     _focus: Vec<Subscription>,
 }
@@ -492,6 +523,8 @@ impl Sidebar {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             _net: watch,
+            org: None,
+            _org: None,
             menu: None,
             new_menu: None,
             _keys: keys,
@@ -551,8 +584,12 @@ impl Sidebar {
 
     /// Redraws when what the list shows changed.
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let Some(net) = &self.net else { return };
-        let shown = Shown::of(&net.read(cx).model);
+        let org = self.org.as_ref().and_then(|o| o.read(cx).data());
+        let shown = match &self.net {
+            Some(net) => Shown::of(&net.read(cx).model),
+            None => Shown::default(),
+        }
+        .filed(org);
         if shown != self.shown {
             // A session made current before its row arrived (a `+` answer beats the row) is
             // scrolled to once the row is here.
@@ -612,7 +649,7 @@ impl Sidebar {
 
     /// The projects of the expanded list, without the rows of the chats folded shut.
     fn listed(&self) -> Vec<Group> {
-        let mut groups = groups(&self.shown.rows);
+        let mut groups = self.shown.groups();
         for g in &mut groups {
             g.rows
                 .retain(|r| r.under.is_none_or(|top| !self.folded_chats.contains(&top)));
@@ -751,7 +788,10 @@ impl Sidebar {
         })
         .on_click(cx.listener(|this, _, _, cx| this.set_collapsed(!this.collapsed, cx)));
         if collapsed {
-            bare_bar().justify_center().child(toggle)
+            bare_bar()
+                .flex_col()
+                .child(toggle)
+                .children(self.org_button(cx))
         } else {
             // Opens on the press, which goes no further: the sidebar's own press would take the
             // keyboard from the composer.
@@ -767,6 +807,7 @@ impl Sidebar {
                 );
             title_bar("sessions")
                 .relative()
+                .children(self.org_button(cx))
                 .child(add)
                 .child(toggle)
                 .children(self.new_menu_view(window, cx))
@@ -970,7 +1011,7 @@ impl Sidebar {
     /// The expanded body: the rows and the foot with the ctrl-shift-b hint, or the empty state.
     fn list(&self, focused: bool, cx: &Context<Self>) -> Div {
         let shown = &self.shown;
-        if shown.rows.is_empty() {
+        if shown.rows.is_empty() && shown.filing.is_none() {
             return div()
                 .flex()
                 .flex_col()
@@ -985,7 +1026,10 @@ impl Sidebar {
         let mut rows = Vec::new();
         for g in self.listed() {
             let folded = self.folded.contains(&g.cwd);
-            rows.push(self.project(&g, folded, cx));
+            rows.push(match &g.person {
+                Some(p) => self.person_header(&g, p, folded, cx),
+                None => self.takes_unfiled(self.project(&g, folded, cx), cx),
+            });
             if !folded {
                 rows.extend(g.rows.iter().map(|r| self.entry(r, focused, cx)));
             }
@@ -1088,7 +1132,7 @@ mod tests {
     use femme_proto::state::Mode;
     use femme_proto::Id;
 
-    fn session(n: u128, created: i64) -> Session {
+    pub(super) fn session(n: u128, created: i64) -> Session {
         Session {
             id: Id(n),
             handle: format!("h{n}"),
