@@ -1,11 +1,15 @@
 //! The org chart (docs/org.md): a few people the user talks with instead of forty chats.
 //!
-//! [`Org`] keeps the daemon's answer and carries out what the views ask. With no org on the daemon
-//! (it is older than the app) there is nothing to show and the app looks as it did.
+//! [`Org`] keeps the daemon's answer and carries out what the views ask; the views draw it:
+//! [`view::OrgView`] is the centre's select screen and the versus screen of a pair of co-leads,
+//! [`corner`] the head in the corner of a chat, [`offer`] the card that offers to move. With no org
+//! on the daemon (it is older than the app) there is nothing to show and the app looks as it did.
 
+pub mod corner;
 pub mod fixture;
 pub mod head;
 pub mod model;
+pub mod offer;
 pub mod portrait;
 pub mod source;
 
@@ -94,6 +98,13 @@ impl Org {
     /// Why the last action did not work.
     pub fn trouble(&self) -> Option<&str> {
         self.trouble.as_deref()
+    }
+
+    /// Another screen opened: what went wrong on the last one is old news.
+    fn calm(&mut self, cx: &mut Context<Self>) {
+        if self.trouble.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// Sends an action; its failure is kept for [`Self::trouble`].
