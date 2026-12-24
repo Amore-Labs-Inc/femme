@@ -15,9 +15,17 @@ an ordinary chat on one model) and a notebook of what the user wants. Every othe
 - Nobody disagrees for the sake of it. A counterpoint names what would go wrong and why; with
   none, the honest answer is that the idea holds. The same goes for the fight, where giving the
   other side a point is a good answer, and for whoever checks the work.
-- Inference has no Claude: not in its seats, not among its workers.
-- When a topic belongs to someone else, a manager offers to move the user there (an **offer**).
-  It does so once per topic, and never for a quick question.
+- Inference has no Claude: not in its seats, not among its workers, not as the small model that
+  looks over its messages (DeepSeek does).
+- Workers are FEMME chats the user can open, never a manager's own subagents. In the Claude
+  harness a manager's editing and subagent tools are taken away (`.claude/settings.json` in its
+  folder); on the other harnesses its instructions say so.
+- When a topic belongs to someone else, the user is offered to be moved there (an **offer**). The
+  daemon sees to it: the small model looks at each message to a manager and the card shows about
+  two seconds later, whatever the manager is doing (a model deep in the work does not stop to ask
+  this reliably). A manager may offer by itself too. Go stops the turn that started and takes the
+  message along; after Stay, that person is not offered there again for six hours. A quick
+  question, a follow-up or a doubtful one is never offered.
 
 ## People
 
@@ -96,6 +104,7 @@ An error is `{ "error": "words for the user" }` with a 4xx status.
 
 - `femmed org`: who there is, what each owns, which chats are filed there.
 - `femmed org move <person> "<why>"`: offers the user to move there. The agent then ends its turn.
+- `femmed org say <person> "<text>"`: says something to a person as the user would.
 - `femmed org file <chat> <person>`: files a chat.
 - `femmed org notebook [--set]`: prints the notebook of the seat it runs in, or replaces it with stdin.
 
