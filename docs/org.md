@@ -108,7 +108,8 @@ An error is `{ "error": "words for the user" }` with a 4xx status.
 - `femmed org file <chat> <person>`: files a chat.
 - `femmed org notebook [--set]`: prints the notebook of the seat it runs in, or replaces it with stdin.
 
-A new chat is filed after its first turn, by the small model, among the areas above. A chat
+Nothing is filed, and no model asked, until the user has opened someone's chat. From then on a
+new chat is filed after its first turn, by the small model, among the areas above. A chat
 spawned by a manager or a branch is filed where its parent is.
 
 ## Looks

@@ -117,7 +117,9 @@ fn a_file_that_does_not_read_is_put_aside() {
 fn a_spawned_chat_belongs_where_its_parent_does() {
     let mut st = state();
     let (boss, worker, helper, stray) = (Sid::new(), Sid::new(), Sid::new(), Sid::new());
+    assert!(!st.in_use());
     st.people[2].seats[0].sid = Some(boss);
+    assert!(st.in_use());
     let parent = |s: Sid| {
         [(worker, boss), (helper, worker)]
             .iter()

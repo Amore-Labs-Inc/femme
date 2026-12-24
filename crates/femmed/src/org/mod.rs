@@ -76,6 +76,13 @@ impl State {
         self.people.iter().find(|p| p.id == id)
     }
 
+    /// Whether the user has talked to anyone yet: until then no model is asked anything.
+    pub(crate) fn in_use(&self) -> bool {
+        self.people
+            .iter()
+            .any(|p| p.seats.iter().any(|s| s.sid.is_some()))
+    }
+
     /// The person whose seat `sid` is, and the seat's key.
     pub(crate) fn seat_of(&self, sid: Sid) -> Option<(&Person, &Seat)> {
         self.people
@@ -372,6 +379,9 @@ pub(crate) fn view(d: &Daemon) -> Value {
 /// A turn of `sid` ended: an answer in a round, news from the one who runs it, or a new chat to
 /// file. Called for every chat, so what costs anything is done on a task of its own.
 pub(crate) fn turn_ended(d: &Daemon, sid: Sid) {
+    if !d.org.read(State::in_use) {
+        return;
+    }
     let me = d.me.clone();
     let seat = d.org.read(|st| st.seat_of(sid).is_some());
     // the apps draw the seat's state from the poll
