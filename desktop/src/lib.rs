@@ -23,6 +23,7 @@ pub mod local_models;
 pub mod menu;
 pub mod motion;
 pub mod net;
+pub mod org;
 pub mod power;
 pub mod projects;
 pub mod prs;
