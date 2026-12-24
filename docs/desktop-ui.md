@@ -540,6 +540,26 @@ Keep it current: when your module's public API changes, edit your section in the
   sign-in `[Sign in]`, failed `[Reconnect]`, and last, dimmed, the connectors that need sign-in and
   that the chat never tried to use (they raise no row by themselves). `/mcp` again or `✕` closes
   it. The steps are kept per chat view, not stored (`transcript/mcp.rs`).
+- **A usage limit** (Claude Code's terminal waits and continues by itself since 2.1.234;
+  `claude -p`, which the chats run, ends the turn): right under Claude's own
+  `You've hit your 5-hour limit · resets …` the daemon puts one row, an `Event` whose body carries
+  `limit_wait` (`window`, `resets_at`, `state`, `at`):
+  `◷ waiting for usage · goes on by itself when an account has room, at the latest 21:50
+  [Don't continue]`, the time in the computer's own zone and left out when the reset is more than
+  24 hours away. Nothing has to be pressed: when the box's active account has room, or a minute
+  after the reset, the daemon sends `Continue from where you left off.` and the row becomes one
+  muted line, `· usage is back · went on at 17:05` (also when a turn of the chat's own, say a
+  background task's report, ends without the limit). `[Don't continue]` sends the interrupt
+  (`Req::Interrupt`) and leaves `· will not continue by itself`; sending a message ends the wait
+  the same way. After three automatic tries in a row that stopped at the limit again the row is a
+  warning, `⚠ hit the limit three times in a row · send a message to go on`. Further stops during
+  one wait keep the one row, a daemon restart keeps the wait, and the line under the transcript
+  does not say the chat is working meanwhile. The phone and an older app show the row's own text
+  (`waiting for usage: goes on by itself when an account has room, at the latest 18:50 UTC`), and
+  the push for such a stop reads `stopped at the 5-hour limit, goes on by itself` in place of
+  `finished`. Not for chats on a gateway model; off with Claude Code's own
+  `"autoContinueAtUsageLimit": false` in `~/.claude/settings.json`. A Codex chat gets the same
+  row when every Codex account is out (`transcript/limit.rs`, `docs/accounts.md`).
 - **Goal** (Claude's `/goal <condition>`, 2.1.319+): while the session has a goal, a 24 px strip in
   the subagent strip's dress sits at the foot of the transcript box, above the composer:
   `▸ ◎ goal · <condition, one line, cut with …> · working`, `· not met yet` after the checker said no
