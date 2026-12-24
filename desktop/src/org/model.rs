@@ -42,15 +42,20 @@ impl SeatState {
         }
     }
 
-    /// Nobody is awake behind the head: it is drawn dimmed.
+    /// Its agent sleeps: the head is dimmed. One that was never started is not, it is new.
     pub fn is_out(self) -> bool {
-        matches!(self, SeatState::None | SeatState::Asleep)
+        self == SeatState::Asleep
     }
 }
 
 /// A sid that may be missing, `null` or not a sid at all: one bad id must not hide the whole org.
 fn maybe_sid<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Sid>, D::Error> {
     Ok(Option::<String>::deserialize(d)?.and_then(|s| s.parse().ok()))
+}
+
+/// What the daemon leaves open is `null`, not missing: a seat on a model with no effort, say.
+fn or_none<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
 /// The sids of a list, without the ones that do not parse.
@@ -64,12 +69,17 @@ fn sids<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Sid>, D::Error> {
 #[serde(default)]
 pub struct Seat {
     pub key: String,
+    #[serde(deserialize_with = "or_none")]
     pub name: String,
     /// The head's file name in `assets/org/`.
+    #[serde(deserialize_with = "or_none")]
     pub look: String,
     /// `#rrggbb`.
+    #[serde(deserialize_with = "or_none")]
     pub color: String,
+    #[serde(deserialize_with = "or_none")]
     pub model: String,
+    #[serde(deserialize_with = "or_none")]
     pub effort: String,
     #[serde(deserialize_with = "maybe_sid")]
     pub sid: Option<Sid>,
@@ -89,6 +99,11 @@ impl Seat {
         } else {
             &self.name
         }
+    }
+
+    /// The model it is on and how hard that one thinks, as far as the daemon says.
+    pub fn engine(&self) -> String {
+        format!("{} {}", self.model, self.effort).trim().to_owned()
     }
 
     /// How many of the five effort pips are lit.
@@ -118,6 +133,7 @@ pub fn color(hex: &str) -> Option<Rgba> {
 pub struct Person {
     pub id: String,
     pub title: String,
+    #[serde(deserialize_with = "or_none")]
     pub area: String,
     pub top: bool,
     pub seats: Vec<Seat>,
@@ -148,6 +164,7 @@ pub struct Offer {
     #[serde(deserialize_with = "maybe_sid")]
     pub from: Option<Sid>,
     pub to: String,
+    #[serde(deserialize_with = "or_none")]
     pub why: String,
     pub at: i64,
 }

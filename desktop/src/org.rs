@@ -38,6 +38,8 @@ pub struct Org {
     data: Option<model::Org>,
     /// What the last action failed with, in words for the user; the next one that works clears it.
     trouble: Option<String>,
+    /// Why the last question failed, for the log: said once, not every few seconds.
+    failed: String,
     _poll: Task<()>,
 }
 
@@ -61,6 +63,7 @@ impl Org {
             source: Source::pick(net),
             data: None,
             trouble: None,
+            failed: String::new(),
             _poll: poll,
         }
     }
@@ -87,7 +90,13 @@ impl Org {
                 LOOK_AGAIN
             }
             // The daemon is away or restarting: the org on show stays.
-            Fetched::Failed(_) => RETRY,
+            Fetched::Failed(why) => {
+                if why != self.failed {
+                    eprintln!("femme-desktop: org: {why}");
+                    self.failed = why;
+                }
+                RETRY
+            }
         }
     }
 

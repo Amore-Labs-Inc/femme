@@ -458,7 +458,7 @@ fn seat_line(seat: &Seat) -> Div {
                         .font_weight(FontWeight::NORMAL)
                         .child(seat.title().to_owned()),
                 )
-                .child(portrait::pips(seat.power(), seat.tint())),
+                .children((seat.power() > 0).then(|| portrait::pips(seat.power(), seat.tint()))),
         )
         .child(
             div()
@@ -468,7 +468,7 @@ fn seat_line(seat: &Seat) -> Div {
                 .child(dot(state))
                 .child(meta(seat.state.word()))
                 .child(div().flex_1())
-                .child(meta(format!("{} {}", seat.model, seat.effort))),
+                .child(meta(seat.engine())),
         )
 }
 

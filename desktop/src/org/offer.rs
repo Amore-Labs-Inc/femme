@@ -56,7 +56,12 @@ pub fn card(
             .bg(paper()),
     );
     card.style().box_shadow = Some(hard_shadow());
-    card.child(portrait::faces(&to.seats, CELL, Motion::default()))
+    // In full colour even when they sleep: they are the ones who would answer.
+    let lit = Motion {
+        beat: false,
+        lively: true,
+    };
+    card.child(portrait::faces(&to.seats, CELL, lit))
         .child(words)
         .child(
             div()

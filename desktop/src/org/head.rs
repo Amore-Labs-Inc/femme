@@ -221,12 +221,12 @@ pub fn poke(seat: &Seat) -> usize {
 }
 
 /// `seat`'s head with square cells of `cell` px: [`GRID`] cells wide, [`TALL`] high, standing on the
-/// element's bottom edge. `second` is the frame; a seat that is out is dimmed.
-pub fn head(seat: &Seat, cell: f32, second: bool) -> impl IntoElement {
+/// element's bottom edge. `second` is the frame; a seat that is out is dimmed unless it is `lit`.
+pub fn head(seat: &Seat, cell: f32, second: bool, lit: bool) -> impl IntoElement {
     let (art, drawn) = frame(&seat.look, seat.tint(), second);
     // No second frame of its own: the head bobs instead, down by one cell into its box.
     let dip = usize::from(second && !drawn);
-    let out = seat.state.is_out();
+    let out = seat.state.is_out() && !lit;
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| paint(&art, bounds, cell, dip, out, window),
@@ -237,7 +237,7 @@ pub fn head(seat: &Seat, cell: f32, second: bool) -> impl IntoElement {
 
 /// Whether `seat`'s head moves: it is working (or `lively`: the one under the cursor).
 pub fn moves(seat: &Seat, lively: bool) -> bool {
-    seat.state == SeatState::Working || (lively && !seat.state.is_out())
+    lively || seat.state == SeatState::Working
 }
 
 fn paint(art: &Art, bounds: Bounds<Pixels>, cell: f32, dip: usize, out: bool, window: &mut Window) {

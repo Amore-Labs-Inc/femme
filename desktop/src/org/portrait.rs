@@ -17,7 +17,7 @@ use crate::ui::{ruled, st};
 pub struct Motion {
     /// The animation's second frame is on.
     pub beat: bool,
-    /// The box is under the cursor: its heads move even at rest.
+    /// The box is under the cursor: its heads move even at rest, and light up when they sleep.
     pub lively: bool,
 }
 
@@ -58,7 +58,7 @@ pub fn faces(seats: &[Seat], cell: f32, motion: Motion) -> Div {
                 .absolute()
                 .bottom_0()
                 .left(px(side * i as f32))
-                .child(head::head(seat, cell, second)),
+                .child(head::head(seat, cell, second, motion.lively)),
         );
     }
     for (i, seat) in seats.iter().enumerate() {

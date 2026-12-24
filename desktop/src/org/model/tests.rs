@@ -11,7 +11,7 @@ fn sample() -> Org {
         r##"{{ "v": 1, "rev": 12, "new_field": true,
         "people": [
           {{ "id": "desk", "title": "Desk", "top": true,
-             "seats": [{{ "key": "opus", "color": "#d97757", "state": "asleep", "sid": null }}] }},
+             "seats": [{{ "key": "opus", "color": "#d97757", "effort": null, "state": "asleep", "sid": null }}] }},
           {{ "id": "femme", "title": "FEMME", "area": "the app itself",
              "seats": [
                {{ "key": "opus", "name": "Opus", "effort": "medium", "sid": "{a}", "state": "working" }},
@@ -37,6 +37,7 @@ fn an_answer_with_nulls_unknown_words_and_bad_ids_still_reads() {
     assert_eq!(femme.seats[1].state, SeatState::Idle);
     assert_eq!(org.people[0].seats[0].sid, None);
     assert!(org.people[0].seats[0].state.is_out());
+    assert_eq!(org.people[0].seats[0].engine(), "");
     assert!(org.is_busy());
     let (top, row) = org.ranks();
     assert_eq!((top.len(), row.len()), (1, 1));

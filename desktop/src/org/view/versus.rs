@@ -286,12 +286,7 @@ fn fighter(seat: &Seat, kept: usize, mirrored: bool, motion: Motion) -> Div {
                 .line_height(px(24.))
                 .child(seat.title().to_owned()),
         )
-        .child(meta(format!(
-            "{} {} · {}",
-            seat.model,
-            seat.effort,
-            seat.state.word()
-        )))
+        .child(meta(format!("{} · {}", seat.engine(), seat.state.word())))
         .child(score);
     let row = div().flex().items_end().gap(px(12.));
     if mirrored {
