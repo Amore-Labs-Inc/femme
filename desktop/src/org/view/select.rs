@@ -92,7 +92,9 @@ impl OrgView {
             .children(t.wires.iter().map(|w| at(div().bg(ink()), *w)));
         let picked = org.person(&self.cursor.person);
         if let (Some(p), Some(boss)) = (picked, t.top.first()) {
-            stage = stage.children(self.cards(p, boss, wide));
+            // The cards end above the wire that runs under them.
+            let under = t.wires.get(1).map_or(boss.y + boss.h, |bar| bar.y);
+            stage = stage.children(self.cards(p, boss, wide, under - boss.y));
         }
         let boxes = top.iter().zip(&t.top).chain(row.iter().zip(&t.row));
         for (person, rect) in boxes {
@@ -252,8 +254,8 @@ impl OrgView {
             )
     }
 
-    /// The two cards beside the top person: whom the cursor is on, and who sits there.
-    fn cards(&self, p: &Person, boss: &Rect, wide: f32) -> Vec<Div> {
+    /// The two cards beside the top person, at most `high`: whom the cursor is on, and who sits there.
+    fn cards(&self, p: &Person, boss: &Rect, wide: f32, high: f32) -> Vec<Div> {
         let room = (boss.x - 28.).min(boss.x + boss.w - 28.);
         if room < 190. || wide < 600. {
             return Vec::new();
@@ -276,6 +278,8 @@ impl OrgView {
                 div()
                     .text_size(BODY_SIZE)
                     .text_color(muted())
+                    .line_clamp(area_lines(high))
+                    .text_ellipsis()
                     .child(p.area.clone()),
             )
             .child(meta(counts(p)).mt(px(6.)));
@@ -425,6 +429,11 @@ impl OrgView {
     }
 }
 
+/// How many lines of an area fit a card of `high` px, beside its name and its counts.
+fn area_lines(high: f32) -> usize {
+    ((high - 86.) / 20.).clamp(1., 4.) as usize
+}
+
 /// The size a name is set in on a plate `wide` px across: the largest that shows all of it.
 fn plate_size(name: &str, wide: f32) -> f32 {
     // A letter of the pixel face is two fifths of its size wide.
@@ -521,7 +530,7 @@ fn cursor_tag() -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::plate_size;
+    use super::{area_lines, plate_size};
 
     #[test]
     fn a_long_name_is_set_smaller_until_it_fits_its_plate() {
@@ -529,5 +538,12 @@ mod tests {
         assert_eq!(plate_size("Exposure & art", 128.), 21.);
         assert_eq!(plate_size("Exposure & art", 96.), 16.);
         assert_eq!(plate_size("Desk", 96.), 21.);
+    }
+
+    #[test]
+    fn a_card_shows_as_much_of_an_area_as_fits_over_the_wire() {
+        assert_eq!(area_lines(109.), 1);
+        assert_eq!(area_lines(129.), 2);
+        assert_eq!(area_lines(400.), 4);
     }
 }
