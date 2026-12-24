@@ -20,6 +20,10 @@
 # account: headless, a `--resume` without `--fork-session` answers the next message with the
 # "Nothing was sent" error result and exits, unless CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 or
 # `--allow-account-switch` is given. With `strict` it refuses even then (a CLI that ignores both).
+# Usage limit (claude 2.1.356): while the file `$HOME/claude.limit` exists, every turn ends with the
+# three lines the CLI writes when the account is out of usage. Its content is the reset time (unix
+# seconds; empty: two hours from now), then optionally the limit (`five_hour`, `seven_day`,
+# `seven_day_overage_included`).
 import json
 import os
 import select
@@ -337,6 +341,36 @@ def ask(u, two=False):
     return stream(f"msg_{uid()[:8]}", ["you chose: ", chosen], 0.0, True, u)
 
 
+LIMITS = {"five_hour": "5-hour", "seven_day": "weekly", "seven_day_overage_included": "Fable"}
+
+
+def limit():
+    """The usage limit every turn stops at now, as (reset, type), or None (see the header)."""
+    try:
+        with open(os.path.join(HOME, "claude.limit")) as f:
+            said = f.read().split()
+    except OSError:
+        return None
+    reset = int(said[0]) if said else int(time.time()) + 7200
+    return reset, said[1] if len(said) > 1 else "five_hour"
+
+
+def limit_stop(u, reset, kind):
+    """The turn's end at a usage limit, as recorded from claude 2.1.356."""
+    info = {"status": "rejected", "resetsAt": reset, "rateLimitType": kind}
+    text = f"You've hit your {LIMITS.get(kind, kind)} limit · resets {time.strftime('%-I:%M%p', time.gmtime(reset)).lower()} (UTC)"
+    out({"type": "rate_limit_event", "rate_limit_info": info, "uuid": uid(), "session_id": SID})
+    out({"type": "assistant", "message": {"id": uid(), "model": "<synthetic>", "role": "assistant", "type": "message",
+         "content": [{"type": "text", "text": text}], "stop_reason": "stop_sequence", "usage": usage(0)},
+         "parent_tool_use_id": None, "session_id": SID, "uuid": uid(), "error": "rate_limit", "is_api_error_message": True,
+         "api_error_status": 429, "api_error": "usage_limit_reached", "api_error_params": {"rate_limit_info": info}})
+    out({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 429, "duration_ms": 100,
+         "duration_api_ms": 0, "num_turns": 1, "terminal_reason": "api_error", "stop_reason": "stop_sequence", "result": text,
+         "session_id": SID, "total_cost_usd": 0, "usage": usage(0), "uuid": uid(), "user_message_uuids": [u]})
+    lifecycle(u, "completed")
+    system("session_state_changed", state="idle", sdk_host_only=True)
+
+
 def tool_result(tid, text):
     out({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid,
          "content": text, "is_error": False}]}, "parent_tool_use_id": None, "session_id": SID, "uuid": uid()})
@@ -394,6 +428,10 @@ def turn(v):
     lifecycle(u, "started")
     init()
     user_text(text, u, replay=True)
+    stopped = limit()
+    if stopped:
+        limit_stop(u, *stopped)
+        return
     if word == "quit":
         sys.exit(0)
     if word == "crash":
