@@ -153,8 +153,21 @@ impl Notifier {
     /// `crate::router::asks`): its `finished` is said as `asks you`, at the priority of
     /// `needs you`, since the chat waits for an answer all the same.
     pub fn attention_asks(&self, sid: Sid, label: &str, next: Attention, asks: bool) {
+        self.attention_said(sid, label, next, asks, None);
+    }
+
+    /// [`Notifier::attention_asks`] for a turn that did not finish its work: `stopped` is said in
+    /// place of `finished` (a chat stopped at a usage limit that goes on by itself).
+    pub fn attention_said(
+        &self,
+        sid: Sid,
+        label: &str,
+        next: Attention,
+        asks: bool,
+        stopped: Option<&str>,
+    ) {
         let hour = chrono::Local::now().hour() as u8;
-        self.attention_at(sid, label, next, hour, asks);
+        self.attention_at(sid, label, next, hour, asks, stopped);
     }
 
     /// [`Notifier::attention`] at local hour `hour`.
@@ -165,6 +178,7 @@ impl Notifier {
         next: Attention,
         hour: u8,
         asks: bool,
+        stopped: Option<&str>,
     ) {
         let msg = {
             let mut g = self.last.lock().unwrap();
@@ -181,6 +195,7 @@ impl Notifier {
             }
         };
         let Some((text, prio)) = msg else { return };
+        let text = stopped.filter(|_| text == "finished").unwrap_or(text);
         let (title, message) = (label.to_string(), format!("{text} ({label})"));
         self.push(title.clone(), message.clone(), prio);
         self.reload();
@@ -520,7 +535,7 @@ pub(crate) mod tests {
                 ..reg("apns", rules(true, true))
             },
         ]);
-        n.attention_at(sid, "fix-ci", Attention::Blocked, 23, false);
+        n.attention_at(sid, "fix-ci", Attention::Blocked, 23, false, None);
         let got = drain(&rx);
         let mut topics: Vec<&str> = got.keys().map(String::as_str).collect();
         topics.sort();
@@ -540,11 +555,11 @@ pub(crate) mod tests {
         );
 
         // the same session again within 10 s: debounced for everyone
-        n.attention_at(sid, "fix-ci", Attention::Done, 12, false);
+        n.attention_at(sid, "fix-ci", Attention::Done, 12, false, None);
         assert!(drain(&rx).is_empty());
 
         // another session finishing at noon
-        n.attention_at(other, "docs", Attention::Done, 12, false);
+        n.attention_at(other, "docs", Attention::Done, 12, false, None);
         let got = drain(&rx);
         let mut topics: Vec<&str> = got.keys().map(String::as_str).collect();
         topics.sort();
@@ -554,6 +569,21 @@ pub(crate) mod tests {
         );
         assert_eq!(got["done-only"]["message"], "finished (docs)");
         assert_eq!(got["done-only"]["priority"], 3);
+
+        // a third one stopped at a usage limit: it did not finish, and the push says so
+        let stopped = Some("stopped at the 5-hour limit, goes on by itself");
+        n.attention_at(
+            femme_proto::Id(3),
+            "sort",
+            Attention::Done,
+            12,
+            false,
+            stopped,
+        );
+        assert_eq!(
+            drain(&rx)["done-only"]["message"],
+            "stopped at the 5-hour limit, goes on by itself (sort)"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
