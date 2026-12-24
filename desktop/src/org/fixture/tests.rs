@@ -61,7 +61,7 @@ fn filing_moves_a_chat_and_the_people_sit_in_a_daemons_chats() {
     let org = fake.look(now);
     assert_eq!(org.people[0].seats[0].sid, Some(Id(10)));
     assert_eq!(org.place(Id(23)), None, "the last two stay unfiled");
-    let (offer, to) = org.offer_from(&[Id(15)]).expect("the academy's offer");
+    let (offer, to) = org.offer_from(&[Id(16)]).expect("the academy's offer");
     assert_eq!(to.id, "cola");
     let body = json!({"sid": Id(23).to_string(), "person": "cola"});
     fake.post("file", &body, now).unwrap();

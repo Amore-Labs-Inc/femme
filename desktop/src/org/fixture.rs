@@ -76,6 +76,19 @@ fn people() -> Vec<Person> {
             vec![opus("desk-opus")],
         ),
         person(
+            "accountant",
+            "Accountant",
+            "Books and tax, invoices, bank accounts and what things cost",
+            vec![seat(
+                "qwen",
+                "Qwen",
+                "accountant-qwen",
+                "#6a5cf0",
+                "qwen4-35b-a3b",
+                "",
+            )],
+        ),
+        person(
             "femme",
             "FEMME",
             "The app itself: desktop, phone and daemon",
@@ -130,10 +143,10 @@ fn people() -> Vec<Person> {
             vec![astra("exposure-astra")],
         ),
     ];
-    all[1].seats[0].state = SeatState::Working;
-    all[2].seats[1].state = SeatState::Asleep;
-    all[3].seats[0].state = SeatState::Waiting;
-    all[4].seats[0].state = SeatState::Asleep;
+    all[2].seats[0].state = SeatState::Working;
+    all[3].seats[1].state = SeatState::Asleep;
+    all[4].seats[0].state = SeatState::Waiting;
+    all[5].seats[0].state = SeatState::Asleep;
     all
 }
 
@@ -143,7 +156,7 @@ fn id(kind: u128, n: usize) -> Sid {
 }
 
 /// Branches of each person when the daemon lists no chats of its own.
-const BRANCHES: [usize; 6] = [2, 7, 4, 3, 1, 5];
+const BRANCHES: [usize; 7] = [2, 2, 7, 4, 3, 1, 5];
 
 impl Fixture {
     /// The org with the pair's last round at `scene`.
@@ -249,7 +262,7 @@ impl Fixture {
         // The last two stay unfiled.
         let filed = rest.len().saturating_sub(2);
         for (i, sid) in rest[..filed].iter().enumerate() {
-            self.org.people[[1, 2, 1, 3, 5, 1][i % 6]]
+            self.org.people[[2, 3, 2, 4, 6, 2, 1][i % 7]]
                 .branches
                 .push(*sid);
         }

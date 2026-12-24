@@ -225,12 +225,13 @@ mod tests {
     use crate::org::fixture::Fixture;
     use std::time::Instant;
 
-    const ROW: [usize; 5] = [2, 2, 1, 1, 1];
+    const ROW: [usize; 6] = [1, 2, 2, 1, 1, 1];
 
     #[test]
     fn heads_grow_with_the_stage_and_never_leave_it() {
         let cell = |w: f32, h: f32| tree(&[1], &ROW, w, h).cell;
-        assert_eq!(cell(1150., 560.), 4.);
+        assert_eq!(cell(1150., 560.), 3., "eight heads in a row");
+        assert_eq!(cell(1200., 640.), 4.);
         assert_eq!(cell(2240., 900.), 6.);
         assert_eq!(cell(2240., 350.), 3., "the height holds it back");
         assert_eq!(cell(300., 200.), 2., "never smaller than two");
@@ -246,7 +247,7 @@ mod tests {
     #[test]
     fn a_pair_has_a_box_twice_as_wide_and_every_box_has_a_wire() {
         let t = tree(&[1], &ROW, 1150., 560.);
-        assert_eq!(t.row[0].w, 2. * t.row[2].w);
+        assert_eq!(t.row[1].w, 2. * t.row[0].w);
         assert_eq!(t.wires.len(), 2 + ROW.len());
         for (wire, b) in t.wires[2..].iter().zip(&t.row) {
             assert_eq!(wire.y + wire.h, b.y);
@@ -260,7 +261,9 @@ mod tests {
         let org = Fixture::new("start", Instant::now()).look(Instant::now());
         let go = |from: &Cursor, dir| from.step(&org, dir, 3);
         let femme = Cursor::on("femme");
-        assert_eq!(go(&femme, Dir::Left), femme, "the row's end");
+        let accountant = go(&femme, Dir::Left);
+        assert_eq!(accountant.person, "accountant");
+        assert_eq!(go(&accountant, Dir::Left), accountant, "the row's end");
         assert_eq!(go(&femme, Dir::Right).person, "inference");
         let desk = go(&femme, Dir::Up);
         assert_eq!(desk.person, "desk");
@@ -286,7 +289,7 @@ mod tests {
     fn a_cursor_on_somebody_who_left_starts_over() {
         let org = Fixture::new("start", Instant::now()).look(Instant::now());
         let gone = Cursor::on("nobody");
-        assert_eq!(gone.step(&org, Dir::Down, 3).person, "femme");
+        assert_eq!(gone.step(&org, Dir::Down, 3).person, "accountant");
         assert_eq!(gone.step(&Org::default(), Dir::Down, 3), Cursor::default());
     }
 }

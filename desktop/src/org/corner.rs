@@ -155,9 +155,9 @@ mod tests {
         use crate::org::fixture::Fixture;
         let now = std::time::Instant::now();
         let org = Fixture::new("start", now).look(now);
-        let seat = org.people[1].seats[0].sid.unwrap();
+        let seat = org.people[2].seats[0].sid.unwrap();
         assert_eq!(corner(&org, seat, 1150., false).unwrap().person, "femme");
-        let branch = org.people[3].branches[0];
+        let branch = org.people[4].branches[0];
         assert_eq!(
             corner(&org, branch, 1150., false).unwrap().person,
             "academy"
