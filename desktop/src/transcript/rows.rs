@@ -316,6 +316,7 @@ impl Transcript {
         let read = read_of(&e.item);
         let warning = warning_of(&e.item);
         let sign_in = super::mcp::sign_in_of(&e.item);
+        let limit = super::limit::limit_wait_of(&e.item);
         let handoff = is_handoff(&e.item.preview);
         let before_handoff = self
             .items
@@ -342,6 +343,10 @@ impl Transcript {
             ItemKind::Event if sign_in.is_some() => {
                 self.mcp_row(seq, &sign_in.unwrap_or_default(), sel, cx)
             }
+            ItemKind::Event if limit.is_some() => match limit {
+                Some(wait) => self.limit_row(seq, &wait, sel, cx),
+                None => div().into_any_element(),
+            },
             ItemKind::Event => match (read, warning) {
                 (Some(id), _) => self.read_row(seq, &id, sel, cx),
                 (None, Some(detail)) => self.warning_row(seq, &detail, sel, cx),
