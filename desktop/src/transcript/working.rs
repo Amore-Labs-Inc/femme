@@ -60,7 +60,9 @@ pub fn working(items: &Items, view: Option<&str>) -> Working {
     };
     let ended = turn.iter().any(|e| match e.item.kind {
         ItemKind::TurnEnd => true,
-        ItemKind::Event => items.shown(e).text.starts_with("[Request interrupted"),
+        ItemKind::Event => {
+            items.shown(e).text.starts_with("[Request interrupted") || waits_for_usage(e)
+        }
         _ => false,
     });
     Working {
@@ -69,6 +71,13 @@ pub fn working(items: &Items, view: Option<&str>) -> Working {
         bytes,
         ended,
     }
+}
+
+/// The chat stopped at a usage limit and waits for room (`limit.rs`): it is not working, however
+/// the session stands. Once the wait ends the daemon completes the row and the line is back.
+fn waits_for_usage(e: &super::items::Entry) -> bool {
+    e.item.status == ItemStatus::InProgress
+        && super::limit::limit_wait_of(&e.item).is_some_and(|w| w.waiting())
 }
 
 /// Since when the turn has been compacting the conversation, from its items: the last of the
@@ -235,6 +244,28 @@ mod tests {
         assert_eq!(compacting(&done, None), None);
         let never = items(vec![item(1, UserMessage, Completed, "go", 1_000)]);
         assert_eq!(compacting(&never, None), None);
+    }
+
+    #[test]
+    fn a_chat_that_waits_for_usage_is_not_working() {
+        use ItemKind::*;
+        use ItemStatus::*;
+        let wait = |status, state: &str| {
+            let Row::Item(mut row) = item(3, Event, status, "waiting for usage", 3_000) else {
+                unreachable!()
+            };
+            row.body = Some(format!(
+                r#"{{"text":"waiting for usage","limit_wait":{{"state":"{state}","at":3}}}}"#
+            ));
+            items(vec![
+                item(1, UserMessage, Completed, "go", 1_000),
+                item(2, AssistantMessage, Completed, "on it", 2_000),
+                Row::Item(row),
+            ])
+        };
+        assert!(working(&wait(InProgress, "waiting"), None).ended);
+        // it went on: the same row, completed, and the turn works again
+        assert!(!working(&wait(Completed, "went_on"), None).ended);
     }
 
     #[test]
