@@ -176,6 +176,9 @@ fn a_co_lead_is_told_about_rounds_and_a_single_manager_is_not() {
     let accountant = of("accountant");
     assert!(accountant.contains("only Qwen") && accountant.contains("stays empty"));
     assert!(accountant.contains("marked as partial"));
+    // the model there is an uncensored one: what it must not do comes before everything else
+    let never = accountant.find("never make up evidence").unwrap();
+    assert!(never < accountant.find("whose is it?").unwrap());
     assert!(!of("cola").contains("above all"));
 }
 
@@ -210,6 +213,8 @@ fn a_seats_folder_takes_the_editing_tools_away_in_both_harnesses() {
             .any(|a| a.as_str().unwrap().contains(&format!("femmed {private}"))));
     }
     assert!(claude["permissions"].get("allow").is_none());
+    // one memory for all of the user's Qwen chats: not for a manager
+    assert_eq!(qwen["memory"]["enableManagedAutoMemory"], json!(false));
 }
 
 #[test]

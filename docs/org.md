@@ -18,12 +18,15 @@ an ordinary chat on one model) and a notebook of what the user wants. Every othe
 - Inference has no Claude: not in its seats, not among its workers, not as the small model that
   looks over its messages (DeepSeek does).
 - The accountant is Qwen and has only Qwen workers. Every figure names its source; one without a
-  source stays empty and marked as missing, and a month a statement covers in part is marked so.
+  source stays empty and marked as missing, and a month a statement covers in part is marked so. It
+  makes up no records and takes none that were made up as a source.
 - Workers are FEMME chats the user can open, never a manager's own subagents. In the Claude and
   Qwen harnesses a manager's editing and subagent tools are taken away (`.claude/settings.json` and
   `.qwen/settings.json` in its folder); on the other harnesses its instructions say so.
-- Qwen asks the user before it runs a command. A manager on Qwen may run the ones its job is made
-  of without asking (`femmed org`, `chats`, `read`, `send`, `spawn`, `wait`); the rest still ask.
+- Qwen asks the user before it runs a command. A manager on Qwen may run the ones its job is made of
+  without asking (`femmed org`, `chats`, `read`, `send`, `spawn`, `wait`); the rest still ask.
+  Qwen's automatic memory is off for a manager: it is one memory for all Qwen chats, and a manager
+  has its notebook.
 - When a topic belongs to someone else, the user is offered to be moved there (an **offer**). The
   daemon sees to it: the small model looks at each message to a manager and the card shows about
   two seconds later, whatever the manager is doing (a model deep in the work does not stop to ask
