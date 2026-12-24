@@ -329,6 +329,11 @@ impl Round {
         self.stage != Stage::Blind
     }
 
+    /// Somebody runs with the plan: it is settled.
+    pub fn is_running(&self) -> bool {
+        self.stage == Stage::Running
+    }
+
     /// The fight has begun and a side is still writing: neither shot shows yet.
     pub fn shots_pending(&self) -> bool {
         self.stage == Stage::Fight && self.thinking()

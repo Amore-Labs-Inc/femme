@@ -49,6 +49,7 @@ impl OrgView {
         let beat = self.frame(working, cx);
 
         let n = rounds.len();
+        self.follow(n, window);
         let list: Vec<AnyElement> = rounds
             .iter()
             .enumerate()

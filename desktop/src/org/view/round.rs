@@ -231,9 +231,12 @@ impl OrgView {
                 (false, Hand::Left) => "›",
                 (false, Hand::Right) => "‹",
             };
-            let mark = mark(glyph)
-                .group_hover("org-line", |s| s.bg(accent()))
-                .when(kept, |m| m.bg(seat.tint()).text_color(text_on(seat.tint())));
+            // Once the plan is being built only what went into it keeps its mark.
+            let mark = (kept || !r.is_running()).then(|| {
+                mark(glyph)
+                    .group_hover("org-line", |s| s.bg(accent()))
+                    .when(kept, |m| m.bg(seat.tint()).text_color(text_on(seat.tint())))
+            });
             let both = same.then(|| {
                 div().flex().mt(px(4.)).child(
                     st("both said this", pause())
@@ -256,20 +259,22 @@ impl OrgView {
                 })
                 .when(same, |d| d.border_color(pause()));
             match hand {
-                Hand::Left => row.child(text).child(mark),
-                Hand::Right => row.child(mark).child(text),
+                Hand::Left => row.child(text).children(mark),
+                Hand::Right => row.children(mark).child(text),
             }
         };
         lines.iter().enumerate().map(line).collect()
     }
 
     /// A line of an answer as a button: it lights up under the pointer, and a click puts it in the
-    /// plan (`on`) or takes it out.
+    /// plan (`on`) or takes it out. Once somebody runs with the plan it is only a line.
     fn control(&self, r: &Round, id: &LineId, on: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let row = boxed(format!("org-side-{}-{id}", r.id)).border_color(panel());
+        if r.is_running() {
+            return row;
+        }
         let (round, line) = (r.id.clone(), id.clone());
-        boxed(format!("org-side-{}-{id}", r.id))
-            .group("org-line")
-            .border_color(panel())
+        row.group("org-line")
             .cursor_pointer()
             .hover(|s| s.bg(accent_soft()).border_color(ink()))
             .on_click(cx.listener(move |t, ev: &ClickEvent, _, cx| {
@@ -303,15 +308,15 @@ impl OrgView {
                     .text_size(BODY_SIZE)
                     .child(words(text, sel)),
             )
-            .child(
+            .children((!r.is_running()).then(|| {
                 mark("×")
                     .id("out")
                     .cursor_pointer()
                     .hover(|s| s.bg(accent()))
                     .on_click(cx.listener(move |t, _: &ClickEvent, _, cx| {
                         t.org.update(cx, |o, cx| o.keep(&round, &line, false, cx));
-                    })),
-            )
+                    }))
+            }))
     }
 
     /// The card in the middle: the idea, the plan so far, and what can be done now.
@@ -349,9 +354,13 @@ impl OrgView {
                         let seat = person.seat(&id.seat)?;
                         Some(self.planned(r, id, seat, text, sel, cx))
                     }))
-                    .children(
-                        none.then(|| quiet("Nothing kept yet: click a line on either side.")),
-                    ),
+                    .children(none.then(|| {
+                        quiet(if r.is_running() {
+                            "No line was kept."
+                        } else {
+                            "Nothing kept yet: click a line on either side."
+                        })
+                    })),
             );
         }
         ui::win()
@@ -392,7 +401,7 @@ impl OrgView {
                     button(id("peek"), "peek").on_click(cx.listener(send("peek", only)))
                 }));
         }
-        if r.stage == Stage::Running {
+        if r.is_running() {
             let winner = r.winner.as_deref().and_then(|w| person.seat(w));
             let who = winner.map_or("The winner", Seat::title);
             let line = match r.notes.len() {

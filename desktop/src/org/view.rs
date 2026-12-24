@@ -69,9 +69,12 @@ pub struct OrgView {
     size: Rc<Cell<Size<gpui::Pixels>>>,
     branches: ScrollHandle,
     rounds: ScrollHandle,
-    /// The newest round the user has seen, and how far it was: a change moves the view and may
-    /// raise a banner.
-    seen: Option<(String, Stage)>,
+    /// The newest round the user has seen, how far it was and how many notes it had: a change moves
+    /// the view and may raise a banner.
+    seen: Option<(String, Stage, usize)>,
+    /// Frames for which the rounds still go to the news. A round that has just grown is measured one
+    /// frame before it can be scrolled to.
+    follow: u8,
     banner: Option<(Instant, SharedString)>,
     /// Rounds whose `peek`, `fight` or `run` is on its way: their buttons are off.
     busy: HashSet<String>,
@@ -109,6 +112,7 @@ impl OrgView {
             branches: ScrollHandle::new(),
             rounds: ScrollHandle::new(),
             seen: None,
+            follow: 0,
             banner: None,
             busy: HashSet::new(),
             opening: None,
@@ -276,12 +280,14 @@ impl OrgView {
     fn org_changed(&mut self, cx: &mut Context<Self>) {
         if let (Page::Versus(id), Some(org)) = (&self.page, self.org.read(cx).data()) {
             let rounds = org.rounds_of(id);
-            let now = rounds.last().map(|r| (r.id.clone(), r.stage));
+            let now = rounds
+                .last()
+                .map(|r| (r.id.clone(), r.stage, r.notes.len()));
             if now != self.seen {
                 let first = self.seen.is_none();
                 let new = now.as_ref().map(|n| &n.0) != self.seen.as_ref().map(|s| &s.0);
                 let word = match &now {
-                    Some((_, Stage::Fight)) => Some("FIGHT!".into()),
+                    Some((_, Stage::Fight, _)) => Some("FIGHT!".into()),
                     Some(_) if new => Some(format!("ROUND {}", rounds.len())),
                     _ => None,
                 };
@@ -289,14 +295,31 @@ impl OrgView {
                 self.banner = word
                     .filter(|_| !first && still_motion(cx).is_none())
                     .map(|w| (Instant::now(), w.into()));
-                self.rounds
-                    .scroll_to_top_of_item(rounds.len().saturating_sub(1));
+                self.follow = 3;
                 self.seen = now;
             }
         }
         if self.is_open() {
             cx.notify();
         }
+    }
+
+    /// Brings the news into view: the top of the newest round, or its notes, which stand under it.
+    /// With no news, rounds that stand at their end stay there while they grow: the buttons are there.
+    fn follow(&mut self, rounds: usize, window: &mut Window) {
+        if self.follow == 0 {
+            let below = self.rounds.max_offset().y + self.rounds.offset().y;
+            if below <= px(2.) {
+                self.rounds.scroll_to_bottom();
+            }
+            return;
+        }
+        self.follow -= 1;
+        match &self.seen {
+            Some((_, _, notes)) if *notes > 0 => self.rounds.scroll_to_bottom(),
+            _ => self.rounds.scroll_to_top_of_item(rounds.saturating_sub(1)),
+        }
+        window.request_animation_frame();
     }
 
     /// Which frame the heads are in; with a head that moves, the next one is asked for.
