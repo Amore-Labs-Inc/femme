@@ -18,6 +18,29 @@ smaller features, polish and fixes worth knowing about.
 
 ---
 
+## Next · The org chart
+
+**Major**
+
+- **A few managers instead of forty chats.** Each manager owns an area, keeps a notebook of what
+  you want there, and hands the work to other chats, which are filed under it. Nothing is merged
+  or closed by this. A select screen shows everyone as a pixel head; the head of the one you talk
+  with sits in the top left corner (`docs/org.md`).
+- **Co-leads answer blind.** An area can have two leads on different models. Both get your message,
+  neither sees the other's answer, and the two show at the same moment. You click the lines you
+  like into one plan; what both said without seeing each other lights up. They can have one round
+  at each other's answers, and the lead you kept more from runs it while the other checks the
+  result. Nobody has to disagree: with no real counterpoint the answer is that the idea holds.
+- **It offers to move you.** When a message belongs to another manager, a card asks. Go takes the
+  message along and stops the manager you left; Stay is remembered.
+
+**Minor**
+
+- New chats are filed under a manager by a small model, once each.
+- `femmed org` shows the chart to any agent; `femmed org say` talks to a manager.
+- `femmed show` and the other commands that ask which chat they run in find the open chat, not a
+  closed one that shares its conversation.
+
 ## 0.7 · Keys, mail, and moving a chat between engines
 
 16–17 December 2026

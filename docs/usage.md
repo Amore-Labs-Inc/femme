@@ -37,6 +37,8 @@ pr: merge          1        4  5 d ago     phone 3, laptop 1
   of eye care's two cards (`eye care: rest offered`, `rest, ok`, `rest, not now`, `exercise
   offered`, `exercise, start`, `exercise, not now or stop`, `exercise done`), so offers and
   answers can be compared. The blink heart is not written: it can come several times a minute.
+  The org chart writes `org: say`, `fight`, `run`, `offer` (Go or Stay) and `file`, from the
+  daemon's side; a line kept in a plan is not written, it is part of a round.
   The phone reports (`mobile/app/lib/state/usage.dart`): the tab switched to (`tab: chats`), the
   appearance chosen, the notification switches and quiet hours, a chat muted, pairing again or
   forgetting the box, the files screen and what is done there (`files: view file`, `share`,
