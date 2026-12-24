@@ -172,13 +172,15 @@ impl Round {
     }
 }
 
-/// Sends the user's words: to both leads as a round, to a single manager as they are.
+/// Sends the user's words: to both leads as a round, to a single manager as they are. `note` is
+/// FEMME's own, for the agents alone: a round shows what the user said and nothing else.
 pub(super) async fn say(
     d: &Daemon,
     person: &str,
     text: &str,
     blobs: Vec<Attachment>,
     paths: &[String],
+    note: &str,
 ) -> Said {
     let sids = open(d, person).await?;
     let mut text = text.to_owned();
@@ -186,7 +188,9 @@ pub(super) async fn say(
         text.push_str(&format!("\n\nAttached: {p}"));
     }
     if let [sid] = sids[..] {
-        send(d, sid, &text, &blobs).await.map_err(oops)?;
+        send(d, sid, &format!("{text}{note}"), &blobs)
+            .await
+            .map_err(oops)?;
         return Ok(json!({ "sid": sid.to_string() }));
     }
     let keys = d.org.read(|st| {
@@ -213,7 +217,7 @@ pub(super) async fn say(
             &id,
             key,
             sid,
-            format!("{mark} {QUICK}\n{text}"),
+            format!("{mark} {QUICK}\n{text}{note}"),
             blobs.clone(),
         );
     }

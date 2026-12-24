@@ -115,6 +115,6 @@ spawned by a manager or a branch is filed where its parent is.
 ## Looks
 
 A head is a text grid, `desktop/assets/org/<look>.txt`: a palette (`<char> #rrggbb`, one per line),
-a blank line, then the rows, one character per pixel, `.` clear. 32 wide, 32 to 40 high; what is
-above the 32nd row from the bottom pokes out of its box. `<look>-b.txt`, when there, is the second
+a blank line, then the rows, one character per pixel, `.` clear. 32 wide, 32 to 40 high. The box is
+22 rows high: what is above that, counted from the bottom, pokes out of it. `<look>-b.txt`, when there, is the second
 frame of the idle animation.

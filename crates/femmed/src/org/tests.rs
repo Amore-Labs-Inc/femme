@@ -152,6 +152,8 @@ fn the_small_models_answers_are_read_strictly() {
 fn a_moved_message_leaves_its_mark_behind() {
     assert_eq!(unmarked("[round k3f9ab]\nfix it\nnow"), "fix it\nnow");
     assert_eq!(unmarked("fix it\nnow"), "fix it\nnow");
+    let moved = "[round k3f9ab] quick\nfix it\n\n(FEMME: the user was moved here from chat x)";
+    assert_eq!(unmarked(moved), "fix it");
 }
 
 #[test]

@@ -354,15 +354,14 @@ pub(super) async fn answer(d: &Daemon, id: &str, go: bool) -> Said {
     let said = last_words(d, o.from);
     let from = d.session(o.from).map_err(oops)?;
     leave(d, o.from).await;
-    let text = format!(
-        "{said}\n\n(FEMME: the user was moved here from chat {} \"{}\": {}. `femmed read {}` \
-         shows what was said there.)",
+    let note = format!(
+        "{MOVED} from chat {} \"{}\": {}. `femmed read {}` shows what was said there.)",
         from.handle,
         from.label.as_deref().unwrap_or("untitled"),
         o.why,
         from.handle,
     );
-    say(d, &o.to, &text, Vec::new(), &[]).await
+    say(d, &o.to, &said, Vec::new(), &[], &note).await
 }
 
 /// The user goes elsewhere with their message: whoever works on it here stops, both leads if it
@@ -409,8 +408,13 @@ fn last_words(d: &Daemon, sid: Sid) -> String {
     unmarked(&text).to_owned()
 }
 
-/// `[round k3f9ab]` and its line off the front.
+/// How the note starts that goes with a message the user was moved with.
+const MOVED: &str = "\n\n(FEMME: the user was moved here";
+
+/// What the user wrote, of a message as a chat got it: `[round k3f9ab]` and its line off the
+/// front, FEMME's note off the end.
 pub(super) fn unmarked(text: &str) -> &str {
+    let text = text.split_once(MOVED).map_or(text, |(said, _)| said);
     let marked = text.starts_with("[round ") || text.starts_with("[fight ");
     match text.split_once('\n') {
         Some((_, rest)) if marked => rest,

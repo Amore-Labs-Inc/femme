@@ -267,7 +267,7 @@ async fn post(d: &Daemon, what: &str, v: &Value) -> Said {
     match what {
         "say" => {
             let (blobs, paths) = files(v)?;
-            rounds::say(d, field(v, "person")?, field(v, "text")?, blobs, &paths).await
+            rounds::say(d, field(v, "person")?, field(v, "text")?, blobs, &paths, "").await
         }
         "keep" => {
             let on = v["on"].as_bool().unwrap_or(true);
