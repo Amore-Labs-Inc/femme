@@ -14,6 +14,7 @@ mod files;
 mod history;
 mod model_pick;
 mod permission;
+pub(crate) mod say;
 mod slash;
 mod sniff;
 mod suggest;
@@ -96,6 +97,8 @@ pub struct Composer {
     btw: Option<Entity<crate::app::btw::Btw>>,
     /// The transcript above: `/mcp` opens its panel of the chat's MCP servers.
     transcript: Option<Entity<crate::transcript::Transcript>>,
+    /// Where the message goes instead of to a session, when this is the versus screen's composer.
+    say: Option<say::Say>,
     /// The dictation switch: while it is on, F8 here records and writes what was said.
     dictation: Option<Entity<crate::dictation::Dictation>>,
     /// The session being dictated into, since when, and whether the recording has ended and its
@@ -277,6 +280,7 @@ impl Composer {
             ctx: cx.new(crate::ui::ctx::Menu::new),
             btw: None,
             transcript: None,
+            say: None,
             dictation: None,
             dictating: None,
             chord: false,
@@ -353,6 +357,9 @@ impl Composer {
 
     /// What the selected session is, as far as typing into it goes.
     fn target(&self, cx: &App) -> Target {
+        if self.say.is_some() {
+            return Target::Pair;
+        }
         let agent = self
             .net
             .as_ref()
@@ -1020,7 +1027,7 @@ impl Composer {
         let Some(input) = self.input.as_ref().filter(|_| !self.menu_off) else {
             return Vec::new();
         };
-        if !self.target(cx).takes_prompts() {
+        if !matches!(self.target(cx), Target::Agent(_)) {
             return Vec::new();
         }
         let text = input.read(cx).value();
@@ -1510,7 +1517,7 @@ impl Composer {
         };
         let text = input.read(cx).value().to_string();
         // `/model` alone opens its picker, whether or not the `/` menu was up
-        if text.trim() == "/model" && self.drafts.get(sid).is_none_or(|d| d.chips.is_empty()) {
+        if text.trim() == "/model" && self.say.is_none() && self.drafts.get(sid).is_none_or(|d| d.chips.is_empty()) {
             self.open_model_picker(window, cx);
             return;
         }
@@ -1525,6 +1532,7 @@ impl Composer {
             attachments,
             ids,
         } = match gate {
+            Ok(out) if self.say.is_some() => return self.send_said(sid, text, out, window, cx),
             Ok(out) => out,
             Err(block) => {
                 if let Some(line) = block.notice() {
@@ -1870,7 +1878,10 @@ impl Composer {
             name: chip.name.clone(),
             data: chip.data.to_vec(),
         };
-        let answer = request(&net, put, cx);
+        let answer = match self.say {
+            Some(_) => say::upload(&net, put, cx),
+            None => request(&net, put, cx),
+        };
         cx.spawn(async move |this, cx| {
             let result = answer.await;
             this.update(cx, |this, cx| {

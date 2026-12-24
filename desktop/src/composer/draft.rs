@@ -142,6 +142,8 @@ pub enum Target {
     Shell,
     /// An agent session, which takes prompts.
     Agent(Agent),
+    /// No session: a pair of co-leads of the org chart ([`super::say`]).
+    Pair,
 }
 
 impl Target {
@@ -157,7 +159,7 @@ impl Target {
 
     /// Whether a prompt can go to it.
     pub fn takes_prompts(self) -> bool {
-        matches!(self, Target::Agent(_))
+        matches!(self, Target::Agent(_) | Target::Pair)
     }
 
     /// The input's placeholder: what to type, or why nothing can be typed.
@@ -180,6 +182,7 @@ impl Target {
             Target::Offline => "not connected",
             Target::NoSession => "no session open",
             Target::Shell => "this is a shell: type in the terminal",
+            Target::Pair => "say it to both",
             Target::Agent(Agent::Codex) => "message codex",
             Target::Agent(Agent::Pi) => "message pi",
             Target::Agent(Agent::Antigravity) => "message antigravity",
