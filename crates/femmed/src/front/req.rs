@@ -301,7 +301,9 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
             .read(|c| femme_store::sessions::list_sessions(c, true))
             .map_err(|e| wire(core_err(e)))?
             .into_iter()
-            .find(|s| s.agent_sid.as_deref() == Some(agent_sid.as_str()))
+            .filter(|s| s.agent_sid.as_deref() == Some(agent_sid.as_str()))
+            // a closed chat that was resumed shares its conversation with the one open now
+            .max_by_key(|s| (s.closed.is_none(), s.created))
             .map(|s| Resp::Session(s.id))
             .ok_or_else(|| wire(CoreError::NotFound)),
         Req::Show {
