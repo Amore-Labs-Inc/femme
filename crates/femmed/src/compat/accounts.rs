@@ -89,6 +89,7 @@ pub(super) fn accounts_json(app: &App) -> Value {
 pub(super) async fn refresh(app: &Arc<App>) {
     let cfg = app.cfg().clone();
     if let Ok(status) = blocking(move || account_status(&cfg)).await {
+        app.core.claude_accounts(&status["cswap"]);
         *lock(&app.accounts) = status;
     }
 }
@@ -141,6 +142,7 @@ pub(super) async fn switch(app: &Arc<App>, req: &mut Req) -> Response {
             .await;
     match switched {
         Ok(Ok(list)) => {
+            app.core.claude_accounts(&list);
             lock(&app.accounts)["cswap"] = list;
             ok(accounts_json(app))
         }

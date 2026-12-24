@@ -399,9 +399,16 @@ pub enum AgentEvent {
     },
     /// The model in use changed (after a `set_model`, or a fallback).
     ModelChanged(String),
-    /// The turn failed because the account is out of usage (Codex's `usageLimitExceeded`). The
-    /// failure text comes as its own notice; the daemon decides what to switch to.
-    UsageLimit,
+    /// The turn failed because the account is out of usage (Codex's `usageLimitExceeded`, Claude's
+    /// `usage_limit_reached`; Claude says it after the turn's end). The failure text comes as its
+    /// own notice or message; the daemon decides what to switch to or wait for.
+    UsageLimit {
+        /// Which limit, as the agent names it (Claude: `five_hour`, `seven_day`,
+        /// `seven_day_overage_included` for the Fable weekly limit). Codex says none.
+        window: Option<String>,
+        /// Unix seconds when that limit resets, when the agent said.
+        resets_at: Option<i64>,
+    },
     /// The `/` commands the agent takes (names without the `/`), as it started.
     Commands(Vec<String>),
     /// The permission mode the agent is in now (Claude's `bypassPermissions`, `plan`, ...).

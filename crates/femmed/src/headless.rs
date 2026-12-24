@@ -56,6 +56,7 @@ mod codex_account;
 pub(crate) mod convs;
 pub(crate) mod fork;
 pub(crate) mod handoff;
+pub(crate) mod limit_wait;
 pub(crate) mod mcp;
 pub(crate) mod pi_convs;
 pub(crate) mod title;
@@ -524,6 +525,16 @@ struct Actor {
     last_prompt: Option<(String, PromptHow)>,
     limit_retry: bool,
     limit_pending: bool,
+    /// The chat stopped at a usage limit and goes on by itself ([`limit_wait`]): the wait, the
+    /// automatic tries in a row that hit the limit again, whether waiting is off until the user's
+    /// next message (they pressed the row's button, or the tries ran out), whether the turn that
+    /// runs or just ended hit the limit (Codex says so lines before the turn's end), and the
+    /// active Claude account's usage as the daemon reads it.
+    wait: Option<limit_wait::Wait>,
+    limit_tries: u8,
+    limit_off: bool,
+    limit_hit: bool,
+    limit_rx: Option<tokio::sync::watch::Receiver<Option<limit_wait::Reading>>>,
     /// The agent's stderr tail from its last exit.
     stderr: String,
     takeover_reply: Option<Reply>,
@@ -644,6 +655,11 @@ impl Actor {
             last_prompt: None,
             limit_retry: false,
             limit_pending: false,
+            wait: None,
+            limit_tries: 0,
+            limit_off: false,
+            limit_hit: false,
+            limit_rx: None,
             stderr: String::new(),
             takeover_reply: None,
             tui_from: None,
@@ -694,6 +710,7 @@ impl Actor {
                 self.tick_at,
                 self.upgrade_at,
                 self.moving.as_ref().map(|(_, kill_at)| *kill_at),
+                self.wait.as_ref().and_then(|w| w.look),
             ]
             .into_iter()
             .flatten()
@@ -727,6 +744,13 @@ impl Actor {
                         self.account_sync(&d).await;
                     }
                 }
+                ok = codex_account::account_changed(&mut self.limit_rx) => {
+                    if !ok {
+                        self.limit_rx = None;
+                    } else if let Some(d) = self.d.upgrade() {
+                        self.limit_check(&d).await;
+                    }
+                }
                 () = self.holder.closed() => {
                     if let Some(d) = self.d.upgrade() {
                         self.holder_gone(&d);
@@ -744,6 +768,7 @@ impl Actor {
     /// What is left to do after attaching: a replay with nothing in it, a TUI that ended.
     async fn begin(&mut self, d: &Daemon) {
         self.account_begin(d);
+        self.limit_begin(d);
         self.replay_check(d).await;
         let acts = std::mem::take(&mut self.boot_acts);
         if !acts.is_empty() {
@@ -765,7 +790,7 @@ impl Actor {
                 let _ = reply.send(r);
             }
             Cmd::Interrupt { reply } => {
-                let r = self.interrupt().await;
+                let r = self.interrupt(d).await;
                 let _ = reply.send(r);
             }
             Cmd::TakeBack { reply } => self.take_back(d, reply).await,
@@ -950,6 +975,7 @@ impl Actor {
             .map(|c| format!("{c}{text}"));
         let given = carried.as_deref().unwrap_or(text);
         self.account_prompted(text, how);
+        self.limit_prompted(d);
         self.account_sync(d).await;
         match id {
             Some(id) => self.driver.prompt_with_id(id, given, how, &mut self.out),
@@ -1057,7 +1083,11 @@ impl Actor {
         }
     }
 
-    async fn interrupt(&mut self) -> Result<(), CoreError> {
+    async fn interrupt(&mut self, d: &Daemon) -> Result<(), CoreError> {
+        // the button of a wait for usage: the wait ends, and an idle agent has nothing to stop
+        if self.limit_cancel(d) && self.driver.status() == AgentStatus::Idle {
+            return Ok(());
+        }
         self.ready()?;
         self.driver.interrupt(&mut self.out).map_err(driver_err)?;
         self.flush().await;
@@ -1089,7 +1119,7 @@ impl Actor {
             }
             Err(e) => {
                 tracing::debug!(sid = %self.sid, %e, "not taken back: interrupting");
-                let r = self.interrupt().await;
+                let r = self.interrupt(d).await;
                 let _ = reply.send(r.map(|()| None));
             }
         }
@@ -1476,6 +1506,14 @@ impl Actor {
             self.upgrade_at = Some(now + upgrade_every(&d.cfg));
             self.upgrade_check(d).await;
         }
+        if self
+            .wait
+            .as_ref()
+            .and_then(|w| w.look)
+            .is_some_and(|t| t <= now)
+        {
+            self.limit_check(d).await;
+        }
         if self.moving.as_ref().is_some_and(|(_, t)| *t <= now) {
             if !self.live {
                 // no process to wait for (its engine had failed)
@@ -1755,8 +1793,16 @@ impl Actor {
     /// when it is done (a client that hears `done` finds the whole answer).
     async fn apply(&mut self, d: &Daemon, src: Src, mut events: Vec<AgentEvent>) {
         let replay = self.replay_until.is_some();
+        // ponytail: a limit stop the daemon only reads in a replay (it was away for those seconds)
+        // starts no wait; arm it from the replayed line if that is ever seen
+        let limit = events.iter().find_map(|e| match e {
+            AgentEvent::UsageLimit { window, resets_at } if !replay => {
+                Some((window.clone(), *resets_at))
+            }
+            _ => None,
+        });
         if !replay {
-            if events.iter().any(|e| matches!(e, AgentEvent::UsageLimit)) {
+            if limit.is_some() {
                 self.account_limit_seen();
             }
             self.account_sync(d).await;
@@ -1817,7 +1863,9 @@ impl Actor {
         }
         if f.turn_started {
             let _ = self.machine.step(Ev::TurnStarted);
+            self.limit_hit = false;
         }
+        self.limit_hit |= limit.is_some();
         if live_line {
             self.log_turns(d, &f.puts);
         }
@@ -1882,6 +1930,14 @@ impl Actor {
             self.row(d, &row);
         }
         self.commit(d, f.puts).await;
+        // under the turn's own rows, and before the row says `done`: the push says it waits
+        match limit {
+            Some((window, resets_at)) if live_line && self.limit_waits(d) => {
+                self.limit_stopped(d, &base, window, resets_at);
+            }
+            None if ended && !self.limit_hit => self.limit_turn_ok(d),
+            _ => {}
+        }
         if !first {
             self.row(d, &row);
         }
@@ -1895,6 +1951,9 @@ impl Actor {
             self.recompact_start(d).await;
         } else if ended {
             self.recompact_step(d).await;
+        }
+        if ended {
+            self.limit_check(d).await;
         }
     }
 
@@ -2082,8 +2141,14 @@ impl Actor {
                     Some(q) => format!("{}: {q}", label(&after)),
                     None => label(&after),
                 };
-                d.notifier
-                    .attention_asks(self.sid, &who, after.attention, self.waits);
+                let limit = self.limit_push();
+                d.notifier.attention_said(
+                    self.sid,
+                    &who,
+                    after.attention,
+                    self.waits,
+                    limit.as_deref(),
+                );
             }
             Ok(_) => {}
             Err(e) => tracing::warn!(sid = %self.sid, %e, "session row not updated"),
@@ -3401,7 +3466,7 @@ fn fold(st: &mut FoldState, sid: Sid, base: &str, events: Vec<AgentEvent>, now: 
                 f.model = Some(m);
             }
             // the account switch that follows it is made by `apply`, not folded here
-            AgentEvent::UsageLimit => {}
+            AgentEvent::UsageLimit { .. } => {}
             AgentEvent::Commands(c) => f.commands = Some(c),
             AgentEvent::PermissionMode(m) => f.permission = Some(m),
             AgentEvent::Status(AgentStatus::Working) => {
@@ -5029,16 +5094,16 @@ mod tests {
 
     /// An actor for session `SID` in `mode` over a fake holder. The session has no row in the
     /// store until [`Rig::row`].
-    struct Rig {
-        d: Arc<Daemon>,
-        a: Actor,
+    pub(super) struct Rig {
+        pub(super) d: Arc<Daemon>,
+        pub(super) a: Actor,
         fake: FakeHolder,
         mode: Mode,
         _dir: tempfile::TempDir,
     }
 
     impl Rig {
-        async fn new(mode: Mode) -> Rig {
+        pub(super) async fn new(mode: Mode) -> Rig {
             Rig::over(mode, daemon()).await
         }
 
@@ -5056,7 +5121,7 @@ mod tests {
             }
         }
 
-        fn row(&self) {
+        pub(super) fn row(&self) {
             let s = session_row(SID, self.mode, SessionStatus::Starting);
             insert_row(&self.d, &s);
         }

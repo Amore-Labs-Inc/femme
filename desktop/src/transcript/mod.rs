@@ -6,6 +6,7 @@ pub mod agents;
 pub mod attach;
 pub mod body;
 pub mod items;
+pub mod limit;
 pub mod live;
 pub mod markdown;
 pub mod mcp;

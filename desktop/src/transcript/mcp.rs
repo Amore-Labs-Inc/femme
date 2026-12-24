@@ -163,7 +163,7 @@ pub(super) fn sign_in_of(item: &femme_proto::state::Item) -> Option<String> {
 }
 
 /// A small button of a row.
-fn act_button(id: impl Into<ElementId>, label: &'static str) -> Stateful<Div> {
+pub(super) fn act_button(id: impl Into<ElementId>, label: &'static str) -> Stateful<Div> {
     ruled(
         div()
             .id(id)

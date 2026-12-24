@@ -1179,7 +1179,10 @@ impl CodexDriver {
                         msg.to_owned()
                     };
                     if usage_limit(&p["error"]) {
-                        ev.push(AgentEvent::UsageLimit);
+                        ev.push(AgentEvent::UsageLimit {
+                            window: None,
+                            resets_at: None,
+                        });
                     }
                     Self::notice(format!("o{offset}"), !retry, text, ev);
                 }

@@ -20,6 +20,7 @@ use crate::config::Config;
 use crate::core::{
     ApiKey, Core, CoreError, CreateSession, GithubAccount, PaneInfo, PaneRef, Screen, SessionInfo,
 };
+use crate::headless::limit_wait::Reading;
 use crate::holder_client::Holder;
 use crate::hub::{Backlog, Hub};
 use crate::notify::Notifier;
@@ -47,6 +48,9 @@ pub struct Daemon {
     pub(crate) me: Weak<Daemon>,
     /// The Codex accounts: the chats and the compat layer share this one.
     pub codex_accounts: Arc<CodexAccounts>,
+    /// The box's active Claude account and its usage, as cswap last read them
+    /// ([`Core::claude_accounts`]): a chat that waits at a usage limit listens.
+    pub(crate) claude_reading: tokio::sync::watch::Sender<Option<Reading>>,
 }
 
 impl Daemon {
@@ -83,6 +87,7 @@ impl Daemon {
             holders: Default::default(),
             me: me.clone(),
             codex_accounts,
+            claude_reading: tokio::sync::watch::channel(None).0,
         }))
     }
 
@@ -442,6 +447,14 @@ impl Core for Daemon {
 
     fn codex_accounts(&self) -> Arc<CodexAccounts> {
         self.codex_accounts.clone()
+    }
+
+    fn claude_accounts(&self, cswap: &serde_json::Value) {
+        // a list cswap could not give (an error, no active account) is no news: the last
+        // reading stays, and it frees no chat that stopped after it was taken
+        if let Some(r) = Reading::of(cswap) {
+            self.claude_reading.send_replace(Some(r));
+        }
     }
 }
 

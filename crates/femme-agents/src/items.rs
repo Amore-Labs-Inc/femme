@@ -127,6 +127,46 @@ pub struct Event {
     /// Claude said so): a client offers the sign-in next to it (`Req::McpSignIn`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<String>,
+    /// The line says the chat stopped at a usage limit and the daemon waits to send its
+    /// "continue" (or how that wait ended): a client draws the wait and offers to cancel it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_wait: Option<LimitWait>,
+}
+
+/// A chat's wait for usage after a limit stopped it ([`Event::limit_wait`]). The item is
+/// `InProgress` while the wait is on and `Completed` once it ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct LimitWait {
+    /// Which limit, as the agent named it (`five_hour`, `seven_day`,
+    /// `seven_day_overage_included`); none when it did not say (Codex).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<String>,
+    /// Unix seconds when the limit resets, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<i64>,
+    /// Where the wait stands.
+    pub state: LimitState,
+    /// Unix seconds: when the chat stopped while `waiting`, when the wait ended afterwards.
+    pub at: i64,
+    /// The box's active account when the chat stopped (cswap's number), when known: that
+    /// account has room again only in a reading newer than the stop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<u64>,
+}
+
+/// How a [`LimitWait`] stands or ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LimitState {
+    /// The daemon waits for usage and sends the "continue" itself.
+    #[default]
+    Waiting,
+    /// Usage came back and the chat went on (the daemon's "continue", or a turn of its own).
+    WentOn,
+    /// The user ended the wait (a message of theirs, or the row's button).
+    Cancelled,
+    /// Three automatic tries in a row hit the limit again: nothing more is sent.
+    GaveUp,
 }
 
 /// A background task's end (Claude's `task_notification`): an `Agent` run in the background or a
@@ -222,6 +262,37 @@ mod tests {
             serde_json::from_value::<QuestionItem>(old).unwrap().reason,
             None
         );
+    }
+
+    /// `limit_wait` travels in the body only: a plain event's body is unchanged, and an old
+    /// body parses.
+    #[test]
+    fn an_events_limit_wait_is_additive() {
+        let plain = Event {
+            text: "restarted".into(),
+            ..Default::default()
+        };
+        assert_eq!(body(&plain), json!({"text":"restarted"}));
+        let waiting = Event {
+            text: "waiting for usage".into(),
+            limit_wait: Some(LimitWait {
+                window: Some("five_hour".into()),
+                resets_at: Some(1_797_044_400),
+                state: LimitState::Waiting,
+                at: 1_797_040_000,
+                account: None,
+            }),
+            ..Default::default()
+        };
+        let v = body(&waiting);
+        assert_eq!(
+            v["limit_wait"],
+            json!({"window":"five_hour","resets_at":1797044400i64,"state":"waiting","at":1797040000i64})
+        );
+        assert_eq!(serde_json::from_value::<Event>(v).unwrap(), waiting);
+        let ended = json!({"text":"t","limit_wait":{"state":"gave_up","at":5}});
+        let back: Event = serde_json::from_value(ended).unwrap();
+        assert_eq!(back.limit_wait.unwrap().state, LimitState::GaveUp);
     }
 
     #[test]
