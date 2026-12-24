@@ -857,6 +857,88 @@ async fn an_idle_chat_moves_to_a_newly_installed_claude_code_once() {
     d.close_session(sid).await.unwrap();
 }
 
+/// A quiet chat holds no process: it ends after `idle_sleep`, stays idle through a daemon restart,
+/// and the next message starts it again on the same conversation. Nothing is said in the chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quiet_chat_sleeps_until_the_next_message() {
+    let quiet = |cfg: &mut femmed::config::Config| cfg.idle_sleep = Duration::from_secs(2);
+    let gone = |b: &Box_| {
+        let t0 = Instant::now();
+        while claude_processes(b) > 0 {
+            assert!(t0.elapsed() < Duration::from_secs(12), "still awake");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let b = Box_::new();
+    let (d, stop) = b.start_with(None, quiet).await;
+    let port = port_of(&d);
+    let s = d.create_session(headless(&b.home())).await.unwrap();
+    let (sid, pane) = (s.sid, pane_of(&s));
+    d.prompt(&pane, "hi").await.unwrap();
+    wait_items(&d, sid, "the first turn", |v| {
+        has_text(v, ItemKind::AssistantMessage, "echo: hi")
+    })
+    .await;
+    gone(&b);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(claude_processes(&b), 0, "started again by itself");
+    let row = |d: &femmed::daemon::Daemon| {
+        d.store
+            .read(|c| femme_store::sessions::get_session(c, sid))
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(row(&d).status, SessionStatus::Idle);
+    assert!(texts_of(&items(&d, sid), ItemKind::Event)
+        .iter()
+        .all(|t| !t.contains("exited")));
+
+    // a new daemon leaves it asleep
+    drop(stop);
+    drop(d);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (d, _stop) = b.start_with(Some(port), quiet).await;
+    d.reconcile().await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(claude_processes(&b), 0, "a daemon restart woke it");
+    assert_eq!(row(&d).status, SessionStatus::Idle);
+
+    let conv = row(&d).agent_sid.unwrap();
+    d.prompt(&pane, "again").await.unwrap();
+    wait_items(&d, sid, "a turn after the sleep", |v| {
+        has_text(v, ItemKind::AssistantMessage, "echo: again")
+    })
+    .await;
+    assert!(b.claude_args().contains(&format!("--resume={conv}")));
+    // and it sleeps again
+    gone(&b);
+    d.close_session(sid).await.unwrap();
+}
+
+/// A chat that slept before anything was said has nothing to resume: it wakes as a new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_that_slept_unspoken_wakes_as_a_new_one() {
+    let b = Box_::new();
+    let (d, _stop) = b
+        .start_with(None, |cfg| cfg.idle_sleep = Duration::from_secs(1))
+        .await;
+    let s = d.create_session(headless(&b.home())).await.unwrap();
+    let (sid, pane) = (s.sid, pane_of(&s));
+    let t0 = Instant::now();
+    while claude_processes(&b) > 0 || t0.elapsed() < Duration::from_secs(1) {
+        assert!(t0.elapsed() < Duration::from_secs(12), "still awake");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    d.prompt(&pane, "hi").await.unwrap();
+    wait_items(&d, sid, "the first turn", |v| {
+        has_text(v, ItemKind::AssistantMessage, "echo: hi")
+    })
+    .await;
+    let args = b.claude_args();
+    assert!(!args.iter().any(|a| a.starts_with("--resume")), "{args:?}");
+    d.close_session(sid).await.unwrap();
+}
+
 /// The daemon comes back to a headless session whose agent died while it was away: the restart
 /// policy applies from `reconcile`, with `--resume`, and the session goes on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

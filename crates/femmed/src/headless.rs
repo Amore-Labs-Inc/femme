@@ -73,6 +73,13 @@ const DRAIN: Duration = Duration::from_secs(2);
 /// The takeover machine's clock.
 const TICK: Duration = Duration::from_millis(100);
 
+/// How often a chat looks whether it may sleep: a quarter of `idle_sleep`, a minute at most;
+/// never when that is zero.
+fn doze_every(cfg: &Config) -> Option<Duration> {
+    (!cfg.idle_sleep.is_zero())
+        .then(|| (cfg.idle_sleep / 4).clamp(Duration::from_millis(250), Duration::from_secs(60)))
+}
+
 /// How often a chat looks whether it may move to a newly installed Claude Code: a few times per
 /// `upgrade_idle`, a minute at most.
 fn upgrade_every(cfg: &Config) -> Duration {
@@ -107,6 +114,14 @@ pub(crate) struct Saved {
     /// The process made a scheduled task ([`Driver::cron_made`]).
     #[serde(default)]
     cron: bool,
+    /// The process was ended because the chat was quiet ([`Actor::doze_check`]): nothing runs
+    /// until the next message, across daemon restarts too.
+    #[serde(default)]
+    asleep: bool,
+    /// The agent asked to be woken later ([`Driver::wakeup_pending`]): a new daemon's driver does
+    /// not know, so [`Actor::wakeup_until`] waits it out.
+    #[serde(default)]
+    wakeup: bool,
     /// The engines the chat ran on before a `/model` moved it ([`handoff`]): moving back resumes
     /// the engine's own conversation.
     #[serde(default)]
@@ -456,7 +471,9 @@ pub(crate) async fn reattach(d: &Daemon, s: &Session, holder: Holder) -> Result<
         a.spool = Some(holder.spool_read(from).await.map_err(holder_err)?);
         a.replay_until = Some(hi);
         a.live = alive;
-        if !alive {
+        if alive {
+            a.saved.asleep = false;
+        } else if !saved.asleep {
             a.dead_at_attach = Some(exit);
         }
         a.resend = saved.held;
@@ -552,6 +569,13 @@ struct Actor {
     version: Option<String>,
     /// This process made a scheduled task, which a restart would end.
     cron: bool,
+    /// A wakeup asked for before this daemon started may still come until then.
+    wakeup_until: Option<Instant>,
+    /// The agent's stdin was closed for the chat to sleep, and when a process that does not end
+    /// by itself is signalled.
+    dozing: Option<Instant>,
+    /// The next look at whether the chat has been quiet long enough to sleep.
+    doze_at: Option<Instant>,
     /// When the agent last said something or was given a prompt.
     quiet_since: Instant,
     /// The next look at whether a newer Claude Code is installed (Claude chats only).
@@ -604,6 +628,7 @@ impl Actor {
         saved: Saved,
     ) -> Actor {
         let (version, cron) = (saved.version.clone(), saved.cron);
+        let wakeup_until = saved.wakeup.then(|| Instant::now() + WAKEUP_MAX);
         Actor {
             d: d.me.clone(),
             sid: s.id,
@@ -656,6 +681,9 @@ impl Actor {
             upgraded_to: None,
             version,
             cron,
+            wakeup_until,
+            dozing: None,
+            doze_at: doze_every(&d.cfg).map(|t| Instant::now() + t),
             quiet_since: Instant::now(),
             upgrade_at: (s.agent == Agent::Claude).then(|| Instant::now() + upgrade_every(&d.cfg)),
             stop: false,
@@ -693,6 +721,8 @@ impl Actor {
                 self.restart_at,
                 self.tick_at,
                 self.upgrade_at,
+                self.doze_at,
+                self.dozing,
                 self.moving.as_ref().map(|(_, kill_at)| *kill_at),
             ]
             .into_iter()
@@ -793,6 +823,7 @@ impl Actor {
                 }
             }
             Cmd::Mcp { reconnect, reply } => {
+                self.wake(d).await;
                 match self
                     .task_call(|dr, out| dr.mcp(reconnect.as_deref(), out))
                     .await
@@ -823,6 +854,7 @@ impl Actor {
                 let _ = reply.send(r);
             }
             Cmd::SetPermission { mode, reply } => {
+                self.wake(d).await;
                 let r = self.set_permission(&mode).await;
                 let _ = reply.send(r);
             }
@@ -848,7 +880,12 @@ impl Actor {
 
     /// The driver takes calls: headless, not replaying, not failed, no takeover under way.
     fn ready(&self) -> Result<(), CoreError> {
-        if self.failed || self.replay_until.is_some() || self.machine.phase != Phase::Headless {
+        if self.failed
+            || self.replay_until.is_some()
+            || self.machine.phase != Phase::Headless
+            || self.saved.asleep
+            || self.dozing.is_some()
+        {
             return Err(CoreError::Busy);
         }
         Ok(())
@@ -881,8 +918,22 @@ impl Actor {
             Some(ModelAsk::Move(spec)) => return self.move_to(d, spec).await,
             // not a message for the agent
             Some(ModelAsk::Stay) => return Ok(()),
+            // a sleeping chat takes the model with its next process
+            Some(ModelAsk::Same(ref m)) if self.saved.asleep => return self.set_model(d, m).await,
             _ => {}
         }
+        // its process is ending for the chat to sleep: the next one, started at once, gets it
+        if self.dozing.is_some() && self.moving.is_none() {
+            self.resend.push(HeldPrompt {
+                text: text.to_owned(),
+                how,
+                queued_at_ms: u64::try_from(now_ms()).unwrap_or(0),
+                id: id.map(str::to_owned),
+            });
+            self.commit(d, Vec::new()).await;
+            return Ok(());
+        }
+        self.wake(d).await;
         self.ready()?;
         let row = d.session(self.sid)?;
         // a message sent while the chat moves is the new engine's
@@ -1058,6 +1109,9 @@ impl Actor {
     }
 
     async fn interrupt(&mut self) -> Result<(), CoreError> {
+        if self.saved.asleep {
+            return Ok(()); // nothing runs
+        }
         self.ready()?;
         self.driver.interrupt(&mut self.out).map_err(driver_err)?;
         self.flush().await;
@@ -1135,6 +1189,11 @@ impl Actor {
     }
 
     async fn set_model(&mut self, d: &Daemon, model: &str) -> Result<(), CoreError> {
+        if self.saved.asleep {
+            // the next process starts on the row's model
+            self.update(d, None, |s| s.model = Some(model.to_owned()));
+            return Ok(());
+        }
         self.ready()?;
         let now = d.session(self.sid)?.model;
         if is_gateway(now.as_deref()) != is_gateway(Some(model)) {
@@ -1192,6 +1251,7 @@ impl Actor {
             || self.reconnecting
             || self.upgrading.is_some()
             || self.recompact.is_some()
+            || self.dozing.is_some()
         {
             return Err(CoreError::Conflict(
                 "the chat is starting, restarting or compacting: try again when it is idle".into(),
@@ -1476,6 +1536,17 @@ impl Actor {
             self.upgrade_at = Some(now + upgrade_every(&d.cfg));
             self.upgrade_check(d).await;
         }
+        if self.doze_at.is_some_and(|t| t <= now) {
+            self.doze_at = doze_every(&d.cfg).map(|t| now + t);
+            self.doze_check(d).await;
+        }
+        if self.dozing.is_some_and(|t| t <= now) {
+            // an engine that does not end when its stdin closes
+            self.dozing = Some(now + MOVE_KILL);
+            if let Err(e) = self.holder.signal(Target::Agent, SIGTERM).await {
+                tracing::debug!(sid = %self.sid, %e, "sleep: the agent was not signalled");
+            }
+        }
         if self.moving.as_ref().is_some_and(|(_, t)| *t <= now) {
             if !self.live {
                 // no process to wait for (its engine had failed)
@@ -1490,16 +1561,26 @@ impl Actor {
         }
     }
 
-    /// Nothing would be lost if the agent's process ended now, and has not for `upgrade_idle`: a
-    /// Claude chat, headless, idle with nothing asked, no background task (they die with the
+    /// Nothing would be lost if the agent's process ended now, and has not for `quiet`: a chat
+    /// that is headless, idle with nothing asked, no background task (they die with the
     /// process), no goal pursued, no wakeup or scheduled task waiting, nothing held to send.
-    fn restartable(&self, d: &Daemon) -> bool {
+    fn restartable(&self, d: &Daemon, quiet: Duration) -> bool {
         let Ok(s) = d.session(self.sid) else {
             return false;
         };
         let pursuing = |g: &Goal| matches!(g.state, GoalState::Active | GoalState::NotMet);
-        self.agent == Agent::Claude
-            && self.live
+        // a new process starts in the mode chats start in: one the user changed would be lost
+        let usual_mode = match self.agent {
+            Agent::Claude => matches!(s.permission.as_deref(), None | Some("bypassPermissions")),
+            Agent::Qwen => matches!(s.permission.as_deref(), None | Some("auto-edit")),
+            _ => matches!(s.permission.as_deref(), None | Some("default")),
+        };
+        self.live
+            && usual_mode
+            && !self.starting
+            && self.moving.is_none()
+            && !self.reconnecting
+            && self.recompact.is_none()
             && self.ready().is_ok()
             && !self.switching
             && self.upgrading.is_none()
@@ -1509,21 +1590,58 @@ impl Actor {
             && self.goal.is_none()
             && !s.goal.as_ref().is_some_and(pursuing)
             && self.driver.status() == AgentStatus::Idle
-            // ponytail: a wakeup asked for before a daemon restart is not known to the new driver;
-            // it fires within the hour (the tool's longest delay), which the default threshold
-            // waits out. Keep it in `agent_state` like `cron` if a shorter threshold is ever used.
-            && !self.driver.wakeup_pending()
+            && !self.wakeup_pending()
             && !self.cron
             && !self.driver.cron_made()
             && self.driver.held_prompts().is_empty()
             && self.resend.is_empty()
-            && self.quiet_since.elapsed() >= d.cfg.upgrade_idle
+            && self.quiet_since.elapsed() >= quiet
+    }
+
+    fn wakeup_pending(&self) -> bool {
+        self.driver.wakeup_pending() || self.wakeup_until.is_some_and(|t| t > Instant::now())
+    }
+
+    /// A chat quiet for `idle_sleep` ends its process (its stdin is closed): it holds no memory
+    /// until [`Actor::wake`] starts it again on the same conversation. What makes it unsafe to
+    /// end ([`Actor::restartable`]) keeps it awake.
+    async fn doze_check(&mut self, d: &Daemon) {
+        if self.dozing.is_some() || !self.restartable(d, d.cfg.idle_sleep) {
+            return;
+        }
+        match self.holder.agent_close_stdin().await {
+            Ok(()) => self.dozing = Some(Instant::now() + MOVE_KILL),
+            Err(e) => tracing::debug!(sid = %self.sid, %e, "sleep: stdin not closed"),
+        }
+    }
+
+    /// A sleeping chat's process starts again; nothing for one that is awake.
+    async fn wake(&mut self, d: &Daemon) {
+        if !self.saved.asleep || self.moving.is_some() {
+            return;
+        }
+        tracing::info!(sid = %self.sid, "chat woken");
+        // a chat nothing was said in has no conversation on disk to resume: it starts anew
+        // (the message that wakes it is an item already, so the agent's own are looked for)
+        let spoken = handoff::items(d, self.sid).iter().any(|(i, _)| {
+            use ItemKind::{AssistantMessage, Thinking, ToolCall, TurnEnd};
+            matches!(i.kind, AssistantMessage | Thinking | ToolCall | TurnEnd)
+        });
+        if !spoken && self.saved.fork_from.is_none() {
+            self.update(d, None, |s| s.agent_sid = None);
+        }
+        self.restart(d).await;
+        // not a crash: the next exit may restart it
+        self.restarted_at = None;
     }
 
     /// `Req::McpRestart`: the chat's process ends between turns (its stdin is closed) and
     /// [`Actor::agent_exited`] starts it again on the same conversation; a new process reads the
     /// connectors again. `Busy` unless the chat is idle with nothing asked and nothing held.
     async fn restart_idle(&mut self, d: &Daemon) -> Result<(), CoreError> {
+        if self.saved.asleep {
+            return Ok(()); // the next process reads them anyway
+        }
         self.ready()?;
         let idle = d.session(self.sid)?.status == SessionStatus::Idle
             && self.driver.status() == AgentStatus::Idle
@@ -1548,7 +1666,7 @@ impl Actor {
     /// another Claude Code than the installed one ends between turns (its stdin is closed), and
     /// [`Actor::agent_exited`] starts it again on the same conversation.
     async fn upgrade_check(&mut self, d: &Daemon) {
-        if !self.restartable(d) {
+        if self.agent != Agent::Claude || !self.restartable(d, d.cfg.upgrade_idle) {
             return;
         }
         let path = d.sessions.path(&d.cfg);
@@ -1622,6 +1740,12 @@ impl Actor {
             if !text.is_empty() {
                 d.hub.publish_delta(self.sid, id.clone(), 0, text.clone());
             }
+        }
+        if self.saved.asleep {
+            if !self.resend.is_empty() {
+                self.wake(d).await;
+            }
+            return;
         }
         if let Some(code) = self.dead_at_attach.take() {
             self.live = true;
@@ -2114,6 +2238,8 @@ impl Actor {
             fork_from: self.saved.fork_from.clone(),
             version: self.version.clone(),
             cron: self.cron,
+            asleep: self.saved.asleep,
+            wakeup: self.wakeup_pending(),
             engines: self.saved.engines.clone(),
             carry: self.saved.carry.clone(),
         };
@@ -2272,6 +2398,10 @@ impl Actor {
         self.flush().await;
         self.live = true;
         self.starting = true;
+        self.wakeup_until = None;
+        if std::mem::take(&mut self.saved.asleep) {
+            self.save_state(d);
+        }
         self.stderr.clear();
         Ok(())
     }
@@ -2319,6 +2449,8 @@ impl Actor {
             return;
         }
         self.live = false;
+        let dozing = self.dozing.take().is_some();
+        let before = d.session(self.sid).ok().map(|s| (s.status, s.attention));
         // the next process starts on the row's model and effort
         self.recompact = None;
         // The holder announces the exit once the agent's pipes are empty, but our spool stream is
@@ -2351,6 +2483,25 @@ impl Actor {
         }
         if self.moving.is_some() {
             self.finish_move(d).await;
+            return;
+        }
+        if dozing {
+            if !self.resend.is_empty() {
+                // a message came while the process was ending
+                self.restart(d).await;
+                self.restarted_at = None;
+                return;
+            }
+            tracing::info!(sid = %self.sid, "quiet chat put to sleep");
+            self.saved.asleep = true;
+            self.save_state(d);
+            // it looks as it did: idle, and `done` until someone looks
+            if let Some((status, attention)) = before {
+                self.update(d, None, |s| {
+                    s.status = status;
+                    s.attention = attention;
+                });
+            }
             return;
         }
         if std::mem::take(&mut self.switching) {
@@ -2728,6 +2879,8 @@ pub(crate) fn model_ask(agent: Agent, text: &str) -> Option<ModelAsk> {
 /// How long an engine that is being left has to end after its stdin closed, before it is
 /// signalled (and between signals).
 const MOVE_KILL: Duration = Duration::from_secs(3);
+/// The longest delay of a wakeup an agent asks for.
+const WAKEUP_MAX: Duration = Duration::from_secs(3600);
 
 /// Why a chat shown as a terminal is not moved: its conversation is on the terminal's screen, and
 /// FEMME has no transcript of it to hand to another engine.
@@ -5514,7 +5667,10 @@ mod tests {
         ];
         for (what, change) in rows {
             let mut rig = upgradable(0).await;
-            assert!(rig.a.restartable(&rig.d), "{what}: before");
+            assert!(
+                rig.a.restartable(&rig.d, rig.d.cfg.upgrade_idle),
+                "{what}: before"
+            );
             rig.d.update(SID, |s| change(s)).unwrap();
             rig.a.upgrade_check(&rig.d).await;
             assert_eq!(closed_stdin(&rig), 0, "{what}");
@@ -5524,7 +5680,7 @@ mod tests {
         rig.d
             .update(SID, |s| s.goal = Some(goal(GoalState::Met)))
             .unwrap();
-        assert!(rig.a.restartable(&rig.d));
+        assert!(rig.a.restartable(&rig.d, rig.d.cfg.upgrade_idle));
 
         // what the agent's own lines say: a wakeup asked for, a scheduled task made
         for (tool, input) in [
@@ -5549,7 +5705,7 @@ mod tests {
         // a scheduled task made before the daemon restarted is in the saved state
         let mut rig = upgradable(0).await;
         rig.a.cron = true;
-        assert!(!rig.a.restartable(&rig.d));
+        assert!(!rig.a.restartable(&rig.d, rig.d.cfg.upgrade_idle));
 
         // a turn running, a prompt held, a turn that ended under the threshold ago
         let mut rig = upgradable(0).await;
@@ -5561,7 +5717,10 @@ mod tests {
         rig.d
             .update(SID, |s| s.status = SessionStatus::Idle)
             .unwrap();
-        assert!(!rig.a.restartable(&rig.d), "the driver is in a turn");
+        assert!(
+            !rig.a.restartable(&rig.d, rig.d.cfg.upgrade_idle),
+            "the driver is in a turn"
+        );
         let mut rig = upgradable(0).await;
         rig.a.resend = vec![HeldPrompt {
             text: "later".into(),
@@ -5569,7 +5728,10 @@ mod tests {
             queued_at_ms: 0,
             id: None,
         }];
-        assert!(!rig.a.restartable(&rig.d), "a prompt waits");
+        assert!(
+            !rig.a.restartable(&rig.d, rig.d.cfg.upgrade_idle),
+            "a prompt waits"
+        );
         let mut rig = upgradable(3600).await;
         rig.a.upgrade_check(&rig.d).await;
         assert_eq!(closed_stdin(&rig), 0, "quiet for a moment only");

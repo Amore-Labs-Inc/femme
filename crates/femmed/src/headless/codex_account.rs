@@ -47,7 +47,11 @@ impl Actor {
     /// one, and handles a usage limit that was waiting for the turn to end. Nothing happens while
     /// a turn runs; the turn's end calls this again.
     pub(super) async fn account_sync(&mut self, d: &Daemon) {
-        if self.driver.agent() != Agent::Codex || self.driver.status() != AgentStatus::Idle {
+        // a sleeping chat takes the account when it wakes
+        if self.saved.asleep
+            || self.driver.agent() != Agent::Codex
+            || self.driver.status() != AgentStatus::Idle
+        {
             return;
         }
         if std::mem::take(&mut self.limit_pending) {
