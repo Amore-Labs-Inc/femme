@@ -45,7 +45,7 @@ impl OrgView {
         };
         let last = rounds.last();
         let waiting = last.is_some_and(|r| !r.is_open() || r.shots_pending());
-        let working = waiting || person.seats.iter().any(|s| portrait_moves(s));
+        let working = waiting || person.seats.iter().any(portrait_moves);
         let beat = self.frame(working, cx);
 
         let n = rounds.len();

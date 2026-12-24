@@ -58,10 +58,12 @@ fn or_none<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Re
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
-/// The sids of a list, without the ones that do not parse.
+/// The sids of a list, without the ones that do not parse; the newest chat first, as in the sidebar.
 fn sids<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Sid>, D::Error> {
     let all = Option::<Vec<String>>::deserialize(d)?.unwrap_or_default();
-    Ok(all.iter().filter_map(|s| s.parse().ok()).collect())
+    let mut sids: Vec<Sid> = all.iter().filter_map(|s| s.parse().ok()).collect();
+    sids.sort_unstable_by(|a, b| b.cmp(a));
+    Ok(sids)
 }
 
 /// One chair of a person: an ordinary chat on one model.

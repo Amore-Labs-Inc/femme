@@ -156,7 +156,8 @@ impl OrgView {
                 .or(o.people.first())
         });
         if let Some(p) = at {
-            self.cursor = Cursor::on(&p.id);
+            let to = Cursor::on(&p.id);
+            self.point_at(to);
         }
         self.page = Page::Select;
         cx.notify();
@@ -167,7 +168,7 @@ impl OrgView {
         let Some(person) = self.org.read(cx).data().and_then(|o| o.person(id)).cloned() else {
             return;
         };
-        self.cursor = Cursor::on(id);
+        self.point_at(Cursor::on(id));
         if person.is_pair() {
             return self.show_pair(&person, cx);
         }
@@ -263,10 +264,10 @@ impl OrgView {
     }
 
     /// Esc: from the versus screen back to the select screen, from there back to the chat.
-    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match std::mem::replace(&mut self.page, Page::Select) {
             Page::Versus(id) => {
-                self.cursor = Cursor::on(&id);
+                self.point_at(Cursor::on(&id));
                 window.focus(&self.focus, cx);
                 cx.notify();
             }
@@ -367,6 +368,14 @@ impl OrgView {
         cx.notify();
     }
 
+    /// Moves the cursor; somebody else's branches are shown from their first one.
+    fn point_at(&mut self, to: Cursor) {
+        if to.person != self.cursor.person {
+            self.branches.set_offset(gpui::Point::default());
+        }
+        self.cursor = to;
+    }
+
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         if k.modifiers.modified() || self.page != Page::Select {
@@ -389,7 +398,8 @@ impl OrgView {
         };
         let per_row = self.branches_per_row();
         if let Some(org) = self.org.read(cx).data() {
-            self.cursor = self.cursor.step(org, dir, per_row);
+            let to = self.cursor.step(org, dir, per_row);
+            self.point_at(to);
             if let Some(b) = self.cursor.branch {
                 self.branches.scroll_to_item(b / per_row);
             }
@@ -419,7 +429,7 @@ impl OrgView {
                 cx.background_executor().timer(REST).await;
                 this.update(cx, |t, cx| {
                     if t.cursor.person != person {
-                        t.cursor = Cursor::on(&person);
+                        t.point_at(Cursor::on(&person));
                         cx.notify();
                     }
                 })

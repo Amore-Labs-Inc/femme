@@ -6,7 +6,7 @@ fn sid(n: u128) -> Sid {
 }
 
 fn sample() -> Org {
-    let (a, b, c) = (sid(1), sid(2), sid(3));
+    let (a, b, c, d) = (sid(1), sid(2), sid(3), sid(9));
     let body = format!(
         r##"{{ "v": 1, "rev": 12, "new_field": true,
         "people": [
@@ -16,7 +16,7 @@ fn sample() -> Org {
              "seats": [
                {{ "key": "opus", "name": "Opus", "effort": "medium", "sid": "{a}", "state": "working" }},
                {{ "key": "astra", "sid": "{b}", "state": "a word from the future" }} ],
-             "branches": ["{c}", "not a sid"] }} ],
+             "branches": ["{c}", "not a sid", "{d}"] }} ],
         "filed": {{ "{c}": "femme" }},
         "offers": [{{ "id": "o1", "from": "{c}", "to": "desk", "why": "mail", "at": 1 }},
                    {{ "id": "o2", "from": "{c}", "to": "nobody" }}],
@@ -33,7 +33,7 @@ fn sample() -> Org {
 fn an_answer_with_nulls_unknown_words_and_bad_ids_still_reads() {
     let org = sample();
     let femme = org.person("femme").unwrap();
-    assert_eq!(femme.branches, [sid(3)]);
+    assert_eq!(femme.branches, [sid(9), sid(3)], "the newest first");
     assert_eq!(femme.seats[1].state, SeatState::Idle);
     assert_eq!(org.people[0].seats[0].sid, None);
     assert!(org.people[0].seats[0].state.is_out());

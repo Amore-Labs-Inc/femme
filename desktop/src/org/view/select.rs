@@ -75,7 +75,7 @@ impl OrgView {
             return self.nobody(cx);
         };
         if org.person(&self.cursor.person).is_none() {
-            self.cursor = self.cursor.step(&org, tree::Dir::Down, 1);
+            self.point_at(self.cursor.step(&org, tree::Dir::Down, 1));
         }
         let (wide, high) = self.page_size(window);
         let (top, row) = org.ranks();
@@ -207,12 +207,12 @@ impl OrgView {
                 .justify_center()
                 .w_full()
                 .h(px(PLATE))
-                .px(px(4.))
+                .px(px(2.))
                 .bg(if on { accent() } else { bar() })
                 .text_color(if on { ink() } else { bar_text() }),
         )
         .font_family(FONT_PIXEL)
-        .text_size(px(if cell >= 5. { 26. } else { 21. }))
+        .text_size(px(plate_size(&person.title, rect.w)))
         .line_height(px(PLATE - 4.))
         .child(div().truncate().child(person.title.clone()));
         let mut stand = div().size_full().flex().flex_col();
@@ -307,7 +307,10 @@ impl OrgView {
                 .chunks(per_row)
                 .enumerate()
                 .map(|(r, chats)| {
-                    div().flex().flex_none().gap(px(BRANCH_GAP)).children(
+                    // With the tile over its boxes and their shadow, or a row that is scrolled to
+                    // would be cut off by the panel's edge.
+                    let row = div().flex().flex_none().pt(px(9.)).pb(px(6.));
+                    row.gap(px(BRANCH_GAP)).children(
                         chats.iter().enumerate().map(|(i, sid)| {
                             self.branch(*sid, r * per_row + i, cx).into_any_element()
                         }),
@@ -351,10 +354,10 @@ impl OrgView {
                         .overflow_y_scroll()
                         .track_scroll(&self.branches)
                         .p(px(PAD))
-                        .pt(px(PAD + 8.))
+                        .pt(px(PAD - 1.))
                         .flex()
                         .flex_col()
-                        .gap(px(BRANCH_GAP + 6.))
+                        .gap(px(BRANCH_GAP - 9.))
                         .children(rows),
                 )
                 .vertical_scrollbar(&self.branches)
@@ -416,9 +419,22 @@ impl OrgView {
                 .line_height(px(16.))
                 .text_color(ink())
                 .line_clamp(2)
+                .text_ellipsis()
                 .child(title),
         )
     }
+}
+
+/// The size a name is set in on a plate `wide` px across: the largest that shows all of it.
+fn plate_size(name: &str, wide: f32) -> f32 {
+    // A letter of the pixel face is two fifths of its size wide.
+    let fits = |size: &f32| name.chars().count() as f32 * 0.4 * size <= wide - 6.;
+    let sizes = if wide >= 160. {
+        [26., 21., 18., 16.]
+    } else {
+        [21., 21., 18., 16.]
+    };
+    sizes.into_iter().find(fits).unwrap_or(16.)
 }
 
 /// `7 branches · 1 waits for you`.
@@ -501,4 +517,17 @@ fn cursor_tag() -> Div {
     .text_size(px(20.))
     .line_height(px(17.))
     .child("1P")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plate_size;
+
+    #[test]
+    fn a_long_name_is_set_smaller_until_it_fits_its_plate() {
+        assert_eq!(plate_size("Exposure & art", 192.), 26.);
+        assert_eq!(plate_size("Exposure & art", 128.), 21.);
+        assert_eq!(plate_size("Exposure & art", 96.), 16.);
+        assert_eq!(plate_size("Desk", 96.), 21.);
+    }
 }
