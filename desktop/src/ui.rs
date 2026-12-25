@@ -350,6 +350,18 @@ pub fn button_box(id: impl Into<ElementId>) -> Stateful<Div> {
     control(Kind::Light, id)
 }
 
+/// A [`button_box`] for something that goes on until it is pressed (a recording): red, also under the
+/// pointer, so it never looks like an ordinary button.
+pub fn button_live(id: impl Into<ElementId>) -> Stateful<Div> {
+    let pressed = look(Kind::Light, State::Pressed);
+    apply(frame(Kind::Light), look(Kind::Light, State::Idle))
+        .bg(theme::bad())
+        .text_color(theme::text_on(theme::bad()))
+        .id(id)
+        .cursor_pointer()
+        .active(move |s| press(s, pressed))
+}
+
 /// `button.dark`: [`button`] inverted: ink fill, paper label. The main action ("send") and the
 /// selected tab. Hover fills it deep pink (the label stays paper), pressed turns it neon.
 pub fn button_dark(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {

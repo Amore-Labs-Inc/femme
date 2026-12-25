@@ -897,10 +897,21 @@ impl Net {
         req: Req,
         cx: &mut Context<Self>,
     ) -> Task<Result<Resp, String>> {
+        self.try_run_for(b, req, Duration::from_secs(30), cx)
+    }
+
+    /// [`Net::try_run_on`] for an answer that may take up to `limit`.
+    pub fn try_run_for(
+        &mut self,
+        b: BoxId,
+        req: Req,
+        limit: Duration,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Resp, String>> {
         let Some(c) = self.client_of(b) else {
             return Task::ready(Err("this laptop has no local daemon".to_owned()));
         };
-        let sent = self.rt.spawn(async move { c.request(req).await });
+        let sent = self.rt.spawn(async move { c.request_timeout(req, limit).await });
         cx.spawn(async move |this, cx| {
             let answer = match sent.await {
                 Ok(Ok(resp)) => Ok(resp),
