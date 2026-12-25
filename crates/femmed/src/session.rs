@@ -637,6 +637,9 @@ impl Daemon {
     }
 
     pub(crate) async fn open_session(&self, req: CreateSession) -> Result<SessionInfo, CoreError> {
+        if req.parent.is_some() {
+            self.org.fenced(&req.cwd)?;
+        }
         let path = self.sessions.path(&self.cfg);
         let not_started = |e: String| {
             CoreError::Internal(format!("{} did not start: {e}", agent_label(req.agent)))

@@ -33,6 +33,7 @@ use femme_proto::Sid;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::core::CoreError;
 use crate::daemon::{now_ms, Daemon};
 pub(crate) use people::{Person, Seat};
 pub(crate) use rounds::{Round, Stage};
@@ -132,6 +133,8 @@ pub(crate) struct Org {
     path: PathBuf,
     /// `~/org`: the notebooks and the seats' folders.
     pub(crate) root: PathBuf,
+    /// The org of a throwaway daemon (`FEMME_ORG`): see [`Org::fenced`].
+    test: bool,
     st: Mutex<State>,
     rev: tokio::sync::watch::Sender<u64>,
     /// One at a time: two calls must not start two chats for one seat.
@@ -157,6 +160,7 @@ impl Org {
         Org {
             path,
             root: root(home),
+            test: std::env::var_os("FEMME_ORG").is_some(),
             st: Mutex::new(st),
             rev,
             opening: Default::default(),
@@ -189,6 +193,26 @@ impl Org {
             tracing::error!(%e, "org.json not saved");
         }
         self.rev.send_replace(st.rev);
+    }
+
+    /// Where the workers of a test's leads work.
+    fn scratch(&self) -> PathBuf {
+        self.root.join("work")
+    }
+
+    /// Whether a chat may start another one in `cwd`. The leads of a throwaway daemon are real
+    /// agents with real areas, and one of them once put a worker into the checkout it was tested
+    /// from: there, only folders under the test's own org will do.
+    pub(crate) fn fenced(&self, cwd: &str) -> Result<(), CoreError> {
+        let real = |p: &Path| p.canonicalize().ok();
+        let inside = || Some(real(Path::new(cwd))?.starts_with(real(&self.root)?));
+        if !self.test || inside() == Some(true) {
+            return Ok(());
+        }
+        Err(CoreError::Bad(format!(
+            "this is a test copy of FEMME, its chats may not work in {cwd}: use {}",
+            self.scratch().display()
+        )))
     }
 
     /// The lock messages to `sid` queue at.

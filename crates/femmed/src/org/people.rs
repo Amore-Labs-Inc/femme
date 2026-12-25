@@ -282,7 +282,20 @@ pub(super) fn furnish(org: &Org, p: &Person, s: &Seat, others: &[Person]) -> std
             format!("# {}\n\nNothing written down yet.\n", p.title),
         )?;
     }
-    let text = instructions(p, s, others, &book);
+    let mut text = instructions(p, s, others, &book);
+    if org.test {
+        let work = org.scratch();
+        std::fs::create_dir_all(&work)?;
+        text.push_str(&format!(
+            "
+## This is a test copy of FEMME
+
+Nothing here is the user's real work. Every worker you start works in `{0}` (`--cwd {0}`), and
+neither you nor a worker changes anything outside that folder: tell them so in the brief.
+",
+            work.display()
+        ));
+    }
     for name in ["CLAUDE.md", "AGENTS.md", "GEMINI.md"] {
         std::fs::write(dir.join(name), &text)?;
     }

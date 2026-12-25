@@ -533,3 +533,38 @@ async fn the_switch_and_the_talks_are_there_after_a_restart() {
         assert_eq!(st.talks[WHO][0].said[0].text, "green it is");
     });
 }
+
+#[test]
+fn a_test_s_workers_stay_in_the_test_s_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("org");
+    std::fs::create_dir_all(root.join("work/deep")).unwrap();
+    let real = dir.path().join("checkout");
+    std::fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(&real, root.join("work/link")).unwrap();
+    let mut org = Org::load(dir.path(), dir.path());
+    let may = |org: &Org, cwd: &Path| org.fenced(&cwd.display().to_string()).is_ok();
+    // the user's own daemon has no fence
+    assert!(may(&org, &real));
+    (org.root, org.test) = (root.clone(), true);
+    assert!(may(&org, &root.join("work")) && may(&org, &root.join("work/deep")));
+    for out in [
+        real.clone(),
+        root.join("../checkout"),
+        root.join("work/link"),
+        root.join("not there"),
+    ] {
+        assert!(!may(&org, &out), "{}", out.display());
+    }
+    let why = org.fenced(&real.display().to_string()).unwrap_err();
+    assert!(why
+        .to_string()
+        .contains(&root.join("work").display().to_string()));
+
+    // and a lead is told so
+    let st = org.read(|st| st.people.clone());
+    let p = st.iter().find(|p| p.id == WHO).unwrap();
+    people::furnish(&org, p, &p.seats[0], &st).unwrap();
+    let told = std::fs::read_to_string(root.join(WHO).join(&p.seats[0].key).join("CLAUDE.md"));
+    assert!(told.unwrap().contains("test copy of FEMME"));
+}
