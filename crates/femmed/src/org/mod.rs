@@ -52,6 +52,9 @@ const WAIT_MAX: u64 = 25;
 /// Rounds kept per person.
 const ROUNDS_KEPT: usize = 20;
 
+/// Messages whose ids are kept.
+const TAKEN_KEPT: usize = 100;
+
 /// An agent's offer to move the user to another person.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Offer {
@@ -97,6 +100,8 @@ pub(crate) struct State {
     /// Messages the user went elsewhere with (Go on an offer), by what they were sent under and
     /// their row: they stay in the chat and are not shown again.
     pub left: Vec<String>,
+    /// The newest messages that came with an id of the app's, and what they were answered.
+    pub taken: Vec<(String, Value)>,
 }
 
 impl State {
@@ -133,6 +138,21 @@ impl State {
             at = parent(s);
         }
         None
+    }
+
+    /// What the message `id` was answered when it was taken: an app that did not hear the answer in
+    /// time says it again.
+    fn taken(&self, id: Option<&str>) -> Option<Value> {
+        let mut all = self.taken.iter();
+        all.find(|(i, _)| Some(&**i) == id).map(|(_, v)| v.clone())
+    }
+
+    fn take(&mut self, id: Option<&str>, answer: &Value) {
+        if let Some(id) = id {
+            self.taken.push((id.to_owned(), answer.clone()));
+            let over = self.taken.len().saturating_sub(TAKEN_KEPT);
+            self.taken.drain(..over);
+        }
     }
 
     /// The chat in a person's seat.
@@ -361,7 +381,12 @@ async fn post(d: &Daemon, what: &str, v: &Value) -> Said {
         "say" => {
             let (blobs, paths) = files(v)?;
             let to = (field(v, "person")?, v["to"].as_str());
-            rounds::say(d, to, field(v, "text")?, blobs, &paths, "").await
+            let text = v["text"].as_str().unwrap_or_default().trim();
+            if text.is_empty() && blobs.is_empty() && paths.is_empty() {
+                return bad("text is missing");
+            }
+            let id = v["id"].as_str().filter(|id| !id.is_empty());
+            rounds::say(d, to, text, blobs, &paths, "", id).await
         }
         "keep" => {
             let on = v["on"].as_bool().unwrap_or(true);

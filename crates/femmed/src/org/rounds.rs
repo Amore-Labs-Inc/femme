@@ -305,6 +305,7 @@ impl State {
 /// Sends the user's words: to both leads as a round, to one of them alone or to a single manager
 /// as they are. `to` is what the switch showed when they were sent, else it is where it stands.
 /// `note` is FEMME's own, for the agents alone: a round shows what the user said and nothing else.
+/// `id` is the app's name for the message, which is taken once under it.
 pub(super) async fn say(
     d: &Daemon,
     (person, to): (&str, Option<&str>),
@@ -312,7 +313,11 @@ pub(super) async fn say(
     blobs: Vec<Attachment>,
     paths: &[String],
     note: &str,
+    id: Option<&str>,
 ) -> Said {
+    if let Some(answer) = d.org.read(|st| st.taken(id)) {
+        return Ok(answer);
+    }
     let (keys, stands) = d.org.read(|st| {
         let p = st.person(person).into_iter();
         let keys = p.flat_map(|p| p.seats.iter().map(|s| s.key.clone()));
@@ -331,32 +336,54 @@ pub(super) async fn say(
     }
     if let (Some(to), [sid]) = (to, &sids[..]) {
         look_over(d, *sid, &text);
-        return solo::say(d, person, (to, *sid), text, blobs, note);
+        return solo::say(d, person, (to, *sid), text, blobs, note, id);
     }
     if let [sid] = sids[..] {
-        send(d, sid, &format!("{text}{note}"), &blobs, None, None)
-            .await
-            .map_err(oops)?;
-        return Ok(json!({ "sid": sid.to_string() }));
+        // the same one again waits here until it is known how the first went
+        let lane = d.org.lane(sid);
+        let _alone = lane.lock().await;
+        if let Some(answer) = d.org.read(|st| st.taken(id)) {
+            return Ok(answer);
+        }
+        let op = id.and_then(|id| id.parse::<OpId>().ok());
+        let here = op.is_some_and(|op| outbox::came(d, sid, &op.to_string()));
+        if !here {
+            send(d, sid, &format!("{text}{note}"), &blobs, op, None)
+                .await
+                .map_err(oops)?;
+        }
+        let answer = json!({ "sid": sid.to_string() });
+        d.org.change(|st| st.take(id, &answer));
+        return Ok(answer);
     }
     let round = Round::new(person, &text, &keys);
-    let (id, mark) = (round.id.clone(), round.mark("round"));
-    d.org.change(|st| {
+    let (round_id, mark) = (round.id.clone(), round.mark("round"));
+    let answer = json!({ "round": round_id });
+    // it may have been taken while its chats were opened
+    let twice = d.org.change(|st| {
+        if let Some(answer) = st.taken(id) {
+            return Some(answer);
+        }
+        st.take(id, &answer);
         let all = st.rounds.entry(person.to_owned()).or_default();
         all.push(round);
         let over = all.len().saturating_sub(ROUNDS_KEPT);
         all.drain(..over);
         for (seat, sid) in keys.into_iter().zip(&sids) {
             let text = format!("{mark} {QUICK}\n{text}{note}");
-            let round = id.clone();
+            let round = round_id.clone();
             st.owe(*sid, text, blobs.clone(), What::Side { round, seat });
         }
+        None
     });
+    if let Some(answer) = twice {
+        return Ok(answer);
+    }
     look_over(d, sids[0], &text);
     for sid in sids {
         outbox::post(d, sid);
     }
-    Ok(json!({ "round": id }))
+    Ok(answer)
 }
 
 /// Whose the message is, on a task of its own: an offer to move may come of it.

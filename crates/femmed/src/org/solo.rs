@@ -224,7 +224,7 @@ impl State {
     pub(super) fn under_round(&self, person: &str, seat: &str) -> Option<&super::Round> {
         let running = |r: &&super::Round| r.stage == Stage::Running;
         let r = self.rounds.get(person)?.iter().rev().find(running)?;
-        let talked = |t: &Talk| t.at > r.at && !t.text.is_empty();
+        let talked = |t: &Talk| t.at > r.at && t.asked();
         let later = self
             .talks
             .get(person)
@@ -245,11 +245,12 @@ pub(super) fn turn_to(d: &Daemon, person: &str, to: &str) -> Said {
             return bad(format!("{to}: nobody on that side"));
         }
         st.to.insert(person.to_owned(), to.to_owned());
-        Ok(json!({ "to": to }))
+        // the state this change makes: the app knows by it which answers are older than the click
+        Ok(json!({ "to": to, "rev": st.rev + 1 }))
     })
 }
 
-/// The user's words to one lead, as they are.
+/// The user's words to one lead, as they are. `said` is the app's id of the message.
 pub(super) fn say(
     d: &Daemon,
     person: &str,
@@ -257,6 +258,7 @@ pub(super) fn say(
     text: String,
     blobs: Vec<Attachment>,
     note: &str,
+    said: Option<&str>,
 ) -> Said {
     let words = format!("{text}{note}");
     let talk = Talk {
@@ -275,9 +277,14 @@ pub(super) fn say(
     };
     let id = talk.id.clone();
     let answer = json!({ "talk": id });
-    d.org.change(|st| {
+    let answer = d.org.change(|st| {
+        if let Some(answer) = st.taken(said) {
+            return answer;
+        }
+        st.take(said, &answer);
         st.add_talk(person, talk);
         st.owe(sid, words, blobs, What::Talk { id });
+        answer
     });
     outbox::post(d, sid);
     Ok(answer)
@@ -290,7 +297,7 @@ pub(super) fn again(d: &Daemon, id: &str) -> Said {
         let mut all = st.talks.iter();
         let found = all.find_map(|(p, all)| Some((p, all.iter().find(|t| t.id == id)?)));
         let (person, t) = found.ok_or_else(gone)?;
-        if !matches!(t.state, Doing::Failed | Doing::Stopped) || t.text.is_empty() {
+        if !matches!(t.state, Doing::Failed | Doing::Stopped) || !t.asked() {
             return bad("it is not waiting to be sent again");
         }
         let seat = st.person(person);

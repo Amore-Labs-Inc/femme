@@ -371,7 +371,7 @@ pub(super) async fn answer(d: &Daemon, id: &str, go: bool) -> Said {
         o.why,
         from.handle,
     );
-    say(d, (&o.to, None), &said, blobs, &[], &note).await
+    say(d, (&o.to, None), &said, blobs, &[], &note, None).await
 }
 
 /// The user goes elsewhere with their message: whoever works on it here stops, both leads if it

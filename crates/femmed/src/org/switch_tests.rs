@@ -712,6 +712,49 @@ async fn a_lead_that_cannot_start_does_not_stop_a_message_for_the_other() {
 }
 
 #[tokio::test]
+async fn a_message_said_twice_under_one_id_is_taken_once() {
+    let p = Pair::new();
+    for to in ["opus", solo::FIGHT] {
+        let had = p.opus.got().len();
+        p.turn_to(to).await;
+        let id = femme_proto::OpId::new().to_string();
+        let body = json!({ "person": WHO, "text": "paint it green", "id": id });
+        let (a, b) = tokio::join!(p.does("say", body.clone()), p.does("say", body.clone()));
+        assert_eq!(a, b);
+        assert_eq!(p.does("say", body).await, a);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(p.opus.got().len(), had + 1);
+        p.opus.answers("green it is");
+    }
+    // the same words under another id are another message
+    p.turn_to("opus").await;
+    let had = p.opus.got().len();
+    p.say("paint it green").await;
+    p.opus.nth(had + 1).await;
+}
+
+#[tokio::test]
+async fn a_message_with_only_a_file_is_taken() {
+    let p = Pair::new();
+    let blob = p.d.write(|tx, _| tx.put_blob_bytes(b"a picture")).unwrap();
+    let hex: String = blob.iter().map(|b| format!("{b:02x}")).collect();
+    let file = json!([{ "name": "door.png", "blob": hex }]);
+    p.turn_to("opus").await;
+    let body = json!({ "person": WHO, "text": "", "files": file });
+    p.does("say", body).await;
+    assert!(p.opus.nth(1).await.text.contains("door.png"));
+    p.opus.answers("a door");
+    let t = p.talks().last().unwrap().clone();
+    assert_eq!(
+        (&t["files"], &t["state"]),
+        (&json!(["door.png"]), &json!("done"))
+    );
+    assert_eq!(p.talks().len(), 1);
+    let nothing = json!({ "person": WHO, "text": " " });
+    assert_eq!(p.post("say", nothing).await.0, 400);
+}
+
+#[tokio::test]
 async fn an_answer_to_a_blind_round_is_held_back_until_the_other_has_answered() {
     let p = Pair::new();
     let id = p.say("an idea").await["round"].clone();

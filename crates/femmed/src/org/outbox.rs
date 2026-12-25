@@ -221,7 +221,7 @@ fn is_busy(d: &Daemon, sid: Sid) -> bool {
 }
 
 /// Whether the chat has the message sent under `op`, read or not.
-fn came(d: &Daemon, sid: Sid, op: &str) -> bool {
+pub(super) fn came(d: &Daemon, sid: Sid, op: &str) -> bool {
     row_of(d, sid, op).is_some()
 }
 
@@ -395,7 +395,7 @@ fn talks_on(st: &State, only: Option<Sid>) -> Vec<(String, String, Option<Sid>, 
         };
         let sid = st.chat_of(p, &t.seat);
         let listed = st.owed.iter().any(|o| o.op == *op);
-        if !listed && !t.text.is_empty() && (only.is_none() || sid == only) {
+        if !listed && t.asked() && (only.is_none() || sid == only) {
             out.push((t.id.clone(), op.clone(), sid, t.state));
         }
     }
