@@ -19,7 +19,11 @@ cd "$(dirname "$0")/.."  # the checkout root: .env and every path below are rela
   git reset -q --hard "$new"
   what=$(git log -1 --format='%h %s')
   report null "deploying $what"
-  if out=$(HERDR_VERSION=$(herdr --version 2>/dev/null | cut -d' ' -f2) ./server/bootstrap.sh 2>&1); then
+  # the hourly sweep keeps off the build while this is held (server/sweep.sh); it is waited for, but
+  # never so long that it stops a deploy. Not handed on: what bootstrap.sh starts would keep it.
+  exec 9>>"$state/deploy-build.lock"
+  flock -w 300 9 || echo "deploy-build.lock is still taken: building without it"
+  if out=$(HERDR_VERSION=$(herdr --version 2>/dev/null | cut -d' ' -f2) ./server/bootstrap.sh 2>&1 9>&-); then
     report true "deployed $what"
   else
     report false "$what failed to deploy (full log: journalctl --user -u femme-deploy)

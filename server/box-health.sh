@@ -20,13 +20,7 @@ used() { df --output=used,pcent -h / | tail -n1 | tr -s ' '; }
 
 echo "disk before:$(used)"
 # Housekeeping. Each step may fail (a build holding a lock, no Docker) without stopping the rest.
-if command -v cargo-sweep >/dev/null; then
-  for d in "$HOME/femme-work" "$HOME/Documents/Web_Apps/femme" "$HOME/femme"; do
-    [ -d "$d" ] || continue
-    # quiet: it lists every project it walks; its last line is the total
-    cargo sweep --time "$days" -r "$d" 2>&1 | tail -n1 | sed "s|^|sweep $d: |" || echo "sweep $d failed"
-  done
-fi
+./server/sweep.sh || echo "sweep failed"
 # A Claude session's scratch dir with nothing written for two weeks belongs to no live session.
 for d in /tmp/claude-"$(id -u)"/*/; do
   [ -d "$d" ] || continue
