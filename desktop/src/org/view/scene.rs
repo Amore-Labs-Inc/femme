@@ -3,29 +3,28 @@
 //! done on the tree: point, open, file a chat, go through somebody's branches.
 //!
 //! The pictures are made in the background when the screen opens and given back when it goes
-//! ([`OrgView::put_away`]). The only timer is the one a drawn frame sets for the next change, so a
-//! screen that is not drawn has none.
+//! ([`OrgView::put_away`]). Who moves and when is the conductor's ([`clock`]). The only timer is the one
+//! a drawn frame sets for the next change, so a screen that is not drawn has none.
 
-use std::cell::Cell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use femme_proto::Sid;
 use gpui::{
     div, px, AnyElement, App, AppContext as _, Context, InteractiveElement as _, IntoElement,
-    KeyBinding, ParentElement as _, RenderImage, Styled as _, Task, Window,
+    KeyBinding, ParentElement as _, RenderImage, Styled as _, Subscription, Task, Window,
 };
 
 use super::tree::{Cursor, Dir};
 use super::{still_motion, OrgView, Page};
 use crate::org::fixture::branch_look;
-use crate::org::model::{Org, Person, Seat, SeatState};
+use crate::org::model::{Org, SeatState};
 use crate::org::scene::art::{self, Art};
-use crate::org::scene::clock::{self, Eggs};
+use crate::org::scene::clock::{self, Conductor, Who};
 use crate::org::scene::lay::{painted, Lay, Put};
-use crate::org::scene::places::{self, Table};
+use crate::org::scene::places::{self, Body, Table};
 use crate::org::scene::walk::{self, At};
-use crate::org::scene::{key, pick, Cut, Frame, Scene, Spot, What};
+use crate::org::scene::{key, pick, Cut, Frame, Spot, What};
 use crate::theme::{GUTTER, RULE};
 use crate::ui::ruled;
 
@@ -71,9 +70,13 @@ pub(super) struct House {
     want: Option<u32>,
     making: Option<Task<()>>,
     pub(super) table: Table,
-    /// The clock of everything that moves.
+    /// The clock of everything that moves, and who says what does. There as long as the pictures are.
     since: Instant,
-    eggs: Option<Eggs>,
+    conductor: Option<Conductor>,
+    /// The timer of the picture's next change. It goes with the pictures.
+    beat: Option<Task<()>>,
+    /// Hears when the window is hidden and shown again.
+    seen: Option<Subscription>,
     /// The cursor is on the count of those without a place.
     more: bool,
     /// The person the open list is of.
@@ -112,7 +115,9 @@ impl House {
             making: None,
             table: Table::default(),
             since: Instant::now(),
-            eggs: None,
+            conductor: None,
+            beat: None,
+            seen: None,
             more: false,
             list_of: None,
             listed: false,
@@ -123,7 +128,7 @@ impl House {
         }
     }
 
-    /// The pictures go; the next opening starts from nothing.
+    /// The pictures go, and their timer; the next opening starts from nothing.
     fn leave(&mut self) {
         self.drop_art();
         self.name = None;
@@ -131,15 +136,23 @@ impl House {
         self.misfit = None;
         self.table = Table::default();
         self.more = false;
-        self.listed = false;
+        self.close_list();
         self.hover = None;
         self.over = None;
+    }
+
+    /// Closes the open list; whether there was one.
+    pub(super) fn close_list(&mut self) -> bool {
+        self.list_of = None;
+        std::mem::take(&mut self.listed)
     }
 
     fn drop_art(&mut self) {
         self.want = None;
         self.making = None;
-        self.eggs = None;
+        self.conductor = None;
+        self.beat = None;
+        self.seen = None;
         self.retire();
     }
 
@@ -155,8 +168,10 @@ impl House {
         }
     }
 
-    fn now(&self) -> u64 {
-        self.since.elapsed().as_millis() as u64
+    /// The milliseconds since the pictures came, by the clock the timers go by.
+    fn now(&self, cx: &App) -> u64 {
+        let now = cx.background_executor().now();
+        now.saturating_duration_since(self.since).as_millis() as u64
     }
 
     /// The first pictures are being made: neither the tree nor the picture is on the screen.
@@ -182,9 +197,11 @@ impl OrgView {
         let (wide, high) = self.page_size(window);
         let trouble = self.org.read(cx).trouble().map(str::to_owned);
         let rule = 2. * f32::from(RULE);
-        let taken = TITLE + line_high(wide) + 2. * f32::from(GUTTER);
+        let wide = wide - rule;
+        let line = line_high(wide);
+        let taken = TITLE + line + 2. * f32::from(GUTTER);
         let gone = trouble.as_ref().map_or(0., |_| TROUBLE + f32::from(GUTTER));
-        let (wide, high) = (wide - rule, high - taken - gone - rule);
+        let high = high - taken - gone - rule;
         let scale = window.scale_factor();
         let step = places::step(wide, high, scale).filter(|_| !self.house.broken);
         let h = &mut self.house;
@@ -215,9 +232,8 @@ impl OrgView {
             .list_of
             .as_deref()
             .is_some_and(|p| org.person(p).is_none());
-        if self.house.listed && gone {
-            self.house.listed = false;
-            self.house.list_of = None;
+        if gone {
+            self.house.close_list();
         }
         if !cx.has_active_drag() {
             self.house.over = None;
@@ -226,10 +242,13 @@ impl OrgView {
             ruled(div().relative().flex_none().w_full().overflow_hidden()).h(px(high + rule));
         if let Some(art) = &self.house.art {
             let lay = Lay::new(art.scene.size, art.step, wide, high, scale);
-            stage = stage.bg(art.ground);
-            let (puts, wait) = self.pictures(org, cx);
+            let ground = art.ground;
+            let still = self.still(cx) || !window.is_visible();
+            let (puts, wait) = self.pictures(org, still, cx);
             self.wake(wait, cx);
+            self.watch(window, cx);
             stage = stage
+                .bg(ground)
                 .child(painted(puts, lay))
                 .children(self.hits(org, lay, cx))
                 .children(self.names(org, lay, wide, high, cx))
@@ -258,17 +277,14 @@ impl OrgView {
             ))
             .children(trouble.map(super::trouble))
             .child(stage)
-            .children(picked.map(|p| self.line(p, wide, cx)));
+            .children(picked.map(|p| self.line(p, line, cx)));
         Some(page.into_any_element())
     }
 
     /// The page shows something else for now: the pictures go, and so does their timer.
     pub(super) fn no_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.house.art.is_some() {
-            self.scene_beat = None;
-        }
         self.house.drop_art();
-        self.house.listed = false;
+        self.house.close_list();
         self.house.give_back(window, cx);
     }
 
@@ -328,10 +344,9 @@ impl OrgView {
         h.retire();
         match made {
             Ok(art) => {
-                if h.eggs.is_none() {
-                    let seed = clock_seed();
-                    h.eggs = Some(Eggs::new(&art.scene, seed));
-                    h.since = Instant::now();
+                if h.conductor.is_none() {
+                    h.conductor = Some(Conductor::new(&art.scene, clock_seed()));
+                    h.since = cx.background_executor().now();
                 }
                 h.art = Some(art);
             }
@@ -354,24 +369,42 @@ impl OrgView {
     ) {
         self.house.covered = covered;
         if !shown || self.page != Page::Select {
-            if !shown {
-                self.scene_beat = None;
-            }
             self.house.leave();
         }
         self.house.give_back(window, cx);
     }
 
-    /// Redraws in `wait` ms, when the next picture changes. A redraw for another reason shows what is
+    /// Nothing moves now: the user or the machine wants it so, something covers the picture, or a
+    /// list is open over it.
+    fn still(&self, cx: &App) -> bool {
+        still_motion(cx).is_some() || self.house.covered || self.house.listed
+    }
+
+    /// Redraws in `wait` ms, when the picture changes next. A redraw for another reason shows what is
     /// due by then, so only the last one asked for counts.
     fn wake(&mut self, wait: u64, cx: &mut Context<Self>) {
-        self.scene_beat = (wait != clock::NEVER).then(|| {
-            let wait = Duration::from_millis(wait.max(clock::PACE));
+        self.house.beat = (wait != clock::NEVER).then(|| {
+            let wait = Duration::from_millis(wait.max(1));
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(wait).await;
                 this.update(cx, |_, cx| cx.notify()).ok();
             })
         });
+    }
+
+    /// A hidden window has no timer; shown again it is drawn, and that sets the next one.
+    fn watch(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.house.seen.is_some() {
+            return;
+        }
+        let me = cx.weak_entity();
+        self.house.seen = Some(window.observe_window_visibility(move |_, _, cx| {
+            me.update(cx, |t, cx| {
+                t.house.beat = None;
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// What a branch is drawn as: its engine, and what it is doing.
@@ -383,6 +416,15 @@ impl OrgView {
                 Some((agent, state)) => (places::engine(agent), state),
                 None => ("other", places::state(None)),
             },
+        }
+    }
+
+    /// The engine a manager's chat runs on; when the chat is not there, the one its model is of.
+    fn runs(&self, seat: &crate::org::model::Seat, cx: &App) -> &'static str {
+        let net = self.net.as_ref().map(|n| &n.read(cx).model.sessions);
+        match net.and_then(|all| all.get(&seat.sid?)) {
+            Some(chat) => places::engine(chat.agent),
+            None => places::engine_of(&seat.model),
         }
     }
 
@@ -465,7 +507,7 @@ impl OrgView {
         let Some(org) = self.org.read(cx).data().cloned() else {
             return;
         };
-        self.house.listed = false;
+        self.house.close_list();
         if let Some(art) = &self.house.art {
             let to = walk::tab(&art.scene, &org, &self.house.table, &self.at(&org), back);
             self.go(to, &org);
@@ -504,7 +546,7 @@ impl OrgView {
 
     /// Closes the list; the cursor is on the count again. False when it was not open.
     pub(super) fn shut_list(&mut self) -> bool {
-        if !std::mem::take(&mut self.house.listed) {
+        if !self.house.close_list() {
             return false;
         }
         self.cursor.branch = None;
@@ -518,23 +560,22 @@ impl OrgView {
     }
 
     /// What is painted now, from the back to the front, and how long until that changes, in ms.
-    fn pictures(&mut self, org: &Org, cx: &App) -> (Vec<Put>, u64) {
-        let still = still_motion(cx).is_some() || self.house.covered;
-        let now = self.house.now();
-        let at = self.at(org);
-        if let (Some(eggs), Some(art), false) = (&mut self.house.eggs, &self.house.art, still) {
-            eggs.turn(&art.scene, now);
-        }
-        let h = &self.house;
-        let Some(art) = &h.art else {
+    /// `still`: everybody and everything rests, and only a new state is another picture.
+    fn pictures(&mut self, org: &Org, still: bool, cx: &App) -> (Vec<Put>, u64) {
+        let (now, at) = (self.house.now(cx), self.at(org));
+        let mut conductor = self.house.conductor.take();
+        let (Some(art), Some(who)) = (&self.house.art, &mut conductor) else {
             return (Vec::new(), clock::NEVER);
         };
         let scene = &art.scene;
-        let wait = Cell::new(match &h.eggs {
-            Some(eggs) if !still => eggs.wait(now),
-            _ => clock::NEVER,
-        });
-        let until = |left: u64| wait.set(wait.get().min(left));
+        let chat = |sid| self.worker(sid, cx);
+        let cast = places::cast(scene, org, &self.house.table, chat, |s| self.runs(s, cx));
+        let wait = if still {
+            who.rest(now);
+            clock::NEVER
+        } else {
+            who.turn(scene, &cast, now)
+        };
         let mut puts = Vec::new();
         let mut put = |file: &str, src: Cut, x: i32, y: i32| {
             if let Some(p) = art.picture(file, src) {
@@ -547,66 +588,45 @@ impl OrgView {
                 puts.push(Put { image, at });
             }
         };
-        let turn = |frames: &[Frame], t: u64| {
-            if still {
-                return frames[0].src;
-            }
-            let (i, left) = clock::at(frames, t);
-            until(left);
-            frames[i].src
-        };
+        let shown = |frames: &[Frame], n: usize| frames.get(n).unwrap_or(&frames[0]).src;
         let mut marks: Vec<(&str, Spot)> = Vec::new();
+        let mut bodies = cast.iter().peekable();
         for (n, d) in scene.draw.iter().enumerate() {
-            let (who, state, seat, here) = match &d.what {
+            match &d.what {
                 What::Piece { file, src, x, y } => {
                     put(file, src.unwrap_or_default(), *x, *y);
-                    continue;
                 }
                 What::Loop(i) => {
                     let l = &scene.loops[*i];
-                    put(&l.file, turn(&l.frames, now + l.offset), l.x, l.y);
-                    continue;
+                    let frame = who.frame(Who::Loop(*i), now).unwrap_or(0);
+                    put(&l.file, shown(&l.frames, frame), l.x, l.y);
                 }
                 What::Egg(i) => {
                     let l = &scene.eggs[*i].show;
-                    let eggs = h.eggs.as_ref().filter(|_| !still);
-                    if let Some((frame, left)) = eggs.and_then(|e| e.frame(scene, *i, now)) {
-                        put(&l.file, l.frames[frame].src, l.x, l.y);
-                        until(left);
+                    if let Some(frame) = who.frame(Who::Egg(*i), now) {
+                        put(&l.file, shown(&l.frames, frame), l.x, l.y);
                     }
-                    continue;
                 }
-                What::Lead { lead } => {
-                    let Some((person, seat)) = who(scene, org, lead) else {
+                What::Lead { .. } | What::Slot { .. } => {
+                    let Some(b) = bodies.next_if(|b| b.place == n) else {
                         continue;
                     };
-                    let here = matches!(&at, At::Person(p) if *p == person.id);
-                    (lead.as_str(), seat.state, scene.lead(lead), here)
+                    let frame = who.frame(Who::Person(n), now).unwrap_or(0);
+                    let [x, y] = b.seat.foot;
+                    put(
+                        &scene.atlas,
+                        shown(b.frames, frame),
+                        x - b.anchor[0],
+                        y - b.anchor[1],
+                    );
+                    // Who waits keeps the mark that says so under the cursor too: the name shows the
+                    // cursor.
+                    if b.state.needs_you() {
+                        marks.push(("waiting", b.seat.mark));
+                    } else if lit(&at, b) {
+                        marks.push(("focus", b.seat.mark));
+                    }
                 }
-                What::Slot { group, slot } => {
-                    let Some(sid) = h.table.at(group, *slot) else {
-                        continue;
-                    };
-                    let (engine, state) = self.worker(sid, cx);
-                    let here = matches!(&at, At::Worker(_, s) if *s == sid);
-                    (engine, state, scene.slot(group, *slot), here)
-                }
-            };
-            let (Some(seat), Some((anchor, frames))) = (seat, scene.pose(who, state)) else {
-                continue;
-            };
-            let src = turn(frames, now + clock::stagger(n));
-            put(
-                &scene.atlas,
-                src,
-                seat.foot[0] - anchor[0],
-                seat.foot[1] - anchor[1],
-            );
-            // Who waits keeps the mark that says so under the cursor too: the name shows the cursor.
-            if state.needs_you() {
-                marks.push(("waiting", seat.mark));
-            } else if here {
-                marks.push(("focus", seat.mark));
             }
         }
         for (name, [x, y]) in marks {
@@ -614,16 +634,19 @@ impl OrgView {
                 put(&m.file, m.src, x - m.src.w / 2, y - m.src.h / 2);
             }
         }
-        (puts, wait.get())
+        drop(cast);
+        self.house.conductor = conductor;
+        (puts, wait)
     }
 }
 
-/// Who of `org` sits at the place `<person>/<seat>` of a scene.
-fn who<'a>(scene: &'a Scene, org: &'a Org, lead: &str) -> Option<(&'a Person, &'a Seat)> {
-    let person = org.person(lead.split_once('/')?.0)?;
-    let all = scene.seated(person);
-    let at = all.into_iter().find(|(l, _)| l.key == lead)?;
-    Some((person, at.1))
+/// Whether the cursor is on `b`.
+fn lit(at: &At, b: &Body) -> bool {
+    match at {
+        At::Person(p) => b.worker.is_none() && p == b.table,
+        At::Worker(_, sid) => b.worker == Some(*sid),
+        At::More(_) => false,
+    }
 }
 
 /// Who is in `org`: every seat's `<person>/<seat>`.

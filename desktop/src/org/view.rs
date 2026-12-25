@@ -96,11 +96,8 @@ pub struct OrgView {
     resting: Option<Task<()>>,
     /// Whom the timer in `resting` is for: a leave of somebody else does not stop it.
     resting_for: Option<String>,
-    /// Redraws at the next frame of the heads' animation.
-    /// The heads' next frame (versus, tree).
+    /// The heads' next frame (versus, tree). The picture's timer is its own ([`scene::House`]).
     beat: Option<Task<()>>,
-    /// The picture's next frame; its own slot, so it never stops the heads' one.
-    scene_beat: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
 
@@ -138,7 +135,6 @@ impl OrgView {
             resting: None,
             resting_for: None,
             beat: None,
-            scene_beat: None,
             _subs: subs,
         }
     }

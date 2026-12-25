@@ -177,12 +177,12 @@ fn every_texture_is_given_back_each_time_it_closes(cx: &mut TestAppContext) {
 fn nothing_is_kept_timed_or_made_while_it_is_closed(cx: &mut TestAppContext) {
     let mut s = stage(cx, "busy", ROOM);
     let idle = |s: &mut Stage| {
-        let beats = s.cx.update(|_, cx| s.view.read(cx).scene_beat.is_some());
-        beats || s.house(|h| h.making.is_some() || h.want.is_some() || h.eggs.is_some())
+        let beats = s.house(|h| h.beat.is_some());
+        beats || s.house(|h| h.making.is_some() || h.want.is_some() || h.conductor.is_some())
     };
     assert!(!idle(&mut s), "before it is opened");
     s.open();
-    assert!(s.cx.update(|_, cx| s.view.read(cx).scene_beat.is_some()));
+    assert!(s.house(|h| h.beat.is_some()));
     s.close();
     assert!(!idle(&mut s));
     // Closed before the pictures were ready: they are not taken in.
@@ -338,7 +338,7 @@ fn the_heads_keep_their_own_frames_after_the_picture_has_had_its_timer(cx: &mut 
 fn it_stands_still_under_the_board_and_with_less_motion(cx: &mut TestAppContext) {
     let mut s = stage(cx, "busy", ROOM);
     s.open();
-    let moves = |s: &mut Stage| s.cx.update(|_, cx| s.view.read(cx).scene_beat.is_some());
+    let moves = |s: &mut Stage| s.house(|h| h.beat.is_some());
     let cover = |s: &mut Stage, on| {
         s.cx.update(|_, cx| {
             s.shell.update(cx, |t, cx| {

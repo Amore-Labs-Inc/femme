@@ -209,7 +209,8 @@ scenes share nothing, not the seats, the number of places at a table or the way 
   those who work, then the newest; whoever sits keeps the place until the screen is closed, and an empty
   one goes to somebody who stands. The rest are counted at `more`: no branch is left out without a word.
   A seat the scene has no name for (a manager moved to another model) takes that person's free place,
-  drawn as that place is; the places stay put while the screen is open, also when a chat's state changes.
+  drawn as a worker of the engine they are on now (`other` for one nobody knows), not with the face of
+  the model before; the places stay put while the screen is open, also when a chat's state changes.
 - **Keys.** Arrows go to the nearest person in that direction; Tab and Shift+Tab go round that person's
   chats and `+N`. Enter opens what has the cursor. Down with nobody below goes into that person's chats,
   and the arrows then walk the open list. A line under the picture (name, area, model and effort, state,
@@ -222,17 +223,32 @@ scenes share nothing, not the seats, the number of places at a table or the way 
   working ones and before the sleeping, no `!`, not red; only the line says the word. A chat that has
   ended (`closed`) sleeps. Two seats of a pair are named without the pair's name, so `Inference · Neon`
   is `Neon` under the pair.
+- **Movement.** A still picture that is quietly alive. One conductor (`desktop/src/org/scene/clock.rs`)
+  decides who moves, for every scene, whatever its art brings:
+  - Everybody and everything rests on the first frame of its state or loop. The poses alone tell the
+    states apart, and a new state shows at once. The raised arm and the `!` stay up and still.
+  - Nothing moves in the first 2 s. Then one person has a turn every 5 to 9 s: who is at rest blinks once
+    (the state's second frame), who works, waits or sleeps shows that frame two or three times within
+    about a second. The next one is across the room, never the same one twice in a row, and over some
+    minutes everybody has a turn.
+  - One loop at a time plays 2 to 3 s, whole rounds, then the surroundings are still for 3 to 6 s. A loop
+    with one frame is a still.
+  - So at most two things move, a person and a loop, at least 120 art pixels apart and never at one table.
+  - The pointer and the cursor move nobody. With "reduce motion" and in low power only new states show.
+  - The one timer is set by a drawn frame and sleeps until the picture changes. There is none while the
+    screen is closed, hidden, minimised, under the board or a picture, or while a list is open; after
+    that it begins with the 2 s again and catches up on nothing. An unfocused window goes on.
 - **Loops and eggs.** At most ten loops. An egg plays once for its trigger (`plays` for another number) and
   is not there otherwise: `rare` (one at a time, after `everyMs`, by default two to six minutes), `hover`
-  or `click` on its `hit`. A person is always in front of an egg for the mouse.
+  or `click` on its `hit`. A rare one waits until everything rests; a found one plays at once. Nothing
+  else moves while an egg plays. A person is always in front of an egg for the mouse.
 - **Which one.** `christmas` from 20 December to 6 January, else `bento` from 11:30 to 14:30, else
   `coffee`; one that is not drawn yet is passed over. With two or more, a word in the title bar switches
   between them and back to `auto` (kept in `~/.local/state/femme/org-scene`). It never changes by itself
   while the screen is open.
 - **When it is not shown.** A scene that does not read whole (the log says why), a person it has no table
   for (the log says why too), or a window with less than 960x660 device pixels for it: the tree. The pictures and their
-  textures are given back when the screen closes, and no timer runs. Under the drawing board, with
-  "reduce motion" and in low power nothing moves; the states still show.
+  textures are given back when the screen closes, and the timer goes with them.
 
 To look at it without a daemon: `FEMME_ORG_FIXTURE=quiet|busy|waiting|crowd femme-desktop`
 (`newcomer`: somebody the picture has no place for, so the tree).

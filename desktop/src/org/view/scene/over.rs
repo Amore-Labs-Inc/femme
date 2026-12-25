@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use super::super::select::{counts, panel_height, state_color};
-use super::super::{still_motion, OrgView};
+use super::super::OrgView;
 use crate::org::model::{self, Org, Person, SeatState};
 use crate::org::portrait;
 use crate::org::scene::art::Art;
@@ -122,12 +122,14 @@ impl OrgView {
 
     /// Something set egg `i` off.
     fn play(&mut self, i: usize, cx: &mut Context<Self>) {
-        let now = self.house.now();
-        if let Some(eggs) = self.house.eggs.as_mut() {
-            if still_motion(cx).is_none() {
-                eggs.trigger(i, now);
-                cx.notify();
-            }
+        if self.still(cx) {
+            return;
+        }
+        let now = self.house.now(cx);
+        let h = &mut self.house;
+        if let (Some(conductor), Some(art)) = (&mut h.conductor, &h.art) {
+            conductor.trigger(&art.scene, i, now);
+            cx.notify();
         }
     }
 
@@ -283,11 +285,10 @@ impl OrgView {
         Some(over.child(self.branches(p, high * 0.45, Some(shut), cx)))
     }
 
-    /// The line under the picture: whom the cursor is on, how many branches they have, and who sits
-    /// there and does what.
-    pub(super) fn line(&self, p: &Person, wide: f32, cx: &mut Context<Self>) -> Div {
+    /// The line under the picture, `high` px: whom the cursor is on, how many branches they have, and
+    /// who sits there and does what.
+    pub(super) fn line(&self, p: &Person, high: f32, cx: &mut Context<Self>) -> Div {
         let person = p.id.clone();
-        let high = super::line_high(wide);
         let row = || div().flex().items_center().gap(px(12.)).min_w_0();
         let who = row()
             .flex_1()

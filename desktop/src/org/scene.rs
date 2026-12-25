@@ -29,7 +29,7 @@ pub type File = (&'static str, &'static [u8]);
 /// The folders of `assets/scenes`, by name (`build.rs`).
 pub static FOLDERS: &[(&str, &[File])] = include!(concat!(env!("OUT_DIR"), "/org_scenes.rs"));
 
-/// The most loops that run at a time; a scene with more shows its first ones.
+/// The most loops a scene has; one with more shows its first ones. One plays at a time ([`clock`]).
 const LOOPS: usize = 10;
 /// The largest side of a sheet that is read: a wrong file must not take the memory.
 const SIDE_MAX: u32 = 8192;
@@ -187,10 +187,7 @@ pub struct Loop {
     /// Top edge.
     pub y: i32,
     z: Option<i32>,
-    /// How far into it the scene begins, so that the loops do not beat together.
-    #[serde(default, rename = "offsetMs")]
-    pub offset: u64,
-    /// Its pictures.
+    /// Its pictures; it rests on the first one, and with only that one it is a still.
     pub frames: Vec<Frame>,
 }
 
