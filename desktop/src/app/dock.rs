@@ -13,25 +13,32 @@
 //! its Esc, and answers the "open beside" button of a picture ([`open`], from `transcript/thumb.rs`
 //! and the lightbox).
 
+use std::cell::Cell;
+use std::io::Cursor;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use femme_proto::Sid;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, App, AppContext as _, Axis, Context, Div, DragMoveEvent, ElementId, Empty, Entity,
-    FocusHandle, Global, Image, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, Render, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window,
+    canvas, div, img, px, App, AppContext as _, Axis, Bounds, ClickEvent, Context, Div,
+    DragMoveEvent, ElementId, Empty, Entity, FocusHandle, Global, Image, InteractiveElement as _,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ObjectFit, ParentElement as _, PinchEvent, Pixels, Point, Render, RenderImage, ScrollEvent,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    Subscription, Window,
 };
 use gpui_component::resizable::HandleEdge;
 use gpui_component::resize_handle;
 use gpui_component::tooltip::Tooltip;
+use image::{Frame, ImageBuffer, ImageReader, RgbaImage};
 
 use super::split::MAX_TILES;
 use crate::frame::Centre;
 use crate::theme::{panel, GUTTER, STRIP_W};
 use crate::transcript::thumb::picture;
 use crate::ui::{button_box, button_held, icon, name_bar, win, Glyph};
+use crate::zoom::{self, act_of_key, apply, wheel_factor, Act, Hold, Vec2, View, Zoom, WHEEL_LINE};
 
 /// The least each half of the centre keeps, the chat's composer and the picture alike.
 pub const MIN_HALF: f32 = 480.;
@@ -137,11 +144,24 @@ fn closes_on(key: &str) -> bool {
     key == "escape"
 }
 
+/// Where a picture's pixels are: read once, the first time a zoom needs them at 100% or more.
+enum Source {
+    Unread,
+    Read(Arc<RgbaImage>),
+    /// Not readable as pixels (an SVG, say): such a picture is drawn fitted, as it always was.
+    Unreadable,
+}
+
 /// What a docked tile shows. A picture today.
 enum Content {
     Picture {
         name: SharedString,
         image: Arc<Image>,
+        /// The picture's size in its own pixels. `None` when its header cannot be read: the picture
+        /// is then drawn fitted, with no zoom.
+        size: Option<Vec2>,
+        zoom: Zoom,
+        pixels: Source,
     },
 }
 
@@ -149,6 +169,87 @@ enum Content {
 struct Tile {
     origin: Origin,
     content: Content,
+}
+
+/// The picture's size in its own pixels, from its header.
+fn picture_size(image: &Image) -> Option<Vec2> {
+    let reader = ImageReader::new(Cursor::new(image.bytes()))
+        .with_guessed_format()
+        .ok()?;
+    let (w, h) = reader.into_dimensions().ok()?;
+    Some(Vec2::new(w as f32, h as f32))
+}
+
+/// The picture's pixels, read on first need. `None` when they cannot be read.
+fn pixels_of(pixels: &mut Source, image: &Image) -> Option<Arc<RgbaImage>> {
+    if let Source::Read(src) = pixels {
+        return Some(src.clone());
+    }
+    if matches!(pixels, Source::Unreadable) {
+        return None;
+    }
+    match image::load_from_memory(image.bytes()) {
+        Ok(decoded) => {
+            let src = Arc::new(decoded.to_rgba8());
+            *pixels = Source::Read(src.clone());
+            Some(src)
+        }
+        Err(_) => {
+            *pixels = Source::Unreadable;
+            None
+        }
+    }
+}
+
+/// A screen image from RGBA pixels: the BGRA order the screen takes.
+fn bgra(size: (u32, u32), mut rgba: Vec<u8>) -> Option<Arc<RenderImage>> {
+    for px in rgba.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    let buffer = ImageBuffer::from_raw(size.0, size.1, rgba)?;
+    Some(Arc::new(RenderImage::new(vec![Frame::new(buffer)])))
+}
+
+/// What a screen image was drawn for: its size, scale and corner, in device pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Drawn {
+    size: (u32, u32),
+    scale: u32,
+    at: (i32, i32),
+}
+
+/// The picture as the screen draws it at 100% or more: each device pixel shows its own picture pixel.
+/// Reused while the view stays the same, and the old one is dropped when it changes.
+fn screen(
+    shown: &mut Option<(Drawn, Arc<RenderImage>)>,
+    src: &RgbaImage,
+    boxed: Vec2,
+    v: View,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let sf = window.scale_factor();
+    let out = ((boxed.x * sf).round() as u32, (boxed.y * sf).round() as u32);
+    let dv = View {
+        scale: v.scale * sf,
+        at: Vec2::new((v.at.x * sf).round(), (v.at.y * sf).round()),
+    };
+    let drawn = Drawn {
+        size: out,
+        scale: dv.scale.to_bits(),
+        at: (dv.at.x as i32, dv.at.y as i32),
+    };
+    if let Some((old, img)) = shown {
+        if *old == drawn {
+            return Some(img.clone());
+        }
+    }
+    let rgba = zoom::sample(src.as_raw(), src.dimensions(), dv, out);
+    let img = bgra(out, rgba)?;
+    if let Some((_, old)) = shown.replace((drawn, img.clone())) {
+        cx.drop_image(old, Some(window));
+    }
+    Some(img)
 }
 
 /// The docked tile, and the picture it holds.
@@ -160,6 +261,11 @@ pub struct Dock {
     width: Option<f32>,
     room: Room,
     focus: FocusHandle,
+    /// The picture's box as the last frame measured it on screen.
+    body: Rc<Cell<Option<Bounds<Pixels>>>>,
+    hold: Hold,
+    /// The picture at 100% or more, as the screen draws it now.
+    shown: Option<(Drawn, Arc<RenderImage>)>,
 }
 
 impl Dock {
@@ -170,6 +276,9 @@ impl Dock {
             width: None,
             room: Room::default(),
             focus: cx.focus_handle(),
+            body: Rc::new(Cell::new(None)),
+            hold: Hold::Nothing,
+            shown: None,
         }
     }
 
@@ -217,11 +326,18 @@ impl Dock {
             }
             Step::NoRoom => false,
             Step::Show => {
+                // A new picture starts fitted, whatever the one before it was.
+                let size = picture_size(&image);
+                self.drop_shown(cx);
+                self.hold = Hold::Nothing;
                 self.tile = Some(Tile {
                     origin,
                     content: Content::Picture {
                         name: name.to_owned().into(),
                         image,
+                        size,
+                        zoom: Zoom::Fit,
+                        pixels: Source::Unread,
                     },
                 });
                 cx.notify();
@@ -233,8 +349,132 @@ impl Dock {
     fn close(&mut self, cx: &mut Context<Self>) {
         self.tile = None;
         self.visible = false;
+        self.hold = Hold::Nothing;
+        self.drop_shown(cx);
         cx.notify();
     }
+
+    /// Gives the screen's copy of the picture back to the app.
+    fn drop_shown(&mut self, cx: &mut App) {
+        if let Some((_, img)) = self.shown.take() {
+            cx.drop_image(img, None);
+        }
+    }
+
+    /// The picture's box as the last frame measured it, when it has a size.
+    fn box_size(&self) -> Option<Vec2> {
+        let b = self.body.get()?;
+        let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+        (w > 0. && h > 0.).then(|| Vec2::new(w, h))
+    }
+
+    /// A window position as the picture's box sees it.
+    fn local(&self, at: Point<Pixels>) -> Option<Vec2> {
+        let b = self.body.get()?;
+        Some(Vec2::new(
+            f32::from(at.x) - f32::from(b.origin.x),
+            f32::from(at.y) - f32::from(b.origin.y),
+        ))
+    }
+
+    /// The box, the picture's size and its zoom, when the picture can be zoomed.
+    fn frame(&self) -> Option<(Vec2, Vec2, Zoom)> {
+        let boxed = self.box_size()?;
+        let Content::Picture { size, zoom, .. } = &self.tile.as_ref()?.content;
+        Some((boxed, (*size)?, *zoom))
+    }
+
+    fn set_zoom(&mut self, z: Zoom, cx: &mut Context<Self>) {
+        if let Some(Tile {
+            content: Content::Picture { zoom, .. },
+            ..
+        }) = self.tile.as_mut()
+        {
+            *zoom = z;
+            cx.notify();
+        }
+    }
+
+    /// A button or a key: what it does to the zoom now.
+    fn act(&mut self, a: Act, cx: &mut Context<Self>) -> bool {
+        let Some((boxed, size, zoom)) = self.frame() else {
+            return false;
+        };
+        let next = apply(a, zoom, boxed, size);
+        self.set_zoom(next, cx);
+        true
+    }
+
+    /// A press in the picture: a double click fits it, any other press may start a pan.
+    fn press(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) {
+        if ev.click_count >= 2 {
+            self.hold.release();
+            self.act(Act::Fit, cx);
+            return;
+        }
+        let Some((_, _, zoom)) = self.frame() else {
+            return;
+        };
+        self.hold.grab(
+            Vec2::new(f32::from(ev.position.x), f32::from(ev.position.y)),
+            zoom,
+        );
+    }
+
+    /// The pointer moved: a held picture follows it.
+    fn drag_to(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if ev.pressed_button != Some(MouseButton::Left) {
+            self.hold.release();
+            return;
+        }
+        let Some((boxed, size, _)) = self.frame() else {
+            return;
+        };
+        let to = Vec2::new(f32::from(ev.position.x), f32::from(ev.position.y));
+        if let Some(z) = self.hold.moved_to(to, boxed, size) {
+            self.set_zoom(z, cx);
+        }
+    }
+
+    /// The wheel over the picture zooms about the pointer; the chat behind it does not scroll.
+    fn wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        let dy = f32::from(ev.delta.pixel_delta(px(WHEEL_LINE)).y);
+        self.zoom_about(ev.position, wheel_factor(dy), cx);
+        cx.stop_propagation();
+    }
+
+    /// A pinch on a trackpad zooms about the fingers.
+    fn pinch(&mut self, ev: &PinchEvent, cx: &mut Context<Self>) {
+        self.zoom_about(ev.position, (1.0 + ev.delta).max(0.05), cx);
+        cx.stop_propagation();
+    }
+
+    fn zoom_about(&mut self, at: Point<Pixels>, factor: f32, cx: &mut Context<Self>) {
+        let Some((boxed, size, zoom)) = self.frame() else {
+            return;
+        };
+        let Some(local) = self.local(at) else {
+            return;
+        };
+        let next = zoom::zoom_at(zoom, boxed, size, local, factor);
+        self.set_zoom(next, cx);
+    }
+}
+
+/// A button of the picture's title bar that keeps the keyboard where it is.
+fn zoom_button(
+    id: &'static str,
+    label: &'static str,
+    tip: &'static str,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    button_box(id)
+        .h(px(CLOSE))
+        .px(px(7.))
+        .child(label)
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+        .on_click(on_click)
 }
 
 /// The grip on the tile's left edge: a drag payload only.
@@ -248,25 +488,101 @@ impl Render for DockGrip {
 }
 
 impl Render for Dock {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(tile) = &self.tile else {
-            return div().into_any_element();
-        };
-        let Content::Picture { name, image } = &tile.content;
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let boxed = self.box_size();
         let width = clamp(
             self.width.unwrap_or(half(self.room.centre)),
             self.room.centre,
         );
+        let body_cell = self.body.clone();
+        let Some(tile) = self.tile.as_mut() else {
+            return div().into_any_element();
+        };
+        let Content::Picture {
+            name,
+            image,
+            size,
+            zoom,
+            pixels,
+        } = &mut tile.content;
         let grip = resize_handle::<DockGrip, DockGrip>("dock-grip", Axis::Horizontal)
             .inside(HandleEdge::Leading)
             .on_drag(DockGrip, |grip, _, _, cx| cx.new(|_| grip.clone()))
             .on_drag_move::<DockGrip>(cx.listener(|d, ev: &DragMoveEvent<DockGrip>, _, cx| {
+                d.hold.edge();
                 let x = f32::from(ev.event.position.x);
                 d.width = Some(clamp(d.room.right - x, d.room.centre));
                 cx.notify();
             }));
+        let percent = match (boxed, *size) {
+            (Some(b), Some(s)) => Some((zoom::scale_of(*zoom, b, s) * 100.).round() as u32),
+            _ => None,
+        };
+        let layer = match (boxed, *size) {
+            (Some(b), Some(s)) => {
+                let v = zoom::view(*zoom, b, s);
+                let sharp = if zoom::crisp(v.scale) {
+                    pixels_of(pixels, image)
+                } else {
+                    None
+                };
+                match sharp.and_then(|src| screen(&mut self.shown, &src, b, v, window, cx)) {
+                    Some(rendered) => div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .child(img(rendered).size_full().object_fit(ObjectFit::Fill))
+                        .into_any_element(),
+                    None => div()
+                        .absolute()
+                        .left(px(v.at.x))
+                        .top(px(v.at.y))
+                        .w(px(s.x * v.scale))
+                        .h(px(s.y * v.scale))
+                        .child(img(image.clone()).size_full().object_fit(ObjectFit::Fill))
+                        .into_any_element(),
+                }
+            }
+            _ => picture(image).into_any_element(),
+        };
+        // The zoom controls come before the close button; a picture that cannot be zoomed has none.
+        let mut head = name_bar(name.clone()).pr(px(4.));
+        if let Some(p) = percent {
+            head = head.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(zoom_button(
+                        "dock-out",
+                        "−",
+                        "zoom out",
+                        cx.listener(|d, _, _, cx| {
+                            d.act(Act::Out, cx);
+                        }),
+                    ))
+                    .child(div().min_w(px(44.)).text_center().child(format!("{p}%")))
+                    .child(zoom_button(
+                        "dock-in",
+                        "+",
+                        "zoom in",
+                        cx.listener(|d, _, _, cx| {
+                            d.act(Act::In, cx);
+                        }),
+                    ))
+                    .child(zoom_button(
+                        "dock-fit",
+                        "fit",
+                        "fit the picture (0)",
+                        cx.listener(|d, _, _, cx| {
+                            d.act(Act::Fit, cx);
+                        }),
+                    )),
+            );
+        }
         // A paper button on the dark bar, so it is seen as one before the pointer is on it.
-        let head = name_bar(name.clone()).pr(px(4.)).child(
+        let head = head.child(
             button_box("dock-close")
                 .h(px(CLOSE))
                 .px(px(6.))
@@ -278,16 +594,39 @@ impl Render for Dock {
                 .tooltip(|window, cx| Tooltip::new("close the picture").build(window, cx))
                 .on_click(cx.listener(|d, _, _, cx| d.close(cx))),
         );
+        // The picture's box: a press in it pans or fits, the wheel and a pinch zoom about the pointer,
+        // and a canvas records the box for the next frame's zoom.
         let body = div()
+            .id("dock-body")
             .relative()
             .flex_1()
             .min_h(px(0.))
             .w_full()
             .bg(panel())
             .overflow_hidden()
-            .child(picture(image));
+            .child(
+                canvas(
+                    move |bounds, window, _| {
+                        if body_cell.get() != Some(bounds) {
+                            body_cell.set(Some(bounds));
+                            window.request_animation_frame();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|d, ev: &MouseDownEvent, _, cx| d.press(ev, cx)),
+            )
+            .on_scroll(cx.listener(|d, ev: &ScrollEvent, _, cx| d.wheel(ev, cx)))
+            .on_pinch(cx.listener(|d, ev: &PinchEvent, _, cx| d.pinch(ev, cx)))
+            .child(layer);
         // Esc closes it while the tile has the keyboard. Focus is taken by a click on it, and an
         // open floating panel, which intercepts Esc before the keyboard, still gets the key first.
+        // The zoom keys act on the picture only while it has the keyboard, never in a message box.
         div()
             .id("dock-tile")
             .relative()
@@ -296,11 +635,22 @@ impl Render for Dock {
             .w(px(width))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|d, ev: &KeyDownEvent, _, cx| {
+                let m = &ev.keystroke.modifiers;
+                let plain = !(m.control || m.alt || m.platform);
                 if closes_on(&ev.keystroke.key) {
                     d.close(cx);
                     cx.stop_propagation();
+                } else if let Some(a) = act_of_key(&ev.keystroke.key, plain) {
+                    if d.act(a, cx) {
+                        cx.stop_propagation();
+                    }
                 }
             }))
+            .on_mouse_move(cx.listener(|d, ev: &MouseMoveEvent, _, cx| d.drag_to(ev, cx)))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|d, _: &MouseUpEvent, _, _| d.hold.release()),
+            )
             .child(win().size_full().overflow_hidden().child(head).child(body))
             .child(grip)
             .into_any_element()
