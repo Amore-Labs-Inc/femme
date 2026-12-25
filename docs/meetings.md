@@ -25,8 +25,8 @@ is wrong during the call (a dead microphone, no sound from the others, no names)
    A third track is the microphone without what the speakers play (PipeWire's echo canceller), so
    that on speakers the others' words are not taken for yours. It is the one that is transcribed;
    without it the raw microphone is, and lines that repeat what someone else just said are left out.
-2. **Who spoke** (`names.rs`): the Meet add-on (`browser/meet`) says which participant is heard
-   when. Where it cannot say, or there is no add-on, the line says `unknown`: never a guess. Another
+2. **Who spoke** (`names.rs`): the add-on (`browser/meet`) says which participant is heard
+   when, in Google Meet and, new and not yet seen in a real call, in Teams in the browser. Where it cannot say, or there is no add-on, the line says `unknown`: never a guess. Another
    source of names only has to fill `names.jsonl` its own way.
 3. **Cutting** (`cut.rs`): each stretch of speech of one speaker is one piece, at most 25 s.
 4. **Transcribing**: the pieces go through the daemon (`POST /api/meetings/stt`, it has the
@@ -45,8 +45,12 @@ is wrong during the call (a dead microphone, no sound from the others, no names)
   the new person could keep the old name. This is the one known way to a wrong name.
 - **More than three people talk at once**: Meet passes on about three voices at a time, so a fourth is
   not heard, and not recorded.
-- **Teams, Zoom and everything else** are recorded and written up the same way, but no names come from
-  them: the others are `unknown`.
+- **Teams in the browser** (`teams.js`) works by what other open-source recorders found in its page. When the
+  page is not like that, FEMME says during the call that Teams cannot be read, `names.jsonl` keeps why
+  (`health.blind`), and everybody is `unknown`. A voice number that goes to somebody else follows the same
+  60 s rule as in Meet.
+- **The Teams and Zoom apps, Zoom in the browser and everything else** are recorded and written up the same
+  way, but no names come from them: the others are `unknown`.
 - **A headset is unplugged, or the device is changed**: both tracks go on with the system's new default
   device, and a gap of more than 0.2 s is put right in time. A track that gets no data for 3 s, or no
   microphone being left at all, is said within seconds.
@@ -71,4 +75,6 @@ silence; that is why speech is cut into pieces, which also gives each line its s
 
 `FEMME_MEETING_SINKS=<mic sink>,<sound sink>` records the monitors of two PipeWire sinks instead of the
 microphone and the speakers; use null sinks and synthetic voices. `node browser/meet/decode.test.mjs`
-tests the add-on's reading of Meet's messages.
+tests the add-on's reading of Meet's messages, `hook.test.mjs` and `teams.test.mjs` a pretend call each.
+The add-on is loaded from this folder ("Load unpacked"); after an update, the round arrow on Chromium's
+extensions page loads the new version, which is shown there.
