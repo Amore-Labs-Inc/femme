@@ -12,3 +12,4 @@ chrome.runtime.onMessage.addListener((m) => {
     await post("/meet", m);
   })().catch(() => {}); // FEMME is not running
 });
+importScripts("update.js");

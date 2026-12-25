@@ -12,3 +12,5 @@ addEventListener("message", (e) => {
     alive = false; // the add-on was updated under this tab: a reload brings it back
   }
 });
+// the background asks which pages are open before it updates the add-on
+chrome.runtime.onMessage.addListener((m, _, answer) => { if (m === "femme?") answer(true); });

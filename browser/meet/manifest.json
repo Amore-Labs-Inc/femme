@@ -4,6 +4,7 @@
   "version": "0.3.0",
   "description": "Tells FEMME on this computer whether a Google Meet or Teams call is on and, while it records, who speaks when. Sends nothing anywhere else.",
   "minimum_chrome_version": "111",
+  "permissions": ["alarms"],
   "host_permissions": ["http://127.0.0.1/*"],
   "background": { "service_worker": "background.js" },
   "content_scripts": [

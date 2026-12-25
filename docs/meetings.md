@@ -91,5 +91,16 @@ silence; that is why speech is cut into pieces, which also gives each line its s
 `FEMME_MEETING_SINKS=<mic sink>,<sound sink>` records the monitors of two PipeWire sinks instead of the
 microphone and the speakers; use null sinks and synthetic voices. `node browser/meet/decode.test.mjs`
 tests the add-on's reading of Meet's messages, `hook.test.mjs` and `teams.test.mjs` a pretend call each, `call.test.mjs` when a call counts as on.
-The add-on is loaded from this folder ("Load unpacked"); after an update, the round arrow on Chromium's
-extensions page loads the new version, which is shown there.
+`update.test.mjs` tests when it takes over a newer version of itself.
+`sh laptop/test/addon-install.sh` tests how a release puts it in place.
+
+**The add-on** is loaded once from `~/.local/share/femme/addon`: on Chromium's extensions page, with developer mode
+on and left on, "Load unpacked", Documents, `FEMME-addon`. That is a link to the folder, because the window hides
+`~/.local`; it is made anew with a release, and only needed for loading. Remove an add-on loaded from anywhere
+else, two would both report the call. Only a release
+writes that folder: the desktop updater copies the add-on of the released commit beside it, with a list of
+checksums (`released.json`), and swaps it in whole (`laptop/addon-install.sh`). Every 5 minutes, and when
+Chromium starts, the add-on looks there, and reloads itself when the version is higher than its own and every
+file matches the list, not while a Meet or Teams page is open. A change to it needs a higher version in
+`manifest.json`, and so does taking one back: neither the folder nor the add-on goes to an older version.
+Loaded from a checkout, for work on it, it never updates itself.

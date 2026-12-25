@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { reads } from "./testing.mjs";
 const vi = (n) => { const o = []; do { o.push((n % 128) | (n > 127 ? 128 : 0)); n = Math.floor(n / 128); } while (n); return o; };
 const S = (f, x) => { const b = typeof x === "string" ? [...new TextEncoder().encode(x)] : x; return [...vi(f * 8 + 2), ...vi(b.length), ...b]; };
 const N = (f, n) => [...vi(f * 8), ...vi(n)];
@@ -11,6 +12,7 @@ const src = (f) => readFileSync(new URL(f, import.meta.url), "utf8");
 const says = (device, status, self = true) => Uint8Array.from(S(1, S(2, S(13, S(1, S(2, [...S(1, `spaces/t/devices/${device}`), ...S(2, "Secret Name"), ...N(4, status), ...(self ? S(7, N(1, 1)) : [])]))))));
 
 function page(files, more = {}) {
+  const { Response, settle } = reads();
   let now = 1.8e12; const timers = [], listeners = { message: [], pagehide: [] }, sent = [], hears = [];
   class PC extends EventTarget {
     connectionState = "connected";
@@ -21,7 +23,7 @@ function page(files, more = {}) {
   }
   // FEMME, not recording: it is asked, and what it gets is kept
   const femme = async (url, o = {}) => { sent.push([o.method ?? "GET", url, o.body ?? null]); return { ok: true, json: async () => ({ recording: false }) }; };
-  const back = vm.createContext({ chrome: { runtime: { onMessage: { addListener: (f) => hears.push(f) } } }, fetch: femme, JSON, String });
+  const back = vm.createContext({ chrome: { runtime: { onMessage: { addListener: (f) => hears.push(f) } } }, fetch: femme, JSON, String, importScripts() {} });
   vm.runInContext(src("background.js"), back);
   const w = {
     RTCPeerConnection: PC, location: { origin: "x", pathname: "/abc-secret" }, performance: { now: () => now - 1.8e12, timeOrigin: 1.8e12 }, Date: { now: () => now },
@@ -33,9 +35,8 @@ function page(files, more = {}) {
   w.window = w; w.top = w; w.parent = w; vm.createContext(w);
   for (const f of files) vm.runInContext(src(f), w);
   // the relay lives in a world of its own
-  const relay = vm.createContext({ window: w, location: w.location, addEventListener: w.addEventListener, chrome: { runtime: { sendMessage: async (m) => hears.forEach((f) => f(structuredClone(m))) } } });
+  const relay = vm.createContext({ window: w, location: w.location, addEventListener: w.addEventListener, chrome: { runtime: { onMessage: { addListener() {} }, sendMessage: async (m) => hears.forEach((f) => f(structuredClone(m))) } } });
   vm.runInContext(src("relay.js"), relay);
-  const settle = () => new Promise((r) => setTimeout(r, 10));
   return {
     w, sent, hide: () => listeners.pagehide.forEach((f) => f()),
     connect(state = "connected") { const pc = new w.RTCPeerConnection(); pc.connectionState = state; const c = Object.assign(new EventTarget(), { label: "collections" }); pc.dispatchEvent(Object.assign(new Event("datachannel"), { channel: c })); pc.collections = c; return pc; },

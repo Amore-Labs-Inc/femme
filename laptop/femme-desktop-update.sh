@@ -14,10 +14,25 @@ cd "$(dirname "$0")/.."  # the checkout root: .env and every path below are rela
 state=$HOME/.local/state/femme
 want=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$HOST" cat .local/state/femme/deployed 2>/dev/null) || exit 0  # box away: next tick
 [ -n "$want" ] || exit 0
-[ "$want" != "$(cat "$state/desktop-commit" 2>/dev/null || :)" ] || exit 0
+at() { [ "$want" = "$(cat "$state/$1-commit" 2>/dev/null || :)" ]; }
+! at desktop || ! at addon || exit 0
 # The commit arrives through the synced .git or GitHub.
 git cat-file -e "$want^{commit}" 2>/dev/null || git fetch -q origin 2>/dev/null || :
 git cat-file -e "$want^{commit}" 2>/dev/null || { echo "femme-desktop-update: $want is not in this checkout yet" >&2; exit 0; }
+# The browser add-on of that commit (addon-install.sh). It has a stamp of its own: a failure here does not
+# hold up the app, and is tried again at the next tick.
+addon() {
+  local d ok=1
+  git cat-file -e "$want:laptop/addon-install.sh" 2>/dev/null || return 0  # a commit from before it
+  d=$(mktemp -d "${TMPDIR:-/tmp}/femme-addon.XXXXXX") || return 1
+  git archive "$want" browser/meet laptop/addon-install.sh | tar -x -C "$d" \
+    && bash "$d/laptop/addon-install.sh" "$d/browser/meet" \
+    && mkdir -p "$state" && echo "$want" > "$state/addon-commit" && ok=0
+  rm -rf "$d"
+  return $ok
+}
+at addon || addon || echo "femme-desktop-update: the browser add-on stays as it was" >&2
+! at desktop || exit 0
 src=${XDG_CACHE_HOME:-$HOME/.cache}/femme-desktop-src
 new=$(mktemp -d "${TMPDIR:-/tmp}/femme-desktop-src.XXXXXX")
 git archive "$want" | tar -x -C "$new"

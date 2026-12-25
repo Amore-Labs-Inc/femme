@@ -4,6 +4,7 @@ import assert from "node:assert";
 import { gzipSync } from "node:zlib";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { reads } from "./testing.mjs";
 const vi = (n) => { const o = []; do { o.push((n % 128) | (n > 127 ? 128 : 0)); n = Math.floor(n / 128); } while (n); return o; };
 const S = (f, x) => { const b = typeof x === "string" ? [...new TextEncoder().encode(x)] : x; return [...vi(f * 8 + 2), ...vi(b.length), ...b]; };
 const N = (f, n) => [...vi(f * 8), ...vi(n)];
@@ -13,6 +14,7 @@ const streams = (l) => S(1, S(2, S(3, l.flatMap(([csrc, i]) => S(2, [...N(2, 1),
 
 /** A page with one connection. `say(ms, voices)` lets time pass with those numbers audible. */
 function page(sync) {
+  const { Response, settle } = reads();
   let now = 1.8e12, told = null, heard = new Map();
   const timers = [];
   class PC extends EventTarget {
@@ -31,7 +33,6 @@ function page(sync) {
   for (const f of ["decode.js", "call.js", "hook.js"]) vm.runInContext(readFileSync(new URL(f, import.meta.url), "utf8"), w);
   const pc = new w.RTCPeerConnection(), channel = Object.assign(new EventTarget(), { label: "collections" });
   pc.dispatchEvent(Object.assign(new Event("datachannel"), { channel }));
-  const settle = () => new Promise((r) => setTimeout(r, 15));
   const all = new Map(); // every span as last told, as FEMME keeps them
   return {
     now: () => now, settle, all, told: () => told,
