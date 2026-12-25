@@ -17,16 +17,17 @@ use std::cell::Cell;
 use std::io::Cursor;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use femme_proto::Sid;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     canvas, div, img, px, App, AppContext as _, Axis, Bounds, ClickEvent, Context, Div,
-    DragMoveEvent, ElementId, Empty, Entity, FocusHandle, Global, Image, InteractiveElement as _,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ObjectFit, ParentElement as _, PinchEvent, Pixels, Point, Render, RenderImage, ScrollEvent,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
-    Subscription, Window,
+    DragMoveEvent, ElementId, Empty, Entity, FocusHandle, Global, Image, ImageSource,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement as _, PinchEvent, Pixels, Point, Render,
+    RenderImage, ScrollEvent, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Subscription, Task, Window,
 };
 use gpui_component::resizable::HandleEdge;
 use gpui_component::resize_handle;
@@ -146,10 +147,18 @@ fn closes_on(key: &str) -> bool {
     key == "escape"
 }
 
-/// Where a picture's pixels are: read once, the first time a zoom needs them at 100% or more.
+/// How long the view must stand still before the picture is drawn hard-edged again. While it moves,
+/// the picture is drawn smoothed and no copy is made per frame.
+const SETTLE: Duration = Duration::from_millis(120);
+
+/// Where a picture's pixels are: read once, the first time it is shown. `whole` is the picture as
+/// gpui draws it (smoothed), kept so it can be given back to the app when the picture goes.
 enum Source {
     Unread,
-    Read(Arc<RgbaImage>),
+    Read {
+        rgba: Arc<RgbaImage>,
+        whole: Arc<RenderImage>,
+    },
     /// Not readable as pixels (an SVG, say): such a picture is drawn fitted, as it always was.
     Unreadable,
 }
@@ -182,25 +191,31 @@ fn picture_size(image: &Image) -> Option<Vec2> {
     Some(Vec2::new(w as f32, h as f32))
 }
 
-/// The picture's pixels, read on first need. `None` when they cannot be read.
-fn pixels_of(pixels: &mut Source, image: &Image) -> Option<Arc<RgbaImage>> {
-    if let Source::Read(src) = pixels {
-        return Some(src.clone());
+/// The picture's pixels, read on first need, with the whole picture as gpui draws it. `None` when
+/// they cannot be read.
+fn pixels_of(pixels: &mut Source, image: &Image) -> Option<(Arc<RgbaImage>, Arc<RenderImage>)> {
+    if let Source::Read { rgba, whole } = pixels {
+        return Some((rgba.clone(), whole.clone()));
     }
     if matches!(pixels, Source::Unreadable) {
         return None;
     }
-    match image::load_from_memory(image.bytes()) {
-        Ok(decoded) => {
-            let src = Arc::new(decoded.to_rgba8());
-            *pixels = Source::Read(src.clone());
-            Some(src)
-        }
+    let rgba = match image::load_from_memory(image.bytes()) {
+        Ok(decoded) => Arc::new(decoded.to_rgba8()),
         Err(_) => {
             *pixels = Source::Unreadable;
-            None
+            return None;
         }
-    }
+    };
+    let Some(whole) = bgra(rgba.dimensions(), rgba.as_raw().clone()) else {
+        *pixels = Source::Unreadable;
+        return None;
+    };
+    *pixels = Source::Read {
+        rgba: rgba.clone(),
+        whole: whole.clone(),
+    };
+    Some((rgba, whole))
 }
 
 /// A screen image from RGBA pixels: the BGRA order the screen takes.
@@ -212,7 +227,7 @@ fn bgra(size: (u32, u32), mut rgba: Vec<u8>) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![Frame::new(buffer)])))
 }
 
-/// What a screen image was drawn for: its size, scale and corner, in device pixels.
+/// What a screen image was drawn for: its size and the view, in device pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Drawn {
     size: (u32, u32),
@@ -220,37 +235,67 @@ struct Drawn {
     at: (i32, i32),
 }
 
-/// The picture as the screen draws it at 100% or more: each device pixel shows its own picture pixel.
-/// Reused while the view stays the same, and the old one is dropped when it changes.
+impl Drawn {
+    /// The screen's copy of a box of `boxed` device pixels showing `v`, a view on the device grid
+    /// (see [`zoom::on_device`]).
+    fn new(boxed: Vec2, v: View) -> Self {
+        Self {
+            size: (boxed.x.round() as u32, boxed.y.round() as u32),
+            scale: v.scale.to_bits(),
+            at: (v.at.x as i32, v.at.y as i32),
+        }
+    }
+
+    fn view(self) -> View {
+        View {
+            scale: f32::from_bits(self.scale),
+            at: Vec2::new(self.at.0 as f32, self.at.1 as f32),
+        }
+    }
+}
+
+/// The picture as the screen draws it at 100% or more: each device pixel shows its own picture
+/// pixel. Made once the view stands still; dropped as soon as the view moves or the picture goes.
 fn screen(
     shown: &mut Option<(Drawn, Arc<RenderImage>)>,
     src: &RgbaImage,
-    boxed: Vec2,
-    v: View,
+    key: Drawn,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Arc<RenderImage>> {
-    let out = (boxed.x.round() as u32, boxed.y.round() as u32);
-    let dv = View {
-        scale: v.scale,
-        at: Vec2::new(v.at.x.round(), v.at.y.round()),
-    };
-    let drawn = Drawn {
-        size: out,
-        scale: dv.scale.to_bits(),
-        at: (dv.at.x as i32, dv.at.y as i32),
-    };
     if let Some((old, img)) = shown {
-        if *old == drawn {
+        if *old == key {
             return Some(img.clone());
         }
     }
-    let rgba = zoom::sample(src.as_raw(), src.dimensions(), dv, out);
-    let img = bgra(out, rgba)?;
-    if let Some((_, old)) = shown.replace((drawn, img.clone())) {
+    let rgba = zoom::sample(src.as_raw(), src.dimensions(), key.view(), key.size);
+    let img = bgra(key.size, rgba)?;
+    if let Some((_, old)) = shown.replace((key, img.clone())) {
         cx.drop_image(old, Some(window));
     }
     Some(img)
+}
+
+/// Looks again once the view has stood still for [`SETTLE`], so the sharp copy is drawn then. One
+/// timer at a time; it stops itself when the view stands still.
+fn settle(slot: &mut Option<Task<()>>, cx: &mut Context<Dock>) {
+    if slot.is_some() {
+        return;
+    }
+    *slot = Some(cx.spawn(async move |this, cx| loop {
+        cx.background_executor().timer(SETTLE).await;
+        let moving = this.update(cx, |d, cx| {
+            let moving = d.moved.is_some_and(|t| t.elapsed() < SETTLE);
+            if !moving {
+                d.settling = None;
+                cx.notify();
+            }
+            moving
+        });
+        if !matches!(moving, Ok(true)) {
+            break;
+        }
+    }));
 }
 
 /// The docked tile, and the picture it holds.
@@ -268,8 +313,15 @@ pub struct Dock {
     /// The display's scale: the box and the zoom are in device pixels, so 100% is one picture pixel
     /// per screen pixel whatever the scale.
     sf: f32,
-    /// The picture at 100% or more, as the screen draws it now.
+    /// The picture at 100% or more, as the screen draws it now: at most one, made once the view
+    /// stands still.
     shown: Option<(Drawn, Arc<RenderImage>)>,
+    /// The view the last frame drew; a change of it is motion.
+    last: Option<Drawn>,
+    /// When the view last changed.
+    moved: Option<Instant>,
+    /// The timer that waits for the view to stand still, while one runs.
+    settling: Option<Task<()>>,
 }
 
 impl Dock {
@@ -284,6 +336,9 @@ impl Dock {
             pointer: Pointer::default(),
             sf: 1.,
             shown: None,
+            last: None,
+            moved: None,
+            settling: None,
         }
     }
 
@@ -334,6 +389,8 @@ impl Dock {
                 // A new picture starts fitted, whatever the one before it was.
                 let size = picture_size(&image);
                 self.drop_shown(cx);
+                self.last = None;
+                self.moved = None;
                 self.pointer = Pointer::default();
                 self.tile = Some(Tile {
                     origin,
@@ -352,17 +409,29 @@ impl Dock {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
+        self.drop_shown(cx);
         self.tile = None;
         self.visible = false;
         self.pointer = Pointer::default();
-        self.drop_shown(cx);
+        self.last = None;
+        self.moved = None;
         cx.notify();
     }
 
-    /// Gives the screen's copy of the picture back to the app.
+    /// Gives the picture's copies back to the app: the screen's copy and the whole picture as gpui
+    /// draws it. Called before the tile goes or takes another picture.
     fn drop_shown(&mut self, cx: &mut App) {
         if let Some((_, img)) = self.shown.take() {
             cx.drop_image(img, None);
+        }
+        if let Some(Tile {
+            content: Content::Picture { pixels, .. },
+            ..
+        }) = self.tile.as_mut()
+        {
+            if let Source::Read { whole, .. } = std::mem::replace(pixels, Source::Unread) {
+                cx.drop_image(whole, None);
+            }
         }
     }
 
@@ -541,28 +610,54 @@ impl Render for Dock {
         };
         let layer = match (boxed, *size) {
             (Some(b), Some(s)) => {
-                let v = zoom::view(*zoom, b, s);
-                let sharp = if zoom::crisp(v.scale) {
-                    pixels_of(pixels, image)
-                } else {
-                    None
+                // The view on the device grid: the screen's copy and the smoothed picture land on the
+                // same device pixels, so the switch between them does not move the picture.
+                let v = zoom::on_device(zoom::view(*zoom, b, s));
+                let key = Drawn::new(b, v);
+                let now = Instant::now();
+                if self.last != Some(key) {
+                    // The view moved: the sharp copy is out of date and goes. The smoothed picture
+                    // stands in until the view has stood still.
+                    if self.last.is_some() {
+                        self.moved = Some(now);
+                        if let Some((_, old)) = self.shown.take() {
+                            cx.drop_image(old, Some(window));
+                        }
+                        settle(&mut self.settling, cx);
+                    }
+                    self.last = Some(key);
+                }
+                let still = self.moved.is_none_or(|t| now.duration_since(t) >= SETTLE);
+                let decoded = pixels_of(pixels, image);
+                let sharp = match &decoded {
+                    Some((rgba, _)) if zoom::crisp(v.scale) && still => {
+                        screen(&mut self.shown, rgba, key, window, cx)
+                    }
+                    _ => None,
                 };
-                match sharp.and_then(|src| screen(&mut self.shown, &src, b, v, window, cx)) {
+                match sharp {
                     Some(rendered) => div()
                         .absolute()
-                        .top(px(snap_y))
                         .left(px(snap_x))
-                        .size_full()
+                        .top(px(snap_y))
+                        .w(px(key.size.0 as f32 / sf))
+                        .h(px(key.size.1 as f32 / sf))
                         .child(img(rendered).size_full().object_fit(ObjectFit::Fill))
                         .into_any_element(),
-                    None => div()
-                        .absolute()
-                        .left(px(v.at.x / sf))
-                        .top(px(v.at.y / sf))
-                        .w(px(s.x * v.scale / sf))
-                        .h(px(s.y * v.scale / sf))
-                        .child(img(image.clone()).size_full().object_fit(ObjectFit::Fill))
-                        .into_any_element(),
+                    None => {
+                        let source: ImageSource = match decoded {
+                            Some((_, whole)) => whole.into(),
+                            None => image.clone().into(),
+                        };
+                        div()
+                            .absolute()
+                            .left(px(snap_x + v.at.x / sf))
+                            .top(px(snap_y + v.at.y / sf))
+                            .w(px(s.x * v.scale / sf))
+                            .h(px(s.y * v.scale / sf))
+                            .child(img(source).size_full().object_fit(ObjectFit::Fill))
+                            .into_any_element()
+                    }
                 }
             }
             _ => picture(image).into_any_element(),

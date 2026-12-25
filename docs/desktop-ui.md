@@ -220,7 +220,8 @@ Keep it current: when your module's public API changes, edit your section in the
   starts that pair, so letting go after a drag does not reset the view. The picture stays in view, and one smaller than the tile in a
   direction stays centred there. From 100% up the pixels are drawn hard-edged (a nearest-neighbour
   copy made for the tile's size, because the toolkit has no sharp scaling); below it the picture is
-  smoothed. With the keyboard on the picture: `+` and `-` step, `0` fits, and the arrows move it.
+  smoothed. While the view moves the picture is smoothed too: it turns hard-edged once the view has
+  stood still for a tenth of a second, so a drag makes no copy per frame. With the keyboard on the picture: `+` and `-` step, `0` fits, and the arrows move it.
   A new picture starts fitted; the same picture keeps its zoom while it steps aside or its chat is
   away, and a closed and reopened one starts fitted. A resized tile keeps a fitted picture fitted and
   otherwise keeps the middle. The wheel over the picture does not scroll the chat; over the chat it
