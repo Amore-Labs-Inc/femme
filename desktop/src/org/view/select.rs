@@ -74,6 +74,7 @@ impl OrgView {
     ) -> AnyElement {
         let entity = self.org.clone();
         let Some(org) = entity.read(cx).data().cloned() else {
+            self.no_picture(window, cx);
             return self.nobody(cx);
         };
         if org.person(&self.cursor.person).is_none() {

@@ -25,7 +25,7 @@ use crate::org::scene::clock::{self, Eggs};
 use crate::org::scene::lay::{painted, Lay, Put};
 use crate::org::scene::places::{self, Table};
 use crate::org::scene::walk::{self, At};
-use crate::org::scene::{key, pick, Cut, Frame, Spot, What};
+use crate::org::scene::{key, pick, Cut, Frame, Scene, Spot, What};
 use crate::theme::{GUTTER, RULE};
 use crate::ui::ruled;
 
@@ -43,6 +43,8 @@ const CONTEXT: &str = "OrgScene";
 /// Height of the title bar over the picture, and of the line under it.
 const TITLE: f32 = 34.;
 const LINE: f32 = 40.;
+/// The line takes a second row in a page narrower than this, or a pair's words would be cut off.
+const LINE_WIDE: f32 = 1200.;
 /// Height a word about trouble takes.
 const TROUBLE: f32 = 32.;
 
@@ -78,10 +80,21 @@ pub(super) struct House {
     pub(super) listed: bool,
     /// The worker under the pointer.
     hover: Option<Sid>,
+    /// At whose table a chat is being held, and the layer that says so.
+    over: Option<(usize, String)>,
     /// Something covers the whole window: nothing moves.
     covered: bool,
     /// Pictures the window still has. gpui frees them only with the window in hand.
     retired: Vec<Arc<RenderImage>>,
+}
+
+/// Height of the line under a picture `wide` px across.
+fn line_high(wide: f32) -> f32 {
+    if wide < LINE_WIDE {
+        LINE + 24.
+    } else {
+        LINE
+    }
 }
 
 impl House {
@@ -101,6 +114,7 @@ impl House {
             more: false,
             listed: false,
             hover: None,
+            over: None,
             covered: false,
             retired: Vec::new(),
         }
@@ -116,6 +130,7 @@ impl House {
         self.more = false;
         self.listed = false;
         self.hover = None;
+        self.over = None;
     }
 
     fn drop_art(&mut self) {
@@ -164,21 +179,22 @@ impl OrgView {
         let (wide, high) = self.page_size(window);
         let trouble = self.org.read(cx).trouble().map(str::to_owned);
         let rule = 2. * f32::from(RULE);
-        let taken = TITLE + LINE + 2. * f32::from(GUTTER);
+        let taken = TITLE + line_high(wide) + 2. * f32::from(GUTTER);
         let gone = trouble.as_ref().map_or(0., |_| TROUBLE + f32::from(GUTTER));
         let (wide, high) = (wide - rule, high - taken - gone - rule);
         let scale = window.scale_factor();
         let step = places::step(wide, high, scale).filter(|_| !self.house.broken);
         let h = &mut self.house;
-        if h.art.as_ref().is_some_and(|a| !a.scene.holds(org)) {
+        let held = h.art.as_ref().map(|a| a.scene.holds(org));
+        if let Some(Err(why)) = held {
+            let scene = h.name.unwrap_or("?");
+            eprintln!("femme-desktop: org scene {scene}: {why}; the tree is shown");
             h.misfit = Some(seats(org));
         } else if h.misfit.as_ref().is_some_and(|m| *m != seats(org)) {
             h.misfit = None;
         }
         let (Some(step), None) = (step, &h.misfit) else {
-            self.house.drop_art();
-            self.house.listed = false;
-            self.house.give_back(window, cx);
+            self.no_picture(window, cx);
             return None;
         };
         self.furnish(step, cx);
@@ -186,6 +202,9 @@ impl OrgView {
             return None;
         }
         self.sit_down(org, cx);
+        if !cx.has_active_drag() {
+            self.house.over = None;
+        }
         let mut stage =
             ruled(div().relative().flex_none().w_full().overflow_hidden()).h(px(high + rule));
         if let Some(art) = &self.house.art {
@@ -224,6 +243,16 @@ impl OrgView {
             .child(stage)
             .children(picked.map(|p| self.line(p, wide, cx)));
         Some(page.into_any_element())
+    }
+
+    /// The page shows something else for now: the pictures go, and so does their timer.
+    pub(super) fn no_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.house.art.is_some() {
+            self.beat = None;
+        }
+        self.house.drop_art();
+        self.house.listed = false;
+        self.house.give_back(window, cx);
     }
 
     /// Makes sure the pictures are there, or on their way, at `step` device pixels to an art pixel.
@@ -380,7 +409,15 @@ impl OrgView {
         let Some(art) = &self.house.art else {
             return false;
         };
-        let to = walk::arrow(&art.scene, &org, &self.house.table, &self.at(&org), dir);
+        let (at, table) = (self.at(&org), &self.house.table);
+        if dir == Dir::Down && walk::at_the_bottom(&art.scene, &org, table, &at) {
+            let person = at.person().to_owned();
+            if org.person(&person).is_some_and(|p| !p.branches.is_empty()) {
+                self.open_list(&person, cx);
+            }
+            return true;
+        }
+        let to = walk::arrow(&art.scene, &org, table, &at, dir);
         self.go(to, &org);
         true
     }
@@ -495,7 +532,7 @@ impl OrgView {
                     continue;
                 }
                 What::Lead { lead } => {
-                    let Some((person, seat)) = seated(org, lead) else {
+                    let Some((person, seat)) = who(scene, org, lead) else {
                         continue;
                     };
                     let here = matches!(&at, At::Person(p) if *p == person.id);
@@ -536,11 +573,12 @@ impl OrgView {
     }
 }
 
-/// The person and seat a scene's `<person>/<seat>` is in `org`.
-fn seated<'a>(org: &'a Org, lead: &str) -> Option<(&'a Person, &'a Seat)> {
-    let (person, seat) = lead.split_once('/')?;
-    let person = org.person(person)?;
-    Some((person, person.seat(seat)?))
+/// Who of `org` sits at the place `<person>/<seat>` of a scene.
+fn who<'a>(scene: &'a Scene, org: &'a Org, lead: &str) -> Option<(&'a Person, &'a Seat)> {
+    let person = org.person(lead.split_once('/')?.0)?;
+    let all = scene.seated(person);
+    let at = all.into_iter().find(|(l, _)| l.key == lead)?;
+    Some((person, at.1))
 }
 
 /// Who is in `org`: every seat's `<person>/<seat>`.

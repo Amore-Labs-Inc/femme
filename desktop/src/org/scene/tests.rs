@@ -110,7 +110,7 @@ fn every_scene_in_the_folder_reads_and_has_a_place_for_everybody() {
     assert!(!FOLDERS.is_empty());
     for (name, files) in FOLDERS {
         let art = art::Art::load(files, 2).unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert!(art.scene.holds(&org()), "{name}");
+        assert_eq!(art.scene.holds(&org()), Ok(()), "{name}");
         for engine in ["claude", "codex", "antigravity", "qwen", "opencode", "pi"] {
             assert!(art.scene.sprites.contains_key(engine), "{name}: {engine}");
         }
@@ -174,23 +174,43 @@ fn a_rare_egg_without_a_time_gets_the_usual_one() {
 fn leads_are_found_by_person_and_seat_whatever_their_order() {
     let scene = bento();
     let mut org = org();
-    assert!(scene.holds(&org));
+    assert!(scene.holds(&org).is_ok());
     let opus = scene.lead("femme/opus").unwrap().foot;
     let femme = org.person_mut("femme").unwrap();
     femme.seats.reverse();
-    let key = key("femme", &femme.seats[1].key);
-    assert_eq!(scene.lead(&key).unwrap().foot, opus);
-    assert!(scene.holds(&org));
-    // Somebody this picture does not know, and a seat it does not know: the tree.
-    org.person_mut("femme").unwrap().seats[0].key = "gemini".into();
-    assert!(!scene.holds(&org));
+    let place = key("femme", &femme.seats[1].key);
+    assert_eq!(scene.lead(&place).unwrap().foot, opus);
+    assert!(scene.holds(&org).is_ok());
+    // A manager who has moved to another model takes the place that is left, whichever comes first
+    // in the daemon's list; the other one keeps their own.
+    for at in [0, 1] {
+        let mut org = self::org();
+        let femme = org.person_mut("femme").unwrap();
+        femme.seats[at].key = "gemini".into();
+        assert_eq!(scene.holds(&org), Ok(()));
+        let femme = org.person("femme").unwrap();
+        for (lead, seat) in scene.seated(femme) {
+            let other = ["femme/opus", "femme/astra"][at];
+            let own = key("femme", &seat.key);
+            assert_eq!(lead.key, if seat.key == "gemini" { other } else { &own });
+        }
+        assert_eq!(scene.seated(femme).len(), 2);
+    }
+    // Somebody this picture does not know, or one manager more than it has places for: the tree.
     let mut org = self::org();
     org.people[1].id = "gardener".into();
-    assert!(!scene.holds(&org));
+    assert_eq!(scene.holds(&org), Err("gardener has no table".into()));
+    let mut org = self::org();
+    let desk = org.person_mut("desk").unwrap();
+    desk.seats.push(desk.seats[0].clone());
+    assert!(scene
+        .holds(&org)
+        .unwrap_err()
+        .contains("desk has 2 managers"));
     // One who has left leaves the place empty.
     let mut org = self::org();
     org.people.pop();
-    assert!(scene.holds(&org));
+    assert!(scene.holds(&org).is_ok());
 }
 
 #[test]
@@ -264,7 +284,7 @@ fn another_building_has_its_own_places_and_the_keys_follow_them() {
         .scene;
     let house = bento();
     let org = Fixture::new("crowd", Instant::now()).look(Instant::now());
-    assert!(scene.holds(&org));
+    assert!(scene.holds(&org).is_ok());
     let mut table = places::Table::default();
     for p in &org.people {
         let g = &scene.groups[&p.id];

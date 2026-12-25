@@ -15,7 +15,7 @@ use crate::org::portrait;
 use crate::org::scene::lay::Lay;
 use crate::org::scene::places::{self, Target};
 use crate::org::scene::walk::At;
-use crate::org::scene::{key, pick, Cut, Seat, Spot, When};
+use crate::org::scene::{pick, Cut, Seat, Spot, When};
 use crate::sidebar::DraggedChat;
 use crate::theme::{
     accent, bar_dim, ink, muted, neon, panel, pause, rgb8, text_on, BODY_SIZE, FONT_PIXEL,
@@ -25,6 +25,8 @@ use crate::ui::{self, dot, meta, ruled};
 /// A name's height in art pixels, and the least side of what can be clicked.
 pub(super) const NAME: i32 = 8;
 const HIT: i32 = 14;
+/// The numbers of the counts' layers start here, over those of the people.
+const COUNTS: usize = 1000;
 /// The widest a worker's name gets.
 const NAME_W: f32 = 260.;
 
@@ -56,12 +58,12 @@ impl OrgView {
                 }
                 Target::Lead(p) => {
                     let open = p.clone();
-                    self.table_of(el, p, None, cx)
+                    self.table_of(el, n, p, None, cx)
                         .on_click(cx.listener(move |t, _, _, cx| t.go_to(&open, cx)))
                 }
                 Target::Worker(p, sid) => {
                     let title = self.branch_name(sid, cx);
-                    self.table_of(el, p, Some(sid), cx)
+                    self.table_of(el, n, p, Some(sid), cx)
                         .on_click(cx.listener(move |t, _, _, cx| t.leave_for(sid, cx)))
                         .on_drag(DraggedChat { sid, title }, |chat, _, _, cx| {
                             cx.new(|_| chat.clone())
@@ -73,15 +75,16 @@ impl OrgView {
     }
 
     /// What everybody at the table of `person` does for the mouse: the cursor follows a pointer that
-    /// rests there, and a chat dropped there is filed there.
+    /// rests there, and a chat dropped there is filed there. `layer` is this layer's own number.
     fn table_of(
         &self,
         el: Stateful<Div>,
+        layer: usize,
         person: String,
         worker: Option<Sid>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let to = person.clone();
+        let (to, over) = (person.clone(), person.clone());
         el.cursor_pointer()
             .on_hover(cx.listener(move |t, on: &bool, _, cx| {
                 if worker.is_some() {
@@ -93,6 +96,17 @@ impl OrgView {
                 }
                 t.rest_on(person.clone(), *on, cx);
             }))
+            .on_drag_move::<DraggedChat>(cx.listener(
+                move |t, ev: &gpui::DragMoveEvent<DraggedChat>, _, cx| {
+                    let on = ev.bounds.contains(&ev.event.position);
+                    let is = t.house.over.as_ref().is_some_and(|(n, _)| *n == layer);
+                    if on != is {
+                        // Every layer hears of every move: one takes back only what it said itself.
+                        t.house.over = on.then(|| (layer, over.clone()));
+                        cx.notify();
+                    }
+                },
+            ))
             .drag_over::<DraggedChat>(|d, _, _, _| {
                 d.bg(gpui::Rgba { a: 0.35, ..neon() })
                     .border_2()
@@ -123,19 +137,20 @@ impl OrgView {
         let at = self.at(org);
         let mut all = Vec::new();
         for p in &org.people {
-            let here = matches!(&at, At::Person(on) if *on == p.id);
+            // A chat held over somebody's table lights their name up: that is where it would go.
+            let here = match &h.over {
+                Some((_, over)) => *over == p.id,
+                None => matches!(&at, At::Person(on) if *on == p.id),
+            };
             let mut heads: Vec<Spot> = Vec::new();
-            for s in &p.seats {
-                let Some(seat) = art.scene.lead(&key(&p.id, &s.key)) else {
-                    continue;
-                };
+            for (lead, s) in art.scene.seated(p) {
                 let name = if p.is_pair() { s.title() } else { &p.title };
                 let name = match s.state {
                     SeatState::None => format!("{name} (not started)"),
                     _ => name.to_owned(),
                 };
                 let here = here && !p.is_pair();
-                let spot = over_mark(seat);
+                let spot = over_mark(&lead.seat);
                 heads.push(spot);
                 all.push(name_at(name, spot, here, art.ground, lay, wide));
             }
@@ -201,7 +216,7 @@ impl OrgView {
                 .items_center()
                 .justify_center();
             all.push(
-                self.table_of(el, p.id.clone(), None, cx)
+                self.table_of(el, COUNTS + all.len(), p.id.clone(), None, cx)
                     .on_click(cx.listener(move |t, _, _, cx| t.open_list(&person, cx)))
                     .child(plate(text, here, waits, art.ground, lay)),
             );
@@ -231,43 +246,44 @@ impl OrgView {
     /// there and does what.
     pub(super) fn line(&self, p: &Person, wide: f32, cx: &mut Context<Self>) -> Div {
         let person = p.id.clone();
-        ruled(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(12.))
-                .px(px(10.))
-                .h(px(super::LINE))
-                .overflow_hidden()
-                .bg(panel()),
-        )
-        .child(
-            div()
-                .flex_none()
-                .font_family(FONT_PIXEL)
-                .text_size(px(26.))
-                .line_height(px(24.))
-                .child(p.title.clone()),
-        )
-        .child(meta(counts(p)).flex_none().id("org-branch-count").when(
-            !p.branches.is_empty(),
-            |d| {
-                d.cursor_pointer()
-                    .hover(|s| s.text_color(neon()))
-                    .on_click(cx.listener(move |t, _, _, cx| t.open_list(&person, cx)))
-            },
-        ))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(BODY_SIZE)
-                .text_color(muted())
-                .when(wide >= 900., |d| d.child(p.area.clone())),
-        )
-        .children(p.seats.iter().map(seat_words))
+        let high = super::line_high(wide);
+        let row = || div().flex().items_center().gap(px(12.)).min_w_0();
+        let who = row()
+            .flex_1()
+            .child(
+                div()
+                    .flex_none()
+                    .font_family(FONT_PIXEL)
+                    .text_size(px(26.))
+                    .line_height(px(24.))
+                    .child(p.title.clone()),
+            )
+            .child(meta(counts(p)).flex_none().id("org-branch-count").when(
+                !p.branches.is_empty(),
+                |d| {
+                    d.cursor_pointer()
+                        .hover(|s| s.text_color(neon()))
+                        .on_click(cx.listener(move |t, _, _, cx| t.open_list(&person, cx)))
+                },
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(BODY_SIZE)
+                    .text_color(muted())
+                    .child(p.area.clone()),
+            );
+        let seats = row().flex_none().children(p.seats.iter().map(seat_words));
+        let line = ruled(div().flex().flex_none().h(px(high)).px(px(10.)).bg(panel()));
+        // Narrow, those who sit there get a row of their own.
+        let line = if high > super::LINE {
+            line.flex_col().py(px(4.))
+        } else {
+            line.items_center().gap(px(12.))
+        };
+        line.overflow_hidden().child(who).child(seats)
     }
 
     /// The switch between the scenes, once there are two: the clock's choice, then each of them.

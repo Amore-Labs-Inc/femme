@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::Deserialize;
 
-use super::model::{self, Org, SeatState};
+use super::model::{self, Org, Person, SeatState};
 
 /// A file of a scene's folder: its name and what is in it.
 pub type File = (&'static str, &'static [u8]);
@@ -476,13 +476,30 @@ impl Scene {
         self.groups.get(person)?.slots.get(n)
     }
 
-    /// Whether everybody in `org` has a place here. The people are the daemon's to change; for one
-    /// this picture does not know there is the tree.
-    pub fn holds(&self, org: &Org) -> bool {
-        org.people.iter().all(|p| {
-            let seated = |s: &model::Seat| self.lead(&key(&p.id, &s.key)).is_some();
-            !p.seats.is_empty() && p.seats.iter().all(seated)
-        })
+    /// Who of `p` sits at which of their managers' places: at the one of the same name, and a seat
+    /// this scene has no name for (a manager on another model) at one that is left free.
+    pub fn seated<'a>(&'a self, p: &'a Person) -> Vec<(&'a Lead, &'a model::Seat)> {
+        let places = self.groups.get(&p.id).map_or(&[][..], |g| &g.leads);
+        let own = |l: &Lead| p.seats.iter().find(|s| l.key == key(&p.id, &s.key));
+        let named = |s: &&model::Seat| places.iter().any(|l| l.key == key(&p.id, &s.key));
+        let mut others = p.seats.iter().filter(|s| !named(s));
+        let seats = places.iter().map(|l| (l, own(l).or_else(|| others.next())));
+        seats.filter_map(|(l, s)| Some((l, s?))).collect()
+    }
+
+    /// Whether everybody in `org` has a place here, or for whom there is none: the people are the
+    /// daemon's to change, and nobody may be missing, so then there is the tree.
+    pub fn holds(&self, org: &Org) -> Result<(), String> {
+        for p in &org.people {
+            if !self.groups.contains_key(&p.id) {
+                return Err(format!("{} has no table", p.id));
+            }
+            let (all, seated) = (p.seats.len(), self.seated(p).len());
+            if seated < all {
+                return Err(format!("{} has {all} managers, places for {seated}", p.id));
+            }
+        }
+        Ok(())
     }
 }
 

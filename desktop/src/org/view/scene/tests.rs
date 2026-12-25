@@ -133,12 +133,18 @@ impl Stage<'_> {
             let art = h.art.as_ref().unwrap();
             let (wide, high) = v.page_size(window);
             let rule = 2. * f32::from(RULE);
-            let high = high - TITLE - LINE - 2. * f32::from(GUTTER) - rule;
+            let trouble = v
+                .org
+                .read(cx)
+                .trouble()
+                .map_or(0., |_| TROUBLE + f32::from(GUTTER));
+            let high =
+                high - trouble - TITLE - line_high(wide - rule) - 2. * f32::from(GUTTER) - rule;
             let scale = window.scale_factor();
             let lay = Lay::new(art.scene.size, art.step, wide - rule, high, scale);
             let (x, y) = lay.spot(cut(h).centre());
             // The title bar is a little lower than the room that is kept for it.
-            point(px(x), px(y + TITLE + f32::from(GUTTER) - 6.))
+            point(px(x), px(y + trouble + TITLE + f32::from(GUTTER) - 6.))
         })
     }
 
@@ -281,6 +287,79 @@ fn a_click_opens_whom_it_hits(cx: &mut TestAppContext) {
     assert_eq!(pair.as_deref(), Some("femme"));
 }
 
+#[gpui::test]
+fn down_with_nobody_below_goes_into_the_persons_chats(cx: &mut TestAppContext) {
+    let mut s = stage(cx, "crowd", ROOM);
+    s.open();
+    // Down walks the people in turn; from the last one, with nobody below, it opens their chats.
+    let mut walked = Vec::new();
+    for _ in 0..12 {
+        if s.house(|h| h.listed) {
+            break;
+        }
+        walked.push(s.at());
+        s.cx.simulate_keystrokes("down");
+    }
+    assert!(
+        s.house(|h| h.listed),
+        "down from {walked:?} never opened the chats"
+    );
+    let cursor = s.cx.update(|_, cx| s.view.read(cx).cursor.clone());
+    let person = cursor.person.clone();
+    assert_eq!(
+        walked.last(),
+        Some(&At::Person(person.clone())),
+        "the list is the last person's"
+    );
+    assert_eq!(cursor.branch, Some(0));
+    s.cx.simulate_keystrokes("right");
+    let cursor = s.cx.update(|_, cx| s.view.read(cx).cursor.clone());
+    assert_eq!(cursor.branch, Some(1), "the arrows walk the list");
+    s.cx.simulate_keystrokes("up");
+    assert!(!s.house(|h| h.listed));
+    assert_eq!(
+        s.cx.update(|_, cx| s.view.read(cx).cursor.person.clone()),
+        person
+    );
+}
+
+#[gpui::test]
+fn a_word_of_trouble_stands_over_the_picture_and_moves_nothing_else(cx: &mut TestAppContext) {
+    let mut s = stage(cx, "crowd", ROOM);
+    s.open();
+    s.cx.update(|_, cx| {
+        let org = s.view.read(cx).org.clone();
+        org.update(cx, |o, cx| {
+            o.trouble = Some("that chat is gone".into());
+            cx.notify();
+        });
+    });
+    s.cx.run_until_parked();
+    assert!(s.house(House::is_up));
+    let worker = s.house(|h| h.table.at("desk", 2).unwrap());
+    s.click(|h| h.art.as_ref().unwrap().scene.slot("desk", 2).unwrap().hit);
+    assert_eq!(*s.shown.borrow(), [worker]);
+}
+
+#[gpui::test]
+fn without_an_org_there_is_the_page_that_says_so_and_no_picture(cx: &mut TestAppContext) {
+    let mut s = stage(cx, "crowd", ROOM);
+    s.open();
+    let images = s.images();
+    s.cx.update(|_, cx| {
+        let org = s.view.read(cx).org.clone();
+        org.update(cx, |o, cx| {
+            o.data = None;
+            cx.notify();
+        });
+    });
+    s.cx.run_until_parked();
+    assert_eq!(s.textures(&images), 0);
+    assert!(s.cx.update(|_, cx| s.view.read(cx).is_open()));
+    s.cx.simulate_keystrokes("escape");
+    assert!(!s.cx.update(|_, cx| s.view.read(cx).is_open()));
+}
+
 /// Put into the open screen, another building is what the mouse and the keys then go by.
 #[gpui::test]
 fn another_building_takes_the_mouse_and_the_keys_at_its_own_places(cx: &mut TestAppContext) {
@@ -366,6 +445,12 @@ fn a_worker_dragged_onto_somebody_is_filed_there(cx: &mut TestAppContext) {
         );
         s.cx.simulate_mouse_move(at, left, none);
     }
+    let over = s.house(|h| h.over.clone().map(|(_, p)| p));
+    assert_eq!(
+        over.as_deref(),
+        Some("academy"),
+        "lit up while it is held there"
+    );
     s.cx.simulate_mouse_up(to, left, none);
     // The fake answers the next question after a moment.
     s.cx.executor().advance_clock(Duration::from_secs(1));
@@ -377,6 +462,7 @@ fn a_worker_dragged_onto_somebody_is_filed_there(cx: &mut TestAppContext) {
         })
     };
     assert!(filed(&mut s, "academy") && !filed(&mut s, "cola"));
+    assert!(s.house(|h| h.over.is_none()), "nobody is lit up any more");
     assert!(
         s.house(|h| h.table.place("academy", sid).is_some()),
         "and sits there"

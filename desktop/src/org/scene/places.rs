@@ -122,10 +122,9 @@ pub fn targets(scene: &Scene, people: &[Person], table: &Table) -> Vec<(Target, 
         let Some(group) = scene.groups.get(&p.id) else {
             continue;
         };
-        for seat in &p.seats {
-            if let Some(at) = scene.lead(&super::key(&p.id, &seat.key)) {
-                persons.push((at.foot[1], Target::Lead(p.id.clone()), at.hit));
-            }
+        for (lead, _) in scene.seated(p) {
+            let at = &lead.seat;
+            persons.push((at.foot[1], Target::Lead(p.id.clone()), at.hit));
         }
         for (n, at) in group.slots.iter().enumerate() {
             if let Some(sid) = table.at(&p.id, n) {

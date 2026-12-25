@@ -98,6 +98,11 @@ pub fn arrow(scene: &Scene, org: &Org, table: &Table, from: &At, dir: Dir) -> At
     beside.or_else(away).unwrap_or_else(|| from.clone())
 }
 
+/// Whether there is nobody below the person the cursor is on: Down goes in to their chats then.
+pub fn at_the_bottom(scene: &Scene, org: &Org, table: &Table, from: &At) -> bool {
+    matches!(from, At::Person(_)) && arrow(scene, org, table, from, Dir::Down) == *from
+}
+
 /// Where Tab takes the cursor (`back`: Shift+Tab): round the table it is at.
 pub fn tab(scene: &Scene, org: &Org, table: &Table, from: &At, back: bool) -> At {
     let Some(p) = org.person(from.person()) else {
@@ -147,6 +152,8 @@ mod tests {
         assert_eq!(go("exposure", Dir::Down), on("desk"));
         assert_eq!(go("desk", Dir::Down), on("desk"), "nobody below");
         assert_eq!(go("femme", Dir::Up), on("femme"));
+        let bottom = |p: &str| at_the_bottom(&scene, &org, &table, &on(p));
+        assert!(bottom("desk") && !bottom("femme"));
     }
 
     #[test]
