@@ -386,6 +386,11 @@ fn seat_state(s: Option<&Session>) -> &'static str {
         Some(SessionStatus::Blocked) => "waiting",
         Some(SessionStatus::Working | SessionStatus::Starting) => "working",
         Some(SessionStatus::Idle) => "idle",
+        // Stopped the way it did not mean to, or by the user: the picture and the tree say which.
+        Some(SessionStatus::Paused) => "paused",
+        Some(SessionStatus::Interrupted) => "interrupted",
+        Some(SessionStatus::Crashed) => "crashed",
+        Some(SessionStatus::Failed) => "failed",
         Some(_) => "asleep",
     }
 }
