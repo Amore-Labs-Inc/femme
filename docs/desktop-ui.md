@@ -228,9 +228,13 @@ Keep it current: when your module's public API changes, edit your section in the
   `https://` address in its text, opens in the system's browser on a click (the pointer turns to a
   hand over it): the words of a link are the target, not the dim address after them, and only web
   and mail addresses open (a `file:`, `javascript:` or app-scheme link is shown, not followed).
-  An `Artifact` call (Claude Code's page on claude.ai; FEMME's Claude chats run with
-  `CLAUDE_CODE_ARTIFACT=1`) is one line, `artifact · <title> ↗`, whose title opens the page; a
-  publish that changed an existing page adds `updated · v<N>`. Its folded body is the plain call.
+  A call that makes, changes or looks up an artifact (Claude Code's page on claude.ai; FEMME's
+  Claude chats run with `CLAUDE_CODE_ARTIFACT=1`) is one line, `artifact · <title> ↗`, whose title
+  opens the page; a call that changed an existing page adds `updated · v<N>`. Its folded body is
+  the plain call. These are the tools `publish_files`, `publish_version`, `edit_version`,
+  `create_from_type` and `get_artifact` of Claude Code's built-in MCP server `claude-artifacts`,
+  and the one tool `Artifact` of CLIs before about 2.1.337. The server's other tools
+  (`read_artifact`, `list_artifacts`, `guide`, ...) and a failed call keep the plain tool row.
   A `PushNotification` call (Claude's push to your phone, which femmed sends through ntfy, see
   [notifications.md](notifications.md)) is one line, `🔔 push · <message>`, with
   `sent to your phone` or `not sent: <reason>`.
