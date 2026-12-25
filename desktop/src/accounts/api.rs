@@ -78,6 +78,11 @@ pub fn login_cancel() -> Req {
     board("DELETE", "/api/accounts/claude/login", None)
 }
 
+/// `POST /api/accounts/codex/release`: the Codex account held by hand goes back to the rotation.
+pub fn codex_release() -> Req {
+    board("POST", "/api/accounts/codex/release", Some(json!({})))
+}
+
 /// `POST /api/accounts/codex/switch`: the box moves to Codex account `number` (a number, not text).
 pub fn codex_switch(number: u32) -> Req {
     board(

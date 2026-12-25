@@ -21,6 +21,8 @@ pub struct CodexDoc {
     pub active: Option<u32>,
     /// Whether the box moves off an account once its caps are reached (`rotate`).
     pub rotate: bool,
+    /// The account the user holds, or how the last hold ended early.
+    pub hold: Option<super::model::Hold>,
     /// The device sign-in in progress, or the outcome of the last one until it is closed.
     pub login: Option<CodexLogin>,
 }
@@ -131,6 +133,7 @@ impl CodexDoc {
                 .collect(),
             active: number(v, "active"),
             rotate: v.get("rotate").and_then(Value::as_bool).unwrap_or(false),
+            hold: super::model::Hold::from_json(v),
             login: v.get("login").and_then(CodexLogin::from_json),
         }
     }

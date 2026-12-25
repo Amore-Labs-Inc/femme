@@ -11,7 +11,7 @@ use gpui::{
 
 use super::codex_model::{CodexAccount, CodexLogin, LoginState};
 use super::view::{active_bar, bar_row, cap_boxes, small};
-use super::AccountsOverlay;
+use super::{AccountsOverlay, Load};
 use crate::theme::{bad, ink, muted, pause, work, FONT_MONO};
 use crate::ui::{card, dot, meta, ruled, st};
 
@@ -90,6 +90,20 @@ impl AccountsOverlay {
     /// line for a sign-in that does not work, the two caps, and `disable` and `remove`.
     fn codex_account(&self, a: &CodexAccount, now: i64, cx: &mut Context<Self>) -> Div {
         let n = a.number;
+        let hold = match &self.accounts {
+            Load::Ready(doc) => doc.codex.as_ref().and_then(|c| c.hold.as_ref()),
+            _ => None,
+        }
+        .and_then(|h| h.line(n, now, super::clock::local_offset(now)))
+        .map(|(line, stands)| {
+            let row = div().flex().items_center().gap(px(8.)).child(meta(line));
+            row.when(stands, |r| {
+                r.child(
+                    small(("codex-release", n), "release", self.busy)
+                        .on_click(cx.listener(|t, _, _, cx| t.codex_release(cx))),
+                )
+            })
+        });
         let switch = a.can_switch().then(|| {
             small(("codex-switch", n), "switch", self.busy)
                 .on_click(cx.listener(move |t, _, _, cx| t.codex_switch(n, cx)))
@@ -130,6 +144,7 @@ impl AccountsOverlay {
             .when(a.active, |d| d.pl(px(16.)).child(active_bar()))
             .when(a.dimmed(), |d| d.opacity(0.6))
             .child(head)
+            .children(hold)
             .children(bars)
             .children(a.note(now).map(meta))
             .children(problem)

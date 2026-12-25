@@ -333,10 +333,11 @@ pub enum Hold {
 }
 
 impl Hold {
-    fn from_json(v: &Value) -> Option<Hold> {
+    /// From the object that carries `hold` and `hold_ended`: the document, or its `codex` part.
+    pub(super) fn from_json(v: &Value) -> Option<Hold> {
         let num = |h: &Value, k: &str| h.get(k).and_then(Value::as_i64);
         let account = |h: &Value| num(h, "account").and_then(|n| u32::try_from(n).ok());
-        if let Some(h) = v.get("hold") {
+        if let Some(h) = v.get("hold").filter(|h| h.is_object()) {
             return Some(Hold::Until {
                 account: account(h)?,
                 until: num(h, "until")?,

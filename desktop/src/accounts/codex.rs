@@ -187,6 +187,13 @@ impl AccountsOverlay {
         );
     }
 
+    /// `release`: the held Codex account goes back to the rotation.
+    pub(super) fn codex_release(&mut self, cx: &mut Context<Self>) {
+        if self.begin(cx) {
+            self.board(api::codex_release(), cx, |t, body, cx| t.acted(body, cx));
+        }
+    }
+
     /// `switch`: the box moves to Codex account `number`.
     pub(super) fn codex_switch(&mut self, number: u32, cx: &mut Context<Self>) {
         if self.begin(cx) {
