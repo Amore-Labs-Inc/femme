@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use femme_proto::rpc::Attachment;
-use femme_proto::state::{Item, ItemKind, ItemStatus, SessionStatus};
+use femme_proto::state::{Item, ItemKind, ItemStatus, Mode, SessionStatus};
 use femme_proto::{OpId, Sid};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
@@ -294,8 +294,10 @@ pub(super) fn resume(d: &Daemon) {
 }
 
 /// Messages that wait while nobody has them on a list: an older daemon kept none. They may be days
-/// old, so they are not sent by themselves; the user has the button.
+/// old, so they are not sent by themselves; the user has the button. A chat shown as a terminal
+/// keeps no rows, so there a talk without one may well have been read: it is left as it is.
 fn forsaken(d: &Daemon) {
+    let terminal = |sid| d.session(sid).is_ok_and(|s| s.mode == Mode::Tui);
     let waiting: Vec<(String, String, Option<Sid>)> = d.org.read(|st| {
         let all = st
             .talks
@@ -311,7 +313,7 @@ fn forsaken(d: &Daemon) {
             .collect()
     });
     for (id, op, sid) in waiting {
-        if sid.is_some_and(|sid| came(d, sid, &op)) {
+        if sid.is_some_and(|sid| terminal(sid) || came(d, sid, &op)) {
             continue;
         }
         d.org.change(|st| {

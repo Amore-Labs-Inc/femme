@@ -3,6 +3,7 @@
 
 use super::switch_tests::{form, until, Pair};
 use super::*;
+use femme_proto::state::Mode;
 
 /// What the last talk stands at.
 fn last(p: &Pair) -> Value {
@@ -197,6 +198,25 @@ async fn a_message_whose_chat_does_not_come_back_has_the_button() {
     started(&p.d);
     tokio::time::sleep(Duration::from_secs(14)).await;
     has_the_button(&p).await;
+}
+
+/// A chat shown as a terminal keeps no rows to tell by: a talk of it that the list lost is not
+/// called not sent.
+#[tokio::test]
+async fn a_talk_in_a_chat_shown_as_a_terminal_is_left_alone() {
+    let old = Pair::new();
+    old.turn_to("opus").await;
+    old.opus.is_busy();
+    old.say("first").await;
+    old.opus.was_asked().await;
+    let p = old.killed(|v| {
+        v.as_object_mut().unwrap().remove("owed");
+    });
+    p.d.update(p.opus.sid, |s| s.mode = Mode::Tui).unwrap();
+    started(&p.d);
+    a_while().await;
+    assert_eq!(last(&p)["state"], "waiting", "it may well have it");
+    assert!(p.opus.got().is_empty());
 }
 
 /// A side that was handed over and still thinks is not failed by a restart: its message is in its
