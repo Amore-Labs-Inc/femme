@@ -11,10 +11,10 @@ use std::time::Duration;
 
 use femme_proto::Sid;
 use gpui::{
-    div, img, prelude::FluentBuilder as _, px, relative, Anchor, Animation, AnimationExt as _,
+    div, prelude::FluentBuilder as _, px, relative, Anchor, Animation, AnimationExt as _,
     AnyElement, App, AppContext as _, Context, Div, Entity, Image, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, ObjectFit, ParentElement as _, Pixels, Point,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point,
+    StatefulInteractiveElement as _, Styled as _,
 };
 use gpui_component::hover_card::HoverCard;
 use gpui_component::scroll::ScrollableElement as _;
@@ -22,6 +22,7 @@ use gpui_component::scroll::ScrollableElement as _;
 use super::draft::{Chip, ChipId, Upload};
 use super::sniff;
 use super::Composer;
+use crate::picture::{centred, Fit, Shrunk};
 use crate::theme::{
     bad, hover, ink, muted, panel, paper, FONT_MONO, FONT_PIXEL, FONT_UI, META_SIZE, RULE,
 };
@@ -29,9 +30,56 @@ use crate::ui::ctx::Item;
 use crate::ui::{clip, dialog, meta, ruled};
 use crate::viewer::FileView;
 
-/// The viewer entities behind the previews of non-image chips, made on the first hover and kept
-/// until the chip goes, so hovering again does not decode the file again.
-pub(super) type Previews = Rc<RefCell<HashMap<ChipId, Entity<FileView>>>>;
+/// What the chips draw, made once and kept until the chip goes.
+#[derive(Default)]
+pub(super) struct Made {
+    /// The viewers behind the previews of non-image chips, made on the first hover, so hovering
+    /// again does not decode the file again.
+    files: HashMap<ChipId, Entity<FileView>>,
+    /// The small copies of the pictures: the tile's and the preview's.
+    pictures: HashMap<ChipId, Entity<Shrunk>>,
+}
+
+impl Made {
+    /// The chip `id` is gone: what was made for it goes too, textures and all.
+    pub(super) fn forget(&mut self, id: ChipId) {
+        self.files.remove(&id);
+        self.pictures.remove(&id);
+    }
+}
+
+pub(super) type Previews = Rc<RefCell<Made>>;
+
+/// The side of a chip's square tile, its rule included.
+const TILE: f32 = 48.;
+
+/// The boxes a chip's picture of `dims` pixels is drawn in: the tile inside its rule, filled, and
+/// the preview, which never enlarges it.
+fn boxes(dims: Option<(u32, u32)>) -> [Fit; 2] {
+    let side = TILE - 2. * f32::from(RULE);
+    let (w, h) = dims.map_or((320., 240.), |(w, h)| sniff::fit_within(w, h, PREVIEW_MAX));
+    [Fit::Cover(side, side), Fit::Whole(w, h)]
+}
+
+/// The small copies of the picture of `c` for a screen of scale `sf`; `None` for another file.
+fn shrunk(
+    c: &Chip,
+    previews: &Previews,
+    sf: f32,
+    cx: &mut Context<Composer>,
+) -> Option<Entity<Shrunk>> {
+    let image = c.image.as_ref()?;
+    let mut made = previews.borrow_mut();
+    if let Some(there) = made.pictures.get(&c.id) {
+        if there.read(cx).sf() == sf {
+            return Some(there.clone());
+        }
+    }
+    let new = Shrunk::of(image.clone(), sf, boxes(c.dims).to_vec(), cx);
+    cx.observe(&new, |_, _, cx| cx.notify()).detach();
+    made.pictures.insert(c.id, new.clone());
+    Some(new)
+}
 
 /// The widest a previewed image is drawn.
 const PREVIEW_MAX: f32 = 480.;
@@ -46,7 +94,7 @@ const PEEK: f32 = 22.;
 /// The most the chips take of the screen before they scroll: two rows and the top of a third. A chip
 /// is its 48px thumbnail, 4px of padding on each side and the rule round it.
 fn rows_max() -> Pixels {
-    (px(48. + 2. * 4.) + RULE * 2.) * 2. + px(GAP) * 2. + px(PEEK)
+    (px(TILE + 2. * 4.) + RULE * 2.) * 2. + px(GAP) * 2. + px(PEEK)
 }
 
 /// The chips, left to right, wrapping onto more lines when they do not fit. Past [`rows_max`] the
@@ -54,6 +102,7 @@ fn rows_max() -> Pixels {
 pub(super) fn row(
     chips: &[Chip],
     previews: &Previews,
+    sf: f32,
     cx: &mut Context<Composer>,
 ) -> impl IntoElement {
     div()
@@ -63,7 +112,7 @@ pub(super) fn row(
         .gap(px(GAP))
         .max_h(rows_max())
         .overflow_y_scrollbar()
-        .children(chips.iter().map(|c| chip(c, previews, cx)))
+        .children(chips.iter().map(|c| chip(c, previews, sf, cx)))
 }
 
 /// What the preview shows of a chip, cloned so the popover owns it.
@@ -72,7 +121,8 @@ struct Preview {
     id: ChipId,
     name: String,
     data: Arc<Vec<u8>>,
-    image: Option<Arc<Image>>,
+    /// The chip is a picture.
+    picture: bool,
     dims: Option<(u32, u32)>,
     error: Option<String>,
 }
@@ -83,7 +133,7 @@ impl Preview {
             id: c.id,
             name: c.name.clone(),
             data: c.data.clone(),
-            image: c.image.clone(),
+            picture: c.image.is_some(),
             dims: c.dims,
             error: match &c.upload {
                 Upload::Failed(why) => Some(why.clone()),
@@ -93,8 +143,9 @@ impl Preview {
     }
 }
 
-fn chip(c: &Chip, previews: &Previews, cx: &mut Context<Composer>) -> impl IntoElement {
+fn chip(c: &Chip, previews: &Previews, sf: f32, cx: &mut Context<Composer>) -> impl IntoElement {
     let failed = matches!(c.upload, Upload::Failed(_));
+    let picture = shrunk(c, previews, sf, cx);
     let body = ruled(
         div()
             .flex()
@@ -105,7 +156,7 @@ fn chip(c: &Chip, previews: &Previews, cx: &mut Context<Composer>) -> impl IntoE
             .bg(paper()),
     )
     .border_color(if failed { bad() } else { ink() })
-    .child(thumb(c))
+    .child(thumb(c, picture.as_ref().map(|p| p.read(cx))))
     .child(info(c, cx))
     .child(button(("chip-x", c.id), "×").on_click(cx.listener({
         let id = c.id;
@@ -241,17 +292,18 @@ fn button(id: impl Into<gpui::ElementId>, label: &'static str) -> gpui::Stateful
 }
 
 /// The 48px square: the picture cropped to fill it, or the file's extension. The tile does not clip
-/// (`overflow_hidden`): the image crops itself to its box (`Cover`), and a tile that also clips
-/// makes gpui paint the top pixel row of every thumbnail the scroll box has pushed out of sight.
-fn thumb(c: &Chip) -> impl IntoElement {
+/// (`overflow_hidden`): the copy is made for its size, and a tile that also clips makes gpui paint
+/// the top pixel row of every thumbnail the scroll box has pushed out of sight.
+fn thumb(c: &Chip, picture: Option<&Shrunk>) -> impl IntoElement {
     let label = sniff::ext_label(&c.name);
     let tile = ruled(
         div()
+            .relative()
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
-            .size(px(48.))
+            .size(px(TILE))
             .bg(panel())
             .font_family(FONT_PIXEL)
             .text_size(px(20.))
@@ -259,14 +311,9 @@ fn thumb(c: &Chip) -> impl IntoElement {
             .text_color(ink()),
     )
     .when(matches!(c.upload, Upload::Uploading), |t| t.opacity(0.5));
-    match &c.image {
-        Some(image) => tile.child(
-            img(image.clone())
-                .size_full()
-                .object_fit(ObjectFit::Cover)
-                .with_fallback(move || div().child(label.clone()).into_any_element()),
-        ),
-        None => tile.child(label),
+    match picture {
+        Some(p) if !p.failed() => tile.children(p.in_box(boxes(c.dims)[0]).as_ref().map(centred)),
+        _ => tile.child(label),
     }
 }
 
@@ -340,20 +387,23 @@ fn spinner(id: ChipId) -> impl IntoElement {
 /// The popover: name and size, the failure if there was one, then the picture at up to 480px or
 /// the viewer's rendering of the file.
 fn preview_card(p: &Preview, previews: &Previews, cx: &mut App) -> impl IntoElement {
-    let body: AnyElement = match &p.image {
-        Some(image) => {
-            let (w, h) = p
-                .dims
-                .map_or((320., 240.), |(w, h)| sniff::fit_within(w, h, PREVIEW_MAX));
-            img(image.clone())
+    let body: AnyElement = match p.picture {
+        true => {
+            let fit = boxes(p.dims)[1];
+            let (Fit::Whole(w, h) | Fit::Cover(w, h)) = fit;
+            let made = previews.borrow().pictures.get(&p.id).cloned();
+            let small = made.and_then(|m| m.read(cx).in_box(fit));
+            div()
+                .relative()
                 .w(px(w))
                 .h(px(h))
-                .object_fit(ObjectFit::Contain)
+                .children(small.as_ref().map(centred))
                 .into_any_element()
         }
-        None => {
+        false => {
             let view = previews
                 .borrow_mut()
+                .files
                 .entry(p.id)
                 .or_insert_with(|| cx.new(|cx| FileView::new(p.name.clone(), p.data.to_vec(), cx)))
                 .clone();

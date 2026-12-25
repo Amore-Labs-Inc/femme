@@ -1489,7 +1489,7 @@ impl Composer {
             (Some(last), true) => drop(draft.chips.splice(0..0, last.chips)),
             (Some(last), false) => {
                 for chip in &last.chips {
-                    forget(&self.previews, chip, cx);
+                    self.previews.borrow_mut().forget(chip.id);
                 }
             }
             (None, _) => {}
@@ -1523,7 +1523,10 @@ impl Composer {
         };
         let text = input.read(cx).value().to_string();
         // `/model` alone opens its picker, whether or not the `/` menu was up
-        if text.trim() == "/model" && self.say.is_none() && self.drafts.get(sid).is_none_or(|d| d.chips.is_empty()) {
+        if text.trim() == "/model"
+            && self.say.is_none()
+            && self.drafts.get(sid).is_none_or(|d| d.chips.is_empty())
+        {
             self.open_model_picker(window, cx);
             return;
         }
@@ -1721,7 +1724,7 @@ impl Composer {
                 };
                 if let Some(old) = self.last_sent.insert(sid, last) {
                     for chip in &old.chips {
-                        forget(&self.previews, chip, cx);
+                        self.previews.borrow_mut().forget(chip.id);
                     }
                 }
                 // Only what was sent goes: text typed while the prompt was on its way stays.
@@ -1917,7 +1920,7 @@ impl Composer {
     fn remove_chip(&mut self, id: ChipId, cx: &mut Context<Self>) {
         let Some(sid) = self.session else { return };
         if let Some(chip) = self.drafts.get_mut(sid).and_then(|d| d.remove(id)) {
-            forget(&self.previews, &chip, cx);
+            self.previews.borrow_mut().forget(chip.id);
             self.drafts.prune(sid);
             self.keep_files(sid);
             cx.notify();
@@ -1940,14 +1943,6 @@ fn caret_edges(input: &TextareaState) -> (bool, bool) {
         .buffer_pos_to_display_pos(gpui_component::input::BufferPoint::new(line, col))
         .row;
     (row == 0, row + 1 >= rows)
-}
-
-/// Lets go of what a chip that is gone held: its preview entity and gpui's decoded copy.
-fn forget(previews: &Previews, chip: &Chip, cx: &mut App) {
-    previews.borrow_mut().remove(&chip.id);
-    if let Some(image) = &chip.image {
-        image.clone().remove_asset(cx);
-    }
 }
 
 /// [`request`] under the op id `op` (a prompt's, which its stored message keeps).
@@ -2199,7 +2194,7 @@ impl Render for Composer {
                     .child(dictation_strip(since, writing, window))
             })
             .when(!chips.is_empty(), |card| {
-                card.child(chips::row(chips, &self.previews, cx))
+                card.child(chips::row(chips, &self.previews, window.scale_factor(), cx))
             })
             .when_some(menu, |card, menu| card.child(menu))
             .child(
