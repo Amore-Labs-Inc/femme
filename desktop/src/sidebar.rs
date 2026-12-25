@@ -211,16 +211,29 @@ struct Group {
     person: Option<crate::org::model::Person>,
 }
 
-/// The rows by folder, the project of the newest session first (t3code's sidebar).
+/// The folder all meetings are in, when `cwd` is one recorded meeting's (`.../meetings/m<unix ms>`,
+/// `docs/meetings.md`).
+fn meetings_dir(cwd: &str) -> Option<&str> {
+    let (all, one) = cwd.rsplit_once('/')?;
+    let ms = one.strip_prefix('m')?;
+    (all.ends_with("/meetings") && ms.len() == 13 && ms.bytes().all(|b| b.is_ascii_digit()))
+        .then_some(all)
+}
+
+/// The rows by folder, the project of the newest session first (t3code's sidebar). Every meeting
+/// has a folder of its own; they are one group.
 fn groups(rows: &[Row]) -> Vec<Group> {
     let mut groups: Vec<Group> = Vec::new();
     for r in rows {
-        match groups.iter_mut().find(|g| g.cwd == r.cwd) {
+        let meetings = meetings_dir(&r.cwd);
+        let cwd = meetings.unwrap_or(&r.cwd);
+        let dir = meetings.map_or_else(|| r.dir.clone(), |_| "Meetings".to_owned());
+        match groups.iter_mut().find(|g| g.cwd == cwd) {
             Some(g) => g.rows.push(r.clone()),
             None => groups.push(Group {
-                cwd: r.cwd.clone(),
-                name: project_name(&r.dir),
-                dir: r.dir.clone(),
+                cwd: cwd.to_owned(),
+                name: project_name(&dir),
+                dir,
                 rows: vec![r.clone()],
                 person: None,
             }),
@@ -1321,6 +1334,20 @@ mod tests {
         deep.agent = Agent::Codex;
         deep.mode = Mode::Tui;
         assert!(!Row::of(&deep).forks());
+    }
+
+    #[test]
+    fn meetings_are_one_group_whatever_their_folders() {
+        let all = "/home/u/.local/state/femme/meetings";
+        assert_eq!(meetings_dir(&format!("{all}/m1798189058302")), Some(all));
+        for other in [
+            "/home/u/meetings/minutes",
+            "/home/u/m1798189058302",
+            all,
+            "",
+        ] {
+            assert_eq!(meetings_dir(other), None, "{other}");
+        }
     }
 
     #[test]
