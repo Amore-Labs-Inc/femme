@@ -1050,10 +1050,15 @@ impl Actor {
             return Err(CoreError::Busy);
         }
         // a typed `/compact` runs on Haiku too: at once when nothing runs, else when the turn ends
-        if self.agent == Agent::Claude && !is_gateway(row.model.as_deref()) && is_compact(text) {
+        let back = model_id(self.sid, row.model.clone());
+        if self.agent == Agent::Claude
+            && back.is_some()
+            && !is_gateway(back.as_deref())
+            && is_compact(text)
+        {
             self.recompact = Some(Recompact {
                 step: Step::Stopping,
-                model: model_id(self.sid, row.model),
+                model: back,
                 effort: Some(own_effort(d, row.effort)),
                 command: text.trim().to_owned(),
                 id: id.map(str::to_owned),
@@ -1269,6 +1274,12 @@ impl Actor {
     }
 
     async fn set_model(&mut self, d: &Daemon, model: &str) -> Result<(), CoreError> {
+        // a bare `haiku` is how a compaction asks for it (`backfill::stranded`): a pick goes by its id
+        let id = match self.agent {
+            Agent::Claude => model_switch(&format!("/model {model}")),
+            _ => None,
+        };
+        let model = id.as_deref().unwrap_or(model);
         if self.saved.asleep {
             // the next process starts on the row's model
             self.update(d, None, |s| s.model = Some(model.to_owned()));

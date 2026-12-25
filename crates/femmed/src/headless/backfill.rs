@@ -593,18 +593,13 @@ pub(crate) fn last_run(home: &Path, uuid: &str) -> (Option<String>, Option<Strin
             break;
         }
     }
-    // left on Haiku by a compaction: what it ran on before is its own
-    if model.as_deref().is_some_and(|m| m.contains("haiku")) {
-        if let Some((m, e)) = stranded(home, uuid) {
-            return (Some(m), e.or(effort));
-        }
-    }
     (model, effort)
 }
 
 /// The model and effort of a conversation that a compaction left on Haiku, `None` for any other,
 /// also for one the user put on Haiku. The transcript tells them apart: the compaction switches by
-/// the bare name, which the CLI answers with `haiku (<id>)`; a pick goes out as the id. A stranded
+/// the bare name, which the CLI answers with `haiku (<id>)`; a pick in FEMME goes out as the id
+/// (`/model haiku` typed in the terminal does not: never ask this of a chat there). A stranded
 /// chat's later compactions went back to Haiku by its id, which is no pick either.
 pub(crate) fn stranded(home: &Path, uuid: &str) -> Option<(String, Option<String>)> {
     use std::io::BufRead;
@@ -645,6 +640,10 @@ pub(crate) fn stranded(home: &Path, uuid: &str) -> Option<(String, Option<String
                 again = false;
             } else {
                 back = None;
+                if m.starts_with("claude-haiku") {
+                    // picked: what it ran on before is not its own any more
+                    own = None;
+                }
             }
         }
     }
@@ -1135,11 +1134,6 @@ mod tests {
         };
         let back = Some(("claude-opus-5-6".to_owned(), Some("high".to_owned())));
         assert_eq!(of(&[own(), compaction(), haiku()]), back);
-        assert_eq!(
-            last_run(dir.path(), "u"),
-            (Some("claude-opus-5-6".into()), Some("high".into())),
-            "a chat opened again from it is on its own model"
-        );
         // compacted again while stranded: it went back to Haiku, by the id
         let twice = [
             own(),
@@ -1161,6 +1155,15 @@ mod tests {
             compaction(),
             set("claude-opus-5-6"),
             set("claude-haiku-5-5"),
+            haiku(),
+        ];
+        assert_eq!(of(&picked), None);
+        // picked, then compacted, and its agent ended before the way back
+        let picked = [
+            own(),
+            set("claude-haiku-5-5"),
+            haiku(),
+            compaction(),
             haiku(),
         ];
         assert_eq!(of(&picked), None);

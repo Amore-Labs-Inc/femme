@@ -100,9 +100,12 @@ impl Actor {
     /// stop the turn, so the steps can run.
     pub(super) async fn recompact_start(&mut self, d: &Daemon) {
         let Ok(row) = d.session(self.sid) else { return };
+        // with no model to come back to, the CLI compacts by itself: the hook lets its next try through
+        let model = model_id(self.sid, row.model);
         if self.recompact.is_some()
             || self.agent != Agent::Claude
-            || is_gateway(row.model.as_deref())
+            || model.is_none()
+            || is_gateway(model.as_deref())
         {
             return;
         }
@@ -114,7 +117,7 @@ impl Actor {
         // saved before the interrupt goes out: a daemon that ends now still knows the way back
         self.recompact = Some(Recompact {
             step: Step::Stopping,
-            model: model_id(self.sid, row.model),
+            model,
             effort: Some(own_effort(d, row.effort)),
             command: "/compact".to_owned(),
             id: None,
@@ -129,7 +132,8 @@ impl Actor {
     /// A turn ended or the agent went idle: the next step of a compaction, or the way back for an
     /// agent found on Haiku. Not while anything still runs or waits: that would run on Haiku.
     pub(super) async fn recompact_next(&mut self, d: &Daemon) {
-        if !self.nothing_runs() {
+        // nothing for a process that has ended: its last lines are only read
+        if !self.live || !self.nothing_runs() {
             return;
         }
         if self.recompact.is_some() {
@@ -257,7 +261,8 @@ impl Actor {
             && self.agent == Agent::Claude
             && self.machine.phase == Phase::Headless
             && row.is_some_and(|m| !m.is_empty() && !is_haiku(&m));
-        if !self.astray {
+        // an answer to an earlier pick leaves a Haiku picked after it asked for
+        if is_haiku(model) && !self.astray {
             self.haiku_asked = false;
         }
         !self.astray
@@ -300,7 +305,11 @@ impl Actor {
         let (Some(model), Some(uuid)) = (row.model, row.agent_sid) else {
             return;
         };
-        if self.agent != Agent::Claude || self.recompact.is_some() || !is_haiku(&model) {
+        if self.agent != Agent::Claude
+            || self.machine.phase != Phase::Headless
+            || self.recompact.is_some()
+            || !is_haiku(&model)
+        {
             return;
         }
         let home = d.cfg.home.clone();
