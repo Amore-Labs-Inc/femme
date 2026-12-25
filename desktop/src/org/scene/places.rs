@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use femme_proto::state::{Agent, Attention, Session, SessionStatus};
 use femme_proto::Sid;
 
-use super::{Cut, Scene, Spot};
-use crate::org::model::{Person, SeatState};
+use super::{key, Cut, Frame, Scene, Seat, Spot, What};
+use crate::org::model::{self, Org, Person, SeatState};
 
 /// What must be in view whatever the window's shape: the seats, names and marks, in art pixels.
 const SAFE: (f32, f32) = (480., 330.);
@@ -49,6 +49,101 @@ pub fn engine(agent: Agent) -> &'static str {
         Agent::Pi => "pi",
         Agent::Shell => "other",
     }
+}
+
+/// The engine a manager's model runs on, when their chat is not there to say it: the start of a word of
+/// the model's name decides.
+pub fn engine_of(model: &str) -> &'static str {
+    const ENGINES: [(&str, &str); 10] = [
+        ("claude", "claude"),
+        ("opus", "claude"),
+        ("fable", "claude"),
+        ("sonnet", "claude"),
+        ("haiku", "claude"),
+        ("gpt", "codex"),
+        ("codex", "codex"),
+        ("gemini", "antigravity"),
+        ("qwen", "qwen"),
+        ("deepseek", "pi"),
+    ];
+    let model = model.to_ascii_lowercase();
+    let mut words = model.split(|c: char| !c.is_ascii_alphanumeric());
+    let engine = words.find_map(|w| ENGINES.iter().find(|(head, _)| w.starts_with(head)));
+    engine.map_or("other", |(_, engine)| engine)
+}
+
+/// Somebody who is in the picture.
+#[derive(Clone, Copy, Debug)]
+pub struct Body<'a> {
+    /// Their step of the draw list.
+    pub place: usize,
+    /// The person whose table they sit at.
+    pub table: &'a str,
+    /// Their chat, for a worker.
+    pub worker: Option<Sid>,
+    /// Where they sit.
+    pub seat: &'a Seat,
+    /// What they are doing.
+    pub state: SeatState,
+    /// Their feet in every frame.
+    pub anchor: Spot,
+    /// Their pictures in that state; the first is the one they rest on.
+    pub frames: &'a [Frame],
+    /// They are drawn at rest.
+    pub idle: bool,
+}
+
+impl Body<'_> {
+    /// Their middle.
+    pub fn at(&self) -> Spot {
+        self.seat.hit.centre()
+    }
+}
+
+/// Everybody in the picture, in the order they are painted. `chat` says of a worker's chat what its
+/// engine is and what it is doing, `runs` on which engine a manager is.
+pub fn cast<'a>(
+    scene: &'a Scene,
+    org: &'a Org,
+    table: &Table,
+    chat: impl Fn(Sid) -> (&'static str, SeatState),
+    runs: impl Fn(&model::Seat) -> &'static str,
+) -> Vec<Body<'a>> {
+    let steps = scene.draw.iter().enumerate();
+    let all = steps.filter_map(|(place, d)| {
+        let (table, who, state, seat, worker) = match &d.what {
+            What::Lead { lead } => {
+                let person = org.person(lead.split_once('/')?.0)?;
+                let seated = scene.seated(person);
+                let (_, s) = seated.into_iter().find(|(l, _)| l.key == *lead)?;
+                // A manager on another model than the one that is painted here looks like one of that
+                // model's workers: the painted face is somebody else's.
+                let own = key(&person.id, &s.key) == *lead;
+                let who = if own { lead.as_str() } else { runs(s) };
+                (person.id.as_str(), who, s.state, scene.lead(lead)?, None)
+            }
+            What::Slot { group, slot } => {
+                let sid = table.at(group, *slot)?;
+                let (engine, state) = chat(sid);
+                let seat = scene.slot(group, *slot)?;
+                (group.as_str(), engine, state, seat, Some(sid))
+            }
+            _ => return None,
+        };
+        let (anchor, frames) = scene.pose(who, state)?;
+        let rest = scene.pose(who, SeatState::Idle);
+        Some(Body {
+            place,
+            table,
+            worker,
+            seat,
+            state,
+            anchor,
+            frames,
+            idle: rest.is_some_and(|(_, idle)| idle == frames),
+        })
+    });
+    all.collect()
 }
 
 /// Which chat has which place at each table. Whoever sits keeps the place while the view is open;
@@ -227,6 +322,68 @@ mod tests {
         let stopped = [SeatState::Interrupted, SeatState::Paused];
         assert!(!stopped.iter().any(|s| s.needs_you() || s.troubled()));
         assert!(!SeatState::Asleep.needs_you() && !SeatState::Working.needs_you());
+    }
+
+    #[test]
+    fn a_manager_on_another_model_looks_like_that_models_workers_and_the_other_one_stays() {
+        let scene = bento();
+        let table = Table::default();
+        let models = [
+            ("gemini-4-neon", "antigravity"),
+            ("claude-opus-5-6", "claude"),
+            ("gpt-6.3-astra", "codex"),
+            ("qwen4-35b-a3b", "qwen"),
+            ("deepseek-v4.1", "pi"),
+            ("a-model-of-2030", "other"),
+        ];
+        for (at, painted) in [(0, "femme/opus"), (1, "femme/astra")] {
+            for (model, engine) in models {
+                let mut org = Fixture::new("crowd", Instant::now()).look(Instant::now());
+                let femme = org.people.iter_mut().find(|p| p.id == "femme").unwrap();
+                femme.seats[at].key = "newcomer".into();
+                femme.seats[at].model = model.into();
+                femme.seats[at].state = SeatState::Waiting;
+                let all = cast(
+                    &scene,
+                    &org,
+                    &table,
+                    |_| ("other", SeatState::Idle),
+                    |s| engine_of(&s.model),
+                );
+                let on = |lead: &str| {
+                    let seat = scene.lead(lead).unwrap();
+                    *all.iter().find(|b| b.seat.foot == seat.foot).unwrap()
+                };
+                let (anchor, frames) = scene.pose(engine, SeatState::Waiting).unwrap();
+                assert_eq!((on(painted).anchor, on(painted).frames), (anchor, frames));
+                assert_eq!(on(painted).state, SeatState::Waiting);
+                let other = ["femme/astra", "femme/opus"][at];
+                let own = scene.pose(other, on(other).state).unwrap().1;
+                assert_eq!(on(other).frames, own, "the other one has their own face");
+                assert_eq!(all.len(), 9, "nobody is missing");
+            }
+        }
+    }
+
+    /// The count at a table must not read as another table's.
+    #[test]
+    fn every_count_is_nearest_to_its_own_table_in_every_scene() {
+        for (name, files) in super::super::FOLDERS {
+            let art = super::super::art::Art::load(files, 2).unwrap_or_else(|e| panic!("{e}"));
+            for (person, g) in &art.scene.groups {
+                let [mx, my] = g.more;
+                let far = |of: &super::super::Group| {
+                    let seats = of.leads.iter().map(|l| &l.seat).chain(&of.slots);
+                    let off = seats.map(|s| {
+                        let [x, y] = s.hit.centre();
+                        (x - mx).pow(2) + (y - my).pow(2)
+                    });
+                    off.min().unwrap()
+                };
+                let nearest = art.scene.groups.iter().min_by_key(|(_, other)| far(other));
+                assert_eq!(nearest.unwrap().0, person, "{name}: {:?}", g.more);
+            }
+        }
     }
 
     #[test]
