@@ -507,6 +507,15 @@ impl Render for Dock {
             self.room.centre,
         );
         let body_cell = self.body.clone();
+        // The box may start between device pixels: the screen copy is moved onto the device grid, so
+        // its pixels are not blended with their neighbours.
+        let (snap_x, snap_y) = match self.body.get() {
+            Some(b) => (
+                zoom::snap(f32::from(b.origin.x), sf),
+                zoom::snap(f32::from(b.origin.y), sf),
+            ),
+            None => (0., 0.),
+        };
         let Some(tile) = self.tile.as_mut() else {
             return div().into_any_element();
         };
@@ -541,8 +550,8 @@ impl Render for Dock {
                 match sharp.and_then(|src| screen(&mut self.shown, &src, b, v, window, cx)) {
                     Some(rendered) => div()
                         .absolute()
-                        .top_0()
-                        .left_0()
+                        .top(px(snap_y))
+                        .left(px(snap_x))
                         .size_full()
                         .child(img(rendered).size_full().object_fit(ObjectFit::Fill))
                         .into_any_element(),
