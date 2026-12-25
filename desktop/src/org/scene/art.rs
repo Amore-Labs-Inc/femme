@@ -203,9 +203,9 @@ mod tests {
         let size = p.image.size(0);
         assert_eq!((size.width.0, size.height.0), (6, 9));
         let bytes = p.image.as_bytes(0).unwrap();
-        for (i, px) in bytes.chunks_exact(4).enumerate() {
+        for (i, px) in bytes.as_chunks::<4>().0.iter().enumerate() {
             let (x, y) = (i as u8 % 6 / 3 + 1, i as u8 / 6 / 3 + 1);
-            assert_eq!(px, [9, y, x, 255], "blue, green, red at {i}");
+            assert_eq!(*px, [9, y, x, 255], "blue, green, red at {i}");
         }
         let clear = Cut::from([0, 0, 1, 5]);
         assert!(cut(&small(), clear, 3).is_none(), "nothing to draw");
