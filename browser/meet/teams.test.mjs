@@ -80,7 +80,11 @@ for (const late of [0, 1500, 40000]) {
 { const a = { id: "8:p1", displayName: "Person 1", endpoints: { endpointDetails: { e: { mediaStreams: [{ type: "audio", sourceId: 7 }] } } } }, p = page(call(a)); p.say(2000, [7]); assert.deepEqual(at(p, p.now() - 1000), ["8:p1"]); }
 // an object that throws, or none at all: unknown, and the page goes on
 { const p = page(call({ id: "8:p1", displayName: "Person 1", hasAudioSource() { throw new Error("x"); } })); p.say(2000, [7]); assert.deepEqual(at(p, p.now() - 1000), [null]); assert.ok(p.told().health.bad > 0); }
-{ const p = page(null); p.say(2000, [7]); assert.equal(p.told(), null); }
+// (no sound and no call: nothing is said; a call whose object is not where we look: that is said)
+{ const p = page(null); p.say(2000, []); assert.equal(p.told(), null); p.say(2000, [7]); assert.equal(p.told().health.blind, "no call object"); assert.deepEqual(at(p, p.now() - 1000), [null]);
+  p.box.call = call(person(1, [7])); p.say(2000, [7]); assert.equal(p.told().health.blind, null); assert.deepEqual(at(p, p.now() - 500), ["8:p1"]); assert.ok(p.told().call.endsWith("-1")); }
+{ const p = page(call({ id: "8:p1", displayName: "Person 1" })); p.say(2000, [7]); assert.equal(p.told().health.blind, "no source lookup"); }
+{ const p = page(call()); p.say(2000, [7]); assert.equal(p.told().health.blind, null, "nobody else is there yet"); }
 // another call in the same tab numbers its sources anew
 {
   const p = page(call(person(1, [7]))); p.say(2000, [7]); const one = p.told().call, t1 = p.now() - 1000;

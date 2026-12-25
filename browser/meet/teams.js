@@ -10,12 +10,19 @@
   const LOBBY = 7; // participant.state: waits to be let in
 
   const pcs = new Set(), people = new Map(), owners = new Map(), seen = new Map(), channels = {};
-  let spans = [], heard = 0, named = 0, bad = 0, call = null, calls = 0;
+  let spans = [], sound = 0, heard = 0, named = 0, bad = 0, call = null, calls = 0;
   const changes = []; // [when, source, from, to]: how late Teams says that a number is another's now
   let dominant = null; // Teams' own word on who is loudest: kept to check ours afterwards, never used as a name
 
   const quiet = (f, otherwise) => { try { return f() ?? otherwise; } catch { bad++; return otherwise; } };
   const items = (v) => (!v ? [] : typeof v[Symbol.iterator] === "function" ? [...(v instanceof Map ? v.values() : v)] : Object.values(v));
+
+  /** Why no name can come, when none can: Teams' page is not as we know it. Else null. */
+  function blind(there) {
+    if (!call) return "no call object";
+    const known = there.some((p) => quiet(() => typeof p.hasAudioSource === "function" || items(p.endpoints?.endpointDetails).length > 0, false));
+    return there.length && !known ? "no source lookup" : null;
+  }
 
   /** Teams' object of the call that is on, from this frame or the page around it. */
   function current() {
@@ -87,6 +94,7 @@
       }
     }
     if (!now.size) return;
+    sound = wall;
     const there = participants();
     for (const [csrc, at] of now) {
       const id = ownerOf(csrc, there);
@@ -98,17 +106,18 @@
     }
   }
 
-  function tell() {
+  function tell(there = []) {
     const now = Date.now();
     spans = spans.filter((x) => now - x.end < KEEP);
-    if (!pcs.size || !call) return;
+    // Teams is open without a call: nothing to say. A call whose object we cannot find is said
+    if (!pcs.size || (!call && now - sound > KEEP)) return;
     const receivers = [];
     for (const pc of pcs)
       for (const r of pc.connectionState === "closed" ? [] : pc.getReceivers())
         if (r.track?.kind === "audio")
           receivers.push({ muted: r.track.muted, ssrc: r.getSynchronizationSources().map((s) => [s.source, s.audioLevel ?? null]), csrc: r.getContributingSources().map((s) => [s.source, s.audioLevel ?? null]) });
-    const health = { app: "teams", heard, named, bad, connections: pcs.size, channels, receivers, dominant, changes, state: quiet(() => call.state, null) };
-    window.postMessage({ femmeMeet: 1, call: `teams-${Math.round(performance.timeOrigin)}-${calls}`, now, people: [...people.values()], sources: [...owners], spans, health }, location.origin);
+    const health = { app: "teams", blind: blind(there), heard, named, bad, connections: pcs.size, channels, receivers, dominant, changes, state: quiet(() => call?.state, null) };
+    window.postMessage({ femmeMeet: 1, call: `teams-${Math.round(performance.timeOrigin)}-${calls || 1}`, now, people: [...people.values()], sources: [...owners], spans, health }, location.origin);
   }
 
   function listen(channel) {
@@ -144,5 +153,5 @@
 
   setInterval(poll, 100);
   // without a voice too: who is there, and that the add-on is heard
-  setInterval(() => { participants(); tell(); }, 1000);
+  setInterval(() => tell(participants()), 1000);
 })();
