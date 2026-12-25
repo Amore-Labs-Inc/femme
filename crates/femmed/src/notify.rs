@@ -331,24 +331,26 @@ impl Notifier {
         // A phone's push opens the session when tapped (the app registers the `femme` scheme).
         let own = self.topic.iter().map(|t| (t.clone(), None));
         let phones = phones.into_iter().map(|t| (t, Some(session_link(sid))));
-        for (topic, click) in own.chain(phones) {
-            let out = Out {
+        let outs: Vec<Out> = own
+            .chain(phones)
+            .map(|(topic, click)| Out {
                 topic,
                 title: title.clone(),
                 message: message.clone(),
                 priority,
                 click,
-            };
-            match &question {
-                Some(q) => self.ask(out, q.clone()),
-                None => {
-                    let kept = match ending {
-                        Ending::Finished => KEPT,
-                        _ => KEPT_TO_ASK,
-                    };
-                    self.post_to(out, Some(kept));
-                }
-            }
+            })
+            .collect();
+        if outs.is_empty() {
+            return;
+        }
+        let Some(question) = question else {
+            self.report(sid, outs, ending);
+            return;
+        };
+        said(sid, text, outs.len());
+        for out in outs {
+            self.ask(out, question.clone());
         }
     }
 
@@ -394,6 +396,7 @@ impl Notifier {
             });
         }
         let message: String = message.trim().chars().take(CLAUDE_PUSH_MAX).collect();
+        said(sid, "claude", topics.len());
         let mut sent = false;
         // ponytail: one after the other, the caller waits for all; join them if a box has many phones
         for topic in topics {
@@ -422,21 +425,32 @@ impl Notifier {
             priority,
             click: None,
         };
-        self.post_to(out, None);
+        tracing::info!(kind = "alert", topics = 1, "push");
+        let (client, base) = (self.client.clone(), self.base.clone());
+        tokio::spawn(async move { post(&client, &base, out.body()).await });
     }
 
-    /// Posts one push in its own task: a failure is logged and touches no other push. With
-    /// `kept`, it is not sent when ntfy has no more than that many messages left today.
-    fn post_to(&self, out: Out, kept: Option<u64>) {
+    /// Posts the push of a turn that ended without a sure question, each in its own task: a failure
+    /// is logged and touches no other push. Not sent when ntfy has no more messages left today than
+    /// are kept for others.
+    fn report(&self, sid: Sid, outs: Vec<Out>, ending: Ending) {
+        let (kind, kept) = match ending {
+            Ending::Finished => (FINISHED, KEPT),
+            _ => ("unsure", KEPT_TO_ASK),
+        };
         let (client, base, left) = (self.client.clone(), self.base.clone(), self.left.clone());
-        tokio::spawn(async move {
-            if let Some(kept) = kept {
-                if !spare(&client, &base, &left, kept).await {
-                    return;
-                }
+        let task = async move {
+            if !spare(&client, &base, &left, kept).await {
+                tracing::info!(%sid, kind, "push held back: the day is nearly used up");
+                return;
             }
-            post(&client, &base, out.body()).await;
-        });
+            said(sid, kind, outs.len());
+            for out in outs {
+                let (client, base) = (client.clone(), base.clone());
+                tokio::spawn(async move { post(&client, &base, out.body()).await });
+            }
+        };
+        tokio::spawn(task);
     }
 
     /// Posts a question's push in its own task, and again while ntfy did not take it and the
@@ -486,6 +500,12 @@ impl Out {
         }
         body
     }
+}
+
+/// The log's line for a push that goes out, so that a day's messages can be counted. Never what it
+/// says, nor a topic's name.
+fn said(sid: Sid, kind: &str, topics: usize) {
+    tracing::info!(%sid, kind, topics, "push");
 }
 
 /// Whether ntfy has more than `kept` messages left today. A server that does not
@@ -1222,6 +1242,73 @@ pub(crate) mod tests {
         assert_eq!(topics, ["done-only", "needs-you"]);
         assert_eq!(got["needs-you"]["message"], "finished (docs)");
         assert_eq!(got["needs-you"]["priority"], 3);
+    }
+
+    /// What is logged, for a test that runs on one thread.
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Log {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().write(b)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn the_log_counts_the_pushes_and_never_says_what_is_in_them() {
+        let log = Log::default();
+        let to = log.clone();
+        let _on = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || to.clone())
+                .finish(),
+        );
+        let (base, rx) = stub_with(Some(KEPT));
+        let n = Notifier::new(Some("owner-topic".into())).with_base(base);
+        n.set_registrations(vec![reg("phone-topic", rules(true, true))]);
+        let id = femme_proto::Id;
+        let asked = Some("the secret question");
+        n.attention_at(
+            id(1),
+            "docs",
+            asked,
+            Attention::Blocked,
+            12,
+            Ending::Finished,
+        );
+        n.attention_at(id(2), "docs", None, Attention::Done, 12, Ending::Asks);
+        n.attention_at(id(3), "docs", None, Attention::Done, 12, Ending::Unsure);
+        n.attention_at(id(4), "docs", None, Attention::Done, 12, Ending::Finished);
+        n.push("rent".into(), "due".into(), 3);
+        n.claude_push_at(id(5), "docs", "tests green", 12)
+            .await
+            .unwrap();
+        let drained = tokio::task::spawn_blocking(move || {
+            std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(2)).ok()).count()
+        });
+        assert_eq!(drained.await.unwrap(), 9);
+
+        let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        let sid = |n| id(n).to_string();
+        for (sid, kind) in [
+            (sid(1), "needs you"),
+            (sid(2), "asks you"),
+            (sid(3), "unsure"),
+            (sid(5), "claude"),
+        ] {
+            let line = log.lines().find(|l| l.contains(&sid)).unwrap();
+            assert!(line.contains(kind) && line.contains("topics=2"), "{line}");
+        }
+        let held = log.lines().find(|l| l.contains(&sid(4))).unwrap();
+        assert!(held.contains("held back"), "{held}");
+        assert!(log.contains("alert"));
+        for text in ["secret", "docs", "rent", "due", "green", "-topic"] {
+            assert!(!log.contains(text), "{text}: {log}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

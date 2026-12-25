@@ -27,6 +27,8 @@ Known limits:
 - When ntfy gives no clear answer and does not show its messages either, the push is not repeated: rather lost than sent twice.
 - An ntfy server of your own that keeps no messages (its cache is off) can send one twice.
 
+To see what used up a day: every push is one line in the daemon's log, with its kind, the chat's id and to how many topics it went, never its text. `journalctl --user -u femmed -o cat | grep push` lists them.
+
 ## Claude's own pushes
 
 Claude Code has a `PushNotification` tool ("Push when Claude decides" in `/config`): Claude tells your phone in its own words that a long task is done or that it needs a decision. Claude Code itself only delivers it through Remote Control to the Claude app, so FEMME sends it through ntfy instead: to `NTFY_TOPIC` and to every phone paired with the FEMME app that gets "needs you" pushes for that session (a muted session and quiet hours stay silent). The title is the session's label or its folder, and a tap opens the session.
