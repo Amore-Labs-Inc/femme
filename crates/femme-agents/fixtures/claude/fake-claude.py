@@ -436,7 +436,9 @@ def turn(v):
         said = "<local-command-stdout>Set model to `haiku (claude-haiku-5-5)`</local-command-stdout>"
         with open(os.path.join(d, f"{SID}.jsonl"), "a") as t:
             for line in ({"type": "assistant", "effort": "high", "message": {"model": MODEL, "content": []}},
-                         {"type": "user", "message": {"role": "user", "content": said}}):
+                         {"type": "user", "message": {"role": "user", "content": said}},
+                         {"type": "user", "message": {"role": "user", "content": "<command-name>/effort</command-name><command-args>xhigh</command-args>"}},
+                         {"type": "user", "message": {"role": "user", "content": "<command-name>/compact</command-name><command-args></command-args>"}}):
                 t.write(json.dumps(line, separators=(",", ":")) + "\n")
     if word == "stray":
         MODEL = "claude-haiku-5-5"

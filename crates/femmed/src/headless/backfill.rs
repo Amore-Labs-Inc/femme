@@ -598,8 +598,9 @@ pub(crate) fn last_run(home: &Path, uuid: &str) -> (Option<String>, Option<Strin
 
 /// The model and effort of a conversation that a compaction left on Haiku, `None` for any other,
 /// also for one the user put on Haiku. The transcript tells them apart: the compaction switches by
-/// the bare name, which the CLI answers with `haiku (<id>)`; a pick in FEMME goes out as the id
-/// (`/model haiku` typed in the terminal does not: never ask this of a chat there). A stranded
+/// the bare name, which the CLI answers with `haiku (<id>)`, and `/effort xhigh` and `/compact`
+/// follow, with whatever ran in between. Without them it may be a `/model haiku` the user typed, so
+/// it is no proof. A pick in FEMME goes out as the id. A stranded
 /// chat's later compactions went back to Haiku by its id, which is no pick either.
 pub(crate) fn stranded(home: &Path, uuid: &str) -> Option<(String, Option<String>)> {
     use std::io::BufRead;
@@ -607,17 +608,21 @@ pub(crate) fn stranded(home: &Path, uuid: &str) -> Option<(String, Option<String
     let mut file = std::io::BufReader::new(std::fs::File::open(find(home, uuid)?).ok()?);
     let (mut own, mut back) = (None, None);
     let mut again = false;
+    // the compaction's own steps, seen since the switch
+    let (mut effort, mut compact) = (false, false);
     let mut line = Vec::new();
     loop {
         line.clear();
         if file.read_until(b'\n', &mut line).ok()? == 0 {
-            return back;
+            return back.filter(|_| effort && compact);
         }
         let Ok(text) = std::str::from_utf8(&line) else {
             continue;
         };
         let (reply, set) = (text.contains(r#""type":"assistant""#), text.contains(SET));
-        if !reply && !set {
+        let step =
+            text.contains("<command-name>/effort<") || text.contains("<command-name>/compact<");
+        if !reply && !set && !step {
             continue;
         }
         let Ok(v) = serde_json::from_str::<Value>(text) else {
@@ -628,12 +633,21 @@ pub(crate) fn stranded(home: &Path, uuid: &str) -> Option<(String, Option<String
             if m != "<synthetic>" && !m.contains("haiku") {
                 own = Some((m.to_owned(), v["effort"].as_str().map(str::to_owned)));
             }
-        } else if let Some(m) = v["message"]["content"]
+            continue;
+        }
+        let Some(c) = v["message"]["content"]
             .as_str()
             .filter(|_| v["type"] == "user")
-            .and_then(|c| c.strip_prefix(SET))
-        {
+        else {
+            continue;
+        };
+        effort |= c.starts_with("<command-name>/effort<") && c.contains("<command-args>xhigh<");
+        compact |= c.starts_with("<command-name>/compact<");
+        if let Some(m) = c.strip_prefix(SET) {
             if m.starts_with("haiku (") {
+                if back.is_none() {
+                    (effort, compact) = (false, false);
+                }
                 again = back.is_some();
                 back = back.or_else(|| own.clone());
             } else if again && m.starts_with("claude-haiku") {
@@ -1127,13 +1141,46 @@ mod tests {
         };
         let own = || said("claude-opus-5-6", "high");
         let haiku = || said("claude-haiku-5-5", "xhigh");
-        let compaction = || set("haiku (claude-haiku-5-5)");
+        let bare = || set("haiku (claude-haiku-5-5)");
+        let typed = |name: &str, args: &str| {
+            let said = format!(
+                "<command-name>/{name}</command-name>\n            <command-message>{name}</command-message>\n            <command-args>{args}</command-args>"
+            );
+            serde_json::json!({"type":"user","message":{"role":"user","content":said}}).to_string()
+        };
+        // a message that waited runs before the two steps
+        let compaction = || {
+            [
+                bare(),
+                haiku(),
+                typed("effort", "xhigh"),
+                typed("compact", ""),
+            ]
+            .join("\n")
+        };
         let of = |lines: &[String]| {
             std::fs::write(proj.join("u.jsonl"), lines.join("\n") + "\n").unwrap();
             stranded(dir.path(), "u")
         };
         let back = Some(("claude-opus-5-6".to_owned(), Some("high".to_owned())));
         assert_eq!(of(&[own(), compaction(), haiku()]), back);
+        // the bare name alone, or with only one of the steps: the user may have typed it
+        assert_eq!(of(&[own(), bare(), haiku()]), None);
+        assert_eq!(of(&[own(), bare(), typed("compact", ""), haiku()]), None);
+        assert_eq!(
+            of(&[own(), bare(), typed("effort", "high"), typed("compact", "")]),
+            None
+        );
+        assert_eq!(
+            of(&[
+                own(),
+                typed("effort", "xhigh"),
+                typed("compact", ""),
+                bare(),
+                haiku()
+            ]),
+            None
+        );
         // compacted again while stranded: it went back to Haiku, by the id
         let twice = [
             own(),
