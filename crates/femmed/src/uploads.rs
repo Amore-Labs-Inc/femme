@@ -42,8 +42,22 @@ impl Daemon {
         how: PromptHow,
         op: Option<OpId>,
     ) -> Result<(), CoreError> {
+        self.prompt_attached_after(pane, text, attachments, how, op, None)
+            .await
+    }
+
+    /// [`Self::prompt_attached`] with something the agent alone reads in front of the message.
+    pub(crate) async fn prompt_attached_after(
+        &self,
+        pane: &PaneRef,
+        text: &str,
+        attachments: &[Attachment],
+        how: PromptHow,
+        op: Option<OpId>,
+        before: Option<String>,
+    ) -> Result<(), CoreError> {
         if attachments.is_empty() {
-            return self.pane_prompt(pane, text, how, op).await;
+            return self.pane_prompt_after(pane, text, how, op, before).await;
         }
         if attachments.len() > ATTACHMENTS_MAX {
             let why = format!("at most {ATTACHMENTS_MAX} attachments to a prompt");
@@ -58,7 +72,7 @@ impl Daemon {
         // ponytail: the files stay when the prompt then fails (`Busy`, say): a retry makes
         // `name-2` beside them, and the session's purge sweeps them all. Deleting them would break
         // a prompt that was half delivered.
-        self.pane_prompt(pane, &with_lines(text, &paths), how, op)
+        self.pane_prompt_after(pane, &with_lines(text, &paths), how, op, before)
             .await
     }
 

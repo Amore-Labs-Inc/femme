@@ -170,6 +170,8 @@ enum Cmd {
         how: PromptHow,
         /// The id the agent is to echo it under ([`crate::sent`]).
         id: Option<String>,
+        /// What the agent alone reads in front of it (a [`handoff::RECORD`]).
+        before: Option<String>,
         reply: Reply,
     },
     Interrupt {
@@ -253,11 +255,13 @@ impl Head {
         text: &str,
         how: PromptHow,
         id: Option<String>,
+        before: Option<String>,
     ) -> Result<(), CoreError> {
         self.call(|reply| Cmd::Prompt {
             text: text.into(),
             how,
             id,
+            before,
             reply,
         })
         .await
@@ -789,9 +793,19 @@ impl Actor {
                 text,
                 how,
                 id,
+                before,
                 reply,
             } => {
+                // it goes the way of a moved chat's history: with this message, or with the next
+                // one that reaches the agent when this one is held or is a `/` command
+                let carry = self.saved.carry.clone();
+                if let Some(b) = before {
+                    self.saved.carry = Some(carry.clone().unwrap_or_default() + &b);
+                }
                 let r = self.prompt(d, &text, how, id.as_deref()).await;
+                if r.is_err() {
+                    self.saved.carry = carry;
+                }
                 let _ = reply.send(r);
             }
             Cmd::Interrupt { reply } => {
@@ -1947,6 +1961,10 @@ impl Actor {
         }
         if live_line {
             self.log_turns(d, &f.puts);
+            let spoke = |p: &Put| matches!(p, Put::Done(i) if i.kind == ItemKind::AssistantMessage && i.parent.is_none());
+            if f.puts.iter().any(spoke) {
+                crate::org::spoke(d, self.sid);
+            }
         }
         if f.turn_started {
             self.waits = false;

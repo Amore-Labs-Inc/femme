@@ -7,7 +7,8 @@ use femme_proto::state::{Agent, ItemKind};
 use femme_proto::Sid;
 use serde_json::{json, Value};
 
-use super::rounds::{oops, say, send, text_of};
+use super::rounds::{oops, say, send};
+use super::turns::text_of;
 use super::{at, bad, new_id, Offer, Round, Said, State};
 use crate::core::Core;
 use crate::daemon::Daemon;
@@ -222,6 +223,7 @@ pub(super) async fn look(d: &Daemon, from: Sid, text: &str) {
         "[from FEMME chat",
         "[run ",
         "[check ",
+        "[checked ",
         "[fight ",
         "/",
     ];
@@ -347,7 +349,9 @@ pub(super) async fn answer(d: &Daemon, id: &str, go: bool) -> Said {
                  offer `{}` for this topic again.)",
                 o.to
             );
-            send(d, o.from, &text, &[]).await.map_err(oops)?;
+            send(d, o.from, &text, &[], None, None)
+                .await
+                .map_err(oops)?;
         }
         return Ok(json!({}));
     }
@@ -361,13 +365,16 @@ pub(super) async fn answer(d: &Daemon, id: &str, go: bool) -> Said {
         o.why,
         from.handle,
     );
-    say(d, &o.to, &said, Vec::new(), &[], &note).await
+    say(d, (&o.to, None), &said, Vec::new(), &[], &note).await
 }
 
 /// The user goes elsewhere with their message: whoever works on it here stops, both leads if it
-/// was a round, and the round goes.
+/// was a round, and the round goes, or the message to one lead alone.
 async fn leave(d: &Daemon, from: Sid) {
     let sids: Vec<Sid> = d.org.change(|st| {
+        if st.leave_talk(from) {
+            return vec![from];
+        }
         let Some((id, sids)) = st.seat_of(from).map(|(p, _)| {
             let all = p.seats.iter().filter_map(|s| s.sid).collect();
             (p.id.clone(), all)

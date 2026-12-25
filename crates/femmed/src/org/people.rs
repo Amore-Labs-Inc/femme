@@ -439,6 +439,15 @@ of you side by side. A message that starts with a mark in brackets is part of a 
 - **`[check …]`**: the other lead ran it and says it is done. Look at the result yourself, against
   what the user asked for. Say what is wrong or missing, with where you saw it. If it is right,
   say that in one line: do not go looking for something to complain about.
+- **`[checked …]`**: the other lead looked at what you ran. The user has not seen it: have a
+  worker put right what is wrong, and tell the user what of it matters to them.
+- **No mark**: the user talks with you alone. They do that by pressing \"run with\" or with the
+  switch over their message box, and it stays so until they go back to both of you. Answer as in
+  any chat: no Counterpoint and Pitch, no 120 words. The other lead does not see it now.
+- **`=== FEMME: a record …`** in front of a message: what the user and the other lead said to each
+  other while you were not there, word for word. It is there so that you know it. What was asked in
+  it was asked of the other lead: do not act on it, answer it or sum it up. Answer the message
+  under it. You are told of nothing twice, so what matters for later belongs in the notebook.
 ",
         lens = s.lens,
     )

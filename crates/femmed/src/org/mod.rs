@@ -6,6 +6,8 @@
 //! | `mod.rs` | the state (`<state>/org.json`), its long poll, the calls under `/api/org` |
 //! | `people.rs` | who there is, and the folder and instructions of a seat |
 //! | `rounds.rs` | what co-leads answer blind, the fight, and who runs it |
+//! | `solo.rs` | talking to one of them alone, and what catches the other one up |
+//! | `turns.rs` | a chat read as turns: what it was asked, what it said, how that ended |
 //! | `filing.rs` | which person a chat belongs to, and the offers to move there |
 //! | `cli.rs` | `femmed org` |
 
@@ -13,8 +15,10 @@ pub(crate) mod cli;
 mod filing;
 mod people;
 mod rounds;
+mod solo;
 #[cfg(test)]
 mod tests;
+mod turns;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -29,7 +33,8 @@ use serde_json::{json, Value};
 
 use crate::daemon::{now_ms, Daemon};
 pub(crate) use people::{Person, Seat};
-pub(crate) use rounds::Round;
+pub(crate) use rounds::{Round, Stage};
+use solo::{Caught, Talk};
 
 const PREFIX: &str = "/api/org";
 /// The longest a read is held.
@@ -69,6 +74,14 @@ pub(crate) struct State {
     pub offers: Vec<Offer>,
     pub stayed: Vec<Stayed>,
     pub rounds: BTreeMap<String, Vec<Round>>,
+    /// Which lead of a pair gets the next message alone (`fight`, or nothing: both).
+    pub to: BTreeMap<String, String>,
+    /// What was said to one lead alone, oldest first.
+    pub talks: BTreeMap<String, Vec<Talk>>,
+    /// How far a lead's chat has been told of the other one's.
+    pub caught: BTreeMap<Sid, Caught>,
+    /// From when on a lead's chat is listened to for the talks.
+    pub heard: BTreeMap<Sid, i64>,
 }
 
 impl State {
@@ -121,6 +134,7 @@ pub(crate) struct Org {
     rev: tokio::sync::watch::Sender<u64>,
     /// One at a time: two calls must not start two chats for one seat.
     opening: tokio::sync::Mutex<()>,
+    lanes: solo::Lanes,
 }
 
 impl Org {
@@ -144,6 +158,7 @@ impl Org {
             st: Mutex::new(st),
             rev,
             opening: Default::default(),
+            lanes: Default::default(),
         }
     }
 
@@ -153,14 +168,31 @@ impl Org {
 
     /// A change: saved, and told to whoever waits for one.
     pub(crate) fn change<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
+        let mut out = None;
+        self.change_if(|st| {
+            out = Some(f(st));
+            true
+        });
+        out.expect("change_if calls it")
+    }
+
+    /// The same when `f` says that it changed something.
+    pub(crate) fn change_if(&self, f: impl FnOnce(&mut State) -> bool) {
         let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
-        let out = f(&mut st);
+        if !f(&mut st) {
+            return;
+        }
         st.rev += 1;
         if let Err(e) = save(&self.path, &st) {
             tracing::error!(%e, "org.json not saved");
         }
         self.rev.send_replace(st.rev);
-        out
+    }
+
+    /// The lock messages to `sid` queue at.
+    fn lane(&self, sid: Sid) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+        let mut lanes = self.lanes.lock().unwrap_or_else(|e| e.into_inner());
+        lanes.entry(sid).or_default().clone()
     }
 }
 
@@ -190,6 +222,7 @@ pub(crate) fn feature(method: &str, path: &str) -> Option<&'static str> {
         "say" => "org: say",
         "fight" => "org: fight",
         "run" => "org: run",
+        "talk" => "org: switch",
         "offer" => "org: offer",
         "file" => "org: file",
         _ => return None,
@@ -267,7 +300,8 @@ async fn post(d: &Daemon, what: &str, v: &Value) -> Said {
     match what {
         "say" => {
             let (blobs, paths) = files(v)?;
-            rounds::say(d, field(v, "person")?, field(v, "text")?, blobs, &paths, "").await
+            let to = (field(v, "person")?, v["to"].as_str());
+            rounds::say(d, to, field(v, "text")?, blobs, &paths, "").await
         }
         "keep" => {
             let on = v["on"].as_bool().unwrap_or(true);
@@ -276,6 +310,8 @@ async fn post(d: &Daemon, what: &str, v: &Value) -> Said {
         "peek" => rounds::peek(d, field(v, "round")?),
         "fight" => rounds::fight(d, field(v, "round")?).await,
         "run" => rounds::run(d, field(v, "round")?, v["winner"].as_str()).await,
+        "talk" => solo::turn_to(d, field(v, "person")?, field(v, "to")?),
+        "again" => solo::again(d, field(v, "talk")?),
         "offer" => filing::answer(d, field(v, "id")?, v["go"].as_bool().unwrap_or(false)).await,
         "move" => filing::offer(d, sid_in(v, "from")?, field(v, "to")?, field(v, "why")?),
         "file" => filing::file(d, sid_in(v, "sid")?, v["person"].as_str()),
@@ -355,10 +391,14 @@ pub(crate) fn view(d: &Daemon) -> Value {
                         })
                     })
                     .collect();
-                json!({
+                let mut person = json!({
                     "id": p.id, "title": p.title, "area": p.area, "top": p.top, "seats": seats,
                     "branches": branches.get(p.id.as_str()).cloned().unwrap_or_default(),
-                })
+                });
+                if p.seats.len() > 1 {
+                    person["to"] = json!(st.alone(&p.id).unwrap_or(solo::FIGHT));
+                }
+                person
             })
             .collect();
         let rounds: BTreeMap<&str, Vec<Value>> = st
@@ -366,8 +406,13 @@ pub(crate) fn view(d: &Daemon) -> Value {
             .iter()
             .map(|(p, all)| (p.as_str(), all.iter().map(Round::shown).collect()))
             .collect();
+        let talks: BTreeMap<&str, Vec<Value>> = st
+            .talks
+            .iter()
+            .map(|(p, all)| (p.as_str(), all.iter().map(Talk::shown).collect()))
+            .collect();
         json!({
-            "v": 1, "rev": st.rev, "people": people, "filed": filed,
+            "v": 1, "rev": st.rev, "people": people, "filed": filed, "talks": talks,
             "offers": st.offers.iter().map(|o| json!({
                 "id": o.id, "from": o.from.to_string(), "to": o.to, "why": o.why, "at": o.at,
             })).collect::<Vec<_>>(),
@@ -393,7 +438,7 @@ pub(crate) fn turn_ended(d: &Daemon, sid: Sid) {
         tokio::time::sleep(Duration::from_millis(400)).await;
         let Some(d) = me.upgrade() else { return };
         if seat {
-            rounds::turn_ended(&d, sid).await;
+            rounds::turn_ended(&d, sid);
         } else {
             filing::turn_ended(&d, sid).await;
         }
@@ -408,7 +453,7 @@ pub(crate) fn turn_started(d: &Daemon, sid: Sid) {
     };
     d.org.change(|_| ());
     if seats > 1 {
-        return;
+        return spoke(d, sid);
     }
     let me = d.me.clone();
     tokio::spawn(async move {
@@ -416,6 +461,41 @@ pub(crate) fn turn_started(d: &Daemon, sid: Sid) {
         tokio::time::sleep(Duration::from_millis(400)).await;
         let Some(d) = me.upgrade() else { return };
         filing::look(&d, sid, &filing::newest_words(&d, sid)).await;
+    });
+}
+
+/// A chat read a message or said something: a co-lead's is shown while its turn still runs.
+pub(crate) fn spoke(d: &Daemon, sid: Sid) {
+    let pair = |st: &State| st.seat_of(sid).is_some_and(|(p, _)| p.seats.len() > 1);
+    if !d.org.read(pair) {
+        return;
+    }
+    let me = d.me.clone();
+    tokio::spawn(async move {
+        // stored by the caller, after this returns
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        if let Some(d) = me.upgrade() {
+            solo::hear(&d, sid);
+        }
+    });
+}
+
+/// The daemon has started: what co-leads said while there was none is taken in. The second look is
+/// for chats that take a while to come back.
+pub(crate) fn started(d: &Daemon) {
+    let me = d.me.clone();
+    tokio::spawn(async move {
+        for wait in [5, 25] {
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            let Some(d) = me.upgrade() else { return };
+            let leads: Vec<Sid> = d.org.read(|st| {
+                let pairs = st.people.iter().filter(|p| p.seats.len() > 1);
+                pairs.flat_map(|p| &p.seats).filter_map(|s| s.sid).collect()
+            });
+            for sid in leads {
+                rounds::turn_ended(&d, sid);
+            }
+        }
     });
 }
 

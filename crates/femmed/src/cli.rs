@@ -621,6 +621,7 @@ async fn serve_daemon() -> anyhow::Result<()> {
         tracing::info!(?report, "old board files");
     }
     daemon.reconcile().await;
+    crate::org::started(&daemon);
     // Before the worker starts anything: a port that is taken must stop the daemon, not half-start it.
     // Held to the end of `serve`; dropping it closes the listeners and removes the socket.
     let front = crate::front::serve_front(daemon.clone()).await?;
@@ -691,6 +692,7 @@ async fn serve_local(state: Option<std::path::PathBuf>) -> anyhow::Result<()> {
     cfg.http_bind = hooks.local_addr()?.to_string();
     let daemon = crate::daemon::Daemon::open(cfg)?;
     daemon.reconcile().await;
+    crate::org::started(&daemon);
     let app = crate::compat::hook_router(daemon.clone())
         .into_make_service_with_connect_info::<std::net::SocketAddr>();
     let http = tokio::spawn(async move { axum::serve(hooks, app).await });

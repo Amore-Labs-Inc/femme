@@ -491,10 +491,23 @@ pub(crate) fn preamble(from: Agent, back: bool, turns: &[Turn]) -> String {
     format!("{head}\n\n{}{END}\n\n", render(turns))
 }
 
-/// A message without the [`preamble`] in front of it: what the user typed. `None` when it has
-/// none.
+/// How a record of what was said elsewhere starts and ends (docs/org.md: a co-lead who was not in
+/// the conversation is caught up with its next message). It rides like a [`preamble`], after one.
+pub(crate) const RECORD: &str = "=== FEMME: a record of what was said without you ===";
+pub(crate) const RECORD_END: &str = "=== end of the record: the new message to you follows ===";
+
+/// A message without the [`preamble`] and the [`RECORD`] in front of it: what the user typed.
+/// `None` when it has neither.
 pub(crate) fn strip(text: &str) -> Option<&str> {
-    text.split_once(END).map(|(_, own)| own.trim_start())
+    let own = text.split_once(END).map(|(_, own)| own.trim_start());
+    let rest = own.unwrap_or(text);
+    if !rest.starts_with(RECORD) {
+        return own;
+    }
+    let after = rest
+        .split_once(RECORD_END)
+        .map(|(_, said)| said.trim_start());
+    after.or(own)
 }
 
 #[cfg(test)]
@@ -518,6 +531,18 @@ mod tests {
             parent: None,
         };
         (i, b)
+    }
+
+    #[test]
+    fn a_record_comes_off_alone_and_after_a_preamble() {
+        let record = format!("{RECORD}\n\n[The user]\nhi\n\n{RECORD_END}\n\n");
+        assert_eq!(strip(&format!("{record}go on")), Some("go on"));
+        let both = format!("{}{record}go on", preamble(Agent::Claude, false, &[]));
+        assert_eq!(strip(&both), Some("go on"));
+        assert_eq!(strip("go on"), None);
+        // somebody writes about the mark: that is their message
+        let about = format!("what does {RECORD_END} mean?");
+        assert_eq!(strip(&about), None);
     }
 
     #[test]

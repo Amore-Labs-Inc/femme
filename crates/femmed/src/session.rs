@@ -990,6 +990,19 @@ impl Daemon {
         how: PromptHow,
         op: Option<OpId>,
     ) -> Result<(), CoreError> {
+        self.pane_prompt_after(pane, text, how, op, None).await
+    }
+
+    /// [`Self::pane_prompt`] with something the agent alone reads in front of the message: the
+    /// transcript shows the message as it is.
+    pub(crate) async fn pane_prompt_after(
+        &self,
+        pane: &PaneRef,
+        text: &str,
+        how: PromptHow,
+        op: Option<OpId>,
+        before: Option<String>,
+    ) -> Result<(), CoreError> {
         let (mut s, p) = self.resolve(pane)?;
         // `/model codex` in a shell or in a chat shown as a terminal: said, not typed into it
         if (s.agent == Agent::Shell || s.mode != Mode::Headless)
@@ -1019,12 +1032,15 @@ impl Daemon {
             let head = self.sessions.head(s.id).ok_or_else(gone)?;
             let saved = self.save_prompt(&s, text, op)?;
             let echo = saved.as_ref().and_then(|v| v.echo.clone());
-            let r = head.prompt_as(text, how, echo).await;
+            let r = head.prompt_as(text, how, echo, before).await;
             if let (Err(_), Some(v)) = (&r, &saved) {
                 self.unsave(s.id, &v.item_id);
             }
             return r;
         }
+        // a terminal shows whatever it is given
+        let whole = before.map(|b| b + text);
+        let text = whole.as_deref().unwrap_or(text);
         // A fresh agent reports in with its first hook; give it a moment.
         // ponytail: polls the store; a hub subscription when the desktop needs the same wait.
         let deadline = tokio::time::Instant::now() + START_WAIT;
