@@ -344,52 +344,44 @@ impl OrgView {
                 })
                 .collect();
         let empty = rows.is_empty();
-        let tall = rows.len().max(1) as f32 * (BRANCH_H + BRANCH_GAP + 6.) + 2. * PAD + 34.;
+        let tall = panel_height(rows.len(), room);
         let title = format!("branches of {}", p.title);
-        ruled(
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .h(px(tall.min(room.max(BRANCHES_MIN))))
-                .bg(paper()),
-        )
-        .child(
-            ui::title_bar(title)
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(18.))
-                        .text_color(on_bar())
-                        .child(p.branches.len().to_string()),
+        ruled(div().flex().flex_col().flex_none().h(px(tall)).bg(paper()))
+            .child(
+                ui::title_bar(title)
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(18.))
+                            .text_color(on_bar())
+                            .child(p.branches.len().to_string()),
+                    )
+                    .children(extra),
+            )
+            .child(if empty {
+                div().p(px(PAD)).text_color(muted()).child(
+                    "No branches yet. Drag a chat from the sidebar onto somebody to file it.",
                 )
-                .children(extra),
-        )
-        .child(if empty {
-            div()
-                .p(px(PAD))
-                .text_color(muted())
-                .child("No branches yet. Drag a chat from the sidebar onto somebody to file it.")
-        } else {
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .child(
-                    div()
-                        .id("org-branches")
-                        .size_full()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.branches)
-                        .p(px(PAD))
-                        .pt(px(PAD - 1.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(BRANCH_GAP - 9.))
-                        .children(rows),
-                )
-                .vertical_scrollbar(&self.branches)
-        })
+            } else {
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("org-branches")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.branches)
+                            .p(px(PAD))
+                            .pt(px(PAD - 1.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(BRANCH_GAP - 9.))
+                            .children(rows),
+                    )
+                    .vertical_scrollbar(&self.branches)
+            })
     }
 
     /// The name of a branch.
@@ -483,6 +475,12 @@ pub(super) fn counts(p: &Person) -> String {
         line.push_str(" · waits for you");
     }
     line
+}
+
+/// The height of a branch panel of `rows` rows in a room of `room` px, never less than the least
+/// panel. The open list of the picture is measured with it as well.
+pub(super) fn panel_height(rows: usize, room: f32) -> f32 {
+    (rows.max(1) as f32 * (BRANCH_H + BRANCH_GAP + 6.) + 2. * PAD + 34.).min(room.max(BRANCHES_MIN))
 }
 
 /// The dot of a seat's state.

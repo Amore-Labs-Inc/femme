@@ -1,6 +1,8 @@
 //! What lies over the picture of the select screen: the layers the mouse finds, the names, the counts
 //! of those without a place and their list, and the line below that says whom the cursor is on.
 
+use std::collections::HashMap;
+
 use femme_proto::Sid;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -8,7 +10,7 @@ use gpui::{
     ParentElement as _, Rgba, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
 };
 
-use super::super::select::{counts, state_color};
+use super::super::select::{counts, panel_height, state_color};
 use super::super::{still_motion, OrgView};
 use crate::org::model::{self, Org, Person, SeatState};
 use crate::org::portrait;
@@ -129,16 +131,19 @@ impl OrgView {
         }
     }
 
-    /// The names: every manager's, and that of the worker under the pointer or the cursor.
+    /// The names: every manager's, and that of the worker under the pointer or the cursor. A name the
+    /// open list covers moves just past the list's near edge; the names of one person move together,
+    /// so a pair's name stays above its two.
     pub(super) fn names(&self, org: &Org, lay: Lay, wide: f32, high: f32, cx: &App) -> Vec<Div> {
         let h = &self.house;
         let Some(art) = &h.art else {
             return Vec::new();
         };
         let at = self.at(org);
-        let band = self.list_band(art, high);
-        let mut all = Vec::new();
-        for p in &org.people {
+        // (group, name, middle in px, lit). Workers have a group of their own each.
+        let mut tags: Vec<(usize, String, (f32, f32), bool)> = Vec::new();
+        let mut worker = org.people.len();
+        for (n, p) in org.people.iter().enumerate() {
             // A chat held over somebody's table lights their name up: that is where it would go.
             let here = match &h.over {
                 Some((_, over)) => *over == p.id,
@@ -158,26 +163,12 @@ impl OrgView {
                 let here = here && !p.is_pair();
                 let spot = over_mark(&lead.seat);
                 heads.push(spot);
-                all.push(name_at(
-                    name,
-                    spot,
-                    here,
-                    art.ground,
-                    lay,
-                    (wide, high, band),
-                ));
+                tags.push((n, name, lay.spot(spot), here));
             }
             // A pair's table has a name of its own over those of the two.
             if let ([a, b], true) = (heads.as_slice(), p.is_pair()) {
                 let over = [(a[0] + b[0]) / 2, a[1].min(b[1]) - NAME - 1];
-                all.push(name_at(
-                    p.title.clone(),
-                    over,
-                    here,
-                    art.ground,
-                    lay,
-                    (wide, high, band),
-                ));
+                tags.push((n, p.title.clone(), lay.spot(over), here));
             }
             let slots = art.scene.groups.get(&p.id).map_or(0, |g| g.slots.len());
             for n in 0..slots {
@@ -188,18 +179,28 @@ impl OrgView {
                 let here = matches!(&at, At::Worker(_, on) if *on == sid);
                 if here || h.hover == Some(sid) {
                     let name = self.branch_name(sid, cx);
-                    all.push(name_at(
-                        name,
-                        over_mark(seat),
-                        here,
-                        art.ground,
-                        lay,
-                        (wide, high, band),
-                    ));
+                    tags.push((worker, name, lay.spot(over_mark(seat)), here));
+                    worker += 1;
                 }
             }
         }
-        all
+        let band = self.list_band(org, art, high);
+        let half = lay.len(NAME).max(16.) / 2.;
+        let lifts: HashMap<usize, f32> = {
+            let mut ys: HashMap<usize, Vec<f32>> = HashMap::new();
+            for (group, _, (_, y), _) in &tags {
+                ys.entry(*group).or_default().push(*y);
+            }
+            ys.into_iter()
+                .map(|(g, ys)| (g, group_lift(&ys, half, high, band)))
+                .collect()
+        };
+        tags.into_iter()
+            .map(|(group, name, (x, y), here)| {
+                let y = y + lifts.get(&group).copied().unwrap_or(0.);
+                name_at(name, (x, y), here, art.ground, lay, wide)
+            })
+            .collect()
     }
 
     /// `+3` at each table with more branches than places: opens their list. It says so when one of
@@ -255,13 +256,15 @@ impl OrgView {
     /// own table is not in.
     /// Where the open list lies, as `clear_of_list` wants it: at the top (true) or the bottom, and its
     /// height. None when no list is open.
-    pub(super) fn list_band(&self, art: &Art, high: f32) -> Option<(bool, f32)> {
+    pub(super) fn list_band(&self, org: &Org, art: &Art, high: f32) -> Option<(bool, f32)> {
         if !self.house.listed {
             return None;
         }
         let table = art.scene.groups.get(&self.cursor.person)?;
         let low = table.more[1] > art.scene.size[1] as i32 / 2;
-        Some((low, high * 0.45))
+        let of = org.person(&self.cursor.person)?;
+        let rows = of.branches.len().div_ceil(self.branches_per_row());
+        Some((low, panel_height(rows, high * 0.45)))
     }
 
     pub(super) fn list(&self, org: &Org, high: f32, cx: &mut Context<Self>) -> Option<Div> {
@@ -393,30 +396,30 @@ fn plate(text: String, here: bool, waits: bool, ground: Rgba, lay: Lay) -> Div {
         .child(div().max_w(px(NAME_W)).truncate().child(text))
 }
 
-/// Where a name's middle goes so the open list does not cover it: beyond the list's near edge when
-/// the middle is under the list. `band` is the list's side (true: at the top) and its height in px.
-pub(super) fn clear_of_list(y: f32, half: f32, stage: f32, band: Option<(bool, f32)>) -> f32 {
+/// How far a group of names moves so that the open list covers none of them: the largest move one of
+/// them needs, so the group keeps its shape. `band` is the list's side (true: at the top) and its
+/// height in px. A name is covered when any of it is under the list.
+pub(super) fn group_lift(ys: &[f32], half: f32, stage: f32, band: Option<(bool, f32)>) -> f32 {
     match band {
-        Some((true, px)) if y < px => px + half + 4.,
-        Some((false, px)) if y > stage - px => stage - px - half - 4.,
-        _ => y,
+        Some((true, px)) => ys
+            .iter()
+            .filter(|y| **y - half < px)
+            .map(|y| px + half + 4. - y)
+            .fold(0., f32::max),
+        Some((false, px)) => ys
+            .iter()
+            .filter(|y| **y + half > stage - px)
+            .map(|y| stage - px - half - 4. - y)
+            .fold(0., f32::min),
+        None => 0.,
     }
 }
 
-/// A name with its middle at `at`, kept inside a stage `wide` px across.
-fn name_at(
-    name: String,
-    at: Spot,
-    here: bool,
-    ground: Rgba,
-    lay: Lay,
-    (wide, stage, band): (f32, f32, Option<(bool, f32)>),
-) -> Div {
-    let (x, y) = lay.spot(at);
+/// A name with its middle at `(x, y)` in px, kept inside a stage `wide` px across.
+fn name_at(name: String, (x, y): (f32, f32), here: bool, ground: Rgba, lay: Lay, wide: f32) -> Div {
     let high = lay.len(NAME).max(16.);
     let half = NAME_W / 2. + 8.;
     let x = x.clamp(half, (wide - half).max(half));
-    let y = clear_of_list(y, high / 2., stage, band);
     div()
         .absolute()
         .left(px(x - half))

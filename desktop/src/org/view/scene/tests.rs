@@ -212,16 +212,34 @@ fn a_neighbours_rest_is_not_stopped_by_the_leave_of_the_one_before(cx: &mut Test
 }
 
 #[test]
-fn a_name_under_the_open_list_moves_just_past_its_edge() {
-    use super::over::clear_of_list;
-    // The list at the top covers [0, 100) of a 300 px stage: a name under it goes below it.
-    assert_eq!(clear_of_list(50., 10., 300., Some((true, 100.))), 114.);
-    assert_eq!(clear_of_list(200., 10., 300., Some((true, 100.))), 200.);
-    // At the bottom it covers [200, 300): a name under it goes above it.
-    assert_eq!(clear_of_list(280., 10., 300., Some((false, 100.))), 186.);
-    assert_eq!(clear_of_list(120., 10., 300., Some((false, 100.))), 120.);
-    // No list: nothing moves.
-    assert_eq!(clear_of_list(50., 10., 300., None), 50.);
+fn a_name_the_open_list_covers_moves_past_its_edge_and_a_pair_moves_together() {
+    use super::over::group_lift;
+    // The list at the top covers [0, 100) of a 300 px stage: a name is covered when any of it is under.
+    assert_eq!(group_lift(&[50.], 10., 300., Some((true, 100.))), 64.);
+    assert_eq!(group_lift(&[120.], 10., 300., Some((true, 100.))), 0.);
+    assert_eq!(group_lift(&[200.], 10., 300., Some((true, 100.))), 0.);
+    // A pair: its title and its two move by the same, the largest, so the title stays above.
+    assert_eq!(group_lift(&[50., 95.], 10., 300., Some((true, 100.))), 64.);
+    // At the bottom the list covers [200, 300).
+    assert_eq!(group_lift(&[280.], 10., 300., Some((false, 100.))), -94.);
+    assert_eq!(group_lift(&[120.], 10., 300., Some((false, 100.))), 0.);
+    assert_eq!(group_lift(&[50.], 10., 300., None), 0.);
+}
+
+#[test]
+fn the_open_list_is_as_tall_as_its_rows_and_no_taller() {
+    use super::super::select::panel_height;
+    // One row is 74 px, with the padding and the title bar 132 px; five rows are taller.
+    assert_eq!(panel_height(1, 1000.), 132.);
+    assert_eq!(
+        panel_height(0, 1000.),
+        132.,
+        "an empty list is one row high"
+    );
+    assert_eq!(panel_height(5, 1000.), 428.);
+    // A room of 400 px holds five rows only up to that room; the least panel is 150 px.
+    assert_eq!(panel_height(5, 400.), 400.);
+    assert_eq!(panel_height(1, 100.), 132.);
 }
 
 #[gpui::test]
