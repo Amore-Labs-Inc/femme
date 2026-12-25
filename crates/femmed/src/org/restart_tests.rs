@@ -103,7 +103,7 @@ async fn a_message_saved_but_never_handed_over_is_sent_once() {
     let (p, _) = saved_and_not_handed_over().await;
     p.opus.refuses("first");
     started(&p.d);
-    rounds::turn_ended(&p.d, p.opus.sid);
+    is_back(&p.d, p.opus.sid);
     assert_eq!(p.talks()[0]["state"], "waiting", "nothing is lost yet");
     tokio::time::sleep(Duration::from_secs(3)).await;
     until(|| p.opus.got().len() >= 2).await;
@@ -124,6 +124,7 @@ async fn a_message_lost_while_the_chat_is_at_work_is_sent_when_it_rests() {
     tokio::time::sleep(Duration::from_secs(12)).await;
     assert!(p.opus.got().is_empty(), "neither it nor the one after it");
     p.opus.refuses("first");
+    p.d.org.came_back(p.opus.sid);
     is(SessionStatus::Idle);
     tokio::time::sleep(Duration::from_secs(3)).await;
     until(|| p.opus.got().len() >= 2).await;
@@ -131,11 +132,101 @@ async fn a_message_lost_while_the_chat_is_at_work_is_sent_when_it_rests() {
     assert_eq!(texts(&p.opus), ["first", "second"]);
 }
 
+/// The chat has not come back yet: its message is still on the list, and nothing is given away.
+#[tokio::test]
+async fn nothing_is_given_while_its_chat_is_not_back() {
+    let (p, _) = saved_and_not_handed_over().await;
+    p.d.org.change(|st| st.owed[0].begun = true);
+    started(&p.d);
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert_eq!(p.d.org.read(|st| st.owed.len()), 2, "both still wait");
+    assert!(p.opus.got().is_empty());
+    // back, and it says it never had the first
+    p.opus.refuses("first");
+    is_back(&p.d, p.opus.sid);
+    until(|| p.opus.got().len() >= 2).await;
+    a_while().await;
+    assert_eq!(texts(&p.opus), ["first", "second"]);
+}
+
+/// The old daemon had called it not received and died before it was sure: the time until that is
+/// sure runs from when the chat is back.
+#[tokio::test]
+async fn what_the_old_daemon_called_lost_waits_for_its_chat_too() {
+    let (p, row) = saved_and_not_handed_over().await;
+    p.opus.refuses("first");
+    started(&p.d);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(p.opus.got().is_empty(), "its agent may be reading it");
+    is_back(&p.d, p.opus.sid);
+    p.opus.reads_late(&row);
+    until(|| !p.opus.got().is_empty()).await;
+    a_while().await;
+    assert_eq!(texts(&p.opus), ["second"]);
+}
+
+/// Nobody can tell whether it arrived: it is not sent by itself, and it has the button.
+async fn has_the_button(p: &Pair) {
+    until(|| p.talks()[0]["state"] == "failed").await;
+    until(|| !p.opus.got().is_empty()).await;
+    solo::hear(&p.d, p.opus.sid);
+    let first = p.talks()[0].clone();
+    assert_eq!(first["state"], "failed", "its row still waits");
+    assert!(first["why"].as_str().unwrap().contains("may have"));
+    assert_eq!(texts(&p.opus), ["second"], "the next one goes on");
+    p.opus.answers("the second");
+    p.does("again", json!({ "talk": first["id"] })).await;
+    until(|| p.opus.got().len() >= 2).await;
+    assert_eq!(texts(&p.opus), ["second", "first"]);
+}
+
+#[tokio::test]
+async fn a_message_its_chat_says_nothing_about_has_the_button() {
+    let (p, _) = saved_and_not_handed_over().await;
+    p.d.org.change(|st| st.owed[0].begun = true);
+    started(&p.d);
+    is_back(&p.d, p.opus.sid);
+    tokio::time::sleep(Duration::from_secs(9)).await;
+    has_the_button(&p).await;
+}
+
+#[tokio::test]
+async fn a_message_whose_chat_does_not_come_back_has_the_button() {
+    let (p, _) = saved_and_not_handed_over().await;
+    p.d.org.change(|st| st.owed[0].begun = true);
+    started(&p.d);
+    tokio::time::sleep(Duration::from_secs(14)).await;
+    has_the_button(&p).await;
+}
+
+/// A side that was handed over and still thinks is not failed by a restart: its message is in its
+/// chat, and the round waits for the answer.
+#[tokio::test]
+async fn a_side_handed_over_that_still_thinks_is_left_alone_by_a_restart() {
+    let old = Pair::new();
+    let id = old.say("an idea").await["round"].clone();
+    old.opus.nth(1).await;
+    old.astra.nth(1).await;
+    let p = old.killed(|v| {
+        v.as_object_mut().unwrap().remove("owed");
+    });
+    started(&p.d);
+    a_while().await;
+    let r = p.round(&id);
+    assert_eq!(r["stage"], "blind");
+    assert_ne!(r["sides"]["astra"]["state"], "failed");
+    assert!(p.opus.got().is_empty() && p.astra.got().is_empty());
+    p.opus.answers(&form("opus would cache it"));
+    p.astra.answers(&form("astra would delete it"));
+    until(|| p.round(&id)["stage"] == "open").await;
+}
+
 #[tokio::test]
 async fn a_message_the_agent_reads_after_all_is_not_sent_again() {
     let (p, row) = saved_and_not_handed_over().await;
     p.opus.refuses("first");
     started(&p.d);
+    is_back(&p.d, p.opus.sid);
     tokio::time::sleep(Duration::from_millis(500)).await;
     p.opus.reads_late(&row);
     until(|| !p.opus.got().is_empty()).await;
@@ -310,26 +401,4 @@ async fn a_round_an_older_daemon_left_hanging_can_be_used() {
     assert_eq!(r["sides"]["opus"]["pitch"], json!(["opus would cache it"]));
     p.does("run", json!({ "round": id, "winner": "opus" }))
         .await;
-}
-
-/// A side that was handed over and still thinks is not failed by a restart: its message is in its
-/// chat, and the round waits for the answer.
-#[tokio::test]
-async fn a_side_handed_over_that_still_thinks_is_left_alone_by_a_restart() {
-    let old = Pair::new();
-    let id = old.say("an idea").await["round"].clone();
-    old.opus.nth(1).await;
-    old.astra.nth(1).await;
-    let p = old.killed(|v| {
-        v.as_object_mut().unwrap().remove("owed");
-    });
-    started(&p.d);
-    a_while().await;
-    let r = p.round(&id);
-    assert_eq!(r["stage"], "blind");
-    assert_ne!(r["sides"]["astra"]["state"], "failed");
-    assert!(p.opus.got().is_empty() && p.astra.got().is_empty());
-    p.opus.answers(&form("opus would cache it"));
-    p.astra.answers(&form("astra would delete it"));
-    until(|| p.round(&id)["stage"] == "open").await;
 }

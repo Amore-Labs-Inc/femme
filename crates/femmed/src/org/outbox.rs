@@ -29,9 +29,10 @@ use crate::daemon::Daemon;
 const LOOK: Duration = Duration::from_millis(250);
 /// The same while the chat is at work: that can take minutes.
 const LOOK_BUSY: Duration = Duration::from_secs(1);
-/// So many looks until a chat at rest has said what it did not get: 10 s. One that still waits then
-/// is in the chat's own queue.
+/// So many looks until a chat that is back and at rest has said what it did not get: 10 s.
 const SETTLED: u32 = 40;
+/// So many looks until a chat is no longer expected back: 2 minutes.
+const AWAY: u32 = if cfg!(test) { 60 } else { 480 };
 /// So many looks at one it did not get until that is sure: 3 s.
 const ECHOED: u32 = 12;
 /// Why a message stands as not sent, for the user.
@@ -139,8 +140,10 @@ async fn hand_over(d: &Daemon, o: &Owed) -> Result<(), String> {
     // begun by a daemon that is gone: this one hands over one at a time
     if o.begun {
         if came(d, o.sid, &o.op) {
-            if !never_got(d, o).await {
-                return Ok(());
+            match fared(d, o).await {
+                Fared::Got => return Ok(()),
+                Fared::Unsure => return Err(UNSURE.to_owned()),
+                Fared::Missed => {}
             }
         } else if !d
             .session(o.sid)
@@ -158,24 +161,39 @@ async fn hand_over(d: &Daemon, o: &Owed) -> Result<(), String> {
         .map_err(|e| plain(d, o.sid, &e))
 }
 
-/// The chat has a row of the message: whether the agent never got it, in which case the row goes
-/// and the message can be sent anew. The chat says so once it rests ([`crate::sent::settle`]): at
-/// once when it is back, or, where a turn or a compaction still runs, at its end. An agent that did
-/// get it reads it within a moment, and then it was got after all.
-async fn never_got(d: &Daemon, o: &Owed) -> bool {
+/// What became of a message the chat has a row of.
+enum Fared {
+    /// The agent has it.
+    Got,
+    /// It never got it, and the row is gone: the message can be sent anew.
+    Missed,
+    /// Nobody can tell. Rather once with a button than twice.
+    Unsure,
+}
+
+/// How the message fared that the last daemon had begun to hand over. The chat says so once it rests
+/// ([`crate::sent::settle`]): at once when it is back, or, where a turn or a compaction still runs,
+/// at its end. Until it is back nothing it said counts, and no time runs. An agent that did get the
+/// message reads it within a moment, and then it was got after all.
+async fn fared(d: &Daemon, o: &Owed) -> Fared {
     let row = || rows(d, o.sid).find(|i| op_of(d, i).as_deref() == Some(&*o.op));
-    let (mut waits, mut missed) = (0, 0);
-    while waits < SETTLED && missed < ECHOED {
+    let (mut away, mut waits, mut missed) = (0, 0, 0);
+    while away < AWAY && waits < SETTLED {
         let mut look = LOOK;
-        match row().map(|i| i.status) {
-            Some(ItemStatus::Pending) if is_busy(d, o.sid) => (waits, look) = (0, LOOK_BUSY),
-            Some(ItemStatus::Pending) => waits += 1,
-            Some(ItemStatus::Failed) => missed += 1,
-            _ => return false,
+        let Some(i) = row() else { return Fared::Got };
+        match i.status {
+            ItemStatus::Pending | ItemStatus::Failed if is_busy(d, o.sid) => {
+                (waits, look) = (0, LOOK_BUSY);
+            }
+            ItemStatus::Pending | ItemStatus::Failed if !d.org.has_come_back(o.sid) => away += 1,
+            ItemStatus::Pending => waits += 1,
+            ItemStatus::Failed if missed < ECHOED => missed += 1,
+            ItemStatus::Failed if d.forget_missed(o.sid, &i.item_id) => return Fared::Missed,
+            _ => return Fared::Got,
         }
         tokio::time::sleep(look).await;
     }
-    row().is_some_and(|i| d.forget_missed(o.sid, &i.item_id))
+    Fared::Unsure
 }
 
 /// Something still runs in the chat, or it waits for an answer.

@@ -573,6 +573,10 @@ fn take(st: &mut State, person: &str, seat: &str, t: &Turn) {
             if !x.items.contains(&t.item) {
                 x.items.push(t.item.clone());
             }
+            // called failed because nobody can tell: a row that still waits tells nothing new
+            if x.state == Doing::Failed && state == Doing::Waiting {
+                return;
+            }
             (x.state, x.said, x.why) = (state, said, why);
         }
         return;

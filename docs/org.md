@@ -81,6 +81,8 @@ seat's `key`, or `fight`, the default), so it survives a restart and stays until
   goes on there: once each, in order. A message leaves a row in the chat under the id it was sent
   with, which tells whether it had arrived. A row the agent never got (the daemon stopped between
   the two) is replaced and sent, once the chat is back and the agent has not read it for 3 seconds.
+  Where the chat does not say (nothing for 10 seconds after it is back, or not back after 2 minutes)
+  the message is not sent again by itself: it stands as failed, with the button.
   A `/` command leaves no row: one that was on its way is not sent again by itself but stands as
   failed, with the button.
 - While in solo, the check after a run still happens, but what it finds goes to the lead who ran it,

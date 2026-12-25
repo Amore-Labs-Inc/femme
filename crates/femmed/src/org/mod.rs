@@ -149,6 +149,8 @@ pub(crate) struct Org {
     opening: tokio::sync::Mutex<()>,
     lanes: solo::Lanes,
     outcomes: outbox::Outcomes,
+    /// The chats that said where they stand since this daemon started.
+    back: Mutex<BTreeSet<Sid>>,
 }
 
 impl Org {
@@ -175,6 +177,7 @@ impl Org {
             opening: Default::default(),
             lanes: Default::default(),
             outcomes: Default::default(),
+            back: Default::default(),
         }
     }
 
@@ -223,6 +226,17 @@ impl Org {
             "this is a test copy of FEMME, its chats may not work in {cwd}: use {}",
             self.scratch().display()
         )))
+    }
+
+    /// The chat `sid` is back after a restart of the daemon: what it says it did not get counts.
+    pub(crate) fn came_back(&self, sid: Sid) {
+        let mut back = self.back.lock().unwrap_or_else(|e| e.into_inner());
+        back.insert(sid);
+    }
+
+    fn has_come_back(&self, sid: Sid) -> bool {
+        let back = self.back.lock().unwrap_or_else(|e| e.into_inner());
+        back.contains(&sid)
     }
 
     /// The lock messages to `sid` queue at.
@@ -518,6 +532,7 @@ pub(crate) fn spoke(d: &Daemon, sid: Sid) {
 
 /// A chat is back after a restart of the daemon, and what it had not got is settled.
 pub(crate) fn is_back(d: &Daemon, sid: Sid) {
+    d.org.came_back(sid);
     if d.org.read(|st| st.seat_of(sid).is_some()) {
         rounds::turn_ended(d, sid);
     }

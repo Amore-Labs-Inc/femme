@@ -2060,6 +2060,7 @@ impl Actor {
                     .into_iter()
                     .chain(self.resend.iter().cloned());
                 self.missed.push(sent::Gone::Idle(held_of(held.collect())));
+                d.org.came_back(self.sid);
             }
         }
         if f.turn_started {
