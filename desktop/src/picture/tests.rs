@@ -123,7 +123,11 @@ fn a_small_copy_has_the_pixels_of_its_box_on_this_screen(cx: &mut TestAppContext
     for sf in [1., 1.25, 1.5, 2.] {
         let small = shrunk(&picture, sf, Fit::Whole(357.6, 237.6), cx);
         let (w, h) = dimensions(&small.image);
-        assert_eq!(w, (357.6 * sf) as u32, "as wide as the box, at {sf}");
+        assert_eq!(
+            w,
+            (357.6 * sf).round() as u32,
+            "as wide as the box, at {sf}"
+        );
         assert!(
             (w as f32 * 450. / 800. - h as f32).abs() <= 1.,
             "its proportions stay: {w}x{h} at {sf}"
@@ -374,6 +378,36 @@ fn an_image_given_up_keeps_its_texture_while_somebody_holds_it(cx: &mut TestAppC
     assert_eq!(textures(&trace, cx), 0);
     cx.update(|_, cx| {
         assert!(cx.default_global::<Retired>().sweep.is_none(), "it rests");
+    });
+}
+
+#[gpui::test]
+fn an_image_given_up_twice_is_freed_all_the_same(cx: &mut TestAppContext) {
+    let (shows, cx) = window(cx);
+    show(&shows, Some(png(64, 48, RED)), cx);
+    let image = drawn(&shows, cx);
+    let trace = [trace(&image)];
+    cx.update(|_, cx| {
+        retire([image.clone(), image.clone()], cx);
+        retire([image], cx);
+    });
+    show(&shows, None, cx);
+    pass(2000, cx);
+    assert_eq!(textures(&trace, cx), 0);
+    cx.update(|_, cx| assert!(cx.default_global::<Retired>().sweep.is_none()));
+}
+
+#[gpui::test]
+fn a_picture_that_cannot_be_read_lets_the_chats_copy_go(cx: &mut TestAppContext) {
+    let (_, cx) = window(cx);
+    let svg = cx.update(|_, cx| cx.svg_renderer());
+    let made = copies(&png(90, 60, RED), &svg, 1., vec![Fit::Whole(9., 9.)]).unwrap();
+    let broken = Arc::new(Image::from_bytes(ImageFormat::Png, b"nothing".to_vec()));
+    let picture = cx.update(|_, cx| Picture::open(broken, Some(&made), cx));
+    cx.run_until_parked();
+    picture.read_with(cx, |p, _| {
+        assert!(p.failed().is_some());
+        assert!(p.now().is_none());
     });
 }
 

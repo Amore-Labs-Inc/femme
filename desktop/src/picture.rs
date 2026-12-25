@@ -6,7 +6,7 @@
 //!   window's thread, at the size of their box on this screen, so they are sharp and light.
 //! * a [`Picture`]: the whole picture, for the lightbox and the panel beside the chat. While it is
 //!   decoded, off the window's thread, the chat's small copy stands in. An animated GIF or WebP
-//!   moves: its frames are decoded one at a time, and only the one shown and the next are held.
+//!   moves: its frames are decoded one at a time, and at most three are held.
 //!
 //! What is no longer shown goes to [`retire`], which frees its texture as soon as nothing holds it.
 
@@ -32,6 +32,10 @@ use crate::viewer::{decode_svg, guarded};
 /// today's phones fit). A bigger one is scaled down.
 pub(crate) const MAX_SIDE: u32 = 8192;
 const MAX_PIXELS: u64 = 50_000_000;
+
+/// The most pixels of one frame of a moving picture (a 4K screen has 8.3 million): three frames are
+/// in memory while it moves. A larger one is shown as a still.
+const MAX_FRAME: u64 = 9_000_000;
 
 /// The most bytes a picture may take while it is read, before it is scaled down. One over this is
 /// not read: it would take seconds and most of the memory.
@@ -220,11 +224,11 @@ fn whole(v: f32) -> u32 {
     (v.round() as u32).max(1)
 }
 
-/// [`contain`] in whole device pixels, never past the box: its rule would cut the last row off.
+/// [`contain`] in whole device pixels, never past those the box covers: its rule would cut the last
+/// row off.
 fn contain_whole(pic: (u32, u32), boxed: (f32, f32)) -> (u32, u32) {
     let (w, h) = contain(pic, boxed);
-    let most = |v: f32| (v.floor() as u32).max(1);
-    (whole(w).min(most(boxed.0)), whole(h).min(most(boxed.1)))
+    (whole(w).min(whole(boxed.0)), whole(h).min(whole(boxed.1)))
 }
 
 /// The part of `pic` that fills a box of the proportions of `to`: left, top, width, height.
@@ -470,8 +474,8 @@ impl Moving {
         if !matches!(image.format, ImageFormat::Gif | ImageFormat::Webp) {
             return None;
         }
-        // No room in between: a frame decoded waits in the thread's hands, so at most the one shown
-        // and the next exist.
+        // No room in between: a frame decoded waits in the thread's hands. With the one shown and
+        // the next that makes three at most.
         let (tx, frames) = sync_channel(0);
         let bytes = image.clone();
         std::thread::Builder::new()
@@ -542,7 +546,8 @@ fn animation<'a>(
     format: ImageFormat,
     bytes: impl BufRead + Seek + 'a,
 ) -> Option<image::Frames<'a>> {
-    let fits = |(w, h): (u32, u32)| kept(w, h) == (w, h);
+    let fits =
+        |(w, h): (u32, u32)| u64::from(w) * u64::from(h) <= MAX_FRAME && w.max(h) <= MAX_SIDE;
     match format {
         ImageFormat::Gif => {
             let decoder = GifDecoder::new(bytes).ok()?;
@@ -663,10 +668,10 @@ impl Picture {
     }
 
     fn take(&mut self, read: Result<Full, String>, cx: &mut Context<Self>) {
+        self.stand_in = None;
         self.state = match read {
             Ok(full) => {
                 self.source = Some(full.source);
-                self.stand_in = None;
                 State::Ready(full)
             }
             Err(why) => State::Failed(why),
@@ -794,12 +799,15 @@ impl Picture {
 
 /// How long after an image was given up it is first looked at, and the longest wait between looks.
 const SWEEP: Duration = Duration::from_millis(50);
-const SWEEP_MAX: Duration = Duration::from_secs(1);
+const SWEEP_MAX: Duration = Duration::from_millis(250);
 
 /// The images given up and not freed yet.
 #[derive(Default)]
 struct Retired {
     images: Vec<Arc<RenderImage>>,
+    /// How long until the next look: longer each time something is still held, short again when
+    /// something new is given up.
+    wait: Duration,
     sweep: Option<Task<()>>,
 }
 
@@ -811,18 +819,21 @@ impl Global for Retired {}
 /// once but looked at until it is free, and never while a window is being drawn.
 pub(crate) fn retire(images: impl IntoIterator<Item = Arc<RenderImage>>, cx: &mut App) {
     let retired = cx.default_global::<Retired>();
-    retired.images.extend(images);
+    for image in images {
+        // Twice in the list, an image would hold itself.
+        if !retired.images.iter().any(|i| Arc::ptr_eq(i, &image)) {
+            retired.images.push(image);
+        }
+    }
+    retired.wait = SWEEP;
     if retired.images.is_empty() || retired.sweep.is_some() {
         return;
     }
-    let task = cx.spawn(async move |cx: &mut AsyncApp| {
-        let mut wait = SWEEP;
-        loop {
-            cx.background_executor().timer(wait).await;
-            match cx.update(sweep) {
-                0 => break,
-                _ => wait = (wait * 2).min(SWEEP_MAX),
-            }
+    let task = cx.spawn(async move |cx: &mut AsyncApp| loop {
+        let wait = cx.update(|cx| cx.default_global::<Retired>().wait);
+        cx.background_executor().timer(wait).await;
+        if cx.update(sweep) == 0 {
+            break;
         }
     });
     cx.default_global::<Retired>().sweep = Some(task);
@@ -837,6 +848,7 @@ fn sweep(cx: &mut App) -> usize {
         .partition(|image| Arc::strong_count(image) == 1);
     let left = held.len();
     retired.images = held;
+    retired.wait = (retired.wait * 2).min(SWEEP_MAX);
     if left == 0 {
         retired.sweep = None;
     }
