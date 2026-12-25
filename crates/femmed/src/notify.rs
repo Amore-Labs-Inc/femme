@@ -745,6 +745,28 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_question_goes_out_on_a_used_up_day_and_to_a_phone_without_finished() {
+        let (base, rx) = stub_with(Some(KEPT));
+        let n = Notifier::new(Some("owner".into())).with_base(base);
+        n.set_registrations(vec![
+            reg("needs-you", rules(true, false)),
+            reg("done-only", rules(false, true)),
+            reg("neither", rules(false, false)),
+        ]);
+        n.attention_at(femme_proto::Id(1), "docs", None, Attention::Done, 12, true);
+        let got = drain(&rx);
+        let mut topics: Vec<&str> = got.keys().map(String::as_str).collect();
+        topics.sort();
+        assert_eq!(topics, ["done-only", "needs-you", "owner"]);
+        assert_eq!(got["needs-you"]["message"], "asks you (docs)");
+        assert_eq!(got["needs-you"]["priority"], 5);
+
+        // a turn that only finished is not worth the day's last messages, for anyone
+        n.attention_at(femme_proto::Id(2), "ci", None, Attention::Done, 12, false);
+        assert!(drain(&rx).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn claudes_push_goes_to_the_box_and_the_phones_that_allow_it() {
         let (base, rx) = stub();
         let n = Notifier::new(Some("owner".into())).with_base(base.clone());
