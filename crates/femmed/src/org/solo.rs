@@ -97,6 +97,22 @@ pub(crate) struct Caught {
     /// got gave it nothing.
     pub op: String,
     pub was: u64,
+    /// The oldest item of the other chat at that time: another one now means that the chat was
+    /// cleared since, and its numbers began again at 1.
+    #[serde(default)]
+    pub first: Option<String>,
+}
+
+impl Caught {
+    /// Whether it still says something about the other lead's chat, whose oldest item is `first`
+    /// and whose newest number is `newest`.
+    fn holds(&self, first: Option<&str>, newest: u64) -> bool {
+        match &self.first {
+            Some(was) => first == Some(was),
+            // written by an older daemon
+            None => newest >= self.seq,
+        }
+    }
 }
 
 impl State {
@@ -274,8 +290,14 @@ pub(super) async fn deliver(
     if let Some(m) = missed {
         d.org.change(|st| {
             let op = op.to_string();
-            let (of, seq, was) = (m.of, m.seq, m.was);
-            st.caught.insert(sid, Caught { of, seq, op, was });
+            let caught = Caught {
+                of: m.of,
+                seq: m.seq,
+                op,
+                was: m.was,
+                first: m.first,
+            };
+            st.caught.insert(sid, caught);
         });
     }
     Ok(())
@@ -288,6 +310,7 @@ pub(super) struct Missed {
     of: Sid,
     seq: u64,
     was: u64,
+    first: Option<String>,
 }
 
 /// One entry of a record: who speaks (nobody: FEMME says what happened), and what.
@@ -316,7 +339,14 @@ pub(super) fn missed(d: &Daemon, sid: Sid) -> Option<Missed> {
         let of = other.sid?;
         Some((me.clone(), other.clone(), of, st.caught.get(&sid).cloned()))
     })?;
-    let from = match from.filter(|c| c.of == handle_of) {
+    let ends = |c: &rusqlite::Connection| {
+        let newest = femme_store::items::page_items(c, handle_of, None, 1)?;
+        let first = femme_store::items::oldest_item(c, handle_of)?;
+        Ok((first, newest.first().map_or(0, |i| i.seq)))
+    };
+    let (first, newest) = d.store.read(ends).ok()?;
+    let holds = |c: &Caught| c.of == handle_of && c.holds(first.as_deref(), newest);
+    let from = match from.filter(holds) {
         None => 0,
         Some(c) if never_got(d, sid, &c.op) => c.was,
         Some(c) => c.seq,
@@ -418,6 +448,7 @@ pub(super) fn missed(d: &Daemon, sid: Sid) -> Option<Missed> {
         of: handle_of,
         seq,
         was: from,
+        first,
     })
 }
 

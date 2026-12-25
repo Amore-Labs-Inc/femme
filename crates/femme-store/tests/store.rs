@@ -1763,8 +1763,14 @@ fn deleting_items_leaves_tombstones() {
         s.write(|tx| tx.delete_item(a.id, "i2")),
         Err(Error::NotFound)
     ));
+    let oldest = || {
+        s.read(|c| femme_store::items::oldest_item(c, a.id))
+            .unwrap()
+    };
+    assert_eq!(oldest().as_deref(), Some("i0"));
     assert_eq!(s.write(|tx| tx.delete_items(a.id)).unwrap(), 4);
     assert_eq!(count(&s, "items"), 0);
+    assert_eq!(oldest(), None);
     let delta = s
         .changes_since(Scope::Session(a.id), Some(before), usize::MAX)
         .unwrap();

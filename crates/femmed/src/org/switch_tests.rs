@@ -188,6 +188,14 @@ impl Lead {
         rounds::turn_ended(&self.d, self.sid);
     }
 
+    /// `/clear` in its chat: every item goes, and the numbers start again.
+    pub fn clears(&self) {
+        let gone = self
+            .d
+            .write_items(|tx, _, _| tx.delete_items(self.sid).map(drop));
+        gone.unwrap();
+    }
+
     /// A message that comes into its chat from outside this view.
     pub fn hears(&self, text: &str) {
         let body = json!({ "text": text });
@@ -395,6 +403,73 @@ async fn what_a_lead_missed_goes_with_its_next_message_and_only_once() {
     let news = p.astra.nth(3).await.before.unwrap();
     once_in_order(&news, &["anything else", "the fence"]);
     assert!(!news.contains("the door too"), "{news}");
+}
+
+#[tokio::test]
+async fn a_chat_that_was_cleared_is_read_from_its_new_beginning() {
+    let p = Pair::new();
+    p.turn_to("opus").await;
+    for i in 1..=3 {
+        p.say(&format!("old question {i}")).await;
+        p.opus.nth(i).await;
+        p.opus.answers("an old answer");
+    }
+    p.turn_to("astra").await;
+    p.say("hello").await;
+    assert!(p.astra.nth(1).await.before.is_some());
+    p.astra.answers("hi");
+
+    p.opus.clears();
+    p.turn_to("opus").await;
+    p.say("a new question").await;
+    p.opus.nth(4).await;
+    p.opus.answers("a new answer");
+    p.turn_to("astra").await;
+    p.say("and you").await;
+    let before = p.astra.nth(2).await.before.unwrap();
+    once_in_order(&before, &["a new question", "a new answer"]);
+    p.astra.answers("me too");
+
+    // as far as it was told of the new chat, not of the old one
+    p.say("fine").await;
+    assert!(p.astra.nth(3).await.before.is_none());
+    p.turn_to("opus").await;
+    p.say("and the fence").await;
+    p.opus.nth(5).await;
+    p.opus.answers("leave it bare");
+    p.turn_to("astra").await;
+    p.say("well").await;
+    let before = p.astra.nth(4).await.before.unwrap();
+    once_in_order(&before, &["and the fence", "leave it bare"]);
+    assert!(!before.contains("a new question"), "{before}");
+}
+
+#[tokio::test]
+async fn a_chat_cleared_long_ago_is_read_again_past_the_old_numbers() {
+    let p = Pair::new();
+    p.turn_to("opus").await;
+    p.say("an old question").await;
+    p.opus.nth(1).await;
+    p.opus.answers("an old answer");
+    p.turn_to("astra").await;
+    p.say("hello").await;
+    p.astra.nth(1).await;
+    p.astra.answers("hi");
+
+    // more was said in the new chat than the old one held
+    p.opus.clears();
+    p.turn_to("opus").await;
+    for i in 1..=4 {
+        p.say(&format!("new question {i}")).await;
+        p.opus.nth(i + 1).await;
+        p.opus.answers("a new answer");
+    }
+    p.turn_to("astra").await;
+    p.say("and you").await;
+    let before = p.astra.nth(2).await.before.unwrap();
+    let all: Vec<String> = (1..=4).map(|i| format!("new question {i}")).collect();
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    once_in_order(&before, &all);
 }
 
 #[tokio::test]

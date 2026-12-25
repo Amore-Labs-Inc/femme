@@ -170,6 +170,17 @@ pub fn page_items(
     )
 }
 
+/// The id of a session's oldest item. It stays while the transcript grows; another one means that
+/// the transcript was cleared ([`Tx::delete_items`]) and its `seq`s began again.
+pub fn oldest_item(conn: &Connection, sid: Sid) -> Result<Option<String>> {
+    one(
+        conn,
+        "SELECT item_id FROM items WHERE session_id = ?1 ORDER BY seq LIMIT 1",
+        [id_blob(sid)],
+        |r| Ok(r.get(0)?),
+    )
+}
+
 /// The items of a session of one kind in one of `statuses`, oldest first (by `seq`). For the few
 /// rows a session has in such a state (prompts waiting for the agent's echo); it reads through the
 /// whole session, so it is not for kinds and statuses most items have.
