@@ -314,6 +314,7 @@ impl Meeting {
         self.always
     }
 
+    /// The user's word on every meeting, kept for the next start; one that cannot be kept is a no.
     pub fn set_always(&mut self, always: bool, cx: &mut Context<Self>) {
         match consent::save(always) {
             Ok(()) => self.always = always,
