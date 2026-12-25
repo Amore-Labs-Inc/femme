@@ -191,6 +191,34 @@ async fn a_message_its_chat_says_nothing_about_has_the_button() {
     has_the_button(&p).await;
 }
 
+/// The agent had it after all and reads it when it already stands as failed: the talk goes on, and
+/// the button no longer sends it a second time.
+#[tokio::test]
+async fn a_message_read_after_it_was_called_failed_loses_its_button() {
+    let (p, row) = saved_and_not_handed_over().await;
+    started(&p.d);
+    is_back(&p.d, p.opus.sid);
+    tokio::time::sleep(Duration::from_secs(9)).await;
+    until(|| p.talks()[0]["state"] == "failed").await;
+    let id = p.talks()[0]["id"].clone();
+    until(|| !p.opus.got().is_empty()).await;
+    p.opus.answers("the second");
+
+    // an agent that reads a message is at work on it
+    let works = |s: &mut Session| s.status = SessionStatus::Working;
+    p.d.update(p.opus.sid, works).unwrap();
+    p.opus.reads_late(&row);
+    spoke(&p.d, p.opus.sid);
+    a_while().await;
+    assert_eq!(p.talks()[0]["state"], "working", "{:#?}", p.talks());
+    let (status, _) = p.post("again", json!({ "talk": id })).await;
+    assert_eq!(status, 400, "it is not sent twice");
+    p.opus.answers("the first");
+    until(|| p.talks()[0]["state"] == "done").await;
+    assert_eq!(p.talks()[0]["said"][0]["text"], "the first");
+    assert_eq!(texts(&p.opus), ["second"]);
+}
+
 #[tokio::test]
 async fn a_message_whose_chat_does_not_come_back_has_the_button() {
     let (p, _) = saved_and_not_handed_over().await;
