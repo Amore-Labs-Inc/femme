@@ -357,6 +357,7 @@ fn the_instructions_keep_the_report_honest() {
         "`ssh pc`",
         "in the same turn, save the same text as report.md in this folder",
         "update report.md too",
+        "`femmed rename \"<title> <topic>\"`",
         "do not silently correct a name or a number",
         "Quote a doubtful word as it was heard",
         "`../<id>/`",
