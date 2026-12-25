@@ -40,6 +40,7 @@ pub mod transcript;
 pub mod ui;
 pub mod video;
 pub mod viewer;
+pub mod zoom;
 
 use anyhow::Context as _;
 
