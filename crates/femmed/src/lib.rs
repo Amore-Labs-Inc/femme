@@ -28,6 +28,7 @@ pub mod keys;
 pub mod holder_client;
 pub mod hub;
 mod mcp;
+mod meetings;
 mod models;
 mod providers;
 pub mod notify;
