@@ -5,6 +5,8 @@ about the meeting then opens by itself, with a report (summary, decisions, who d
 answers questions about it. Nothing is recorded without the click, and FEMME shows a red
 `● Recording 0:12:34` for as long as it records. There are no live subtitles. FEMME does not tell the
 other people that they are recorded: that is yours to do.
+A desktop notification says when recording starts and stops, when the report is ready, and when something
+is wrong during the call (a dead microphone, no sound from the others, no names).
 
 ## What happens
 
@@ -19,7 +21,7 @@ other people that they are recorded: that is yours to do.
    source of names only has to fill `names.jsonl` its own way.
 3. **Cutting** (`cut.rs`): each stretch of speech of one speaker is one piece, at most 25 s.
 4. **Transcribing**: the pieces go through the daemon (`POST /api/meetings/stt`, it has the
-   `GROQ_API_KEY`) to Groq's `whisper-large-v3` while the meeting goes on. The box does not keep them.
+   `OPENAI_API_KEY`) to OpenAI's `gpt-transcribe` while the meeting goes on. The box does not keep them.
 5. **The report**: `POST /api/meetings` stores the transcript on the box
    (`<state>/meetings/<id>/`) and opens the chat there. The sound stays on your computer.
 
@@ -35,19 +37,25 @@ other people that they are recorded: that is yours to do.
   not heard, and not recorded.
 - **Teams, Zoom and everything else** are recorded and written up the same way, but no names come from
   them: the others are `unknown`.
+- **A headset is unplugged, or the device is changed**: both tracks go on with the system's new default
+  device, and a gap of more than 0.2 s is put right in time. A track that gets no data for 3 s, or no
+  microphone being left at all, is said within seconds.
+- **A microphone that dies without being muted** (it sends pure silence after it was heard) is not
+  noticed: some headsets do the same whenever their owner only listens.
 - **The laptop sleeps**: recording goes on after it wakes; the gap is said in the chat.
-- **No connection, or Groq's limit**: the pieces wait and go on by themselves, also after a restart.
-  The free plan takes 10 requests a minute and little sound an hour, so a long meeting's report comes late there.
-- **A piece Groq refuses three times** is marked in the transcript; its sound is in the recording.
+- **No connection, or the transcriber's limit**: the pieces wait and go on by themselves, also after a restart.
+- **A piece the transcriber refuses three times** is marked in the transcript; its sound is in the recording.
 
 The sound takes about 115 MB an hour a track, three tracks. FEMME never deletes it.
 
-## Why pieces, and why no fixed language
+## Why pieces, and why this model
 
-Measured on synthetic Turkish and English speech. A whole track sent at once lost lines, came back
-translated, and had a sentence nobody said over a silence. Per piece, with the language left to the
-model, 72 words with switches inside sentences had 5 errors; with Turkish fixed 14, with English fixed 25
-(the model translates or invents). The hint says that both languages are spoken and names the people.
+Measured on synthetic Turkish and English speech, 72 words with switches inside sentences (2026-12-25,
+word errors): `gpt-transcribe` 1, `gpt-4o-mini-transcribe` 1 to 3, `whisper-large-v3` 4 to 5,
+`whisper-1` 34 (it leaves out one of the languages). `gpt-transcribe` also said nothing over noise. It costs
+$0.0045 a minute. No language is named: with one fixed, Whisper translated or invented the other
+(14 and 25 errors). A whole track sent at once to Whisper lost lines and got a sentence nobody said over
+silence; that is why speech is cut into pieces, which also gives each line its speaker and time.
 
 ## Testing
 
