@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "FEMME Meet names",
-  "version": "0.1.0",
+  "version": "0.1.3",
   "description": "While FEMME records a meeting, tells it who speaks in Google Meet and when. Sends nothing anywhere else.",
   "minimum_chrome_version": "111",
   "host_permissions": ["http://127.0.0.1/*"],

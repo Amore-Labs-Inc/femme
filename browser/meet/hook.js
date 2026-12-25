@@ -7,24 +7,56 @@
   const LOUDEST = 42; // Meet's marker for "the loudest", not a person
   const LEVEL = 0.01; // quieter than this is not speech
   const HOLD = 400; // ms without sound that end a span
-  const KEEP = 60_000; // spans are repeated this long, so a lost message loses nothing
+  const LATE = 10_000; // ms a name may come after the voice
+  // spans are repeated this long, so a lost message loses nothing, and a late one still corrects them:
+  // Meet has been seen to say up to a minute late that somebody left
+  const KEEP = 60_000;
 
-  const pcs = new Set(), people = new Map(), sources = new Map(), seen = new Map();
-  let spans = [], heard = 0, named = 0, bad = 0;
+  const pcs = new Set(), people = new Map(), sources = new Map(), owners = new Map(), seen = new Map();
+  let spans = [], heard = 0, named = 0, bad = 0, ticks = 0;
+  // for finding out afterwards why names were missing: what the channels carried, the first messages
+  // as they came, and what the receivers show. All of it stays on this computer.
+  const channels = {}, raw = [];
+  let rawSize = 0;
 
-  function learn(bytes) {
+  /** The server says source `csrc` is person `id` now. Meet gives a number to someone else later on. */
+  function owner(csrc, id) {
+    const was = owners.get(csrc), now = Date.now();
+    sources.set(csrc, id);
+    owners.set(csrc, id);
+    for (const x of spans) {
+      if (x.csrc !== csrc) continue;
+      // the message can come long after the change itself: what the old owner is said to have
+      // spoken in the last minute may be the new one's, and no name is better than a wrong one
+      if (was && was !== id && x.id === was) x.id = null, x.unsure = true;
+      // a number nobody had: the voice just heard on it is theirs
+      else if (!x.id && !x.unsure && now - x.start < LATE) x.id = id;
+    }
+  }
+
+  function learn(bytes, from) {
+    if (rawSize + bytes.length < 60_000) {
+      rawSize += bytes.length;
+      raw.push([Date.now(), from, btoa(String.fromCharCode(...bytes.subarray(0, 20_000)))]);
+    }
     unpack(bytes).then((b) => {
       const r = scan(b);
-      for (const p of r.people) people.set(p.id, { ...p, self: p.self || people.get(p.id)?.self || false });
-      for (const s of r.sources) sources.set(s.csrc, s.id);
+      for (const p of r.people) {
+        people.set(p.id, { ...p, self: p.self || people.get(p.id)?.self || false });
+        if (p.status === 6 || p.status === 7) // left, or removed: their number is free for another
+          for (const [csrc, id] of sources) if (id === p.id) sources.delete(csrc);
+      }
+      for (const s of r.sources) owner(s.csrc, s.id);
     }).catch(() => { bad++; });
   }
 
   function listen(channel) {
+    channels[channel.label] ??= 0;
+    channel.addEventListener("message", () => { channels[channel.label]++; });
     if (channel.label !== "collections") return;
     channel.addEventListener("message", async (e) => {
       const d = e.data instanceof Blob ? await e.data.arrayBuffer() : e.data;
-      if (d instanceof ArrayBuffer) learn(new Uint8Array(d));
+      if (d instanceof ArrayBuffer) learn(new Uint8Array(d), "channel");
     });
   }
 
@@ -53,7 +85,7 @@
     if (url.includes("SyncMeetingSpaceCollections"))
       p.then(async (r) => {
         const t = (await r.clone().text()).trim();
-        learn(Uint8Array.from(atob(t.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)));
+        learn(Uint8Array.from(atob(t.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)), "sync");
       }).catch(() => { bad++; });
     return p;
   };
@@ -76,8 +108,10 @@
           const at = wallOf(s.timestamp);
           named = wall;
           const open = spans.findLast((x) => x.csrc === s.source);
-          if (open && at - open.end <= HOLD) open.end = Math.max(open.end, at);
-          else spans.push({ csrc: s.source, start: at, end: at });
+          const id = sources.get(s.source) ?? null;
+          // a span is one person's: whoever had the number when it was heard, not who has it later
+          if (open && at - open.end <= HOLD && (open.id === id || open.unsure)) open.end = Math.max(open.end, at);
+          else spans.push({ csrc: s.source, id, start: at, end: at });
         }
       }
     }
@@ -87,8 +121,14 @@
     const now = Date.now();
     spans = spans.filter((x) => now - x.end < KEEP);
     if (!pcs.size && !people.size) return;
+    const receivers = [];
+    for (const pc of pcs)
+      for (const r of pc.connectionState === "closed" ? [] : pc.getReceivers())
+        if (r.track?.kind === "audio")
+          receivers.push({ muted: r.track.muted, ssrc: r.getSynchronizationSources().map((s) => [s.source, s.audioLevel ?? null]), csrc: r.getContributingSources().map((s) => [s.source, s.audioLevel ?? null]) });
     // health: sound is heard but no source is named. FEMME then writes "unknown", never a guess
-    const health = { heard, named, bad, connections: pcs.size };
+    const health = { heard, named, bad, connections: pcs.size, channels, receivers };
+    if (ticks++ % 30 === 0) health.raw = raw;
     window.postMessage({ femmeMeet: 1, now, people: [...people.values()], sources: [...sources], spans, health }, location.origin);
   }
   // ponytail: a hidden tab silent for 30 s polls once a second, so the first word after a long silence
