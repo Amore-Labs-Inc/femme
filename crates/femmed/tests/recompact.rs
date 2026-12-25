@@ -264,6 +264,16 @@ async fn a_chat_found_on_haiku_unasked_is_brought_back_and_an_asked_one_stays() 
     idle(&d, sid).await;
     d.prompt(&pane, "still").await.unwrap();
     until_ran(&b, "haiku still").await;
+    idle(&d, sid).await;
+
+    // A client that sends the bare name, right after another pick: it goes out by its id, so the
+    // transcript never shows it as a compaction's.
+    d.set_model(sid, OWN).await.unwrap();
+    d.set_model(sid, "haiku").await.unwrap();
+    d.prompt(&pane, "named").await.unwrap();
+    until_ran(&b, "haiku named").await;
+    let raw = std::fs::read_to_string(b.home().join("claude.ran")).unwrap();
+    assert!(raw.contains("claude-haiku-5-5\tnamed"), "{raw}");
 }
 
 /// The process dies while a step's command runs: the next one starts on the chat's own model, and
