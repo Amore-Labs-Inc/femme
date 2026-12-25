@@ -190,7 +190,7 @@ frame of the idle animation.
 
 The select screen is a picture of a place where everybody sits at their tables. A scene is a folder,
 `desktop/assets/scenes/<name>/`: `scene.json` and the PNGs it names. `build.rs` embeds every folder
-there is; a line with its name in `SCENES` (`desktop/src/org/scene/pick.rs`) switches it on, and it needs
+there is; its name in `SCENES` (`desktop/src/org/scene/pick.rs`) switches it on, and it needs
 no other code. The app reads every size from the files, and every position from the scene on show: two
 scenes share nothing, not the seats, the number of places at a table or the way the arrow keys go.
 

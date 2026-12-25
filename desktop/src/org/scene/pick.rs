@@ -7,9 +7,9 @@ use std::{env, fs, io};
 use super::{File, FOLDERS};
 use crate::accounts::clock;
 
-/// The scenes that are switched on, one line each: a folder of `assets/scenes` that is not here is
-/// not shown. The first is what any hour gets when the scene for it is not here.
-pub const SCENES: &[&str] = &["bento", "coffee"];
+/// The scenes that are switched on: a folder of `assets/scenes` that is not here is not shown.
+/// The first is what any hour gets when the scene for it is not here.
+pub const SCENES: &[&str] = &["bento", "coffee", "christmas"];
 
 /// A local day and time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
