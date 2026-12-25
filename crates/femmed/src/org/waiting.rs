@@ -1,0 +1,171 @@
+//! Who waits for what a worker is doing: the user, or its manager, who gave it the work and tells
+//! the user what came of it. While it is the manager, the worker's `finished` is no news for the
+//! user's phone. Its questions still are, and so is a turn that failed: a chat that hit a limit
+//! cannot tell its manager.
+
+use femme_proto::Sid;
+
+use super::State;
+use crate::daemon::Daemon;
+
+/// Whose a message is, as far as the work goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Whose {
+    User,
+    /// The one the chat's work belongs to, or the chat that started it.
+    Manager,
+    /// Another chat, a background task's result, a note of FEMME's: the work in hand goes on, for
+    /// whoever waited for it.
+    Other,
+}
+
+/// Who waits for a chat's work, by the messages it read. After a restart of the daemon that is the
+/// user, until the manager's next message: one push too many rather than one too few.
+#[derive(Debug, Default)]
+pub(crate) struct Waiting {
+    manager: bool,
+    /// The user spoke in the turn that runs: the manager's word in it does not take that away.
+    user_here: bool,
+    /// The chat has read a message since the daemon started.
+    begun: bool,
+}
+
+impl Waiting {
+    /// Chat `sid` read `text`. `peer`: another Claude session sent it itself.
+    pub(crate) fn heard(&mut self, d: &Daemon, sid: Sid, text: &str, peer: bool) {
+        self.read(whose(d, sid, text, peer, !self.begun));
+    }
+
+    fn read(&mut self, whose: Whose) {
+        self.begun = true;
+        match whose {
+            Whose::User => (self.manager, self.user_here) = (false, true),
+            Whose::Manager => self.manager = !self.user_here,
+            Whose::Other => {}
+        }
+    }
+
+    /// The turn ended, `well` or with an error.
+    pub(crate) fn turn_ended(&mut self, well: bool) {
+        self.user_here = false;
+        self.manager &= well;
+    }
+
+    /// Whether the manager waits, and the user hears of it from them.
+    pub(crate) fn manager(&self) -> bool {
+        self.manager
+    }
+}
+
+/// Whose the message `text` is that chat `sid` reads, `first` since the daemon started. Only a
+/// worker's messages can be its manager's: a seat's chat is where the user gets the news.
+fn whose(d: &Daemon, sid: Sid, text: &str, peer: bool, first: bool) -> Whose {
+    // a compaction's summary is no message
+    let notes = [
+        "<task-notification>",
+        "(FEMME:",
+        "This session is being continued",
+    ];
+    if peer || notes.iter().any(|n| text.starts_with(n)) {
+        return Whose::Other;
+    }
+    let sender = text
+        .strip_prefix("[from FEMME chat ")
+        .and_then(|t| t.split([' ', ';', ']']).next());
+    if sender.is_none() && !(first && first_task(d, sid)) {
+        return Whose::User;
+    }
+    let managers = managers(d, sid);
+    match sender {
+        // started by a chat: that chat's task is the work, and the user hears from the manager
+        None if managers.is_empty() => Whose::User,
+        None => Whose::Manager,
+        Some(handle) if managers.iter().any(|m| m == handle) => Whose::Manager,
+        Some(_) => Whose::Other,
+    }
+}
+
+/// Whether the message chat `sid` reads now is the task it was started with by another chat: no
+/// turn of it has ended yet.
+fn first_task(d: &Daemon, sid: Sid) -> bool {
+    use femme_proto::state::ItemKind;
+    let started = d.session(sid).is_ok_and(|s| s.parent.is_some());
+    let page = |c: &_| femme_store::items::page_items(c, sid, None, 200);
+    started
+        && d.store
+            .read(page)
+            .is_ok_and(|p| p.iter().all(|i| i.kind != ItemKind::TurnEnd))
+}
+
+/// The handles of the manager chats that worker `sid` belongs to: none for a manager's own chat, a
+/// chat that is nobody's, and one whose manager has no chat yet.
+fn managers(d: &Daemon, sid: Sid) -> Vec<String> {
+    let parent = |s: Sid| d.session(s).ok().and_then(|s| s.parent);
+    let seats = |st: &State| -> Vec<Sid> {
+        if st.seat_of(sid).is_some() {
+            return Vec::new();
+        }
+        let person = st.person_of(sid, parent).and_then(|p| st.person(p));
+        person.map_or(Vec::new(), |p| {
+            p.seats.iter().filter_map(|s| s.sid).collect()
+        })
+    };
+    let seats = d.org.read(seats);
+    let handle = |s: Sid| d.session(s).ok().map(|s| s.handle);
+    seats.into_iter().filter_map(handle).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn after(turns: &[&[Whose]]) -> bool {
+        let mut w = Waiting::default();
+        for (n, turn) in turns.iter().enumerate() {
+            if n > 0 {
+                w.turn_ended(true);
+            }
+            turn.iter().for_each(|f| w.read(*f));
+        }
+        w.manager()
+    }
+
+    #[test]
+    fn the_one_who_gave_the_work_waits_for_it() {
+        use Whose::*;
+        assert!(!after(&[]), "nothing known: the user");
+        assert!(after(&[&[Manager]]));
+        assert!(!after(&[&[User]]));
+        assert!(!after(&[&[Manager], &[User]]), "the user came to it");
+        assert!(after(&[&[User], &[Manager]]), "then the manager did");
+    }
+
+    #[test]
+    fn another_chats_word_or_a_background_result_changes_nothing() {
+        use Whose::*;
+        assert!(after(&[&[Manager], &[Other]]));
+        assert!(
+            !after(&[&[User], &[Other]]),
+            "the answer the user's work needed"
+        );
+    }
+
+    #[test]
+    fn the_user_in_a_turn_still_waits_when_the_manager_joins_it() {
+        use Whose::*;
+        assert!(!after(&[&[User, Manager]]));
+        assert!(!after(&[&[Manager, User]]));
+        assert!(
+            after(&[&[User, Manager], &[Manager]]),
+            "the next turn is the manager's"
+        );
+    }
+
+    #[test]
+    fn a_turn_that_failed_is_the_users_to_hear_of() {
+        let mut w = Waiting::default();
+        w.read(Whose::Manager);
+        w.turn_ended(false);
+        assert!(!w.manager());
+    }
+}

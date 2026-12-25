@@ -26,11 +26,10 @@ use femme_store::{push, Push, Store};
 pub const DEBOUNCE: Duration = Duration::from_secs(10);
 const NTFY: &str = "https://ntfy.sh/";
 
-/// ntfy refuses a push whose title is over 1,024 bytes and stops showing a message as text over
-/// 4,096. A character is at most 4 bytes, so these many characters always pass. A question's title
-/// carries its text, which may be any length.
-const TITLE_MAX: usize = 120;
-const MESSAGE_MAX: usize = 1000;
+/// In bytes: a title that reads as one on a phone (ntfy refuses one over 1,024), and what ntfy still
+/// takes as a message's text (4,096). A question may be any length.
+const TITLE_MAX: usize = 240;
+const MESSAGE_MAX: usize = 4000;
 
 /// The day's last messages, kept for every push that says more than `finished`.
 const KEPT: u64 = 50;
@@ -165,15 +164,23 @@ impl Notifier {
     /// Call on every session attention change; `label` names the session in the push
     /// (its label, name or handle).
     pub fn attention(&self, sid: Sid, label: &str, next: Attention) {
-        self.attention_asks(sid, label, next, false);
+        self.attention_asks(sid, label, None, next, false);
     }
 
     /// [`Notifier::attention`] for a turn whose last words ask the user something (`asks`, see
     /// `crate::router::asks`): its `finished` is said as `asks you`, at the priority of
-    /// `needs you`, since the chat waits for an answer all the same.
-    pub fn attention_asks(&self, sid: Sid, label: &str, next: Attention, asks: bool) {
+    /// `needs you`, since the chat waits for an answer all the same. `asked` is what a blocked chat
+    /// asks: its start is in the title, the whole of it in the message.
+    pub fn attention_asks(
+        &self,
+        sid: Sid,
+        label: &str,
+        asked: Option<&str>,
+        next: Attention,
+        asks: bool,
+    ) {
         let hour = chrono::Local::now().hour() as u8;
-        self.attention_at(sid, label, next, hour, asks);
+        self.attention_at(sid, label, asked, next, hour, asks);
     }
 
     /// [`Notifier::attention`] at local hour `hour`.
@@ -181,6 +188,7 @@ impl Notifier {
         &self,
         sid: Sid,
         label: &str,
+        asked: Option<&str>,
         next: Attention,
         hour: u8,
         asks: bool,
@@ -200,7 +208,10 @@ impl Notifier {
             }
         };
         let Some((text, prio)) = msg else { return };
-        let (title, message) = (label.to_string(), format!("{text} ({label})"));
+        let (title, message) = match asked {
+            Some(q) => (format!("{label}: {q}"), format!("{text}: {q}")),
+            None => (label.to_string(), format!("{text} ({label})")),
+        };
         // Only `finished` can be missed: the chat shows it, and nothing waits for the user.
         let can_wait = text == "finished";
         self.push_own(title.clone(), message.clone(), prio, can_wait);
@@ -345,13 +356,16 @@ async fn messages_left(client: &reqwest::Client, base: &str) -> Option<u64> {
     account["stats"]["messages_remaining"].as_u64()
 }
 
-/// `text` in at most `max` characters, the last one an ellipsis when something was cut.
+/// `text` in at most `max` bytes, ending in an ellipsis when something was cut.
 fn cut(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
+    if text.len() <= max {
         return text.to_owned();
     }
-    let kept: String = text.chars().take(max - 1).collect();
-    format!("{}…", kept.trim_end())
+    let mut end = max - '…'.len_utf8();
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", text[..end].trim_end())
 }
 
 /// Posts one push, its title and message cut to what ntfy takes; a failure is logged, without the
@@ -614,7 +628,7 @@ pub(crate) mod tests {
                 ..reg("apns", rules(true, true))
             },
         ]);
-        n.attention_at(sid, "fix-ci", Attention::Blocked, 23, false);
+        n.attention_at(sid, "fix-ci", None, Attention::Blocked, 23, false);
         let got = drain(&rx);
         let mut topics: Vec<&str> = got.keys().map(String::as_str).collect();
         topics.sort();
@@ -634,11 +648,11 @@ pub(crate) mod tests {
         );
 
         // the same session again within 10 s: debounced for everyone
-        n.attention_at(sid, "fix-ci", Attention::Done, 12, false);
+        n.attention_at(sid, "fix-ci", None, Attention::Done, 12, false);
         assert!(drain(&rx).is_empty());
 
         // another session finishing at noon
-        n.attention_at(other, "docs", Attention::Done, 12, false);
+        n.attention_at(other, "docs", None, Attention::Done, 12, false);
         let got = drain(&rx);
         let mut topics: Vec<&str> = got.keys().map(String::as_str).collect();
         topics.sort();
@@ -654,19 +668,44 @@ pub(crate) mod tests {
     async fn a_long_question_is_cut_to_what_ntfy_takes() {
         let (base, rx) = stub();
         let n = Notifier::new(Some("owner".into())).with_base(base);
-        // the title of a question carries its text; the widest characters are 4 bytes
-        let who = format!("fix-ci: {}", "🟪".repeat(2000));
-        n.attention_at(femme_proto::Id(1), &who, Attention::Blocked, 12, false);
+        // the widest characters are 4 bytes
+        let long = "🟪".repeat(2000);
+        let blocked = Attention::Blocked;
+        n.attention_at(
+            femme_proto::Id(1),
+            "fix-ci",
+            Some(&long),
+            blocked,
+            12,
+            false,
+        );
         let got = drain(&rx);
         let of = |field: &str| got["owner"][field].as_str().unwrap().to_owned();
         let (title, message) = (of("title"), of("message"));
         assert!(title.starts_with("fix-ci: 🟪") && title.ends_with('…'));
-        assert!(title.len() <= 1024, "{} bytes", title.len());
-        assert!(message.starts_with("needs you (fix-ci: 🟪") && message.ends_with('…'));
-        assert!(message.len() <= 4096, "{} bytes", message.len());
-        assert_eq!(cut("short", 120), "short");
+        assert!(title.len() <= 240, "{} bytes", title.len());
+        assert!(message.starts_with("needs you: 🟪") && message.ends_with('…'));
+        assert!(
+            (3990..=4096).contains(&message.len()),
+            "{} bytes",
+            message.len()
+        );
         assert_eq!(cut("abcdef", 6), "abcdef");
-        assert_eq!(cut("abcdefg", 6), "abcde…");
+        assert_eq!(cut("abcdefg", 6), "abc…");
+        assert_eq!(cut("ab 🟪🟪", 9), "ab…");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_question_is_whole_in_the_message_and_begins_in_the_title() {
+        let (base, rx) = stub();
+        let n = Notifier::new(Some("owner".into())).with_base(base);
+        let q = format!("Which one?\n{}\nthe last line", "an option ".repeat(180));
+        let blocked = Attention::Blocked;
+        n.attention_at(femme_proto::Id(1), "fix-ci", Some(&q), blocked, 12, false);
+        let got = drain(&rx);
+        assert_eq!(got["owner"]["message"], format!("needs you: {q}"));
+        let title = got["owner"]["title"].as_str().unwrap();
+        assert!(title.starts_with("fix-ci: Which one?") && title.ends_with('…'));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -675,9 +714,9 @@ pub(crate) mod tests {
             let (base, rx) = stub_with(left);
             let n = Notifier::new(Some("owner".into())).with_base(base);
             let id = femme_proto::Id;
-            n.attention_at(id(1), "a", Attention::Done, 12, false);
-            n.attention_at(id(2), "b", Attention::Done, 12, true);
-            n.attention_at(id(3), "c", Attention::Blocked, 12, false);
+            n.attention_at(id(1), "a", None, Attention::Done, 12, false);
+            n.attention_at(id(2), "b", None, Attention::Done, 12, true);
+            n.attention_at(id(3), "c", None, Attention::Blocked, 12, false);
             n.push("rent".into(), "due tomorrow".into(), 3);
             let said = tokio::task::spawn_blocking(move || {
                 let next = || rx.recv_timeout(Duration::from_secs(2)).ok();

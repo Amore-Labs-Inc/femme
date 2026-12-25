@@ -632,6 +632,8 @@ struct Actor {
     /// closed by asking the user something ([`crate::router::asks`]): its push says so.
     said: Option<String>,
     waits: bool,
+    /// Who waits for this chat's work: a worker's `finished` is its manager's news.
+    waiting: crate::org::waiting::Waiting,
 }
 
 /// The transcript on disk of a session with a `/goal` (or a `Monitor`), read from where the goal
@@ -726,6 +728,7 @@ impl Actor {
             asked: Default::default(),
             said: None,
             waits: false,
+            waiting: Default::default(),
         }
     }
 
@@ -1845,15 +1848,21 @@ impl Actor {
                 .unwrap_or(Value::Null);
             match item.kind {
                 // a long message's body is a blob: its preview still names it
-                ItemKind::UserMessage => self
-                    .asked
-                    .echoed(body["text"].as_str().unwrap_or(&item.preview)),
+                ItemKind::UserMessage => {
+                    let text = body["text"].as_str().unwrap_or(&item.preview);
+                    self.asked.echoed(text);
+                    self.waiting.heard(d, self.sid, text, false);
+                }
+                ItemKind::PeerMessage => {
+                    self.waiting.heard(d, self.sid, &item.preview, true);
+                }
                 // a long one's body is a blob: the question, if any, is at its end, not in the
                 // preview, so nothing is read
                 ItemKind::AssistantMessage => {
                     self.said = body["text"].as_str().map(str::to_owned);
                 }
                 ItemKind::TurnEnd => {
+                    self.waiting.turn_ended(body["stop"]["Error"].is_null());
                     let request = self.asked.ended();
                     let wrote = body["usage"]["output"].as_u64().is_some_and(|out| out > 0);
                     let (true, Some(request), Ok(s)) = (wrote, request, d.session(self.sid)) else {
@@ -2246,7 +2255,8 @@ impl Actor {
     }
 
     /// Updates the session row, and tells the notifier when its attention changed (`asked` is what
-    /// a blocked agent asks, for the push).
+    /// a blocked agent asks, for the push). Not of a worker that finished what its manager gave it:
+    /// the manager tells the user.
     fn update(&self, d: &Daemon, asked: Option<&str>, f: impl FnOnce(&mut Session)) {
         let mut before = Attention::None;
         match d.update(self.sid, |s| {
@@ -2254,12 +2264,12 @@ impl Actor {
             f(s);
         }) {
             Ok(after) if after.attention != before => {
-                let who = match asked {
-                    Some(q) => format!("{}: {q}", label(&after)),
-                    None => label(&after),
-                };
-                d.notifier
-                    .attention_asks(self.sid, &who, after.attention, self.waits);
+                let done = after.attention == Attention::Done && !self.waits;
+                if !(done && self.waiting.manager()) {
+                    let who = label(&after);
+                    d.notifier
+                        .attention_asks(self.sid, &who, asked, after.attention, self.waits);
+                }
             }
             Ok(_) => {}
             Err(e) => tracing::warn!(sid = %self.sid, %e, "session row not updated"),
@@ -5968,6 +5978,146 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((after.blob_hash, after.ts), (Some(hash), 2));
+    }
+
+    /// Chat `SID`, called `fix-ci` and started by chat `parent`, and chat `BOSS` with the handle
+    /// `boss01`; `org` says who they are. The pushes come out of the receiver.
+    async fn org_rig(
+        parent: Option<Sid>,
+        org: impl FnOnce(&mut crate::org::State),
+    ) -> (Rig, std::sync::mpsc::Receiver<Value>) {
+        let (base, rx) = crate::notify::tests::stub();
+        let made = daemon_with(|c| {
+            c.ntfy_topic = "owner".into();
+            c.ntfy_url = base;
+        });
+        let rig = Rig::over(Mode::Headless, made).await;
+        let row = |sid, handle: &str, label: &str| Session {
+            handle: handle.into(),
+            label: Some(label.into()),
+            ..session_row(sid, Mode::Headless, SessionStatus::Idle)
+        };
+        let chat = Session {
+            parent,
+            ..row(SID, "work01", "fix-ci")
+        };
+        insert_row(&rig.d, &chat);
+        insert_row(&rig.d, &row(BOSS, "boss01", "FEMME"));
+        rig.d.org.change(org);
+        (rig, rx)
+    }
+
+    const BOSS: Sid = Id(8);
+
+    /// The chat reads `asked` and answers it: what the phone is told, if anything.
+    async fn told(
+        rig: &mut Rig,
+        rx: &std::sync::mpsc::Receiver<Value>,
+        asked: &str,
+    ) -> Option<String> {
+        let at = rig.a.recv_end;
+        let id = format!("m{at}");
+        let read = json!({"type": "user", "isReplay": true, "uuid": format!("u{at}"),
+            "message": {"role": "user", "content": asked}});
+        let lines = format!("{read}\n{}", turn_lines(&id, "done"));
+        rig.a.ingest(&rig.d, at, Bytes::from(lines)).await;
+        pushed(rx)
+    }
+
+    fn pushed(rx: &std::sync::mpsc::Receiver<Value>) -> Option<String> {
+        let push = rx.recv_timeout(Duration::from_millis(700)).ok()?;
+        Some(push["message"].as_str().unwrap().to_owned())
+    }
+
+    fn seat(st: &mut crate::org::State, sid: Sid) {
+        let p = st.people.iter_mut().find(|p| p.id == "femme").unwrap();
+        p.seats[0].sid = Some(sid);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_workers_finished_is_its_managers_news() {
+        let (mut rig, rx) = org_rig(None, |st| {
+            seat(st, BOSS);
+            st.filed.insert(SID, "femme".into());
+        })
+        .await;
+        let boss = "[from FEMME chat boss01 \"FEMME\"; answer with: femmed send boss01 \"<text>\"]\nfix it";
+        let peer =
+            "[from FEMME chat peer01; answer with: femmed send peer01 \"<text>\"]\nthe answer";
+        let finished = Some("finished (fix-ci)".to_owned());
+
+        assert_eq!(
+            told(&mut rig, &rx, boss).await,
+            None,
+            "the manager tells the user"
+        );
+        assert_eq!(
+            told(&mut rig, &rx, peer).await,
+            None,
+            "still the manager's work"
+        );
+        assert_eq!(
+            told(&mut rig, &rx, "and the docs?").await,
+            finished,
+            "the user's own"
+        );
+        assert_eq!(
+            told(&mut rig, &rx, peer).await,
+            finished,
+            "still the user's work"
+        );
+        assert_eq!(told(&mut rig, &rx, boss).await, None);
+
+        // what needs the user goes out all the same
+        rig.a
+            .update(&rig.d, Some("Which?"), |s| s.attention = Attention::Blocked);
+        assert_eq!(pushed(&rx).as_deref(), Some("needs you: Which?"));
+        rig.a
+            .update(&rig.d, None, |s| s.attention = Attention::None);
+        rig.a.waits = true;
+        rig.a
+            .update(&rig.d, None, |s| s.attention = Attention::Done);
+        assert_eq!(pushed(&rx).as_deref(), Some("asks you (fix-ci)"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_manager_woken_by_a_workers_report_has_news_for_the_user() {
+        let report =
+            "[from FEMME chat work02; answer with: femmed send work02 \"<text>\"]\nit is out";
+        let finished = Some("finished (fix-ci)".to_owned());
+        let (mut rig, rx) = org_rig(None, |st| seat(st, SID)).await;
+        assert_eq!(told(&mut rig, &rx, report).await, finished);
+
+        // a chat that is nobody's, and a worker whose manager has no chat yet: nobody else tells
+        let boss = "[from FEMME chat boss01; answer with: femmed send boss01 \"<text>\"]\nfix it";
+        let (mut rig, rx) = org_rig(None, |_| {}).await;
+        assert_eq!(told(&mut rig, &rx, boss).await, finished);
+        let filed = |st: &mut crate::org::State| {
+            st.filed.insert(SID, "femme".into());
+        };
+        let (mut rig, rx) = org_rig(None, filed).await;
+        assert_eq!(told(&mut rig, &rx, boss).await, finished);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_spawned_workers_first_task_is_its_managers() {
+        let (mut rig, rx) = org_rig(Some(BOSS), |st| seat(st, BOSS)).await;
+        assert_eq!(told(&mut rig, &rx, "Build the thing.").await, None);
+        let finished = Some("finished (fix-ci)".to_owned());
+        assert_eq!(
+            told(&mut rig, &rx, "And now this.").await,
+            finished,
+            "typed by the user"
+        );
+
+        // the user types into its very first turn
+        let (mut rig, rx) = org_rig(Some(BOSS), |st| seat(st, BOSS)).await;
+        let task = json!({"type": "user", "isReplay": true, "uuid": "u0",
+            "message": {"role": "user", "content": "Build the thing."}});
+        rig.a
+            .ingest(&rig.d, 0, Bytes::from(format!("{task}\n")))
+            .await;
+        assert_eq!(told(&mut rig, &rx, "In blue, please.").await, finished);
     }
 
     #[tokio::test(flavor = "multi_thread")]

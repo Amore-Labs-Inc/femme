@@ -7,7 +7,9 @@ FEMME pushes a notification to your phone when an agent needs you (it is waiting
 
 Anyone who knows the topic can read your notifications, so keep it secret. To use your own ntfy server instead, set `NTFY_URL` in `.env` (and change the URL in `server/notify.sh`).
 
-ntfy.sh takes 250 messages a day from one server address without an account, and refuses the rest until the next day. FEMME asks it how many are left and does not spend the last 50 on "finished", so a chat that needs you still gets through. Each push goes to `NTFY_TOPIC` and to every phone that turned on "Push through ntfy" in the FEMME app, and each of those counts. A long question is cut to what ntfy takes; the chat has it whole.
+ntfy.sh takes 250 messages a day from one server address without an account, and refuses the rest until the next day. FEMME asks it how many are left and does not spend the last 50 on "finished", so a chat that needs you still gets through. Each push goes to `NTFY_TOPIC` and to every phone that turned on "Push through ntfy" in the FEMME app, and each of those counts. A question is whole in the message, up to ntfy's 4,096 bytes, and its start is the title.
+
+"finished" is not sent for a chat that belongs to a manager in the org chart when that manager gave it the work (or started it): the manager tells you what came of it, and the manager's own "finished" is sent. It is sent when you wrote to the chat yourself, when the manager has no chat, and when the turn failed. A question, "needs you" and "asks you", is always sent.
 
 ## Claude's own pushes
 

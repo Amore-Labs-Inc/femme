@@ -21,6 +21,7 @@ mod switch_tests;
 #[cfg(test)]
 mod tests;
 mod turns;
+pub(crate) mod waiting;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
