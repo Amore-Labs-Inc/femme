@@ -9,9 +9,7 @@ use crate::accounts::clock;
 
 /// The scenes that are switched on, one line each: a folder of `assets/scenes` that is not here is
 /// not shown. The first is what any hour gets when the scene for it is not here.
-pub const SCENES: &[&str] = &[
-    "bento", //
-];
+pub const SCENES: &[&str] = &["bento", "coffee"];
 
 /// A local day and time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,11 +72,19 @@ pub fn files(name: &str) -> Option<&'static [File]> {
     folder.map(|(_, files)| *files)
 }
 
-/// What the switch goes to after `picked`: the scenes in turn, then back to the clock's choice.
-pub fn next(picked: Option<&str>, have: &[&str]) -> Option<String> {
-    let at = picked.and_then(|p| have.iter().position(|h| *h == p));
-    let to = at.map_or(0, |i| i + 1);
-    have.get(to).map(|s| (*s).to_owned())
+/// What a click on the switch picks after `picked`, with `shown` on the screen: the scenes in turn that
+/// are not the clock's choice at `now`, then that choice (`None`). It always brings another scene, as long
+/// as there are two.
+pub fn next(picked: Option<&str>, shown: &str, now: Local, have: &[&str]) -> Option<String> {
+    let clock = choose(None, now, have);
+    let others = have.iter().copied().filter(|h| Some(*h) != clock);
+    let round: Vec<Option<&str>> = others.map(Some).chain([None]).collect();
+    // What is picked and not in the round is the clock's choice by now, or gone.
+    let at = round.iter().position(|r| *r == picked);
+    let at = at.unwrap_or(round.len() - 1);
+    let after = (1..=round.len()).map(|n| round[(at + n) % round.len()]);
+    let mut other = after.filter(|to| to.or(clock) != Some(shown));
+    other.next().flatten().map(str::to_owned)
 }
 
 /// `$XDG_STATE_HOME/femme/org-scene` (or `~/.local/state/femme/org-scene`), beside the theme's file.
@@ -114,6 +120,10 @@ pub fn load() -> Option<String> {
 
 /// Keeps what the user has picked. Where it cannot be written it holds until the app is closed.
 pub fn save(picked: Option<&str>) {
+    // A test must not change what the user has picked.
+    if cfg!(test) {
+        return;
+    }
     if let Some(path) = path() {
         let _ = write_to(&path, picked);
     }
@@ -166,16 +176,38 @@ mod tests {
     fn what_the_user_picked_stays_until_the_switch_is_back_on_the_clock() {
         let noon = local(3, 2, 12, 0);
         assert_eq!(choose(Some("christmas"), noon, &ALL), Some("christmas"));
-        let mut at = None;
-        let mut seen = Vec::new();
-        for _ in 0..4 {
-            at = next(at.as_deref(), &ALL);
-            seen.push(at.clone());
+    }
+
+    #[test]
+    fn every_click_on_the_switch_brings_another_scene_and_the_last_one_the_clock() {
+        for now in [local(3, 2, 12, 0), local(3, 2, 20, 0), local(12, 25, 12, 0)] {
+            let clock = choose(None, now, &ALL).unwrap();
+            let (mut picked, mut shown) = (None, clock);
+            let mut seen = vec![shown];
+            for click in 1..=3 {
+                picked = next(picked.as_deref(), shown, now, &ALL);
+                shown = choose(picked.as_deref(), now, &ALL).unwrap();
+                assert_ne!(Some(&shown), seen.last(), "{now:?}, click {click}");
+                assert_eq!(picked.is_none(), click == 3, "{now:?}, click {click}");
+                seen.push(shown);
+            }
+            seen[..3].sort_unstable();
+            assert_eq!(seen, ["bento", "christmas", "coffee", clock]);
         }
-        let names = ALL.map(|s| Some(s.to_owned()));
-        assert_eq!(seen[..3], names);
-        assert_eq!(seen[3], None);
-        assert_eq!(next(Some("gone"), &ALL).as_deref(), Some("bento"));
+        let (noon, evening) = (local(3, 2, 12, 0), local(3, 2, 20, 0));
+        let click = |picked, shown, now| next(picked, shown, now, &ALL);
+        // Opened at lunch and still open in the evening: the clock's choice is another one by now.
+        assert_eq!(click(None, "bento", evening).as_deref(), Some("christmas"));
+        // Picked, and by now the clock's choice as well.
+        assert_eq!(
+            click(Some("bento"), "bento", noon).as_deref(),
+            Some("christmas")
+        );
+        assert_eq!(
+            click(Some("gone"), "bento", noon).as_deref(),
+            Some("christmas")
+        );
+        assert_eq!(next(None, "bento", noon, &["bento"]), None);
     }
 
     #[test]

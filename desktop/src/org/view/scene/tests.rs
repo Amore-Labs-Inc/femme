@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui::{point, size, Entity, Modifiers, Pixels, Render, TestAppContext, VisualTestContext};
 
-use super::over::{over_mark, NAME};
+use super::over::{over_mark, HIT, NAME};
 use super::*;
 use crate::org::fixture::Fixture;
 use crate::org::source::Source;
@@ -875,5 +875,81 @@ fn a_name_keeps_clear_of_the_mark_under_it() {
     for seat in leads {
         let [_, y] = over_mark(&seat);
         assert!(y + NAME / 2 <= seat.mark[1] - 6);
+    }
+}
+
+/// Clicks on the switch go through every scene and back to the clock's choice, each from nothing.
+#[gpui::test]
+fn the_switch_brings_another_scene_and_gives_the_one_before_back(cx: &mut TestAppContext) {
+    let mut s = stage(cx, "crowd", ROOM);
+    s.cx.update(|_, cx| s.view.update(cx, |v, _| v.house.picked = None));
+    s.open();
+    let scenes = pick::have();
+    let mut seen = Vec::new();
+    for click in 1..=scenes.len() {
+        let images = s.images();
+        assert!(!images.is_empty() && s.ticks() && s.moving().is_empty());
+        assert_eq!(
+            s.pass(clock::QUIET - 50),
+            0,
+            "click {click}: it begins quietly"
+        );
+        let before = s.house(|h| h.name.unwrap());
+        seen.push(before);
+        let switch =
+            s.cx.debug_bounds("org-scene-switch")
+                .expect("there is a switch");
+        s.cx.simulate_click(switch.center(), Modifiers::default());
+        s.cx.run_until_parked();
+        assert_eq!(
+            s.textures(&images),
+            0,
+            "the pictures of {before} are given back"
+        );
+        let (name, picked) = s.house(|h| (h.name.unwrap(), h.picked.clone()));
+        assert_ne!(name, before, "click {click}");
+        let last = click == scenes.len();
+        assert_eq!(picked.as_deref(), (!last).then_some(name));
+        assert!(s.house(House::is_up) && s.ticks());
+    }
+    seen.sort_unstable();
+    let mut all = scenes;
+    all.sort_unstable();
+    assert_eq!(seen, all, "each scene once");
+}
+
+/// The smallest stage that shows a picture shows its middle 480x330: with everybody, their marks and
+/// names and the counts in there, nothing is cut at any size of the window.
+#[test]
+fn nobody_and_no_name_is_cut_at_the_edges_of_any_scene() {
+    use crate::org::scene::FOLDERS;
+    let org = Fixture::new("crowd", Instant::now()).look(Instant::now());
+    for (name, files) in FOLDERS {
+        let scene = Art::load(files, 2).unwrap_or_else(|e| panic!("{e}")).scene;
+        let [w, h] = scene.size.map(|n| n as i32);
+        let (left, top) = ((w - 480) / 2, (h - 330) / 2);
+        let inside = |what: &str, x: i32, y: i32, w: i32, h: i32| {
+            let ok = x >= left && y >= top && x + w <= left + 480 && y + h <= top + 330;
+            assert!(ok, "{name}: {what} at {x}, {y}, {w}x{h}");
+        };
+        for p in &org.people {
+            let g = &scene.groups[&p.id];
+            let leads = g.leads.iter().map(|l| (l.seat, p.is_pair()));
+            for (s, pair) in leads.chain(g.slots.iter().map(|s| (*s, false))) {
+                inside(&p.id, s.hit.x, s.hit.y, s.hit.w, s.hit.h);
+                inside("a mark", s.mark[0] - 6, s.mark[1] - 6, 12, 12);
+                // Sideways a name is kept in by itself; above the names of a pair stands the pair's.
+                let more = if pair { NAME + 1 } else { 0 };
+                let [x, y] = over_mark(&s);
+                inside("a name", x, y - NAME / 2 - more, 0, NAME + more);
+            }
+            inside(
+                "a count",
+                g.more[0] - HIT / 2,
+                g.more[1] - HIT / 2,
+                HIT,
+                HIT,
+            );
+        }
     }
 }

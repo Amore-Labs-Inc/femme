@@ -27,7 +27,7 @@ use crate::ui::{self, dot, meta, ruled};
 
 /// A name's height in art pixels, and the least side of what can be clicked.
 pub(super) const NAME: i32 = 8;
-const HIT: i32 = 14;
+pub(super) const HIT: i32 = 14;
 /// The numbers of the counts' layers start here, over those of the people.
 const COUNTS: usize = 1000;
 /// The widest a worker's name gets.
@@ -339,6 +339,7 @@ impl OrgView {
             };
             div()
                 .id("org-scene-switch")
+                .debug_selector(|| "org-scene-switch".into())
                 .flex_none()
                 .mx(px(12.))
                 .cursor_pointer()
@@ -346,14 +347,18 @@ impl OrgView {
                 .text_color(bar_dim())
                 .hover(|s| s.text_color(neon()))
                 .child(word)
-                .on_click(cx.listener(|t, _, _, cx| {
-                    let h = &mut t.house;
-                    h.picked = pick::next(h.picked.as_deref(), &pick::have());
-                    pick::save(h.picked.as_deref());
-                    h.leave();
-                    cx.notify();
-                }))
+                .on_click(cx.listener(|t, _, _, cx| t.next_scene(cx)))
         })
+    }
+
+    /// The switch goes one on: the scene on show goes, and the next one starts from nothing.
+    fn next_scene(&mut self, cx: &mut Context<Self>) {
+        let h = &mut self.house;
+        let (have, now) = (pick::have(), pick::Local::now());
+        h.picked = pick::next(h.picked.as_deref(), h.name.unwrap_or(""), now, &have);
+        pick::save(h.picked.as_deref());
+        h.leave();
+        cx.notify();
     }
 }
 

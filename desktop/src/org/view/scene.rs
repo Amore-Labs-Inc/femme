@@ -105,8 +105,12 @@ fn line_high(wide: f32) -> f32 {
 impl House {
     pub(super) fn new() -> Self {
         House {
-            // A test must not read what the user has picked.
-            picked: if cfg!(test) { None } else { pick::load() },
+            // A test must not read what the user has picked, nor go by the hour.
+            picked: if cfg!(test) {
+                Some("bento".to_owned())
+            } else {
+                pick::load()
+            },
             name: None,
             art: None,
             broken: false,

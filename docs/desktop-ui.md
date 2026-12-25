@@ -893,7 +893,8 @@ sends nothing anywhere.
   cursor. A seat with no chat yet is in full colour. A look with no file is a robot in the seat's colour.
 - **The select screen** (`org/view/scene.rs`, `org/scene/`): `ctrl-shift-o`, the small tree in the
   sidebar's title bar (on top of the strip when it is folded), or a click on the head in the corner.
-  A pixel picture of a house: every manager at a table with their workers round it, drawn by what each
+  A pixel picture of a house (a bento house at lunch, a coffee house the rest of the day; the word
+  `scene: …` in the title bar switches): every manager at a table with their workers round it, drawn by what each
   is doing (docs/org.md, "Scenes"). The managers' names are always there, a worker's shows under the
   pointer and the cursor. A click on a manager opens them, one on a worker opens that chat. `+3` at a
   table counts the branches it has no place for (`+3 !`: one of them waits for you) and opens the list

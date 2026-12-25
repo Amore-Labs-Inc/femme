@@ -243,8 +243,8 @@ scenes share nothing, not the seats, the number of places at a table or the way 
   or `click` on its `hit`. A rare one waits until everything rests; a found one plays at once. Nothing
   else moves while an egg plays. A person is always in front of an egg for the mouse.
 - **Which one.** `christmas` from 20 December to 6 January, else `bento` from 11:30 to 14:30, else
-  `coffee`; one that is not drawn yet is passed over. With two or more, a word in the title bar switches
-  between them and back to `auto` (kept in `~/.local/state/femme/org-scene`). It never changes by itself
+  `coffee`; one that is not drawn yet is passed over. With two or more, a word in the title bar goes
+  through the others and back to `auto`, another scene at every click (kept in `~/.local/state/femme/org-scene`). It never changes by itself
   while the screen is open.
 - **When it is not shown.** A scene that does not read whole (the log says why), a person it has no table
   for (the log says why too), or a window with less than 960x660 device pixels for it: the tree. The pictures and their
