@@ -154,6 +154,12 @@ pub struct Table {
 }
 
 impl Table {
+    /// Whoever is not among `people` any more leaves with their workers.
+    pub fn keep(&mut self, people: &[Person]) {
+        self.seats
+            .retain(|id, _| people.iter().any(|p| p.id == *id));
+    }
+
     /// Seats the workers of `p` at `places` places: who waits for the user first, then who works,
     /// then who is at rest or was stopped, then who sleeps; the newest chats first among them.
     pub fn seat(&mut self, p: &Person, places: usize, state: impl Fn(Sid) -> SeatState) {
@@ -413,6 +419,9 @@ mod tests {
         assert_eq!(t.at("cola", 2), Some(Id(2)));
         assert_eq!(t.at("cola", 3), None);
         assert_eq!(t.standing(&few).count(), 0);
+        // A person goes: nobody is left at their table.
+        t.keep(&[few]);
+        assert_eq!((t.at("femme", 0), t.at("cola", 2)), (None, Some(Id(2))));
     }
 
     #[test]

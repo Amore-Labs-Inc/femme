@@ -434,6 +434,7 @@ impl OrgView {
             return;
         };
         let mut table = std::mem::take(&mut self.house.table);
+        table.keep(&org.people);
         for p in &org.people {
             let places = art.scene.groups.get(&p.id).map_or(0, |g| g.slots.len());
             table.seat(p, places, |sid| self.worker(sid, cx).1);

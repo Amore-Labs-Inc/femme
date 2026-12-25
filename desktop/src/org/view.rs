@@ -94,7 +94,8 @@ pub struct OrgView {
     /// The person being opened: their seat is being given a chat.
     opening: Option<Task<()>>,
     resting: Option<Task<()>>,
-    /// Whom the timer in `resting` is for: a leave of somebody else does not stop it.
+    /// The box or layer the timer in `resting` is for: the leave of another one does not stop it, also
+    /// when both are of one person.
     resting_for: Option<String>,
     /// The heads' next frame (versus, tree). The picture's timer is its own ([`scene::House`]).
     beat: Option<Task<()>>,
@@ -172,8 +173,11 @@ impl OrgView {
             mine.or_else(|| o.ranks().1.first().copied())
                 .or(o.people.first())
         });
-        if let Some(p) = at {
-            let to = Cursor::on(&p.id);
+        let to = at.map(|p| Cursor::on(&p.id));
+        // An open list is of whom the cursor was on.
+        self.house.close_list();
+        self.leave_more();
+        if let Some(to) = to {
             self.point_at(to);
         }
         self.page = Page::Select;
@@ -480,18 +484,19 @@ impl OrgView {
         }
     }
 
-    /// The pointer came to rest on `person` (or left): the cursor follows after a moment.
-    fn rest_on(&mut self, person: String, on: bool, cx: &mut Context<Self>) {
+    /// The pointer came to rest on `person` (or left): the cursor follows after a moment. `spot` is the
+    /// box or layer it is over: a person has several.
+    fn rest_on(&mut self, spot: String, person: String, on: bool, cx: &mut Context<Self>) {
         // The pointer leaves one neighbour as it reaches the next, in either order: only the leave of
         // the one that rests stops its timer.
         if !on {
-            if self.resting_for.as_deref() == Some(person.as_str()) {
+            if self.resting_for.as_ref() == Some(&spot) {
                 self.resting = None;
                 self.resting_for = None;
             }
             return;
         }
-        self.resting_for = Some(person.clone());
+        self.resting_for = Some(spot);
         self.resting = Some({
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(REST).await;

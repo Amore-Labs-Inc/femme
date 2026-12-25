@@ -236,8 +236,8 @@ fn a_neighbours_rest_is_not_stopped_by_the_leave_of_the_one_before(cx: &mut Test
     // The pointer reaches the next neighbour before it has left the one before, in either order.
     s.cx.update(|_, cx| {
         s.view.update(cx, |v, cx| {
-            v.rest_on("femme".into(), true, cx);
-            v.rest_on("desk".into(), false, cx);
+            v.rest_on("2".into(), "femme".into(), true, cx);
+            v.rest_on("1".into(), "desk".into(), false, cx);
         })
     });
     s.cx.executor().advance_clock(Duration::from_millis(120));
@@ -246,6 +246,17 @@ fn a_neighbours_rest_is_not_stopped_by_the_leave_of_the_one_before(cx: &mut Test
         s.cx.update(|_, cx| s.view.read(cx).cursor.person.clone()),
         "femme"
     );
+    // From one worker straight to the next at the same table.
+    s.cx.update(|_, cx| {
+        s.view.update(cx, |v, cx| {
+            v.rest_on("3".into(), "cola".into(), true, cx);
+            v.rest_on("4".into(), "cola".into(), true, cx);
+            v.rest_on("3".into(), "cola".into(), false, cx);
+        })
+    });
+    s.cx.executor().advance_clock(Duration::from_millis(120));
+    s.cx.run_until_parked();
+    assert_eq!(s.at(), At::Person("cola".into()));
 }
 
 #[test]
@@ -480,6 +491,21 @@ fn the_pointer_and_the_cursor_move_nobody(cx: &mut TestAppContext) {
     }
     s.cx.simulate_keystrokes("left tab tab right");
     assert!(s.moving().is_empty());
+}
+
+#[gpui::test]
+fn opened_again_on_another_chat_the_list_of_the_one_before_is_shut(cx: &mut TestAppContext) {
+    let mut s = stage(cx, "crowd", ROOM);
+    s.open();
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.open_list("desk", cx)));
+    let sid = s.cx.update(|_, cx| {
+        let org = s.view.read(cx).org.read(cx).data().cloned().unwrap();
+        org.person("cola").unwrap().seats[0].sid
+    });
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.select(sid, cx)));
+    s.cx.run_until_parked();
+    assert_eq!(s.at(), At::Person("cola".into()));
+    assert!(s.house(|h| !h.listed && h.list_of.is_none() && !h.more));
 }
 
 /// One of a pair moved to a model the picture has no face for.

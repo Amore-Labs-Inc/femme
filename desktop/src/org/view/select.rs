@@ -254,9 +254,9 @@ impl OrgView {
                     .left_0()
                     .right_0()
                     .cursor_pointer()
-                    .on_hover(
-                        cx.listener(move |t, on: &bool, _, cx| t.rest_on(hovered.clone(), *on, cx)),
-                    )
+                    .on_hover(cx.listener(move |t, on: &bool, _, cx| {
+                        t.rest_on(hovered.clone(), hovered.clone(), *on, cx)
+                    }))
                     .on_click(cx.listener(move |t, _, _, cx| t.go_to(&id, cx)))
                     .drag_over::<DraggedChat>(|d, _, _, _| {
                         d.bg(gpui::Rgba { a: 0.35, ..neon() })

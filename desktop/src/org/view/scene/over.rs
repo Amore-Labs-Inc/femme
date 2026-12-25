@@ -97,7 +97,7 @@ impl OrgView {
                         cx.notify();
                     }
                 }
-                t.rest_on(person.clone(), *on, cx);
+                t.rest_on(layer.to_string(), person.clone(), *on, cx);
             }))
             .on_drag_move::<DraggedChat>(cx.listener(
                 move |t, ev: &gpui::DragMoveEvent<DraggedChat>, _, cx| {
