@@ -5,7 +5,8 @@
 //! `git rev-parse --short HEAD`, else `dev`. The menu compares it with the commit the box runs.
 //!
 //! It also embeds the org chart's heads: whatever `assets/org/*.txt` there is, so a head that is
-//! drawn later needs no line of code (`src/org/head.rs`).
+//! drawn later needs no line of code (`src/org/head.rs`), and its scenes the same way: every folder
+//! of `assets/scenes` (`src/org/scene.rs`).
 
 use std::path::Path;
 use std::process::Command;
@@ -18,6 +19,41 @@ fn main() {
     let commit = from_env().or_else(from_git).unwrap_or_else(|| "dev".into());
     println!("cargo:rustc-env=FEMME_COMMIT={commit}");
     embed_heads();
+    embed_scenes();
+}
+
+/// Writes `$OUT_DIR/org_scenes.rs`: for every folder of `assets/scenes` its name and its files, each
+/// with its name. Only what a scene is made of: its `scene.json` and pictures.
+fn embed_scenes() {
+    let root = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets it");
+    let out = std::env::var("OUT_DIR").expect("cargo sets it");
+    let dir = Path::new(&root).join("assets/scenes");
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let sorted = |dir: &Path| {
+        let mut all: Vec<_> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| Some(e.ok()?.path()))
+            .collect();
+        all.sort();
+        all
+    };
+    let mut code = String::from("&[\n");
+    for scene in sorted(&dir).iter().filter(|p| p.is_dir()) {
+        let name = scene.file_name().and_then(|n| n.to_str());
+        code += &format!("    ({:?}, &[\n", name.expect("a plain name"));
+        for file in sorted(scene) {
+            let Some(name) = file.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name == "scene.json" || name.ends_with(".png") {
+                code += &format!("        ({name:?}, include_bytes!({file:?}).as_slice()),\n");
+            }
+        }
+        code += "    ]),\n";
+    }
+    code += "]\n";
+    std::fs::write(Path::new(&out).join("org_scenes.rs"), code).expect("write the scenes");
 }
 
 /// Writes `$OUT_DIR/org_heads.rs`: a slice of `(name, text)` for every `assets/org/*.txt`.

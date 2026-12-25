@@ -12,6 +12,7 @@ pub mod model;
 pub mod offer;
 pub mod portrait;
 mod reset;
+pub mod scene;
 pub mod source;
 pub mod view;
 
