@@ -4,10 +4,15 @@
 
 use std::path::{Path, PathBuf};
 
-fn path() -> Option<PathBuf> {
+/// A file of the recorder's own in FEMME's state folder.
+pub fn beside(name: &str) -> Option<PathBuf> {
     let env = std::env::var_os;
     crate::board::store::path_from(env("XDG_STATE_HOME"), env("HOME"))
-        .map(|p| p.with_file_name("meetings-send"))
+        .map(|p| p.with_file_name(name))
+}
+
+fn path() -> Option<PathBuf> {
+    beside("meetings-send")
 }
 
 fn read_from(path: &Path) -> bool {

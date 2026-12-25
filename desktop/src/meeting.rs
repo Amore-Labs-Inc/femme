@@ -5,10 +5,13 @@
 //! leaves this computer before the user agreed: to every meeting ([`consent`]), or to this one when
 //! it is asked at its end.
 //!
+//! When the user is in a call and nothing records, a popup asks whether to ([`ask`]).
+//!
 //! Everything that matters is in the meeting's folder ([`store`]), so FEMME may end at any moment:
 //! at the next start a stopped meeting goes on being transcribed, and one that was cut off asks
 //! whether to go on recording or to finish.
 
+mod ask;
 mod consent;
 mod cut;
 mod names;
@@ -16,15 +19,16 @@ mod rec;
 mod store;
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use femme_proto::rpc::{Req, Resp};
 use femme_proto::Sid;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Task, Window,
+    div, px, AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter, FutureExt as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Task, Window,
 };
 use gpui_component::tooltip::Tooltip;
 use serde_json::{json, Value};
@@ -93,6 +97,11 @@ pub struct Meeting {
     tick: Option<Task<()>>,
     /// The sound of every meeting may be sent ([`consent`]).
     always: bool,
+    /// Where the add-on finds FEMME; `None` without a daemon (benchmarks, tests).
+    door: Option<names::Door>,
+    calls: ask::Calls,
+    /// The window of the question on screen, which `calls` knows by its number.
+    popup: Option<AnyWindowHandle>,
 }
 
 impl EventEmitter<Opened> for Meeting {}
@@ -177,6 +186,12 @@ fn warn(title: &str, more: &str) {
     notify(title, more, "critical");
 }
 
+fn close(popup: Option<AnyWindowHandle>, cx: &mut App) {
+    if let Some(w) = popup {
+        w.update(cx, |_, window, _| window.remove_window()).ok();
+    }
+}
+
 impl Meeting {
     /// Takes up what the last run left: see the module.
     pub fn new(net: Option<Entity<Net>>, cx: &mut Context<Self>) -> Self {
@@ -186,6 +201,9 @@ impl Meeting {
             async {}
         })
         .detach();
+        // the popup is a window of its own: it must not outlive FEMME's
+        cx.on_release(|t: &mut Meeting, cx| close(t.popup.take(), cx))
+            .detach();
         let mut this = Meeting {
             net,
             now: Now::Idle,
@@ -194,7 +212,13 @@ impl Meeting {
             notice: None,
             tick: None,
             always: consent::load(),
+            door: None,
+            calls: ask::Calls::load(),
+            popup: None,
         };
+        if this.net.is_some() {
+            this.mind_calls(cx);
+        }
         let mut left = store::root().map_or_else(Vec::new, |r| store::unfinished(&r));
         // the newest one without an end was cut off: the user says what becomes of it
         if let Some(i) = left.iter().rposition(|(_, m)| m.ended.is_none()) {
@@ -210,6 +234,80 @@ impl Meeting {
             this.work(dir, meta, cx);
         }
         this
+    }
+
+    /// Hears of calls that begin and end, and asks about them ([`ask`]).
+    fn mind_calls(&mut self, cx: &mut Context<Self>) {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        // another port is for tests beside the user's own FEMME
+        let port = std::env::var("FEMME_MEET_PORT").ok();
+        let port = port.and_then(|p| p.parse().ok()).unwrap_or(names::PORT);
+        self.door = Some(names::Door::open(port, tx));
+        cx.spawn(async move |this, cx| loop {
+            let Ok(any) = this.read_with(cx, |t, _| t.calls.any()) else {
+                return;
+            };
+            // the clock matters only while a call is on: one whose tab is gone says nothing
+            let said = if any {
+                let all = cx.background_executor().clone();
+                rx.recv().with_timeout(LOOK, &all).await.ok()
+            } else {
+                Some(rx.recv().await)
+            };
+            let heard = this.update(cx, |t, cx| {
+                match said {
+                    Some(Some(c)) => t.calls.say(c.id, c.on, Instant::now()),
+                    Some(None) => return false,
+                    None => {}
+                }
+                t.ask(cx);
+                true
+            });
+            if !matches!(heard, Ok(true)) {
+                return;
+            }
+        })
+        .detach();
+    }
+
+    /// Puts up the popup for a call to be asked about, or takes it away.
+    fn ask(&mut self, cx: &mut Context<Self>) {
+        let recording = matches!(self.now, Now::Recording { .. });
+        let turn = self.calls.turn(recording, Instant::now());
+        if turn == ask::Turn::Keep {
+            return;
+        }
+        close(self.popup.take(), cx);
+        if let ask::Turn::Show(nr) = turn {
+            self.popup = ask::open(nr, cx.weak_entity(), cx);
+            if self.popup.is_none() {
+                self.calls.unshown();
+            }
+        }
+    }
+
+    /// Popup `nr` was answered; its window is gone already.
+    fn asked(&mut self, nr: u64, yes: bool, cx: &mut Context<Self>) {
+        let recording = matches!(self.now, Now::Recording { .. });
+        match self.calls.answer(nr, yes, recording, Instant::now()) {
+            ask::Answer::Record => {
+                // one that was cut off before is another meeting: its report is written from what there is
+                self.settle(false, cx);
+                self.click(cx);
+                if let Some(why) = self.trouble.as_deref() {
+                    warn("Not recording this meeting", why);
+                }
+            }
+            ask::Answer::No => {}
+            ask::Answer::CallOver => {
+                notify("Not recording", "That call is already over.", "normal");
+            }
+            ask::Answer::TooLate => {
+                let why = "That question had run out. To record, click Record in FEMME.";
+                notify("Not recording", why, "normal");
+            }
+        }
+        self.ask(cx);
     }
 
     fn click(&mut self, cx: &mut Context<Self>) {
@@ -244,11 +342,12 @@ impl Meeting {
         self.trouble = None;
         self.now = Now::Recording {
             rec: rec::Recorder::start(&dir),
-            names: names::listen(&dir).ok(),
+            names: self.door.as_ref().map(|d| d.listen(&dir)),
             dir: dir.clone(),
             meta: meta.clone(),
         };
         self.work(dir, meta, cx);
+        self.ask(cx);
         tell(
             "Recording this meeting",
             "Your microphone and the computer's sound. Stop it in FEMME's top bar.",

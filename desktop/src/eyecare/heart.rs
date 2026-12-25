@@ -21,8 +21,9 @@ use std::f32::consts::TAU;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    canvas, div, point, px, relative, Context, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Rgba, StatefulInteractiveElement as _, Styled as _, Task, Window,
+    canvas, div, point, px, relative, Context, Div, EventEmitter, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Rgba, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Task, Window,
 };
 
 use super::care::{Card, Kind};
@@ -399,6 +400,52 @@ impl Heart {
     }
 }
 
+/// The card itself: a title on its colour, words, and buttons. FEMME's other popup, "Record this
+/// meeting?" (`crate::meeting`), is this one too.
+pub fn plate(
+    id: &'static str,
+    title: impl Into<SharedString>,
+    body: Rgba,
+    words: impl Into<SharedString>,
+    buttons: impl IntoElement,
+) -> Stateful<Div> {
+    ruled(div())
+        .id(id)
+        .occlude()
+        .flex()
+        .flex_col()
+        .bg(paper())
+        .shadow(theme::shadow())
+        .child(
+            div()
+                .px(px(8.))
+                .py(px(2.))
+                .bg(body)
+                .text_color(text_on(body))
+                .font_family(FONT_PIXEL)
+                .text_size(px(20.))
+                .line_height(relative(1.))
+                .child(title.into()),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                // Room right and below for the buttons' own shadows.
+                .pl(px(10.))
+                .pr(px(12.))
+                .pt(px(6.))
+                .pb(px(10.))
+                .text_color(ink())
+                .font_family(FONT_UI)
+                .text_size(px(13.))
+                .line_height(relative(1.35))
+                .child(words.into())
+                .child(buttons),
+        )
+}
+
 impl Render for Heart {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(f) = &self.flight else {
@@ -459,43 +506,7 @@ impl Render for Heart {
                 .top(px(card_top(h)))
                 .w(px(width))
                 .opacity(p.alpha)
-                .child(
-                    ruled(div())
-                        .id("eye-care-card")
-                        .occlude()
-                        .flex()
-                        .flex_col()
-                        .bg(paper())
-                        .shadow(theme::shadow())
-                        .child(
-                            div()
-                                .px(px(8.))
-                                .py(px(2.))
-                                .bg(body)
-                                .text_color(text_on(body))
-                                .font_family(FONT_PIXEL)
-                                .text_size(px(20.))
-                                .line_height(relative(1.))
-                                .child(c.title),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(8.))
-                                // Room right and below for the buttons' own shadows.
-                                .pl(px(10.))
-                                .pr(px(12.))
-                                .pt(px(6.))
-                                .pb(px(10.))
-                                .text_color(ink())
-                                .font_family(FONT_UI)
-                                .text_size(px(13.))
-                                .line_height(relative(1.35))
-                                .child(c.words)
-                                .child(buttons),
-                        ),
-                )
+                .child(plate("eye-care-card", c.title, body, c.words, buttons))
         });
         // The layer itself and the canvas have no hitbox, so the pointer goes straight through
         // them, and the text under them can still be selected; only the card takes it.
