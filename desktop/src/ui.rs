@@ -75,6 +75,11 @@ pub fn win() -> Div {
 /// Use it as the first child of a [`win`] or a [`dialog`].
 pub fn title_bar(text: impl Into<SharedString>) -> Div {
     let text: SharedString = text.into();
+    name_bar(text.to_lowercase())
+}
+
+/// A [`title_bar`] that keeps its text as it is written: a file's name.
+pub fn name_bar(name: impl Into<SharedString>) -> Div {
     div()
         .flex()
         .flex_none()
@@ -92,7 +97,7 @@ pub fn title_bar(text: impl Into<SharedString>) -> Div {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .child(SharedString::from(text.to_lowercase())),
+                .child(name.into()),
         )
 }
 
@@ -360,6 +365,14 @@ pub fn button_live(id: impl Into<ElementId>) -> Stateful<Div> {
         .id(id)
         .cursor_pointer()
         .active(move |s| press(s, pressed))
+}
+
+/// A [`button_box`] held down while what it opened is on screen: the pressed look, also under the
+/// pointer. Another press closes that.
+pub fn button_held(id: impl Into<ElementId>) -> Stateful<Div> {
+    apply(frame(Kind::Light), look(Kind::Light, State::Pressed))
+        .id(id)
+        .cursor_pointer()
 }
 
 /// `button.dark`: [`button`] inverted: ink fill, paper label. The main action ("send") and the
