@@ -20,7 +20,7 @@ use super::tree::{Cursor, Dir};
 use super::{still_motion, OrgView, Page};
 use crate::org::fixture::branch_look;
 use crate::org::model::{Org, Person, Seat, SeatState};
-use crate::org::scene::art::Art;
+use crate::org::scene::art::{self, Art};
 use crate::org::scene::clock::{self, Eggs};
 use crate::org::scene::lay::{painted, Lay, Put};
 use crate::org::scene::places::{self, Table};
@@ -200,8 +200,12 @@ impl OrgView {
             self.no_picture(window, cx);
             return None;
         };
-        self.furnish(step, cx);
+        self.furnish(step, org, cx);
         if self.house.broken {
+            return None;
+        }
+        if self.house.misfit.is_some() {
+            self.no_picture(window, cx);
             return None;
         }
         self.sit_down(org, cx);
@@ -269,7 +273,7 @@ impl OrgView {
     }
 
     /// Makes sure the pictures are there, or on their way, at `step` device pixels to an art pixel.
-    fn furnish(&mut self, step: u32, cx: &mut Context<Self>) {
+    fn furnish(&mut self, step: u32, org: &Org, cx: &mut Context<Self>) {
         let h = &mut self.house;
         if h.want == Some(step)
             || h.want.is_none() && h.art.as_ref().is_some_and(|a| a.step == step)
@@ -284,8 +288,30 @@ impl OrgView {
             h.broken = true;
             return;
         };
+        // A scene that cannot show this org is known from its file: nothing is decoded for it.
+        if let Err(why) = art::fits(files, org) {
+            eprintln!(
+                "femme-desktop: org scene {}: {why}; the tree is shown",
+                name.unwrap_or("?")
+            );
+            h.misfit = Some(seats(org));
+            return;
+        }
         (h.name, h.want) = (name, Some(step));
-        let made = cx.background_spawn(async move { Art::load(files, step) });
+        // Made on a thread of its own, which ends with the load: the memory a load takes goes back
+        // with that thread, not with whichever worker of the pool happened to make it. The pool's
+        // worker only waits for it.
+        let made = cx.background_spawn(async move {
+            let job = std::thread::Builder::new()
+                .name("org-scene-art".to_owned())
+                .spawn(move || Art::load(files, step));
+            match job {
+                Ok(job) => job
+                    .join()
+                    .unwrap_or_else(|_| Err("the pictures were not made".to_owned())),
+                Err(e) => Err(format!("no thread for the pictures: {e}")),
+            }
+        });
         h.making = Some(cx.spawn(async move |this, cx| {
             let made = made.await;
             this.update(cx, |t, cx| t.furnished(made, cx)).ok();

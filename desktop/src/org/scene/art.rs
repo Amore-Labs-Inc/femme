@@ -11,6 +11,7 @@ use gpui::{RenderImage, Rgba};
 use image::{Frame, ImageBuffer, ImageFormat, ImageReader, Limits, RgbaImage};
 
 use super::{Cut, File, Scene, What};
+use crate::org::model::Org;
 
 /// The most memory one sheet may take, decoded.
 const SHEET_MAX: u64 = 64 << 20;
@@ -87,6 +88,25 @@ fn cut(sheet: &RgbaImage, src: Cut, step: u32) -> Option<Picture> {
     let buffer = ImageBuffer::from_raw(w, h, out)?;
     let image = Arc::new(RenderImage::new(vec![Frame::new(buffer)]));
     Some(Picture { image, at })
+}
+
+/// Whether the scene in `files` can show `org`, judged from its file and the sizes of its pictures
+/// only: no picture is decoded, so a scene that does not fit costs next to nothing.
+pub fn fits(files: &[File], org: &Org) -> Result<(), String> {
+    let json = files.iter().find(|(n, _)| *n == "scene.json");
+    let (_, json) = json.ok_or("scene.json is not in the folder")?;
+    let scene = Scene::read(json, |name| {
+        let (_, bytes) = files
+            .iter()
+            .find(|(n, _)| *n == name)
+            .ok_or_else(|| format!("{name} is not in the folder"))?;
+        ImageReader::new(Cursor::new(*bytes))
+            .with_guessed_format()
+            .map_err(|e| format!("{name}: {e}"))?
+            .into_dimensions()
+            .map_err(|e| format!("{name}: {e}"))
+    })?;
+    scene.holds(org)
 }
 
 impl Art {
@@ -223,5 +243,28 @@ mod tests {
         empty.push(("scene.json", b"{}"));
         assert!(why(&empty).contains("scene.json"));
         assert!(!json().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use std::time::Instant;
+
+    use super::fits;
+    use crate::org::fixture::Fixture;
+    use crate::org::scene::pick;
+
+    #[test]
+    fn a_scene_that_cannot_show_the_org_is_judged_from_its_file_alone() {
+        let bento = pick::files("bento").expect("the bento house is in the build");
+        let now = Instant::now();
+        let busy = Fixture::new("busy", now).look(now);
+        let newcomer = Fixture::new("newcomer", now).look(now);
+        assert_eq!(fits(bento, &busy), Ok(()));
+        assert!(fits(bento, &newcomer).is_err(), "somebody has no place");
+        assert!(
+            fits(&bento[..1], &busy).is_err(),
+            "a folder that lacks its pictures"
+        );
     }
 }
