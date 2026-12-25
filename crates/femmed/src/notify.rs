@@ -1,6 +1,9 @@
 //! Phone pushes through ntfy.sh, on attention transitions (replaces server/notify.sh's 5 s poll):
 //! `blocked` → "needs you" priority 5, `done` → "finished" priority 3, nothing otherwise.
-//! One push per session per 10 s at most; pushes are fire-and-forget with a 10 s timeout.
+//! One push per session per 10 s at most.
+//! A post has a 10 s timeout, and one that fails is not repeated, except a question's (`needs you`,
+//! `asks you`): that one is sent again a few times ([`AGAIN`]) while the chat still waits
+//! ([`Standing`]), and never twice ([`arrived`]).
 //!
 //! ntfy.sh takes 250 messages a day from one address and refuses the rest (429) until the next day.
 //! The last [`KEPT`] of them are not spent on `finished` ([`spare`]): a question still gets through.
@@ -17,11 +20,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::router::asks::Ending;
 use chrono::Timelike;
 use femme_proto::rpc::{PushPlatform, PushRules};
 use femme_proto::state::Attention;
 use femme_proto::Sid;
-use femme_store::{push, Push, Store};
+use femme_store::{push, sessions::get_session, Push, Store};
 
 pub const DEBOUNCE: Duration = Duration::from_secs(10);
 const NTFY: &str = "https://ntfy.sh/";
@@ -30,6 +34,20 @@ const NTFY: &str = "https://ntfy.sh/";
 /// takes as a message's text (4,096). A question may be any length.
 const TITLE_MAX: usize = 240;
 const MESSAGE_MAX: usize = 4000;
+
+/// The waits before a question's push that failed is sent again; after the last one it is given up.
+const AGAIN: [Duration; 4] = [
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(120),
+    Duration::from_secs(240),
+];
+/// ntfy's code for a day that is used up; its other 429s pass.
+const DAY_USED_UP: u64 = 42908;
+
+/// What is said of a turn that ended and asks nothing: the one push that can be missed, since the
+/// chat shows it and nothing waits for the user.
+const FINISHED: &str = "finished";
 
 /// The day's last messages, kept for every push that says more than `finished`.
 const KEPT: u64 = 50;
@@ -46,7 +64,7 @@ pub fn decide(prev: Attention, next: Attention) -> Option<(&'static str, u8)> {
     }
     match next {
         Attention::Blocked => Some(("needs you", 5)),
-        Attention::Done => Some(("finished", 3)),
+        Attention::Done => Some((FINISHED, 3)),
         Attention::None => None,
     }
 }
@@ -56,7 +74,7 @@ pub fn decide(prev: Attention, next: Attention) -> Option<(&'static str, u8)> {
 /// same. Pure.
 pub fn decide_asks(prev: Attention, next: Attention, asks: bool) -> Option<(&'static str, u8)> {
     match decide(prev, next) {
-        Some(("finished", _)) if asks => Some(("asks you", 5)),
+        Some((FINISHED, _)) if asks => Some(("asks you", 5)),
         said => said,
     }
 }
@@ -75,6 +93,12 @@ pub fn wants(rules: &PushRules, sid: Sid, next: Attention, hour: u8) -> bool {
         Attention::None => false,
     };
     kind && allowed(rules, sid, hour)
+}
+
+/// [`wants`] for a push that is a question or not. A turn that ended by asking is both: a phone
+/// that takes only `needs you` gets it, and so does one that takes only `finished`. Pure.
+fn wants_push(rules: &PushRules, sid: Sid, next: Attention, question: bool, hour: u8) -> bool {
+    wants(rules, sid, next, hour) || question && wants(rules, sid, Attention::Blocked, hour)
 }
 
 /// Whether a phone with `rules` is pushed Claude's own message from session `sid`
@@ -100,13 +124,72 @@ fn quiet((from, to): (u8, u8), hour: u8) -> bool {
 /// The longest message of Claude's that is pushed, in chars.
 const CLAUDE_PUSH_MAX: usize = 300;
 
+/// What was last told of a session.
+#[derive(Clone, Copy)]
+struct Told {
+    attention: Attention,
+    /// When it last changed to something worth a push ([`DEBOUNCE`]).
+    at: Instant,
+    /// Counts its attention's changes.
+    change: u64,
+}
+
+type Last = Arc<Mutex<HashMap<Sid, Told>>>;
+
+/// A question a push tells of. The push is sent again only while it stands.
+#[derive(Clone)]
+struct Standing {
+    sid: Sid,
+    attention: Attention,
+    change: u64,
+    last: Last,
+    store: Option<Arc<Store>>,
+}
+
+impl Standing {
+    /// The chat still waits, and `phone` (a phone's topic) still wants to hear of it: it may have
+    /// been revoked, or the session muted, since.
+    fn holds(&self, phone: Option<&str>) -> bool {
+        let told = self.last.lock().unwrap().get(&self.sid).copied();
+        if told.is_none_or(|t| t.change != self.change) {
+            return false;
+        }
+        let Some(store) = &self.store else {
+            return true;
+        };
+        // not every way a chat goes on tells the notifier
+        if let Ok(Some(s)) = store.read(|c| get_session(c, self.sid)) {
+            if s.attention != self.attention {
+                return false;
+            }
+        }
+        let (Some(topic), Ok(regs)) = (phone, store.read(push::push_list)) else {
+            return true;
+        };
+        let hour = chrono::Local::now().hour() as u8;
+        regs.iter()
+            .any(|r| r.token == topic && wants_push(&r.rules, self.sid, self.attention, true, hour))
+    }
+}
+
+/// One push to one topic.
+struct Out {
+    topic: String,
+    title: String,
+    message: String,
+    priority: u8,
+    /// ntfy's tap target.
+    click: Option<String>,
+}
+
 pub struct Notifier {
     topic: Option<String>,
     /// The ntfy server, ending in `/`.
     base: String,
     client: reqwest::Client,
     left: Left,
-    last: Mutex<HashMap<Sid, (Attention, Instant)>>,
+    last: Last,
+    again: Vec<Duration>,
     /// The phones' registrations, as last read from `store`.
     regs: Mutex<Vec<Push>>,
     store: Option<Arc<Store>>,
@@ -124,7 +207,8 @@ impl Notifier {
             base: NTFY.into(),
             client,
             left: Left::default(),
-            last: Mutex::new(HashMap::new()),
+            last: Last::default(),
+            again: AGAIN.to_vec(),
             regs: Mutex::new(Vec::new()),
             store: None,
         }
@@ -164,23 +248,24 @@ impl Notifier {
     /// Call on every session attention change; `label` names the session in the push
     /// (its label, name or handle).
     pub fn attention(&self, sid: Sid, label: &str, next: Attention) {
-        self.attention_asks(sid, label, None, next, false);
+        self.attention_asks(sid, label, None, next, Ending::Finished);
     }
 
-    /// [`Notifier::attention`] for a turn whose last words ask the user something (`asks`, see
-    /// `crate::router::asks`): its `finished` is said as `asks you`, at the priority of
-    /// `needs you`, since the chat waits for an answer all the same. `asked` is what a blocked chat
-    /// asks: its start is in the title, the whole of it in the message.
+    /// [`Notifier::attention`] for a turn whose last words were read ([`Ending`]): the `finished` of
+    /// one that asks is said as `asks you`, at the priority of `needs you`, since the chat waits for
+    /// an answer all the same; that of one that may ask is sent on a day nearly used up too.
+    /// `asked` is what a blocked chat asks: its start is in the title, the whole of it in the
+    /// message.
     pub fn attention_asks(
         &self,
         sid: Sid,
         label: &str,
         asked: Option<&str>,
         next: Attention,
-        asks: bool,
+        ending: Ending,
     ) {
         let hour = chrono::Local::now().hour() as u8;
-        self.attention_at(sid, label, asked, next, hour, asks);
+        self.attention_at(sid, label, asked, next, hour, ending);
     }
 
     /// [`Notifier::attention`] at local hour `hour`.
@@ -191,50 +276,71 @@ impl Notifier {
         asked: Option<&str>,
         next: Attention,
         hour: u8,
-        asks: bool,
+        ending: Ending,
     ) {
-        let msg = {
+        let asks = ending == Ending::Asks;
+        let (msg, change) = {
             let mut g = self.last.lock().unwrap();
             let now = Instant::now();
-            let (prev, at) = g
-                .get(&sid)
-                .copied()
-                .unwrap_or((Attention::None, now - DEBOUNCE));
+            let told = g.get(&sid).copied().unwrap_or(Told {
+                attention: Attention::None,
+                at: now - DEBOUNCE,
+                change: 0,
+            });
+            let (prev, at) = (told.attention, told.at);
+            let change = told.change + u64::from(prev != next);
             let d = decide_asks(prev, next, asks);
-            g.insert(sid, (next, if d.is_some() { now } else { at }));
-            match d {
-                Some(m) if now.duration_since(at) >= DEBOUNCE || prev == Attention::None => Some(m),
-                _ => None,
-            }
+            let told = Told {
+                attention: next,
+                at: if d.is_some() { now } else { at },
+                change,
+            };
+            g.insert(sid, told);
+            let msg = d.filter(|_| now.duration_since(at) >= DEBOUNCE || prev == Attention::None);
+            (msg, change)
         };
-        let Some((text, prio)) = msg else { return };
+        let Some((text, priority)) = msg else { return };
         let (title, message) = match asked {
             Some(q) => (format!("{label}: {q}"), format!("{text}: {q}")),
             None => (label.to_string(), format!("{text} ({label})")),
         };
-        // Only `finished` can be missed: the chat shows it, and nothing waits for the user.
-        let can_wait = text == "finished";
-        self.push_own(title.clone(), message.clone(), prio, can_wait);
+        let question = (text != FINISHED).then(|| Standing {
+            sid,
+            attention: next,
+            change,
+            last: self.last.clone(),
+            store: self.store.clone(),
+        });
         self.reload();
-        let topics: Vec<String> = self
+        let phones: Vec<String> = self
             .regs
             .lock()
             .unwrap()
             .iter()
-            .filter(|r| r.platform == PushPlatform::Ntfy && wants(&r.rules, sid, next, hour))
+            .filter(|r| {
+                r.platform == PushPlatform::Ntfy
+                    && wants_push(&r.rules, sid, next, question.is_some(), hour)
+            })
             .map(|r| r.token.clone())
             .collect();
+        if self.topic.is_none() {
+            tracing::info!(%sid, "ntfy (no topic): a push is not sent");
+        }
         // A phone's push opens the session when tapped (the app registers the `femme` scheme).
-        let click = session_link(sid);
-        for topic in topics {
-            self.post_to(
+        let own = self.topic.iter().map(|t| (t.clone(), None));
+        let phones = phones.into_iter().map(|t| (t, Some(session_link(sid))));
+        for (topic, click) in own.chain(phones) {
+            let out = Out {
                 topic,
-                title.clone(),
-                message.clone(),
-                prio,
-                Some(click.clone()),
-                can_wait,
-            );
+                title: title.clone(),
+                message: message.clone(),
+                priority,
+                click,
+            };
+            match &question {
+                Some(q) => self.ask(out, q.clone()),
+                None => self.post_to(out, ending == Ending::Finished),
+            }
         }
     }
 
@@ -283,48 +389,92 @@ impl Notifier {
         let mut sent = false;
         // ponytail: one after the other, the caller waits for all; join them if a box has many phones
         for topic in topics {
-            let body = serde_json::json!({ "topic": topic, "title": title, "message": message,
-                "priority": 4, "click": session_link(sid) });
-            sent |= post(&self.client, &self.base, body).await;
+            let out = Out {
+                topic,
+                title: title.to_owned(),
+                message: message.clone(),
+                priority: 4,
+                click: Some(session_link(sid)),
+            };
+            sent |= post(&self.client, &self.base, out.body()).await == Outcome::Taken;
         }
         sent.then_some(()).ok_or("ntfy refused it")
     }
 
     /// A push to the box's own topic only (the owner's alerts).
     pub fn push(&self, title: String, message: String, priority: u8) {
-        self.push_own(title, message, priority, false);
-    }
-
-    fn push_own(&self, title: String, message: String, priority: u8, can_wait: bool) {
         let Some(topic) = self.topic.clone() else {
-            tracing::info!(%title, %message, "ntfy (no topic): not sent");
+            tracing::info!("ntfy (no topic): an alert is not sent");
             return;
         };
-        self.post_to(topic, title, message, priority, None, can_wait);
+        let out = Out {
+            topic,
+            title,
+            message,
+            priority,
+            click: None,
+        };
+        self.post_to(out, false);
     }
 
-    /// Posts one push in its own task: a failure is logged and touches no other push. `click`
-    /// is ntfy's tap target. `can_wait`: not sent when ntfy has no message to [`spare`] today.
-    fn post_to(
-        &self,
-        topic: String,
-        title: String,
-        message: String,
-        priority: u8,
-        click: Option<String>,
-        can_wait: bool,
-    ) {
+    /// Posts one push in its own task: a failure is logged and touches no other push. `can_wait`:
+    /// not sent when ntfy has no message to [`spare`] today.
+    fn post_to(&self, out: Out, can_wait: bool) {
         let (client, base, left) = (self.client.clone(), self.base.clone(), self.left.clone());
         tokio::spawn(async move {
             if can_wait && !spare(&client, &base, &left).await {
                 return;
             }
-            let mut body = serde_json::json!({ "topic": topic, "title": title, "message": message, "priority": priority });
-            if let Some(click) = click {
-                body["click"] = serde_json::Value::String(click);
-            }
-            post(&client, &base, body).await;
+            post(&client, &base, out.body()).await;
         });
+    }
+
+    /// Posts a question's push in its own task, and again while ntfy did not take it and the
+    /// `question` stands.
+    fn ask(&self, out: Out, question: Standing) {
+        let (client, base, again) = (self.client.clone(), self.base.clone(), self.again.clone());
+        tokio::spawn(async move {
+            let phone = out.click.is_some().then_some(out.topic.as_str());
+            let body = out.body();
+            let began = Instant::now();
+            // an attempt ntfy may have taken without our hearing of it
+            let mut unclear = false;
+            let mut waits = again.into_iter();
+            loop {
+                let there = match unclear {
+                    true => arrived(&client, &base, &body, began.elapsed()).await,
+                    false => Some(false),
+                };
+                match there {
+                    Some(true) => return,
+                    Some(false) => match post(&client, &base, body.clone()).await {
+                        Outcome::Taken | Outcome::Refused => return,
+                        Outcome::Unclear => unclear = true,
+                        Outcome::Missed => {}
+                    },
+                    // it may be there: a second copy is worse than another wait
+                    None => {}
+                }
+                let Some(wait) = waits.next() else { break };
+                tokio::time::sleep(wait).await;
+                if !question.holds(phone) {
+                    return;
+                }
+            }
+            tracing::warn!(sid = %question.sid, "a question's push is given up: ntfy did not take it");
+        });
+    }
+}
+
+impl Out {
+    /// ntfy's JSON, the title and message cut to what it takes.
+    fn body(&self) -> serde_json::Value {
+        let mut body = serde_json::json!({ "topic": self.topic, "title": cut(&self.title, TITLE_MAX),
+            "message": cut(&self.message, MESSAGE_MAX), "priority": self.priority });
+        if let Some(click) = &self.click {
+            body["click"] = click.as_str().into();
+        }
+        body
     }
 }
 
@@ -368,20 +518,67 @@ fn cut(text: &str, max: usize) -> String {
     format!("{}…", text[..end].trim_end())
 }
 
-/// Posts one push, its title and message cut to what ntfy takes; a failure is logged, without the
-/// topic: whoever knows it can read the pushes. Whether ntfy took it.
-async fn post(client: &reqwest::Client, base: &str, mut body: serde_json::Value) -> bool {
-    for (field, max) in [("title", TITLE_MAX), ("message", MESSAGE_MAX)] {
-        body[field] = cut(body[field].as_str().unwrap_or_default(), max).into();
-    }
-    let r = client.post(base).json(&body).send().await;
-    match r.and_then(|r| r.error_for_status()) {
-        Ok(_) => true,
+/// What became of a post.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Outcome {
+    Taken,
+    /// ntfy will not take it later either: the day is used up, or the push is wrong.
+    Refused,
+    /// It did not reach ntfy, or ntfy is busy.
+    Missed,
+    /// No clear answer (a timeout, a 5xx): ntfy may have it.
+    Unclear,
+}
+
+/// Posts one push; a failure is logged, without the topic: whoever knows it can read the pushes.
+async fn post(client: &reqwest::Client, base: &str, body: serde_json::Value) -> Outcome {
+    let priority = &body["priority"];
+    match client.post(base).json(&body).send().await {
+        Ok(r) if r.status().is_success() => Outcome::Taken,
+        Ok(r) => {
+            let status = r.status();
+            let said: Option<serde_json::Value> = r.json().await.ok();
+            let code = said.and_then(|v| v["code"].as_u64());
+            tracing::warn!(%status, code, %priority, "ntfy push failed");
+            match status.as_u16() {
+                // one that does not say why counts as the day's end
+                429 if code.is_some_and(|c| c != DAY_USED_UP) => Outcome::Missed,
+                500.. => Outcome::Unclear,
+                _ => Outcome::Refused,
+            }
+        }
         Err(e) => {
-            tracing::warn!(%e, priority = %body["priority"], "ntfy push failed");
-            false
+            tracing::warn!(%e, %priority, "ntfy push failed");
+            if e.is_connect() {
+                Outcome::Missed
+            } else {
+                Outcome::Unclear
+            }
         }
     }
+}
+
+/// Whether ntfy has the push `body` among its topic's messages of the last `ago`; `None` when it
+/// does not say.
+async fn arrived(
+    client: &reqwest::Client,
+    base: &str,
+    body: &serde_json::Value,
+    ago: Duration,
+) -> Option<bool> {
+    let topic = body["topic"].as_str()?;
+    let url = format!("{base}{topic}/json?poll=1&since={}s", ago.as_secs() + 5);
+    let answer = client.get(url).send().await.ok()?;
+    let lines = answer.error_for_status().ok()?.text().await.ok()?;
+    // ntfy trims what it takes
+    let same = |m: &serde_json::Value, field: &str| {
+        let text = |v: &serde_json::Value| v[field].as_str().unwrap_or_default().trim().to_owned();
+        text(m) == text(body)
+    };
+    Some(lines.lines().any(|l| {
+        serde_json::from_str::<serde_json::Value>(l)
+            .is_ok_and(|m| ["title", "message", "click"].iter().all(|f| same(&m, f)))
+    }))
 }
 
 #[cfg(test)]
@@ -426,7 +623,7 @@ pub(crate) mod tests {
         // first blocked: sent (logged); flip to done within 10 s: suppressed by the debounce
         n.attention(sid, "x", Attention::Blocked);
         let g = n.last.lock().unwrap();
-        assert_eq!(g[&sid].0, Attention::Blocked);
+        assert_eq!(g[&sid].attention, Attention::Blocked);
     }
 
     fn rules(blocked: bool, done: bool) -> PushRules {
@@ -450,6 +647,11 @@ pub(crate) mod tests {
         assert!(!wants(&rules(false, true), sid, Attention::Blocked, 12));
         assert!(wants(&rules(false, true), sid, Attention::Done, 12));
         assert!(!wants(&PushRules::default(), sid, Attention::Blocked, 12));
+        // a turn that ended by asking goes to a phone that takes either; a `finished` does not
+        let done = |r: &PushRules, question| wants_push(r, sid, Attention::Done, question, 12);
+        assert!(done(&rules(true, false), true) && !done(&rules(true, false), false));
+        assert!(done(&rules(false, true), true) && done(&rules(false, true), false));
+        assert!(!done(&rules(false, false), true));
         // Claude's own message has its own switch, under the same mute and quiet hours
         assert!(wants_claude(&both, sid, 12));
         assert!(!wants_claude(
@@ -525,9 +727,31 @@ pub(crate) mod tests {
 
     /// [`stub`] with `left` messages for today on its account page.
     fn stub_with(left: Option<u64>) -> (String, mpsc::Receiver<serde_json::Value>) {
+        let (tx, rx) = mpsc::channel();
+        let base = stub_by(move |first, body| {
+            if first.starts_with("GET /v1/account ") {
+                return Some(match left {
+                    Some(n) => {
+                        let page = serde_json::json!({"stats": {"messages_remaining": n}});
+                        (200, page.to_string())
+                    }
+                    None => (404, String::new()),
+                });
+            }
+            let status = if body["topic"] == "broken" { 500 } else { 200 };
+            let _ = tx.send(body.clone());
+            Some((status, String::new()))
+        });
+        (base, rx)
+    }
+
+    /// An HTTP server on loopback: `answer` gets each request's first line and JSON body (null
+    /// without one) and gives the status and text, or nothing to hang up without a word.
+    fn stub_by(
+        mut answer: impl FnMut(&str, &serde_json::Value) -> Option<(u16, String)> + Send + 'static,
+    ) -> String {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}/", l.local_addr().unwrap());
-        let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             for conn in l.incoming() {
                 let Ok(mut conn) = conn else { return };
@@ -545,38 +769,71 @@ pub(crate) mod tests {
                         len = v.trim().parse().unwrap();
                     }
                 }
-                if first.starts_with("GET /v1/account ") {
-                    let page = left.map_or(String::new(), |n| {
-                        serde_json::json!({"stats": {"messages_remaining": n}}).to_string()
-                    });
-                    let status = if left.is_some() {
-                        "200 OK"
-                    } else {
-                        "404 Not Found"
-                    };
-                    let _ = write!(
-                        conn,
-                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
-                        page.len()
-                    );
-                    continue;
-                }
                 let mut body = vec![0; len];
                 r.read_exact(&mut body).unwrap();
-                let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
-                let status = if v["topic"] == "broken" {
-                    "500 Internal Server Error"
-                } else {
-                    "200 OK"
-                };
-                let _ = write!(
-                    conn,
-                    "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                );
-                let _ = tx.send(v);
+                let body = serde_json::from_slice(&body).unwrap_or_default();
+                if let Some((status, text)) = answer(&first, &body) {
+                    let _ = write!(
+                        conn,
+                        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                        text.len()
+                    );
+                }
+            }
+        });
+        base
+    }
+
+    /// How a [`flaky`] ntfy treats a post.
+    #[derive(Clone, Copy)]
+    enum Does {
+        Takes,
+        /// Takes it and hangs up: the sender hears nothing.
+        TakesSilently,
+        Fails(u16, &'static str),
+    }
+    use Does::*;
+
+    /// An ntfy that treats its posts as `script` says, in turn, and takes the ones after that. It
+    /// lists what it took. Out of the channel: every post, and whether it was taken.
+    fn flaky(script: Vec<Does>) -> (String, mpsc::Receiver<(String, bool)>) {
+        let (tx, rx) = mpsc::channel();
+        let (mut script, mut took) = (script.into_iter(), Vec::new());
+        let base = stub_by(move |first, body| {
+            if first.starts_with("GET /") {
+                return Some((200, took.join("\n")));
+            }
+            let does = script.next().unwrap_or(Takes);
+            let taken = !matches!(does, Fails(..));
+            if taken {
+                took.push(body.to_string());
+            }
+            let _ = tx.send((body["message"].as_str().unwrap().to_owned(), taken));
+            match does {
+                Takes => Some((200, String::new())),
+                TakesSilently => None,
+                Fails(status, text) => Some((status, text.to_owned())),
             }
         });
         (base, rx)
+    }
+
+    /// A notifier to `base` whose waits are short.
+    fn quick(base: String) -> Notifier {
+        let mut n = Notifier::new(Some("owner".into())).with_base(base);
+        n.again = vec![Duration::from_millis(300); 3];
+        n
+    }
+
+    /// What is posted until nothing comes for longer than any wait of [`quick`].
+    fn posts(rx: &mpsc::Receiver<(String, bool)>) -> Vec<(String, bool)> {
+        std::iter::from_fn(|| rx.recv_timeout(Duration::from_millis(1500)).ok()).collect()
+    }
+
+    const ID: Sid = femme_proto::Id(1);
+
+    fn blocked(n: &Notifier) {
+        n.attention_at(ID, "docs", None, Attention::Blocked, 12, Ending::Finished);
     }
 
     fn reg(token: &str, rules: PushRules) -> Push {
@@ -628,7 +885,14 @@ pub(crate) mod tests {
                 ..reg("apns", rules(true, true))
             },
         ]);
-        n.attention_at(sid, "fix-ci", None, Attention::Blocked, 23, false);
+        n.attention_at(
+            sid,
+            "fix-ci",
+            None,
+            Attention::Blocked,
+            23,
+            Ending::Finished,
+        );
         let got = drain(&rx);
         let mut topics: Vec<&str> = got.keys().map(String::as_str).collect();
         topics.sort();
@@ -648,11 +912,11 @@ pub(crate) mod tests {
         );
 
         // the same session again within 10 s: debounced for everyone
-        n.attention_at(sid, "fix-ci", None, Attention::Done, 12, false);
+        n.attention_at(sid, "fix-ci", None, Attention::Done, 12, Ending::Finished);
         assert!(drain(&rx).is_empty());
 
         // another session finishing at noon
-        n.attention_at(other, "docs", None, Attention::Done, 12, false);
+        n.attention_at(other, "docs", None, Attention::Done, 12, Ending::Finished);
         let got = drain(&rx);
         let mut topics: Vec<&str> = got.keys().map(String::as_str).collect();
         topics.sort();
@@ -677,7 +941,7 @@ pub(crate) mod tests {
             Some(&long),
             blocked,
             12,
-            false,
+            Ending::Finished,
         );
         let got = drain(&rx);
         let of = |field: &str| got["owner"][field].as_str().unwrap().to_owned();
@@ -701,7 +965,14 @@ pub(crate) mod tests {
         let n = Notifier::new(Some("owner".into())).with_base(base);
         let q = format!("Which one?\n{}\nthe last line", "an option ".repeat(180));
         let blocked = Attention::Blocked;
-        n.attention_at(femme_proto::Id(1), "fix-ci", Some(&q), blocked, 12, false);
+        n.attention_at(
+            femme_proto::Id(1),
+            "fix-ci",
+            Some(&q),
+            blocked,
+            12,
+            Ending::Finished,
+        );
         let got = drain(&rx);
         assert_eq!(got["owner"]["message"], format!("needs you: {q}"));
         let title = got["owner"]["title"].as_str().unwrap();
@@ -714,9 +985,10 @@ pub(crate) mod tests {
             let (base, rx) = stub_with(left);
             let n = Notifier::new(Some("owner".into())).with_base(base);
             let id = femme_proto::Id;
-            n.attention_at(id(1), "a", None, Attention::Done, 12, false);
-            n.attention_at(id(2), "b", None, Attention::Done, 12, true);
-            n.attention_at(id(3), "c", None, Attention::Blocked, 12, false);
+            n.attention_at(id(1), "a", None, Attention::Done, 12, Ending::Finished);
+            n.attention_at(id(2), "b", None, Attention::Done, 12, Ending::Asks);
+            n.attention_at(id(3), "c", None, Attention::Blocked, 12, Ending::Finished);
+            n.attention_at(id(4), "d", None, Attention::Done, 12, Ending::Unsure);
             n.push("rent".into(), "due tomorrow".into(), 3);
             let said = tokio::task::spawn_blocking(move || {
                 let next = || rx.recv_timeout(Duration::from_secs(2)).ok();
@@ -735,9 +1007,15 @@ pub(crate) mod tests {
             "asks you (b)",
             "due tomorrow",
             "finished (a)",
+            "finished (d)",
             "needs you (c)",
         ];
-        let needed = ["asks you (b)", "due tomorrow", "needs you (c)"];
+        let needed = [
+            "asks you (b)",
+            "due tomorrow",
+            "finished (d)",
+            "needs you (c)",
+        ];
         let (low, spare, silent) = tokio::join!(told(Some(KEPT)), told(Some(KEPT + 1)), told(None));
         assert_eq!(low, needed, "nearly used up");
         assert_eq!(spare, all, "one to spare");
@@ -753,7 +1031,14 @@ pub(crate) mod tests {
             reg("done-only", rules(false, true)),
             reg("neither", rules(false, false)),
         ]);
-        n.attention_at(femme_proto::Id(1), "docs", None, Attention::Done, 12, true);
+        n.attention_at(
+            femme_proto::Id(1),
+            "docs",
+            None,
+            Attention::Done,
+            12,
+            Ending::Asks,
+        );
         let got = drain(&rx);
         let mut topics: Vec<&str> = got.keys().map(String::as_str).collect();
         topics.sort();
@@ -762,8 +1047,143 @@ pub(crate) mod tests {
         assert_eq!(got["needs-you"]["priority"], 5);
 
         // a turn that only finished is not worth the day's last messages, for anyone
-        n.attention_at(femme_proto::Id(2), "ci", None, Attention::Done, 12, false);
+        n.attention_at(
+            femme_proto::Id(2),
+            "ci",
+            None,
+            Attention::Done,
+            12,
+            Ending::Finished,
+        );
         assert!(drain(&rx).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_question_that_failed_is_sent_again_until_it_is_taken() {
+        let (base, rx) = flaky(vec![Fails(502, ""), Fails(429, r#"{"code":42901}"#), Takes]);
+        let n = quick(base);
+        blocked(&n);
+        assert_eq!(
+            posts(&rx),
+            [false, false, true].map(|taken| ("needs you (docs)".to_owned(), taken))
+        );
+
+        // ... but not for ever
+        let (base, rx) = flaky(vec![Fails(503, ""); 9]);
+        let n = quick(base);
+        blocked(&n);
+        assert_eq!(posts(&rx).len(), 4);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_question_ntfy_took_without_a_word_is_not_sent_twice() {
+        let (base, rx) = flaky(vec![TakesSilently]);
+        let n = quick(base);
+        blocked(&n);
+        assert_eq!(posts(&rx).len(), 1);
+
+        // a server that does not show its messages: it may have it
+        let (tx, rx) = mpsc::channel();
+        let n = quick(stub_by(move |first, _| {
+            if first.starts_with("GET /") {
+                return Some((403, String::new()));
+            }
+            let _ = tx.send((String::new(), true));
+            None
+        }));
+        blocked(&n);
+        assert_eq!(posts(&rx).len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_used_up_day_and_a_finished_are_not_tried_again() {
+        for said in [r#"{"code":42908}"#, ""] {
+            let (base, rx) = flaky(vec![Fails(429, said)]);
+            let n = quick(base);
+            blocked(&n);
+            assert_eq!(posts(&rx).len(), 1, "{said}");
+        }
+        let (base, rx) = flaky(vec![Fails(500, "")]);
+        let n = quick(base);
+        n.attention_at(ID, "docs", None, Attention::Done, 12, Ending::Finished);
+        assert_eq!(posts(&rx).len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_question_answered_meanwhile_is_not_sent_again() {
+        let (base, rx) = flaky(vec![Fails(500, "")]);
+        let n = quick(base);
+        blocked(&n);
+        assert!(!rx.recv().unwrap().1);
+        n.attention_at(ID, "docs", None, Attention::None, 12, Ending::Finished);
+        assert!(posts(&rx).is_empty());
+    }
+
+    #[test]
+    fn a_question_stands_while_the_row_says_so_and_the_phone_wants_it() {
+        use femme_proto::state::{Agent, Mode, Session, SessionStatus};
+        let store = Arc::new(Store::open_memory().unwrap());
+        let row = Session {
+            id: Sid::default(),
+            handle: String::new(),
+            rev: 0,
+            name: None,
+            owner: "board".into(),
+            agent: Agent::Claude,
+            mode: Mode::Headless,
+            cwd: "/".into(),
+            label: None,
+            agent_sid: None,
+            model: None,
+            status: SessionStatus::Blocked,
+            attention: Attention::Blocked,
+            created: 0,
+            closed: None,
+            permission: None,
+            context: None,
+            effort: None,
+            goal: None,
+            bg_tasks: Vec::new(),
+            parent: None,
+        };
+        let sid = store.write(|tx| Ok(tx.insert_session(&row)?.id)).unwrap();
+        let device = store
+            .write(|tx| tx.enroll_device("phone", &[7; 32], 0))
+            .unwrap();
+        let register = |rules: PushRules| {
+            store
+                .write(|tx| tx.push_register(device, PushPlatform::Ntfy, "phone", &rules))
+                .unwrap();
+        };
+        register(rules(true, false));
+        let told = Told {
+            attention: Attention::Blocked,
+            at: Instant::now(),
+            change: 1,
+        };
+        let question = Standing {
+            sid,
+            attention: Attention::Blocked,
+            change: 1,
+            last: Arc::new(Mutex::new(HashMap::from([(sid, told)]))),
+            store: Some(store.clone()),
+        };
+        assert!(question.holds(None) && question.holds(Some("phone")));
+
+        // the phone muted the session, or is gone: only the box's own topic still hears of it
+        register(PushRules {
+            muted: vec![sid],
+            ..rules(true, false)
+        });
+        assert!(question.holds(None) && !question.holds(Some("phone")));
+        register(rules(true, false));
+        assert!(!question.holds(Some("revoked")));
+
+        // the chat went on without the notifier hearing of it
+        store
+            .write(|tx| tx.update_session(sid, |s| s.attention = Attention::None))
+            .unwrap();
+        assert!(!question.holds(None) && !question.holds(Some("phone")));
     }
 
     #[tokio::test(flavor = "multi_thread")]

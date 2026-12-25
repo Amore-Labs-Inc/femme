@@ -44,6 +44,7 @@ use crate::config::Config;
 use crate::core::CoreError;
 use crate::daemon::{core_err, now_ms, Daemon};
 use crate::holder_client::{Holder, SpoolLines};
+use crate::router::asks::Ending;
 use crate::scheduler::UsageSnapshot;
 use crate::sent;
 use crate::session::{
@@ -642,10 +643,10 @@ struct Actor {
     titled: bool,
     /// Which message each turn answers, for the router's turn log ([`crate::router::turns`]).
     asked: crate::router::turns::Asked,
-    /// The agent's last message of the turn that runs, and whether the turn that just ended
-    /// closed by asking the user something ([`crate::router::asks`]): its push says so.
+    /// The agent's last message of the turn that runs, and how the turn that just ended
+    /// closed, asking the user something or not ([`crate::router::asks`]): its push says so.
     said: Option<String>,
-    waits: bool,
+    ending: Ending,
     /// Who waits for this chat's work: a worker's `finished` is its manager's news.
     waiting: crate::org::waiting::Waiting,
 }
@@ -746,7 +747,7 @@ impl Actor {
             titled: false,
             asked: Default::default(),
             said: None,
-            waits: false,
+            ending: Ending::Finished,
             waiting: Default::default(),
         }
     }
@@ -2079,15 +2080,15 @@ impl Actor {
             self.recompact_guard(f.turn_started, &f.puts).await;
         }
         if f.turn_started {
-            self.waits = false;
+            self.ending = Ending::Finished;
         }
         if ended {
-            self.waits = match self.said.take() {
+            self.ending = match self.said.take() {
                 Some(said) => {
                     crate::router::hint::said(&self.sid.to_string(), &said);
-                    crate::router::asks::asks(&d.cfg, &said).await
+                    crate::router::asks::ending(&d.cfg, &said).await
                 }
-                None => false,
+                None => Ending::Finished,
             };
         }
         if f.turn_ended {
@@ -2243,11 +2244,11 @@ impl Actor {
             f(s);
         }) {
             Ok(after) if after.attention != before => {
-                let done = after.attention == Attention::Done && !self.waits;
+                let done = after.attention == Attention::Done && self.ending == Ending::Finished;
                 if !(done && self.waiting.manager()) {
                     let who = label(&after);
                     d.notifier
-                        .attention_asks(self.sid, &who, asked, after.attention, self.waits);
+                        .attention_asks(self.sid, &who, asked, after.attention, self.ending);
                 }
             }
             Ok(_) => {}
@@ -6109,10 +6110,18 @@ mod tests {
         assert_eq!(pushed(&rx).as_deref(), Some("needs you: Which?"));
         rig.a
             .update(&rig.d, None, |s| s.attention = Attention::None);
-        rig.a.waits = true;
+        rig.a.ending = Ending::Asks;
         rig.a
             .update(&rig.d, None, |s| s.attention = Attention::Done);
         assert_eq!(pushed(&rx).as_deref(), Some("asks you (fix-ci)"));
+
+        // so does a turn that may have asked: the manager is not known to have the question
+        rig.a
+            .update(&rig.d, None, |s| s.attention = Attention::None);
+        rig.a.ending = Ending::Unsure;
+        rig.a
+            .update(&rig.d, None, |s| s.attention = Attention::Done);
+        assert_eq!(pushed(&rx), finished);
     }
 
     #[tokio::test(flavor = "multi_thread")]
