@@ -217,6 +217,9 @@ scenes share nothing, not the seats, the number of places at a table or the way 
   number of chats, "waits for you") is one row, and two rows under 1200 px wide.
   Enter on a lit `+N` opens its list whichever way it is lit. The open list is the person's it was opened
   for: it closes when they are gone. A name the list would cover moves just past its near edge.
+- **Names.** A name stands at its place's `label`: above the mark, or beside or below the person where it
+  lies on nobody, on no mark and on no count. One that would (a longer name than the scene meant) goes
+  above the mark. A manager with no chat yet is `not started` in the line below only.
 - **Stopped chats.** `crashed` and `failed` sit with those who wait, stand in the waiting pose with its
   `!`, count in the `+N` mark when hidden, say their word on the line and are red, in the tree too.
   `paused` and `interrupted` are mostly the user's own stop: at rest in the idle pose, seated after the

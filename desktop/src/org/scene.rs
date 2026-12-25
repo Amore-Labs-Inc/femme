@@ -72,6 +72,12 @@ impl Cut {
         (self.x..self.x + self.w).contains(&at[0]) && (self.y..self.y + self.h).contains(&at[1])
     }
 
+    /// Whether the two have an art pixel in common.
+    pub fn meets(&self, other: &Cut) -> bool {
+        let over = |a: i32, long: i32, b: i32, wide: i32| a < b + wide && b < a + long;
+        over(self.x, self.w, other.x, other.w) && over(self.y, self.h, other.y, other.h)
+    }
+
     fn within(&self, (w, h): (u32, u32)) -> bool {
         let inside = |at: i32, len: i32, all: u32| {
             at >= 0 && len > 0 && i64::from(at) + i64::from(len) <= i64::from(all)

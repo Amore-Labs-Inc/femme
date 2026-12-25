@@ -12,13 +12,13 @@ use gpui::{
 
 use super::super::select::{counts, panel_height, state_color};
 use super::super::OrgView;
-use crate::org::model::{self, Org, Person, SeatState};
+use crate::org::model::{self, Org, Person};
 use crate::org::portrait;
 use crate::org::scene::art::Art;
 use crate::org::scene::lay::Lay;
 use crate::org::scene::places::{self, Target};
 use crate::org::scene::walk::At;
-use crate::org::scene::{pick, Cut, Seat, Spot, When};
+use crate::org::scene::{pick, Cut, Scene, Seat, Spot, When};
 use crate::sidebar::DraggedChat;
 use crate::theme::{
     accent, bar_dim, ink, muted, neon, panel, pause, rgb8, text_on, BODY_SIZE, FONT_PIXEL,
@@ -27,6 +27,10 @@ use crate::ui::{self, dot, meta, ruled};
 
 /// A name's height in art pixels, and the least side of what can be clicked.
 pub(super) const NAME: i32 = 8;
+/// The most a mark over a head is wide and high, in art pixels.
+const MARK: i32 = 12;
+/// The widest the plate of a count gets: `+12 !`.
+const COUNT: i32 = 22;
 pub(super) const HIT: i32 = 14;
 /// The numbers of the counts' layers start here, over those of the people.
 const COUNTS: usize = 1000;
@@ -158,13 +162,9 @@ impl OrgView {
                 } else {
                     p.title.clone()
                 };
-                let name = match s.state {
-                    SeatState::None => format!("{name} (not started)"),
-                    _ => name,
-                };
                 let here = here && !p.is_pair();
-                let spot = over_mark(&lead.seat);
-                heads.push(spot);
+                let spot = name_spot(&art.scene, &lead.seat, plate_wide(&name, lay));
+                heads.push(over_mark(&lead.seat));
                 tags.push((n, name, lay.spot(spot), here));
             }
             // A pair's table has a name of its own over those of the two.
@@ -181,7 +181,8 @@ impl OrgView {
                 let here = matches!(&at, At::Worker(_, on) if *on == sid);
                 if here || h.hover == Some(sid) {
                     let name = self.branch_name(sid, cx);
-                    tags.push((worker, name, lay.spot(over_mark(seat)), here));
+                    let spot = name_spot(&art.scene, seat, plate_wide(&name, lay));
+                    tags.push((worker, name, lay.spot(spot), here));
                     worker += 1;
                 }
             }
@@ -372,10 +373,51 @@ pub(super) fn pair_seat(pair: &str, title: &str) -> String {
     }
 }
 
-/// Where a name goes: at its place, and never over the mark under it.
+/// Where a name goes: at its place. One that stands beside or below somebody does so only where it
+/// lies on nobody, on no mark and on no count: one longer than the scene meant it goes over their mark.
+/// `wide` is its plate's width in art pixels.
+pub(super) fn name_spot(scene: &Scene, seat: &Seat, wide: i32) -> Spot {
+    let above = over_mark(seat);
+    if seat.label[1] <= above[1] {
+        return seat.label;
+    }
+    let plate = around(seat.label, wide, NAME);
+    let seats = scene.groups.values().flat_map(|g| {
+        let leads = g.leads.iter().map(|l| &l.seat);
+        leads.chain(&g.slots)
+    });
+    let counts = scene.groups.values().map(|g| around(g.more, COUNT, HIT));
+    let taken = seats.flat_map(|s| [s.hit, around(s.mark, MARK, MARK)]);
+    if taken.chain(counts).any(|t| t.meets(&plate)) {
+        above
+    } else {
+        seat.label
+    }
+}
+
+/// The place of a name over the mark of its person.
 pub(super) fn over_mark(seat: &Seat) -> Spot {
-    let [x, y] = seat.label;
-    [x, y.min(seat.mark[1] - 6 - NAME / 2)]
+    let ([x, y], [middle, mark]) = (seat.label, seat.mark);
+    let up = mark - MARK / 2 - NAME / 2;
+    // A name that has its place at somebody's side goes back over their head.
+    let aside = y > up && (x - middle).abs() > MARK / 2;
+    [if aside { middle } else { x }, y.min(up)]
+}
+
+fn around([x, y]: Spot, w: i32, h: i32) -> Cut {
+    Cut {
+        x: x - w / 2,
+        y: y - h / 2,
+        w,
+        h,
+    }
+}
+
+/// How wide the plate of `name` is, in art pixels: a letter of the pixel face is two fifths of its
+/// size wide.
+pub(super) fn plate_wide(name: &str, lay: Lay) -> i32 {
+    let text = (name.chars().count() as f32 * 0.4 * letters(lay)).min(NAME_W);
+    ((text + 8.) / lay.len(1)).ceil() as i32
 }
 
 /// The size of the letters of a name.

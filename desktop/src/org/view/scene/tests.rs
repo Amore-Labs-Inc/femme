@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui::{point, size, Entity, Modifiers, Pixels, Render, TestAppContext, VisualTestContext};
 
-use super::over::{over_mark, HIT, NAME};
+use super::over::{name_spot, over_mark, plate_wide, HIT, NAME};
 use super::*;
 use crate::org::fixture::Fixture;
 use crate::org::source::Source;
@@ -875,6 +875,57 @@ fn a_name_keeps_clear_of_the_mark_under_it() {
     for seat in leads {
         let [_, y] = over_mark(&seat);
         assert!(y + NAME / 2 <= seat.mark[1] - 6);
+    }
+}
+
+/// A name stands beside or below somebody only where the scene says so and it lies on nobody; all the
+/// others are where they always were: at their label, or over the mark when the label is lower.
+#[test]
+fn a_name_stands_beside_somebody_only_where_there_is_room_for_it() {
+    use crate::org::scene::{Seat, FOLDERS};
+    for step in [2, 3] {
+        let lay = Lay::new([640, 360], step, 1440., 1000., 1.);
+        let mut beside = Vec::new();
+        for (scene_name, files) in FOLDERS {
+            let scene = Art::load(files, step)
+                .unwrap_or_else(|e| panic!("{e}"))
+                .scene;
+            let spot = |seat: &Seat, name: &str| name_spot(&scene, seat, plate_wide(name, lay));
+            let groups = scene.groups.values();
+            let leads = groups.clone().flat_map(|g| &g.leads);
+            let leads = leads.map(|l| (l.key.as_str(), l.seat));
+            let slots = groups.flat_map(|g| &g.slots).map(|s| ("a worker", *s));
+            for (key, seat) in leads.chain(slots) {
+                let up = seat.label[1].min(seat.mark[1] - 6 - NAME / 2);
+                let always = [seat.label[0], up];
+                let name = match key {
+                    "exposure/astra" => "Exposure & art",
+                    _ => "Neon",
+                };
+                // As wide as 60 art pixels and more: another manager's name, or a chat's.
+                let long = "A name of twenty-one.";
+                assert!(plate_wide(long, lay) >= 60);
+                if spot(&seat, name) == always {
+                    assert_eq!(spot(&seat, long), always, "{scene_name}: {key}");
+                    assert_eq!(over_mark(&seat), always, "{scene_name}: {key}");
+                    continue;
+                }
+                assert_eq!(spot(&seat, name), seat.label, "{scene_name}: {key}");
+                beside.push((*scene_name, key.to_owned()));
+                // Over the head, in the middle; the name of a pair counts from there too.
+                assert_eq!(over_mark(&seat), [seat.mark[0], up]);
+                if key == "inference/neon" {
+                    assert_eq!(
+                        spot(&seat, long),
+                        over_mark(&seat),
+                        "too long for its place"
+                    );
+                }
+            }
+        }
+        beside.sort_unstable();
+        let coffee = |key: &str| ("coffee", key.to_owned());
+        assert_eq!(beside, [coffee("exposure/astra"), coffee("inference/neon")]);
     }
 }
 
