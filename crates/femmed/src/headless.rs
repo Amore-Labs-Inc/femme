@@ -2234,9 +2234,17 @@ impl Actor {
         });
     }
 
+    /// Whether this is a manager that others woke, and the phone heard of such a turn of it within the
+    /// hour.
+    fn woken_again(&self, d: &Daemon) -> bool {
+        self.waiting.woken()
+            && d.org.read(|st| st.seat_of(self.sid).is_some())
+            && !d.manager_hour.take(self.sid, now_ms())
+    }
+
     /// Updates the session row, and tells the notifier when its attention changed (`asked` is what
     /// a blocked agent asks, for the push). Not of a worker that finished what its manager gave it:
-    /// the manager tells the user.
+    /// the manager tells the user. And of a manager that others woke, once an hour.
     fn update(&self, d: &Daemon, asked: Option<&str>, f: impl FnOnce(&mut Session)) {
         let mut before = Attention::None;
         match d.update(self.sid, |s| {
@@ -2245,7 +2253,7 @@ impl Actor {
         }) {
             Ok(after) if after.attention != before => {
                 let done = after.attention == Attention::Done && self.ending == Ending::Finished;
-                if !(done && self.waiting.manager()) {
+                if !(done && (self.waiting.manager() || self.woken_again(d))) {
                     let who = label(&after);
                     d.notifier
                         .attention_asks(self.sid, &who, asked, after.attention, self.ending);
@@ -6131,6 +6139,20 @@ mod tests {
         let finished = Some("finished (fix-ci)".to_owned());
         let (mut rig, rx) = org_rig(None, |st| seat(st, SID)).await;
         assert_eq!(told(&mut rig, &rx, report).await, finished);
+
+        // once an hour: the next report is silent, and so is a background result
+        assert_eq!(told(&mut rig, &rx, report).await, None);
+        let note = "<task-notification>done</task-notification>";
+        assert_eq!(told(&mut rig, &rx, note).await, None);
+        // the user's own turn is not, nor is one that may ask
+        assert_eq!(told(&mut rig, &rx, "and the docs?").await, finished);
+        assert_eq!(told(&mut rig, &rx, report).await, None);
+        rig.a
+            .update(&rig.d, None, |s| s.attention = Attention::None);
+        rig.a.ending = Ending::Unsure;
+        rig.a
+            .update(&rig.d, None, |s| s.attention = Attention::Done);
+        assert_eq!(pushed(&rx), finished);
 
         // a chat that is nobody's, and a worker whose manager has no chat yet: nobody else tells
         let boss = "[from FEMME chat boss01; answer with: femmed send boss01 \"<text>\"]\nfix it";

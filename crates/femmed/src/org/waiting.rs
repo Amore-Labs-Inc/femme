@@ -26,6 +26,9 @@ pub(crate) struct Waiting {
     manager: bool,
     /// The user spoke in the turn that runs: the manager's word in it does not take that away.
     user_here: bool,
+    /// The turn that ended last was not the user's: another chat's word, a background result or
+    /// nothing at all began it.
+    woken: bool,
     /// The chat has read a message since the daemon started.
     begun: bool,
 }
@@ -47,6 +50,8 @@ impl Waiting {
 
     /// The turn ended, `well` or with an error.
     pub(crate) fn turn_ended(&mut self, well: bool) {
+        // before its first message since the daemon started, it is not known who began the turn
+        self.woken = well && self.begun && !self.user_here;
         self.user_here = false;
         self.manager &= well;
     }
@@ -54,6 +59,11 @@ impl Waiting {
     /// Whether the manager waits, and the user hears of it from them.
     pub(crate) fn manager(&self) -> bool {
         self.manager
+    }
+
+    /// Whether the turn that ended, ended well and without the user in it.
+    pub(crate) fn woken(&self) -> bool {
+        self.woken
     }
 }
 
@@ -167,5 +177,26 @@ mod tests {
         w.read(Whose::Manager);
         w.turn_ended(false);
         assert!(!w.manager());
+        assert!(!w.woken());
+    }
+
+    #[test]
+    fn a_turn_without_the_user_is_a_woken_one() {
+        use Whose::*;
+        let mut w = Waiting::default();
+        w.turn_ended(true);
+        assert!(!w.woken(), "the daemon started in the middle of it");
+        for (turn, woken) in [
+            (&[Other][..], true),
+            (&[Manager], true),
+            (&[], true),
+            (&[User], false),
+            (&[Other, User], false),
+            (&[Other], true),
+        ] {
+            turn.iter().for_each(|f| w.read(*f));
+            w.turn_ended(true);
+            assert_eq!(w.woken(), woken, "{turn:?}");
+        }
     }
 }

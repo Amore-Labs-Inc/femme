@@ -23,6 +23,7 @@ use crate::core::{
 use crate::holder_client::Holder;
 use crate::hub::{Backlog, Hub};
 use crate::notify::Notifier;
+use crate::org::hour::{self, Hour};
 use crate::scheduler::{self, UsageSnapshot};
 use crate::session::Sessions;
 
@@ -49,6 +50,8 @@ pub struct Daemon {
     pub codex_accounts: Arc<CodexAccounts>,
     /// The org chart: who the user talks with, and whose each chat is.
     pub(crate) org: crate::org::Org,
+    /// Which managers the phone heard of within the hour.
+    pub(crate) manager_hour: Hour,
 }
 
 impl Daemon {
@@ -74,6 +77,7 @@ impl Daemon {
             .with_base(cfg.ntfy_url.clone())
             .with_store(store.clone());
         let codex_accounts = CodexAccounts::new(cfg.home.clone(), cfg.state_dir.clone());
+        let manager_hour = Hour::load(cfg.state_path(hour::FILE));
         let org = crate::org::Org::load(&cfg.state_dir, &cfg.home);
         Ok(Arc::new_cyclic(|me| Daemon {
             org,
@@ -87,6 +91,7 @@ impl Daemon {
             holders: Default::default(),
             me: me.clone(),
             codex_accounts,
+            manager_hour,
         }))
     }
 
