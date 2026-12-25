@@ -225,6 +225,24 @@ fn a_name_under_the_open_list_moves_just_past_its_edge() {
 }
 
 #[gpui::test]
+fn the_screen_opens_on_the_person_of_the_chat_on_show(cx: &mut TestAppContext) {
+    let mut s = stage(cx, "crowd", ROOM);
+    s.open();
+    let sid = s.cx.update(|_, cx| {
+        let org = s.view.read(cx).org.clone();
+        org.read(cx)
+            .data()
+            .and_then(|o| o.person("femme")?.seats.first()?.sid)
+    });
+    let sid = sid.expect("femme has a chat");
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.select(Some(sid), cx)));
+    assert_eq!(
+        s.cx.update(|_, cx| s.view.read(cx).cursor.person.clone()),
+        "femme"
+    );
+}
+
+#[gpui::test]
 fn the_open_list_closes_when_its_person_is_gone(cx: &mut TestAppContext) {
     let mut s = stage(cx, "crowd", ROOM);
     s.open();
