@@ -116,12 +116,13 @@ impl Drop for Door {
     }
 }
 
-/// What the add-on says of a call, and all it says: a random id, and whether the call is
-/// on.
+/// What the add-on says of a call, and all it says: a random id, whether the call is on, and
+/// whether the user shares the screen in it.
 #[derive(Debug, PartialEq)]
 pub struct Call {
     pub id: String,
     pub on: bool,
+    pub shares: bool,
 }
 
 /// The [`Call`], when that is what `body` says and nothing else.
@@ -130,10 +131,12 @@ fn call(body: &[u8]) -> Option<Call> {
         return None;
     };
     let (id, on) = (m.get("id")?.as_str()?, m.get("in")?.as_bool()?);
+    let shares = m.get("share")?.as_bool()?;
     let plain = id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
-    (m.len() == 2 && plain).then(|| Call {
+    (m.len() == 3 && plain).then(|| Call {
         id: id.to_owned(),
         on,
+        shares,
     })
 }
 
@@ -380,11 +383,11 @@ broken
             ask(format!("POST /call HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nContent-Length: {}\r\n\r\n{body}", body.len()))
         };
         let id = "0b9d2c1e-1111-4222-8333-444455556666";
-        let on = format!(r#"{{"id":"{id}","in":true}}"#);
+        let on = format!(r#"{{"id":"{id}","in":true,"share":false}}"#);
         assert!(call("https://evil.example", &on).starts_with("HTTP/1.1 403"));
-        let more = format!(r#"{{"id":"{id}","in":true,"title":"x"}}"#);
+        let more = format!(r#"{{"id":"{id}","in":true,"share":false,"title":"x"}}"#);
         assert!(call("chrome-extension://abc", &more).starts_with("HTTP/1.1 400"));
-        let named = r#"{"id":"Weekly with Ayse","in":true}"#;
+        let named = r#"{"id":"Weekly with Ayse","in":true,"share":false}"#;
         assert!(call("chrome-extension://abc", named).starts_with("HTTP/1.1 400"));
         assert!(calls.try_recv().is_err());
         assert!(call("chrome-extension://abc", &on).starts_with("HTTP/1.1 200"));
@@ -392,7 +395,8 @@ broken
             calls.try_recv().unwrap(),
             Call {
                 id: id.to_owned(),
-                on: true
+                on: true,
+                shares: false
             }
         );
         let l = door.listen(&dir);

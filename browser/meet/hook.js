@@ -144,7 +144,7 @@
     const button = () => [...document.querySelectorAll("i")].some((i) => i.textContent.trim() === "call_end");
     const state = live && me?.status === JOINED ? true : me?.status === 6 || me?.status === 7 || (!live && !button()) ? false : null;
     // the next join is told anew: the old word on it would take a waiting room for a call
-    if (!inCall(state) && !live) me = null;
+    if (!inCall(state, pcs) && !live) me = null;
   }
   // ponytail: a hidden tab silent for 30 s polls once a second, so the first word after a long silence
   // starts up to 1 s late; the join moves it back to where the sound starts in the recording

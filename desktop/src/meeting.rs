@@ -256,7 +256,7 @@ impl Meeting {
             };
             let heard = this.update(cx, |t, cx| {
                 match said {
-                    Some(Some(c)) => t.calls.say(c.id, c.on, Instant::now()),
+                    Some(Some(c)) => t.calls.say(c.id, c.on, c.shares, Instant::now()),
                     Some(None) => return false,
                     None => {}
                 }

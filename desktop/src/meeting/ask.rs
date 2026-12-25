@@ -65,8 +65,8 @@ struct Up {
 /// The calls that are on, those the user was asked about, and the question on screen.
 #[derive(Default)]
 pub struct Calls {
-    /// When each was last heard of.
-    on: BTreeMap<String, Instant>,
+    /// When each was last heard of, and whether the user shares the screen in it.
+    on: BTreeMap<String, (Instant, bool)>,
     done: VecDeque<String>,
     up: Option<Up>,
     nr: u64,
@@ -90,9 +90,9 @@ impl Calls {
     }
 
     /// The add-on said that call `id` is on, or over.
-    pub fn say(&mut self, id: String, on: bool, now: Instant) {
+    pub fn say(&mut self, id: String, on: bool, shares: bool, now: Instant) {
         if on {
-            self.on.insert(id, now);
+            self.on.insert(id, (now, shares));
         } else {
             self.on.remove(&id);
         }
@@ -104,19 +104,24 @@ impl Calls {
 
     fn is_on(&self, id: &str, now: Instant) -> bool {
         let at = self.on.get(id);
-        at.is_some_and(|at| now.saturating_duration_since(*at) < GONE)
+        at.is_some_and(|(at, _)| now.saturating_duration_since(*at) < GONE)
     }
 
     /// Whether to ask, and about which call. A question on screen stays until it is answered, has
     /// run out, or its call is over; another call waits for that. Whatever is on while FEMME
-    /// records is dealt with: neither now nor after the recording is it asked about.
+    /// records is dealt with: neither now nor after the recording is it asked about. While the user
+    /// shares the screen in any call nothing is asked, the others would see it: it comes afterwards.
     pub fn turn(&mut self, recording: bool, now: Instant) -> Turn {
         self.on
-            .retain(|_, at| now.saturating_duration_since(*at) < GONE);
+            .retain(|_, (at, _)| now.saturating_duration_since(*at) < GONE);
         if recording {
             for id in self.on.keys().cloned().collect::<Vec<_>>() {
                 self.done(&id);
             }
+        }
+        if self.on.values().any(|(_, shares)| *shares) {
+            self.up = None;
+            return Turn::Hide;
         }
         if let Some(up) = &self.up {
             let ran_out = now.saturating_duration_since(up.since) >= SHOWN_FOR;
@@ -286,25 +291,25 @@ mod tests {
     fn a_call_is_asked_about_once_and_the_next_one_anew() {
         let (mut c, t) = (Calls::default(), Instant::now());
         assert_eq!(c.turn(false, t), Turn::Hide, "no call");
-        c.say("b".into(), true, t);
+        c.say("b".into(), true, false, t);
         assert_eq!(c.turn(false, t), Turn::Show(1));
-        c.say("b".into(), true, t + at(5));
+        c.say("b".into(), true, false, t + at(5));
         assert_eq!(c.turn(false, t + at(5)), Turn::Keep, "not answered yet");
         assert_eq!(c.answer(1, false, false, t + at(6)), Answer::No);
-        c.say("b".into(), true, t + at(10));
+        c.say("b".into(), true, false, t + at(10));
         assert_eq!(c.turn(false, t + at(10)), Turn::Hide);
-        c.say("b".into(), false, t + at(20));
-        c.say("a".into(), true, t + at(21)); // left, and joined again
+        c.say("b".into(), false, false, t + at(20));
+        c.say("a".into(), true, false, t + at(21)); // left, and joined again
         assert_eq!(c.turn(false, t + at(21)), Turn::Show(2));
     }
 
     #[test]
     fn a_call_that_ends_or_falls_silent_is_not_asked_about() {
         let (mut c, t) = (Calls::default(), Instant::now());
-        c.say("a".into(), true, t);
-        c.say("a".into(), false, t + at(3));
+        c.say("a".into(), true, false, t);
+        c.say("a".into(), false, false, t + at(3));
         assert_eq!(c.turn(false, t + at(3)), Turn::Hide);
-        c.say("b".into(), true, t);
+        c.say("b".into(), true, false, t);
         let hidden = c.turn(false, t + at(62));
         assert_eq!(hidden, Turn::Show(1), "a hidden tab speaks once a minute");
         assert_eq!(c.turn(false, t + at(76)), Turn::Hide, "the browser is gone");
@@ -314,10 +319,10 @@ mod tests {
     #[test]
     fn what_is_recorded_is_not_asked_about_afterwards_either() {
         let (mut c, t) = (Calls::default(), Instant::now());
-        c.say("a".into(), true, t);
+        c.say("a".into(), true, false, t);
         assert_eq!(c.turn(true, t), Turn::Hide);
         assert_eq!(c.turn(false, t + at(1)), Turn::Hide, "after Stop");
-        c.say("b".into(), true, t + at(2));
+        c.say("b".into(), true, false, t + at(2));
         assert_eq!(c.turn(false, t + at(2)), Turn::Show(1));
         // Record in the top bar with the popup up
         assert_eq!(c.turn(true, t + at(3)), Turn::Hide);
@@ -327,12 +332,12 @@ mod tests {
     #[test]
     fn a_click_on_record_after_the_call_records_nothing() {
         let (mut c, t) = (Calls::default(), Instant::now());
-        c.say("a".into(), true, t);
+        c.say("a".into(), true, false, t);
         assert_eq!(c.turn(false, t), Turn::Show(1));
-        c.say("a".into(), false, t + at(9));
+        c.say("a".into(), false, false, t + at(9));
         // the click comes before the popup is taken away
         assert_eq!(c.answer(1, true, false, t + at(9)), Answer::CallOver);
-        c.say("b".into(), true, t + at(10));
+        c.say("b".into(), true, false, t + at(10));
         assert_eq!(c.turn(false, t + at(10)), Turn::Show(2));
         assert_eq!(c.answer(2, true, false, t + at(12)), Answer::Record);
         assert_eq!(
@@ -345,10 +350,10 @@ mod tests {
     #[test]
     fn a_click_on_the_old_popup_leaves_the_new_one_alone() {
         let (mut c, t) = (Calls::default(), Instant::now());
-        c.say("a".into(), true, t);
+        c.say("a".into(), true, false, t);
         assert_eq!(c.turn(false, t), Turn::Show(1));
-        c.say("a".into(), false, t + at(5));
-        c.say("b".into(), true, t + at(5));
+        c.say("a".into(), false, false, t + at(5));
+        c.say("b".into(), true, false, t + at(5));
         assert_eq!(c.turn(false, t + at(5)), Turn::Show(2));
         assert_eq!(c.answer(1, true, false, t + at(6)), Answer::TooLate);
         assert_eq!(c.answer(1, false, false, t + at(6)), Answer::No);
@@ -360,9 +365,9 @@ mod tests {
     #[test]
     fn a_click_after_a_minute_records_nothing_though_the_popup_is_still_there() {
         let (mut c, t) = (Calls::default(), Instant::now());
-        c.say("a".into(), true, t);
+        c.say("a".into(), true, false, t);
         assert_eq!(c.turn(false, t), Turn::Show(1));
-        c.say("a".into(), true, t + at(59));
+        c.say("a".into(), true, false, t + at(59));
         assert_eq!(c.turn(false, t + at(59)), Turn::Keep);
         // the next look at the clock would be at 62 s
         assert_eq!(c.answer(1, true, false, t + at(61)), Answer::TooLate);
@@ -377,10 +382,10 @@ mod tests {
     fn an_unanswered_popup_goes_after_a_minute_and_a_second_call_waits_for_it() {
         let (mut c, t) = (Calls::default(), Instant::now());
         let both = |c: &mut Calls, s| {
-            c.say("a".into(), true, t + at(s));
-            c.say("b".into(), true, t + at(s));
+            c.say("a".into(), true, false, t + at(s));
+            c.say("b".into(), true, false, t + at(s));
         };
-        c.say("b".into(), true, t);
+        c.say("b".into(), true, false, t);
         assert_eq!(c.turn(false, t), Turn::Show(1));
         both(&mut c, 30); // "a" sorts first, and does not push "b" aside
         assert_eq!(c.turn(false, t + at(30)), Turn::Keep);
@@ -390,6 +395,30 @@ mod tests {
         assert_eq!(up(&c), Some("a"));
         both(&mut c, 120);
         assert_eq!(c.turn(false, t + at(120)), Turn::Hide);
+    }
+
+    #[test]
+    fn nothing_is_asked_while_the_user_shares_the_screen_in_any_call() {
+        let (mut c, t) = (Calls::default(), Instant::now());
+        c.say("b".into(), true, true, t);
+        assert_eq!(c.turn(false, t), Turn::Hide);
+        c.say("a".into(), true, false, t + at(1)); // another call, joined meanwhile
+        assert_eq!(c.turn(false, t + at(1)), Turn::Hide);
+        c.say("b".into(), true, false, t + at(9));
+        assert_eq!(c.turn(false, t + at(9)), Turn::Show(1));
+        assert_eq!(up(&c), Some("a"));
+        // sharing begins with the popup up: it goes at once, and a click on it is too late
+        c.say("b".into(), true, true, t + at(10));
+        assert_eq!(c.turn(false, t + at(10)), Turn::Hide);
+        assert_eq!(c.answer(1, true, false, t + at(10)), Answer::TooLate);
+        c.say("b".into(), false, false, t + at(20));
+        assert_eq!(c.turn(false, t + at(20)), Turn::Show(2));
+        assert_eq!(up(&c), Some("a"));
+        // what was recorded while sharing is not asked about after Stop
+        c.say("a".into(), true, true, t + at(21));
+        assert_eq!(c.turn(true, t + at(21)), Turn::Hide);
+        c.say("a".into(), true, false, t + at(30));
+        assert_eq!(c.turn(false, t + at(30)), Turn::Hide);
     }
 
     #[test]

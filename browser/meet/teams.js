@@ -157,7 +157,7 @@
   function onCall() {
     const c = current(), s = c ? quiet(() => c.state, null) : null;
     const live = [...pcs].some((pc) => pc.connectionState === "connected");
-    inCall([3, 4, 5].includes(s) && live ? true : [0, 6, 7, 10].includes(s) ? false : null);
+    inCall([3, 4, 5].includes(s) && live ? true : [0, 6, 7, 10].includes(s) ? false : null, pcs);
   }
   setInterval(onCall, 1000);
   setInterval(poll, 100);

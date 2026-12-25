@@ -70,7 +70,7 @@ const joined = async () => { const p = meet(), pc = p.connect(); p.w.button = tr
 { // what FEMME gets: a random id and yes or no, no name, title or address; nothing about speakers while it does not record
   const [p] = await joined(); await p.pass(30);
   const calls = p.sent.filter(([, u]) => u.endsWith("/call"));
-  for (const [how, url, body] of calls) { assert.equal(how, "POST"); assert.equal(url, "http://127.0.0.1:8178/call"); assert.deepEqual(Object.keys(JSON.parse(body)), ["id", "in"]); assert.match(JSON.parse(body).id, /^[0-9a-f-]{36}$/); }
+  for (const [how, url, body] of calls) { assert.equal(how, "POST"); assert.equal(url, "http://127.0.0.1:8178/call"); assert.deepEqual(Object.keys(JSON.parse(body)), ["id", "in", "share"]); assert.match(JSON.parse(body).id, /^[0-9a-f-]{36}$/); }
   assert.ok(calls.length >= 6 && calls.length <= 8, `${calls.length} beats in 33 s`);
   assert.ok(!JSON.stringify(p.sent).match(/secret/i)); assert.ok(p.sent.every(([how, u]) => u.endsWith("/call") || how === "GET"));
 }
@@ -100,5 +100,18 @@ const joined = async () => { const p = meet(), pc = p.connect(); p.w.button = tr
 }
 { // Teams' other frames, which have no connection of their own, keep quiet
   const p = page(TEAMS, { callingDebug: { observableCall: { state: 3, participants: [] } } }); await p.pass(20); assert.deepEqual(p.calls(), []);
+}
+{ // the screen is shared: said at once, and that it stopped too; a camera is no share, nor is a share that ended
+  const track = (s, readyState = "live") => ({ kind: "video", readyState, getSettings: () => s });
+  const teams = { callingDebug: { observableCall: { state: 3, participants: [] } } };
+  const t = page(TEAMS, teams), pc2 = t.connect(); await t.pass(2);
+  for (const [p, pc] of [await joined(), [t, pc2]]) {
+    const last = () => JSON.parse(p.sent.filter(([, u]) => u.endsWith("/call")).at(-1)[2]);
+    pc.tracks = [track({ width: 640 }), { kind: "audio", readyState: "live", getSettings: () => ({}) }, null]; await p.pass(6);
+    assert.deepEqual([last().in, last().share], [true, false]);
+    pc.tracks.push(track({ displaySurface: "monitor" })); await p.pass(1); assert.deepEqual([last().in, last().share], [true, true]);
+    pc.tracks = [track({ displaySurface: "window" }, "ended")]; await p.pass(1); assert.deepEqual([last().in, last().share], [true, false]);
+    assert.deepEqual(p.calls(), ["1 on"]);
+  }
 }
 console.log("ok");

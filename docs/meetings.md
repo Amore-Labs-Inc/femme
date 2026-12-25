@@ -11,7 +11,7 @@ card in the middle of the screen says "Record this meeting?", above your other a
 call's tab is hidden. **Record** starts the recording, **Dismiss** ends the question. It never records by
 itself, makes no sound and does not take the keyboard: no key presses its buttons, only the mouse. It
 comes once per call. Unanswered it goes away after a minute, and it goes when the call ends. It stays away while
-you record and while you wait to be let in. It needs the add-on
+you record, while you wait to be let in and while you share your screen in a call. It needs the add-on
 0.3.0 (below) and FEMME running; on Linux it needs a desktop with layer-shell (Hyprland, Sway, KDE) or
 X11, elsewhere it does not come. For Zoom and the other apps it does not come either: use Record in the top bar.
 
@@ -45,7 +45,7 @@ is wrong during the call (a dead microphone, no sound from the others, no names)
    (`<state>/meetings/<id>/`) and opens the chat there. The recording itself stays on your computer.
 
 **Whether you are in a call** (`ask.rs`): the add-on tells FEMME, on this computer only, a random id for the
-call and whether it is on. No title, name, address or sound; the
+call, whether it is on, and whether you share your screen in it. No title, name, address or sound; the
 names above are handed over only while FEMME records.
 
 ## What can go wrong
@@ -74,7 +74,8 @@ names above are handed over only while FEMME records.
 - **A piece the transcriber refuses three times** is marked in the transcript; its sound is in the recording.
 
 The sound takes about 115 MB an hour a track, three tracks. FEMME never deletes it.
-- **The question "Record this meeting?"** can come while you share your screen, and the others then see it. It can also stay for up to 75 s after the browser crashed in a call (closing the tab ends it at once).
+- **The question "Record this meeting?"** can come while you share your screen from another program than the
+  call's tab, and the others then see it. It can also stay for up to 75 s after the browser crashed in a call (closing the tab ends it at once).
 
 ## Why pieces, and why this model
 
