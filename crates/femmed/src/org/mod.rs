@@ -514,6 +514,13 @@ pub(crate) fn spoke(d: &Daemon, sid: Sid) {
     });
 }
 
+/// A chat is back after a restart of the daemon, and what it had not got is settled.
+pub(crate) fn is_back(d: &Daemon, sid: Sid) {
+    if d.org.read(|st| st.seat_of(sid).is_some()) {
+        rounds::turn_ended(d, sid);
+    }
+}
+
 /// The daemon has started: what was still to be sent is sent, and what co-leads said while there was
 /// none is taken in. The second look is
 /// for chats that take a while to come back.

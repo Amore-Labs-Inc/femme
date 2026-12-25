@@ -1840,6 +1840,7 @@ impl Actor {
             // its next process starts on the row's model
             self.recompact_heal(d).await;
             self.astray = false;
+            self.never_handed_over(d).await;
             if !self.resend.is_empty() {
                 self.wake(d).await;
             }
@@ -1848,6 +1849,7 @@ impl Actor {
         if let Some(code) = self.dead_at_attach.take() {
             self.live = true;
             self.agent_exited(d, code).await;
+            self.never_handed_over(d).await;
             return;
         }
         let asked = match self.driver.status() {
@@ -1879,11 +1881,25 @@ impl Actor {
                 };
             }
         });
+        // before anything goes out: what the agent was just given is held by nobody until its echo
+        if ds == AgentStatus::Idle {
+            self.never_handed_over(d).await;
+        }
         self.recompact_attached(d).await;
         if self.recompact.is_none() {
             self.send_held(d).await;
         }
         self.commit(d, Vec::new()).await;
+    }
+
+    /// The last daemon saved a message and stopped before the agent had it: nobody holds it, and
+    /// an agent at rest will not say so. It is not received ([`sent::settle`]).
+    async fn never_handed_over(&mut self, d: &Daemon) {
+        let mut held = self.driver.held_prompts();
+        held.extend(self.resend.iter().cloned());
+        self.missed.push(sent::Gone::Idle(held_of(held)));
+        self.commit(d, Vec::new()).await;
+        crate::org::is_back(d, self.sid);
     }
 
     /// Follows the user's messages and the ends of turns among what the agent just reported, and
@@ -5745,6 +5761,35 @@ mod tests {
         rig.a.agent = Agent::Pi;
         rig.a.upgrade_check(&rig.d).await;
         assert_eq!(closed_stdin(&rig), 0, "pi");
+    }
+
+    #[tokio::test]
+    async fn a_message_the_last_daemon_saved_and_never_handed_over_is_not_received() {
+        for asleep in [false, true] {
+            let mut rig = Rig::new(Mode::Headless).await;
+            rig.row();
+            let s = rig.d.session(SID).unwrap();
+            let save = |text: &str| rig.d.save_prompt(&s, text, None).unwrap().unwrap();
+            let (lost, held) = (save("lost"), save("held"));
+            rig.a.resend = vec![HeldPrompt {
+                text: "held".into(),
+                how: PromptHow::Queue,
+                queued_at_ms: 0,
+                id: held.echo,
+            }];
+            rig.a.saved.asleep = asleep;
+            rig.a.end_replay(&rig.d).await;
+            let status = |id: &str| {
+                let row = rig.d.store.read(|c| store_items::get_item(c, SID, id));
+                row.unwrap().unwrap().status
+            };
+            assert_eq!(
+                status(&lost.item_id),
+                ItemStatus::Failed,
+                "asleep: {asleep}"
+            );
+            assert_eq!(status(&held.item_id), ItemStatus::Pending);
+        }
     }
 
     #[tokio::test]
