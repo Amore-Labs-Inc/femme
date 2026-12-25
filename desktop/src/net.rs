@@ -964,9 +964,11 @@ fn drain(
 /// A desktop notification through `notify-send` (libnotify: mako, dunst, GNOME): `title` names
 /// the session, `body` says what happened. Fire and forget; a missing `notify-send` is nothing.
 // ponytail: one process per notification; a D-Bus crate when the laptop is not Linux.
-fn notify(title: &str, body: &str, urgency: &str) {
+pub(crate) fn notify(title: &str, body: &str, urgency: &str) {
     let _ = std::process::Command::new("notify-send")
-        .args(["--app-name=FEMME", "--urgency", urgency, title, body])
+        .args(["--app-name=FEMME", "--urgency", urgency])
+        // no sound: it would be in a meeting's recording
+        .args(["--hint=boolean:suppress-sound:true", title, body])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -1552,6 +1554,7 @@ mod tests {
                 "--app-name=FEMME",
                 "--urgency",
                 "normal",
+                "--hint=boolean:suppress-sound:true",
                 "platform",
                 "finished"
             ]
