@@ -185,3 +185,39 @@ A head is a text grid, `desktop/assets/org/<look>.txt`: a palette (`<char> #rrgg
 a blank line, then the rows, one character per pixel, `.` clear. 32 wide, 32 to 40 high. The box is
 22 rows high: what is above that, counted from the bottom, pokes out of it. `<look>-b.txt`, when there, is the second
 frame of the idle animation.
+
+## Scenes
+
+The select screen is a picture of a place where everybody sits at their tables. A scene is a folder,
+`desktop/assets/scenes/<name>/`: `scene.json` and the PNGs it names. `build.rs` embeds every folder
+there is; a line with its name in `SCENES` (`desktop/src/org/scene/pick.rs`) switches it on, and it needs
+no other code. The app reads every size from the files.
+
+- **Pixels.** Everything is drawn at one art pixel a pixel and enlarged by whole steps of the screen's
+  pixels (2 to 6) in the background when the screen opens. The seats, names and marks lie within the
+  middle 480x330; what is outside may be cut off, and the colour of the top left corner goes on around it.
+- **`scene.json`.** `size`; `atlas`, the sheet everybody is on; `sprites`, by a lead's `<person>/<seat>` or
+  a worker's engine (`claude`, `codex`, `antigravity`, `qwen`, `opencode`, `pi`, `other`), each with an
+  `anchor` (the feet) and frames (`src`: x, y, width, height; `ms`) for `working`, `idle`, `waiting`,
+  `asleep`; `aliases` (`none` is `idle`) and `fallback` for a state with no frames; `groups`, by person,
+  with `leads`, `slots` (the workers' places in the order they fill) and `more`, where the count goes; a
+  place has `foot`, `label`, `mark` (the last two are middles) and `hit`; `draw`, the painting order with
+  `z`; `loops`; `eggs`; `marks` (`focus`, `waiting`).
+- **Who sits where.** A lead by person and seat key, a worker by the engine of its chat, `other` for one
+  the scene does not know. When the screen opens those who wait for the user get the first places, then
+  those who work, then the newest; whoever sits keeps the place until the screen is closed, and an empty
+  one goes to somebody who stands. The rest are counted at `more`: no branch is left out without a word.
+- **Loops and eggs.** At most ten loops. An egg plays once for its trigger (`plays` for another number) and
+  is not there otherwise: `rare` (one at a time, after `everyMs`, by default two to six minutes), `hover`
+  or `click` on its `hit`. A person is always in front of an egg for the mouse.
+- **Which one.** `christmas` from 20 December to 6 January, else `bento` from 11:30 to 14:30, else
+  `coffee`; one that is not drawn yet is passed over. With two or more, a word in the title bar switches
+  between them and back to `auto` (kept in `~/.local/state/femme/org-scene`). It never changes by itself
+  while the screen is open.
+- **When it is not shown.** A scene that does not read whole (the log says why), a person or a seat it has
+  no place for, or a window with less than 960x660 device pixels for it: the tree. The pictures and their
+  textures are given back when the screen closes, and no timer runs. Under the drawing board, with
+  "reduce motion" and in low power nothing moves; the states still show.
+
+To look at it without a daemon: `FEMME_ORG_FIXTURE=quiet|busy|waiting|crowd femme-desktop`
+(`newcomer`: somebody the picture has no place for, so the tree).

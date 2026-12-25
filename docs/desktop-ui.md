@@ -891,9 +891,21 @@ sends nothing anywhere.
   any head, so every head breaks out over its top edge. Working: the head moves between two frames.
   Waiting for the user: a yellow `!`. Asleep: greyed, with a `z`, and in full colour again under the
   cursor. A seat with no chat yet is in full colour. A look with no file is a robot in the seat's colour.
-- **The select screen** (`org/view/select.rs`, `tree.rs`): `ctrl-shift-o`, the small tree in the
+- **The select screen** (`org/view/scene.rs`, `org/scene/`): `ctrl-shift-o`, the small tree in the
   sidebar's title bar (on top of the strip when it is folded), or a click on the head in the corner.
-  The top person above, the managers in a row, wires between them, all as large as the window allows;
+  A pixel picture of a house: every manager at a table with their workers round it, drawn by what each
+  is doing (docs/org.md, "Scenes"). The managers' names are always there, a worker's shows under the
+  pointer and the cursor. A click on a manager opens them, one on a worker opens that chat. `+3` at a
+  table counts the branches it has no place for (`+3 !`: one of them waits for you) and opens the list
+  of all of that person's branches. The line below says whom the cursor is on, how many branches they
+  have (a click opens the list too), and what each seat is doing, its effort and its model. Arrows go to
+  the nearest person that way; Tab and Shift+Tab go round that person's workers and the count, where the
+  arrows then go to who is beside; Enter opens; Esc closes the list, then the screen. The pointer resting
+  on somebody moves the cursor there. A chat from the sidebar, a worker or a row of the list, dragged onto
+  anybody at a table, is filed there.
+- **The tree** (`org/view/select.rs`, `tree.rs`): the select screen where the picture has no room (its
+  part of the window is under 960x660 device pixels), or when the daemon has a person or a seat the
+  picture has no place for. The top person above, the managers in a row, wires between them, all as large as the window allows;
   beside the top one, whom the cursor is on and who sits there (model, effort in five pips, what they
   are doing); below, that person's branches as small boxes, newest first, which scroll. Two seats share
   a box with a `vs`. Arrows move the `1P` cursor (Down goes into the branches), Enter or a click opens,
@@ -990,7 +1002,8 @@ VS Code (`docs/smooth.md` has the sources):
 - The org's screens are the exception, because the movement is the news there: the two cards of a round
   turn over in 420 ms, the view slides to another person in 320 ms, `ROUND 2` and `FIGHT!` stand for
   1.1 s over the page (they take no input), and the heads change frame every 420 ms (every second beside
-  a transcript, and only while somebody works or waits). Low power and "reduce motion" stop all of it.
+  a transcript, and only while somebody works or waits). The select screen's picture moves in frames of
+  its own, redrawn when one changes and at most ten times a second. Low power and "reduce motion" stop all of it.
 - Motion runs at the display's own rate: never cap a transition's frame rate, and let it dirty only
   what it moves (the panels are `.cached` leaves). A leaving element keeps no hover handler.
 - Hover, selection, tab switches and typing are instant. Motion never blocks input.
