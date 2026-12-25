@@ -1525,10 +1525,11 @@ impl ClaudeDriver {
         } else {
             String::new()
         };
-        let link = call
-            .as_ref()
-            .filter(|c| c.name == "Artifact")
-            .and_then(|c| artifact_link(&c.input, &output, &line["tool_use_result"]));
+        let link = call.as_ref().and_then(|c| match c.name.as_str() {
+            "Artifact" => artifact_link(&c.input, &output, &line["tool_use_result"]),
+            name if names_artifact_page(name) => artifact_page_link(&c.input, &output),
+            _ => None,
+        });
         let result = done(
             format!("{id}:result"),
             ItemKind::ToolResult,
@@ -2738,6 +2739,66 @@ fn artifact_link(input: &Value, output: &str, data: &Value) -> Option<ArtifactLi
     })
 }
 
+/// Whether `name` is a tool of Claude Code's built-in MCP server `claude-artifacts` (it replaced
+/// the `Artifact` tool around 2.1.337) whose answer is about one page: made, changed or looked up.
+/// The server's other tools keep the plain row: `read_artifact` answers with the page's own text,
+/// `list_artifacts` names many pages, `db_write` has an address without a title.
+fn names_artifact_page(name: &str) -> bool {
+    name.strip_prefix("mcp__claude-artifacts__")
+        .is_some_and(|t| {
+            matches!(
+                t,
+                "publish_files"
+                    | "publish_version"
+                    | "edit_version"
+                    | "create_from_type"
+                    | "get_artifact"
+            )
+        })
+}
+
+/// The page a `claude-artifacts` call points at. Its answer is text blocks: a JSON object on the
+/// first line that starts with `{` (a marker line can come before it), then maybe a note meant for
+/// Claude. Only that object's `url` counts, and only on claude.ai: an answer can quote other
+/// pages, so the text is not searched. `seq` is the version's number (`version` is an id), and
+/// `appliedOver` says the call changed an existing page.
+fn artifact_page_link(input: &Value, output: &str) -> Option<ArtifactLink> {
+    let mut at = 0;
+    let start = output.split_inclusive('\n').find_map(|l| {
+        let here = at;
+        at += l.len();
+        l.starts_with('{').then_some(here)
+    })?;
+    let data = serde_json::Deserializer::from_str(&output[start..])
+        .into_iter::<Value>()
+        .next()?
+        .ok()?;
+    let url = data["url"]
+        .as_str()
+        .filter(|u| u.starts_with("https://claude.ai/"))?
+        .to_owned();
+    let named = |v: &Value| {
+        v.as_str()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+    };
+    let title = named(&data["title"])
+        .or_else(|| named(&input["title"]))
+        .or_else(|| named(&input["artifact_title"]))
+        .or_else(|| {
+            let path = named(&input["files"][0]["path"])?;
+            Some(path.rsplit('/').next().unwrap_or(&path).to_owned())
+        })
+        .unwrap_or_else(|| "page".to_owned());
+    Some(ArtifactLink {
+        url,
+        title,
+        version: data["seq"].as_u64(),
+        updated: data.get("appliedOver").is_some(),
+    })
+}
+
 /// The question of a permission ask about `what` (its title, description or tool name). A text
 /// that already asks (the sandbox's "Allow network connection to example.com?") is the question.
 fn allow_prompt(what: &str) -> String {
@@ -3508,6 +3569,199 @@ mod tests {
         assert_eq!(link["url"], "https://claude.ai/artifact/AbC123");
         assert_eq!(link["title"], "FEMME artifact test");
         assert_eq!(link["version"], 1);
+    }
+
+    // ---- the claude-artifacts MCP server (shapes of claude 2.1.357, made-up values) -----------
+
+    const PUBLISH: &str = "mcp__claude-artifacts__publish_files";
+    const NOTE: &str = "When you tell the user, say you created or updated the artifact.";
+
+    /// The answer of a call that made or changed a page: one line of JSON.
+    fn page_json(seq: u64, over: Option<&str>) -> String {
+        let mut v = json!({"contract":"0.0.0","favicon":"","folder_audience":"owner",
+            "history":["1700000000-ab12"],"icon":"Chat","own_file_count":1,"read":"owner",
+            "seq":seq,"slug":"0b7c5b1e-0000-4000-8000-000000000000","title":"Lesson tree",
+            "updated_at":"2026-01-01T09:00:00Z","url":"https://claude.ai/artifact/AbC123",
+            "version":"1700000000-ab12"});
+        if let Some(o) = over {
+            v["appliedOver"] = json!(o);
+        }
+        v.to_string()
+    }
+
+    #[test]
+    fn a_claude_artifacts_publish_links_its_page() {
+        let input = json!({"files":[{"path":"/tmp/x/page.html"}]});
+        // a first publish: the JSON line, then a note meant for Claude
+        assert_eq!(
+            artifact_page_link(&input, &format!("{}\n{NOTE}", page_json(1, None))),
+            Some(ArtifactLink {
+                url: "https://claude.ai/artifact/AbC123".into(),
+                title: "Lesson tree".into(),
+                version: Some(1),
+                updated: false,
+            })
+        );
+        // a change, by `publish_files` on an existing page or by `edit_version`
+        let changed = format!("{}\n{NOTE}", page_json(3, Some("1700000000-ab12")));
+        for input in [&input, &json!({"old_string":"a","new_string":"b"})] {
+            assert_eq!(
+                artifact_page_link(input, &changed),
+                Some(ArtifactLink {
+                    url: "https://claude.ai/artifact/AbC123".into(),
+                    title: "Lesson tree".into(),
+                    version: Some(3),
+                    updated: true,
+                })
+            );
+        }
+        // `get_artifact`: address and title, no `seq`; a marker line can come first
+        let got = "<artifact-content-authored-by-others/>\n{\"title\":\"Lesson tree\",\"url\":\"https://claude.ai/artifact/AbC123\",\"version\":\"1700000000-ab12\"}";
+        assert_eq!(
+            artifact_page_link(&json!({"artifact":"AbC123"}), got),
+            Some(ArtifactLink {
+                url: "https://claude.ai/artifact/AbC123".into(),
+                title: "Lesson tree".into(),
+                version: None,
+                updated: false,
+            })
+        );
+    }
+
+    #[test]
+    fn a_claude_artifacts_title_falls_back_to_the_call() {
+        let out = r#"{"seq":1,"url":"https://claude.ai/artifact/AbC123","title":" "}"#;
+        let title = |input: Value| artifact_page_link(&input, out).unwrap().title;
+        assert_eq!(
+            title(json!({"title":"Mine","artifact_title":"Other"})),
+            "Mine"
+        );
+        assert_eq!(
+            title(json!({"artifact_title":"Other","files":[{"path":"a/b.html"}]})),
+            "Other"
+        );
+        assert_eq!(title(json!({"files":[{"path":"a/b.html"}]})), "b.html");
+        assert_eq!(title(json!({})), "page");
+    }
+
+    /// The `link` of the result item of one call of `name` answered with `content` (also sent as
+    /// `tool_use_result`, as the CLI does for MCP tools).
+    fn link_of(name: &str, input: Value, content: Value, is_error: bool) -> Value {
+        let mut f = Feed::new();
+        f.line(json!({"type":"assistant","message":{"id":"m1","type":"message","role":"assistant","content":[
+            {"type":"tool_use","id":"t1","name":name,"input":input}]},
+            "session_id":"s","parent_tool_use_id":null,"uuid":"u1"}));
+        let ev = f.line(
+            json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result",
+            "tool_use_id":"t1","is_error":is_error,"content":content.clone()}]},
+            "session_id":"s","parent_tool_use_id":null,"uuid":"u2","tool_use_result":content}),
+        );
+        ev.iter()
+            .find_map(|e| match e {
+                AgentEvent::ItemCompleted { id, body, .. } if id == "t1:result" => {
+                    Some(body["link"].clone())
+                }
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    fn blocks(texts: &[&str]) -> Value {
+        texts
+            .iter()
+            .map(|t| json!({"type":"text","text":t}))
+            .collect()
+    }
+
+    #[test]
+    fn a_claude_artifacts_result_item_carries_the_link() {
+        let input = json!({"files":[{"path":"/tmp/x/page.html"}],"title":"Lesson tree"});
+        let link = link_of(
+            PUBLISH,
+            input.clone(),
+            blocks(&[&page_json(1, None), NOTE]),
+            false,
+        );
+        assert_eq!(
+            link,
+            json!({"url":"https://claude.ai/artifact/AbC123","title":"Lesson tree","version":1,"updated":false})
+        );
+        let link = link_of(
+            "mcp__claude-artifacts__edit_version",
+            json!({"old_string":"a","new_string":"b"}),
+            blocks(&[&page_json(2, Some("1700000000-ab12")), NOTE]),
+            false,
+        );
+        assert_eq!(
+            (&link["version"], &link["updated"]),
+            (&json!(2), &json!(true))
+        );
+    }
+
+    #[test]
+    fn other_claude_artifacts_answers_stay_plain() {
+        let page = page_json(1, None);
+        let plain = |tool: &str, texts: &[&str]| {
+            let name = format!("mcp__claude-artifacts__{tool}");
+            link_of(&name, json!({}), blocks(texts), false)
+        };
+        // many pages, no page, an address without a title
+        assert_eq!(
+            plain("list_artifacts", &[&format!("[{page}]")]),
+            Value::Null
+        );
+        assert_eq!(plain("list_artifacts", &[&page]), Value::Null);
+        assert_eq!(plain("guide", &["How to make a page ..."]), Value::Null);
+        assert_eq!(
+            plain(
+                "db_write",
+                &[r#"{"url":"https://claude.ai/artifact/AbC123","rows":1}"#]
+            ),
+            Value::Null
+        );
+        // a page's own text that names another page
+        assert_eq!(
+            plain(
+                "read_artifact",
+                &["<h1>Notes</h1>\nsee https://claude.ai/artifact/Zz9\n{\"url\":\"https://claude.ai/artifact/Zz9\"}"]
+            ),
+            Value::Null
+        );
+        // an answer that names no page, or one elsewhere, although the text quotes an address
+        assert_eq!(
+            plain(
+                "create_from_type",
+                &[
+                    r#"{"status":"pending","type":"dashboard"}"#,
+                    "like https://claude.ai/artifact/Zz9"
+                ]
+            ),
+            Value::Null
+        );
+        assert_eq!(
+            plain(
+                "create_from_type",
+                &["Pick a type first: https://claude.ai/artifact/Zz9"]
+            ),
+            Value::Null
+        );
+        assert_eq!(
+            plain(
+                "publish_files",
+                &[r#"{"url":"https://example.com/artifact/AbC123","seq":1}"#]
+            ),
+            Value::Null
+        );
+        // another server's tool of the same name
+        assert_eq!(
+            link_of(
+                "mcp__other__publish_files",
+                json!({}),
+                blocks(&[&page]),
+                false
+            ),
+            Value::Null
+        );
     }
 
     // ---- the context window (shapes of claude 2.1.302, made-up numbers) ----------------------
