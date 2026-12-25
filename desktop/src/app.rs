@@ -88,6 +88,9 @@ mod actions_def {
             FocusPrev,
             ToggleBoard,
             ToggleOrg,
+            TalkLeft,
+            TalkBoth,
+            TalkRight,
             BackgroundAll
         ]
     );
@@ -112,7 +115,8 @@ macro_rules! modkey {
 /// Binds the shell's keys: mod+b moves the shown chat's foreground tasks to the background (as
 /// in Claude Code), mod+shift+b the sidebar, mod+j the terminal tab, mod+k closes the right-hand panel, F6 and shift+F6
 /// walk the focus, mod+shift+d the
-/// drawing board, mod+shift+o the org chart. (The accounts card and the
+/// drawing board, mod+shift+o the org chart. In a pair's view mod+1, 2 and 3 move the switch over
+/// the message box (left lead, both, right lead). (The accounts card and the
 /// board hear escape themselves.) The board has the keyboard while it is open, so the "Femme"
 /// context, which holds all of these but the last, is off then; the board's key has no context, so it
 /// closes the board too.
@@ -128,6 +132,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-f6", FocusPrev, Some("Femme")),
         KeyBinding::new(modkey!("shift-d"), ToggleBoard, None),
         KeyBinding::new(modkey!("shift-o"), ToggleOrg, Some("Femme")),
+        KeyBinding::new(modkey!("1"), TalkLeft, Some("Femme")),
+        KeyBinding::new(modkey!("2"), TalkBoth, Some("Femme")),
+        KeyBinding::new(modkey!("3"), TalkRight, Some("Femme")),
     ]);
 }
 
@@ -1221,6 +1228,9 @@ impl Render for FemmeApp {
             .on_action(cx.listener(|t, _: &FocusPrev, window, cx| t.focus_cycle(true, window, cx)))
             .on_action(cx.listener(|t, _: &ToggleBoard, window, cx| t.toggle_board(window, cx)))
             .on_action(cx.listener(|t, _: &ToggleOrg, window, cx| t.toggle_org(window, cx)))
+            .on_action(cx.listener(|t, _: &TalkLeft, _, cx| t.turn_switch(0, cx)))
+            .on_action(cx.listener(|t, _: &TalkBoth, _, cx| t.turn_switch(1, cx)))
+            .on_action(cx.listener(|t, _: &TalkRight, _, cx| t.turn_switch(2, cx)))
             .on_key_down(cx.listener(Self::org_key))
             .size_full()
             .relative()

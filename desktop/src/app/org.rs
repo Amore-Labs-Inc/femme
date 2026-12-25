@@ -103,6 +103,14 @@ impl FemmeApp {
         cx.notify();
     }
 
+    /// mod+1, 2, 3: a pair's switch goes to its place `n`, wherever in the window the keyboard is.
+    /// With no pair on show the key is whoever's it is.
+    pub(super) fn turn_switch(&mut self, n: usize, cx: &mut Context<Self>) {
+        if !self.org_view.update(cx, |v, cx| v.turn_switch(n, cx)) {
+            cx.propagate();
+        }
+    }
+
     /// mod+shift+o, the sidebar's button and the head in the corner: the select screen opens on the
     /// person of the chat on show, or closes. Without an org on the daemon there is nothing to open.
     pub(super) fn toggle_org(&mut self, window: &mut Window, cx: &mut Context<Self>) {

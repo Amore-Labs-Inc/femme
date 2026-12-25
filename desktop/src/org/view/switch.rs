@@ -6,8 +6,10 @@ use gpui::{
     div, px, Context, Div, InteractiveElement as _, ParentElement as _, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _,
 };
+use gpui_component::tooltip::Tooltip;
 
-use super::OrgView;
+use super::{OrgEvent, OrgView};
+use crate::app::{TalkBoth, TalkLeft, TalkRight};
 use crate::org::head::{self, GRID};
 use crate::org::model::{Person, Seat, FIGHT};
 use crate::theme::{accent, ink, muted, neon, panel, paper, text_on, FONT_PIXEL, RULE};
@@ -19,6 +21,21 @@ const HIGH: f32 = 30.;
 const SWORD: f32 = 1.5;
 
 impl OrgView {
+    /// The switch of the pair on show goes to its place `n`, from the left. False with no pair there.
+    pub(crate) fn turn_switch(&mut self, n: usize, cx: &mut Context<Self>) -> bool {
+        let Some(who) = self.pair().map(str::to_owned) else {
+            return false;
+        };
+        self.org.update(cx, |o, cx| {
+            let person = o.data().and_then(|d| d.person(&who));
+            let to = person.and_then(|p| p.places()[n]).map(str::to_owned);
+            if let Some(to) = to {
+                o.talk_to(&who, &to, cx);
+            }
+        });
+        true
+    }
+
     /// The switch of `person`, with who gets the next message in words beside it.
     pub(super) fn switch(&self, person: &Person, beat: bool, cx: &mut Context<Self>) -> Div {
         let alone = person.alone().map(|s| s.key.as_str());
@@ -97,6 +114,7 @@ impl OrgView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let (who, there) = (person.id.clone(), to.to_owned());
+        let place = person.places().iter().position(|p| *p == Some(to));
         div()
             .id(SharedString::from(format!("org-to-{to}")))
             .flex()
@@ -105,6 +123,15 @@ impl OrgView {
             .gap(px(6.))
             .h_full()
             .px(px(10.))
+            .tooltip(move |window, cx| {
+                let tip = Tooltip::new("Who gets your next message");
+                match place {
+                    Some(0) => tip.action(&TalkLeft, Some("Femme")),
+                    Some(1) => tip.action(&TalkBoth, Some("Femme")),
+                    _ => tip.action(&TalkRight, Some("Femme")),
+                }
+                .build(window, cx)
+            })
             .font_family(FONT_PIXEL)
             .text_size(px(22.))
             .line_height(px(20.))
@@ -114,10 +141,12 @@ impl OrgView {
                     .bg(paper())
                     .text_color(muted())
                     .cursor_pointer()
-                    .hover(|s| s.bg(accent()).text_color(ink()))
-                    .on_click(cx.listener(move |t, _, _, cx| {
-                        t.org.update(cx, |o, cx| o.talk_to(&who, &there, cx));
-                    })),
+                    .hover(|s| s.bg(accent()).text_color(ink())),
             })
+            .on_click(cx.listener(move |t, _, _, cx| {
+                t.org.update(cx, |o, cx| o.talk_to(&who, &there, cx));
+                // the click took the keyboard: what is typed next belongs in the message box
+                cx.emit(OrgEvent::Page);
+            }))
     }
 }

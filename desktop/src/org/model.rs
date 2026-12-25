@@ -173,6 +173,15 @@ impl Person {
     pub fn alone(&self) -> Option<&Seat> {
         self.seat(&self.to).filter(|_| self.is_pair())
     }
+
+    /// The switch's places from left to right: the left lead, both, the right lead.
+    pub fn places(&self) -> [Option<&str>; 3] {
+        let seat = |n: usize| self.seats.get(n).map(|s| s.key.as_str());
+        match self.has_switch() {
+            true => [seat(0), Some(FIGHT), seat(1)],
+            false => [None; 3],
+        }
+    }
 }
 
 /// A manager's offer to move the user to someone else.

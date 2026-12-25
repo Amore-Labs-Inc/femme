@@ -857,7 +857,9 @@ sends nothing anywhere.
   from the sidebar or from the branches onto a person is filed there.
 - **The switch** (`org/view/switch.rs`): above the message box of a pair, Astra | Fight | Opus with the
   leads' heads. The lit part is who gets the next message; a hint under it says so. A click moves it
-  (`POST /api/org/talk`); `run with X` moves it too. On one lead, the header reads SOLO and the other
+  (`POST /api/org/talk`), and so do mod+1 (left lead), mod+2 (both) and mod+3 (right lead) from
+  anywhere in the window; what is typed and attached stays in the message box, which has the keyboard
+  again after a click. `run with X` moves it too. On one lead, the header reads SOLO and the other
   lead steps back. The messages to one lead alone are drawn in `org/view/talk.rs`, in one window with
   its answers, a `its own chat` link, and `say it again` on a failed one.
 - **The versus screen** (`org/view/versus.rs`, `round.rs`): what opens for a person with two seats. The

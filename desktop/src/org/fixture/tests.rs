@@ -64,6 +64,12 @@ fn one_lead_alone_until_the_switch_moves() {
     let mut fake = Fixture::new("open", now);
     let rounds = fake.look(now).rounds_of("femme").len();
     let to = |to: &str| json!({"person": "femme", "to": to});
+    // the keys go by place: left lead, both, right lead, and nowhere for a manager who is alone
+    let org = fake.look(now);
+    let pair = org.person("femme").unwrap();
+    let seat = |n: usize| Some(pair.seats[n].key.as_str());
+    assert_eq!(pair.places(), [seat(0), Some(FIGHT), seat(1)]);
+    assert_eq!(org.person("cola").unwrap().places(), [None; 3]);
     fake.post("talk", &to("opus"), now).unwrap();
     let say = json!({"person": "femme", "text": "only you"});
     fake.post("say", &say, now).unwrap();
