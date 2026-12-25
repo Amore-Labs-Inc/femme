@@ -7,7 +7,11 @@
 //! and saying in words what is wrong with it. A scene that does not read is never half drawn; the
 //! tree is shown.
 
+pub mod art;
 pub mod pick;
+
+#[cfg(test)]
+mod tests;
 
 use std::collections::{BTreeMap, HashMap};
 
