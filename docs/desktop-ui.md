@@ -210,6 +210,20 @@ Keep it current: when your module's public API changes, edit your section in the
   itself when there is room. It also leaves the screen with its chat and returns with it. While it is
   away, or when there is no room to begin with, the button opens the lightbox. Videos and documents
   do not open beside. The co-leads' view draws no pictures, so it has none.
+  The picture zooms and pans (`zoom.rs` holds the maths, `app/dock.rs` the tile). The wheel and a
+  trackpad pinch zoom about the pointer; `−`, the percentage, `+` and `fit` sit in the title bar, and
+  one picture pixel is one screen pixel at 100%. From 100% up the buttons stop at whole steps (100,
+  200, 300 …); the wheel may stop between them. The range runs from fitted to eight times the real
+  size, and a small picture may go further (at least twice its fitted size). A press in the picture
+  and a drag moves it: a press that moves less than 4 px is a click, which takes the keyboard as it
+  always did, and a double click fits. The picture stays in view, and one smaller than the tile in a
+  direction stays centred there. From 100% up the pixels are drawn hard-edged (a nearest-neighbour
+  copy made for the tile's size, because the toolkit has no sharp scaling); below it the picture is
+  smoothed. With the keyboard on the picture: `+` and `-` step, `0` fits, and the arrows move it.
+  A new picture starts fitted; the same picture keeps its zoom while it steps aside or its chat is
+  away, and a closed and reopened one starts fitted. A resized tile keeps a fitted picture fitted and
+  otherwise keeps the middle. The wheel over the picture does not scroll the chat; over the chat it
+  does not zoom. A picture whose size cannot be read (an SVG) is drawn fitted, without zoom.
 - **Chats talk to each other**: from a shell in any chat, whatever harness runs it (Claude Code,
   opencode, pi, Antigravity, Codex), `femmed chats` lists the open chats, `femmed read <chat>`
   prints one's latest messages, `femmed send <chat> "<text>"` sends it a message (after its
