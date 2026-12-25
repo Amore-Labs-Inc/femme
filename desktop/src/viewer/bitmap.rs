@@ -247,6 +247,8 @@ impl ImageView {
         let release = cx.on_release(|this, cx: &mut App| {
             // The window's texture atlas keeps a decoded picture until told to let go.
             if let State::Ready(d) = &this.state {
+                // Runs as the view is dropped, after the event that dropped it: the window is back in the
+                // app, so None reaches its texture.
                 cx.drop_image(d.image.clone(), None);
             }
         });
