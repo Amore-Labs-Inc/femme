@@ -322,11 +322,26 @@ impl Pointer {
         self.clicked = false;
     }
 
-    /// The button came up, or was never down: what was held ends, and it counts as a click only when
-    /// the pointer did not move past the slop.
-    pub fn release(&mut self) {
-        self.clicked = matches!(self.hold, Hold::Picture { moved: false, .. });
+    /// The button came up at `at` (logical pixels): what was held ends. It was a click only when the
+    /// picture was held and the pointer is still where it was pressed.
+    pub fn release(&mut self, at: Vec2) {
+        self.clicked = match self.hold {
+            Hold::Picture { from, moved, .. } => {
+                !moved && !dragging(Vec2::new(at.x - from.x, at.y - from.y))
+            }
+            _ => false,
+        };
         self.hold = Hold::Nothing;
+    }
+
+    /// The pointer moved with no button down. A hand is never quite still between the two clicks of
+    /// a double click, so the click before stays one. Something still held was let go where this
+    /// tile did not hear of it: it ends, and was no click.
+    pub fn hover(&mut self) {
+        if self.hold != Hold::Nothing {
+            self.hold = Hold::Nothing;
+            self.clicked = false;
+        }
     }
 
     /// The zoom for the pointer at `to` (logical pixels) while the picture is held, in a box of `boxed`
@@ -705,7 +720,7 @@ mod tests {
             .moved_to(v(160., 100.), boxed, size, 1.)
             .expect("a drag pans");
         assert_eq!(panned, pan(zoom, boxed, size, v(60., 0.)));
-        p.release();
+        p.release(v(160., 100.));
     }
 
     #[test]
@@ -738,13 +753,13 @@ mod tests {
             None,
             "while the edge is held the picture is not panned"
         );
-        p.release();
+        p.release(v(200., 10.));
         p.press(v(10., 10.), Some(zoom), 1);
         assert!(
             p.moved_to(v(200., 10.), boxed, size, 1.).is_some(),
             "after the edge is let go, a press pans again"
         );
-        p.release();
+        p.release(v(200., 10.));
     }
 
     #[test]
@@ -774,12 +789,12 @@ mod tests {
         };
         let mut p = Pointer::default();
         assert!(!p.press(v(100., 100.), Some(zoom), 1));
-        p.release();
+        p.release(v(100., 100.));
         assert!(
             p.press(v(100., 100.), Some(zoom), 2),
             "the second of a clean pair fits"
         );
-        p.release();
+        p.release(v(100., 100.));
         assert!(
             !p.press(v(100., 100.), Some(zoom), 3),
             "a third click does not fit again"
@@ -796,16 +811,56 @@ mod tests {
         let mut p = Pointer::default();
         p.press(v(100., 100.), Some(zoom), 1);
         assert!(p.moved_to(v(160., 100.), boxed, size, 1.).is_some());
-        p.release();
+        p.release(v(160., 100.));
         assert!(
             !p.press(v(160., 100.), Some(zoom), 2),
             "a quick press after a drag is not a double click"
         );
-        p.release();
+        p.release(v(160., 100.));
         // A drag that moves a little and ends at once is no click either.
         p.press(v(100., 100.), Some(zoom), 1);
         assert!(p.moved_to(v(120., 100.), boxed, size, 1.).is_some());
-        p.release();
+        p.release(v(120., 100.));
+        assert!(!p.press(v(100., 100.), Some(zoom), 2));
+    }
+
+    #[test]
+    fn a_hand_that_moves_a_little_between_the_clicks_still_double_clicks() {
+        let zoom = Zoom::At {
+            scale: 2.,
+            centre: v(500., 300.),
+        };
+        let mut p = Pointer::default();
+        p.press(v(100., 100.), Some(zoom), 1);
+        p.release(v(101., 100.));
+        // The pointer wanders with no button down, as many times as the mouse says so.
+        p.hover();
+        p.hover();
+        assert!(p.press(v(102., 101.), Some(zoom), 2));
+    }
+
+    #[test]
+    fn a_drag_the_mouse_told_only_at_its_end_is_no_click() {
+        let zoom = Zoom::At {
+            scale: 2.,
+            centre: v(500., 300.),
+        };
+        let mut p = Pointer::default();
+        p.press(v(100., 100.), Some(zoom), 1);
+        // No move came between the press and the release, but they are 60 px apart.
+        p.release(v(160., 100.));
+        assert!(!p.press(v(160., 100.), Some(zoom), 2));
+    }
+
+    #[test]
+    fn a_hold_let_go_outside_the_tile_is_no_click() {
+        let zoom = Zoom::At {
+            scale: 2.,
+            centre: v(500., 300.),
+        };
+        let mut p = Pointer::default();
+        p.press(v(100., 100.), Some(zoom), 1);
+        p.hover();
         assert!(!p.press(v(100., 100.), Some(zoom), 2));
     }
 

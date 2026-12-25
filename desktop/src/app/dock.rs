@@ -575,7 +575,7 @@ impl Dock {
     /// The pointer moved: a held picture follows it.
     fn drag_to(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
         if ev.pressed_button != Some(MouseButton::Left) {
-            self.pointer.release();
+            self.pointer.hover();
             return;
         }
         let Some((boxed, size, _)) = self.frame() else {
@@ -843,7 +843,10 @@ impl Render for Dock {
             .on_mouse_move(cx.listener(|d, ev: &MouseMoveEvent, _, cx| d.drag_to(ev, cx)))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|d, _: &MouseUpEvent, _, _| d.pointer.release()),
+                cx.listener(|d, ev: &MouseUpEvent, _, _| {
+                    let at = Vec2::new(f32::from(ev.position.x), f32::from(ev.position.y));
+                    d.pointer.release(at);
+                }),
             )
             .child(win().size_full().overflow_hidden().child(head).child(body))
             .child(grip)
