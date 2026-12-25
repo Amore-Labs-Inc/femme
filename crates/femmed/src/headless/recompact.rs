@@ -255,12 +255,14 @@ impl Actor {
         if self.recompact.is_some() {
             return false;
         }
+        // a display name was never given to the agent: nothing to come back to
         let row = d.session(self.sid).ok().and_then(|s| s.model);
+        let row = model_id(self.sid, row);
         self.astray = is_haiku(model)
             && !self.haiku_asked
             && self.agent == Agent::Claude
             && self.machine.phase == Phase::Headless
-            && row.is_some_and(|m| !m.is_empty() && !is_haiku(&m));
+            && row.is_some_and(|m| !is_haiku(&m));
         // an answer to an earlier pick leaves a Haiku picked after it asked for
         if is_haiku(model) && !self.astray {
             self.haiku_asked = false;
