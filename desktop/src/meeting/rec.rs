@@ -17,8 +17,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::cut::RATE_MS;
 
-/// A difference between the clock and the samples above this starts a new file.
-const JUMP: i64 = 1_500;
+/// Samples that stay this far behind the clock, or ahead of it, for [`JUMP_FOR`] start a new file:
+/// there was a gap (the laptop slept, a device went), and what comes after must keep its time.
+const JUMP: i64 = 200;
+const JUMP_FOR: i64 = 1_000;
+/// A track without any data for this long has stopped.
+const STOPPED: i64 = 3_000;
 /// A loudest sample up to this is silence.
 const SILENT: u16 = 8;
 const ECHO_FREE: &str = "femme_meeting_voice";
@@ -58,6 +62,8 @@ impl Devices {
 struct Shared {
     stop: AtomicBool,
     children: Mutex<Vec<(&'static str, Child)>>,
+    /// When data last came of the microphone and of the computer's sound, silent or not.
+    flow: [AtomicI64; 2],
     /// The microphone gives no signal ([`Signal`]).
     mic_dead: AtomicBool,
     /// When the computer last played anything but silence.
@@ -77,6 +83,9 @@ impl Recorder {
     pub fn start(dir: &Path) -> Self {
         let shared = Arc::new(Shared::default());
         shared.sys_heard.store(now(), Ordering::Relaxed);
+        for f in &shared.flow {
+            f.store(now(), Ordering::Relaxed);
+        }
         let (mic, sound) = Devices::pick().props();
         let run = |track: &'static str, props: String, echo: Option<String>| {
             let (shared, dir) = (shared.clone(), dir.to_owned());
@@ -89,7 +98,10 @@ impl Recorder {
             run("sys", sound.clone(), None),
             run(
                 "voice",
-                format!("target.object = {ECHO_FREE} node.dont-fallback = true"),
+                // dont-move: when a device goes, WirePlumber otherwise takes this track off the canceller
+                format!(
+                    "target.object = {ECHO_FREE} node.dont-fallback = true node.dont-move = true"
+                ),
                 Some(echo_conf(&mic, &sound)),
             ),
         ];
@@ -98,7 +110,18 @@ impl Recorder {
 
     /// Why the recording is not whole, when it is not.
     pub fn trouble(&self) -> Option<String> {
-        self.shared.trouble.lock().ok().and_then(|t| t.clone())
+        let said = self.shared.trouble.lock().ok().and_then(|t| t.clone());
+        let stopped = |i: usize| now() - self.shared.flow[i].load(Ordering::Relaxed) > STOPPED;
+        said.or_else(|| match (stopped(0), stopped(1)) {
+            (true, true) => Some("Nothing is being recorded: no sound device answers".into()),
+            (true, false) => {
+                Some("Your microphone is not being recorded: is it plugged in?".into())
+            }
+            (false, true) => {
+                Some("The others are not being recorded: no speakers or headphones".into())
+            }
+            _ => None,
+        })
     }
 
     /// Whether the microphone gives no signal, how long the computer has been silent, and how much
@@ -137,6 +160,7 @@ fn keep_recording(s: &Shared, dir: &Path, track: &'static str, props: &str, echo
                 continue;
             }
         }
+        let began = now();
         if let Err(why) = record(s, dir, track, props) {
             if let Ok(mut t) = s.trouble.lock() {
                 *t = Some(why);
@@ -146,7 +170,10 @@ fn keep_recording(s: &Shared, dir: &Path, track: &'static str, props: &str, echo
             c.kill().ok();
             c.wait().ok();
         }
-        wait(s, 500);
+        // a canceller that ends at once would, started again and again, disturb the tracks that
+        // matter; the raw microphone stands in meanwhile
+        let failing = echo.is_some() && now() - began < 10_000;
+        wait(s, if failing { 20_000 } else { 500 });
     }
 }
 
@@ -208,6 +235,7 @@ fn record(s: &Shared, dir: &Path, track: &'static str, props: &str) -> Result<()
     let mut odd: Option<u8> = None;
     let mut signal = Signal::new(now());
     let mut file: Option<(File, i64, i64)> = None; // file, its start, samples in it
+    let mut off: Option<i64> = None; // since when the samples and the clock disagree
     let result = loop {
         let n = match out.read(&mut buf[usize::from(odd.is_some())..]) {
             Ok(0) | Err(_) => break Ok(()),
@@ -228,16 +256,23 @@ fn record(s: &Shared, dir: &Path, track: &'static str, props: &str) -> Result<()
             .max();
         let sounds = peak > Some(SILENT);
         if track == "me" {
-            let dead = signal.dead(sounds, at, muted);
+            let dead = signal.dead(sounds, at, microphone);
             s.mic_dead.store(dead, Ordering::Relaxed);
         } else if track == "sys" && sounds {
             s.sys_heard.store(at, Ordering::Relaxed);
             s.sys_sound.fetch_add(samples / RATE_MS, Ordering::Relaxed);
         }
-        let jumped = file
+        if let Some(f) = ["me", "sys"].iter().position(|t| *t == track) {
+            s.flow[f].store(at, Ordering::Relaxed);
+        }
+        let apart = file
             .as_ref()
             .is_some_and(|(_, start, len)| (at - start - (len + samples) / RATE_MS).abs() > JUMP);
+        // a busy computer hands over late what it then catches up with: only a lasting gap is one
+        off = if apart { off.or(Some(at)) } else { None };
+        let jumped = off.is_some_and(|since| at - since >= JUMP_FOR);
         if jumped || file.is_none() {
+            off = None;
             let start = at - samples / RATE_MS;
             match File::create_new(dir.join(format!("{track}-{start}.pcm"))) {
                 Ok(f) => file = Some((f, start, 0)),
@@ -260,7 +295,8 @@ fn record(s: &Shared, dir: &Path, track: &'static str, props: &str) -> Result<()
 
 /// Whether a microphone gives a signal. A person who only listens is not a dead microphone: a room
 /// has a noise of its own, and a headset that sends pure silence while nobody speaks was heard
-/// before. So one that was heard counts as dead only when the system says it is muted.
+/// before. So one that was heard counts as dead only when the system says it is muted, or that there
+/// is none: with the last one unplugged, PipeWire goes on handing over silence.
 struct Signal {
     heard: bool,
     /// The last sound, or the start.
@@ -279,28 +315,52 @@ impl Signal {
         }
     }
 
-    /// Takes in one moment; asks `muted` every 5 s of silence at most.
-    fn dead(&mut self, sounds: bool, at: i64, muted: impl Fn() -> bool) -> bool {
+    /// Takes in one moment; asks `microphone` every 3 s of silence at most.
+    fn dead(&mut self, sounds: bool, at: i64, microphone: impl Fn() -> Mic) -> bool {
         if sounds {
             (self.heard, self.since, self.dead) = (true, at, false);
-        } else if at - self.since > 20_000 && at - self.looked >= 5_000 {
+        } else if at - self.since >= 3_000 && at - self.looked >= 3_000 {
             self.looked = at;
-            self.dead = !self.heard || muted();
+            let mic = microphone();
+            let long = at - self.since > 20_000;
+            self.dead = mic == Mic::None || long && (!self.heard || mic == Mic::Muted);
         }
         self.dead
     }
 }
 
-/// Whether the system's microphone is muted; not known counts as no.
-fn muted() -> bool {
-    Command::new("wpctl")
+/// The system's default microphone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mic {
+    On,
+    Muted,
+    None,
+}
+
+/// What the system says of its microphone; when it cannot be asked, that it is there.
+fn microphone() -> Mic {
+    let o = Command::new("wpctl")
         .args(["get-volume", "@DEFAULT_AUDIO_SOURCE@"])
-        .output()
-        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("[MUTED]"))
+        .output();
+    o.map_or(Mic::On, |o| {
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        said(&(text(&o.stdout) + &text(&o.stderr)))
+    })
+}
+
+fn said(wpctl: &str) -> Mic {
+    if wpctl.contains("[MUTED]") {
+        Mic::Muted
+    } else if wpctl.contains("is not a valid ID") {
+        Mic::None
+    } else {
+        Mic::On
+    }
 }
 
 /// The echo canceller's own small PipeWire process: it hears the microphone and what the speakers
-/// play, and offers the difference as a source nobody else picks (its priority is the lowest).
+/// play, and offers the difference as an internal source: with every microphone gone it would
+/// otherwise become the system's default, and the recording would hear itself with no warning.
 fn echo_conf(mic: &str, sound: &str) -> String {
     format!(
         "context.properties = {{ log.level = 1 }}
@@ -320,7 +380,7 @@ context.modules = [
       audio.channels = 1
       audio.position = [ MONO ]
       capture.props = {{ node.name = femme_meeting_mic {mic} }}
-      source.props = {{ node.name = {ECHO_FREE} node.description = \"FEMME meeting\" priority.session = 1 priority.driver = 1 }}
+      source.props = {{ node.name = {ECHO_FREE} node.description = \"FEMME meeting\" media.class = Audio/Source/Internal }}
       sink.props = {{ node.name = femme_meeting_speakers {sound} }}
     }}
   }}
@@ -514,19 +574,33 @@ mod tests {
     #[test]
     fn a_microphone_without_a_signal_is_not_a_person_who_listens() {
         // 40 s of one kind of moment, and what is said at their end
-        let run = |s: &mut Signal, from: i64, sounds: bool, muted: bool| {
+        let run = |s: &mut Signal, from: i64, sounds: bool, mic: Mic| {
             (from..from + 40_000)
                 .step_by(100)
-                .map(|at| s.dead(sounds, at, || muted))
+                .map(|at| s.dead(sounds, at, || mic))
                 .last()
                 .unwrap()
         };
         let mut s = Signal::new(0);
-        assert!(!run(&mut s, 0, true, false), "a quiet room has a low noise");
-        assert!(!run(&mut s, 40_000, false, false), "a headset's silence");
-        assert!(run(&mut s, 80_000, false, true), "muted");
-        assert!(!run(&mut s, 120_000, true, false), "and on again");
-        assert!(run(&mut Signal::new(0), 0, false, false), "never a signal");
+        assert!(
+            !run(&mut s, 0, true, Mic::On),
+            "a quiet room has a low noise"
+        );
+        assert!(!run(&mut s, 40_000, false, Mic::On), "a headset's silence");
+        assert!(run(&mut s, 80_000, false, Mic::Muted), "muted");
+        assert!(!run(&mut s, 120_000, true, Mic::On), "and on again");
+        assert!(
+            run(&mut Signal::new(0), 0, false, Mic::On),
+            "never a signal"
+        );
+        // unplugged, with none left: said within seconds
+        let mut s = Signal::new(0);
+        s.dead(true, 1_000, || Mic::On);
+        assert!(!s.dead(false, 3_900, || Mic::None));
+        assert!(s.dead(false, 4_000, || Mic::None));
+        let gone = "Translate ID error: '-1' is not a valid ID (returned by default-nodes-api)";
+        let said = [gone, "Volume: 0.40 [MUTED]", "Volume: 0.40", ""].map(said);
+        assert_eq!(said, [Mic::None, Mic::Muted, Mic::On, Mic::On]);
     }
 
     #[test]
