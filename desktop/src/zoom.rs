@@ -91,6 +91,15 @@ pub fn snap(origin: f32, sf: f32) -> f32 {
     (origin * sf).round() / sf - origin
 }
 
+/// The view on the device grid: the picture's corner on whole device pixels, so a copy drawn at 100%
+/// lands on the screen's pixels exactly. The scale is kept.
+pub fn on_device(v: View) -> View {
+    View {
+        scale: v.scale,
+        at: Vec2::new(v.at.x.round(), v.at.y.round()),
+    }
+}
+
 /// A logical size or position as device pixels on a display of scale `sf`.
 pub fn device(p: Vec2, sf: f32) -> Vec2 {
     Vec2::new(p.x * sf, p.y * sf)
@@ -732,6 +741,16 @@ mod tests {
             "after the edge is let go, a press pans again"
         );
         p.release();
+    }
+
+    #[test]
+    fn the_view_on_the_device_grid_keeps_its_scale_and_rounds_the_corner() {
+        let on = on_device(View {
+            scale: 1.5,
+            at: v(10.4, -3.6),
+        });
+        assert_eq!(on.scale, 1.5);
+        assert!(close(on.at.x, 10.) && close(on.at.y, -4.));
     }
 
     #[test]
