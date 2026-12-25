@@ -1083,7 +1083,7 @@ impl Actor {
             .saved
             .carry
             .as_ref()
-            .filter(|_| !text.trim_start().starts_with('/'))
+            .filter(|_| !sent::is_command(d, text))
             .map(|c| format!("{c}{text}"));
         let given = carried.as_deref().unwrap_or(text);
         self.account_prompted(text, how);

@@ -325,13 +325,15 @@ pub(super) async fn deliver(
     blobs: &[Attachment],
     op: OpId,
 ) -> Result<(), CoreError> {
-    let missed = match text.starts_with('/') {
+    let missed = match crate::sent::is_command(d, text) {
         true => None,
         false => missed(d, sid),
     };
     let before = missed.as_ref().and_then(|m| m.text.clone());
     if let Some(m) = missed {
-        let row = d.session(sid).is_ok_and(|s| crate::sent::saves(&s, text));
+        let row = d
+            .session(sid)
+            .is_ok_and(|s| crate::sent::saves(d, &s, text));
         let part = Part {
             op: op.to_string(),
             was: m.was,

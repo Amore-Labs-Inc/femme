@@ -583,6 +583,30 @@ async fn a_message_sent_again_from_the_lead_s_own_chat_brings_no_record() {
 }
 
 #[tokio::test]
+async fn a_message_that_begins_with_a_path_is_answered_like_any_other() {
+    let p = Pair::new();
+    p.turn_to("opus").await;
+    p.say("paint it green").await;
+    p.opus.nth(1).await;
+    p.opus.answers("green it is");
+    p.turn_to("astra").await;
+    let path = "/srv/house/door.txt says blue";
+    p.say(path).await;
+    let got = p.astra.nth(1).await;
+    assert_eq!(got.text, path);
+    once_in_order(&got.before.unwrap(), &["paint it green", "green it is"]);
+    p.astra.answers("it is old");
+    let t = p.talks().last().unwrap().clone();
+    assert_eq!((&t["text"], &t["state"]), (&json!(path), &json!("done")));
+    assert_eq!(t["said"][0]["text"], "it is old");
+
+    p.turn_to("opus").await;
+    p.say("so").await;
+    let before = p.opus.nth(2).await.before.unwrap();
+    once_in_order(&before, &[path, "it is old"]);
+}
+
+#[tokio::test]
 async fn an_answer_to_a_blind_round_is_held_back_until_the_other_has_answered() {
     let p = Pair::new();
     let id = p.say("an idea").await["round"].clone();

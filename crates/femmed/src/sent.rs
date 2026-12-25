@@ -48,9 +48,28 @@ fn echo_for(s: &Session) -> Option<String> {
 
 /// Whether a prompt is saved first: a headless session's message. A `/` command is the agent's
 /// business (its echo, if any, is an event), and an empty text has nothing to show.
-pub(crate) fn saves(s: &Session, text: &str) -> bool {
-    let t = text.trim_start();
-    s.mode == Mode::Headless && !t.is_empty() && !t.starts_with('/')
+pub(crate) fn saves(d: &Daemon, s: &Session, text: &str) -> bool {
+    s.mode == Mode::Headless && !text.trim().is_empty() && !is_command(d, text)
+}
+
+/// Whether a text is a `/` command, and not a message that begins with a path (`/usr/lib is
+/// full`). Told apart as Claude Code does it: the first word is no command when a command cannot
+/// be called that, or when none is and there is such a file.
+pub(crate) fn is_command(d: &Daemon, text: &str) -> bool {
+    let known = |name: &str| {
+        let all = crate::headless::commands(d);
+        all.iter().any(|c| c.trim_start_matches('/') == name)
+    };
+    names_command(text, known, |path| std::path::Path::new(path).exists())
+}
+
+fn names_command(text: &str, known: impl Fn(&str) -> bool, exists: impl Fn(&str) -> bool) -> bool {
+    let Some(rest) = text.trim_start().strip_prefix('/') else {
+        return false;
+    };
+    let name = rest.split_whitespace().next().unwrap_or("");
+    let plain = |c: char| c.is_ascii_alphanumeric() || ":_-".contains(c);
+    name.chars().all(plain) && (name.is_empty() || !exists(&format!("/{name}")) || known(name))
 }
 
 /// The row of a prompt as sent, waiting for its echo.
@@ -437,7 +456,7 @@ impl Daemon {
         text: &str,
         op: Option<OpId>,
     ) -> Result<Option<Saved>, CoreError> {
-        if !saves(s, text) {
+        if !saves(self, s, text) {
             return Ok(None);
         }
         let echo = echo_for(s);
@@ -536,6 +555,31 @@ mod tests {
         i.item_id = id.into();
         i.status = status;
         (i, b)
+    }
+
+    #[test]
+    fn a_message_that_begins_with_a_path_is_no_command() {
+        let known = |name: &str| name == "run";
+        let exists = |path: &str| ["/tmp", "/run"].contains(&path);
+        let command = |text: &str| names_command(text, known, exists);
+        for text in [
+            "/compact",
+            " /model opus",
+            "/plugin:skill now",
+            "/run it",
+            "/",
+        ] {
+            assert!(command(text), "{text}");
+        }
+        for text in [
+            "/home/me/a.rs is wrong",
+            "/tmp is full",
+            "/a.txt",
+            "hello",
+            "a /compact",
+        ] {
+            assert!(!command(text), "{text}");
+        }
     }
 
     #[test]

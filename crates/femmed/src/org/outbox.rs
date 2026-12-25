@@ -148,7 +148,7 @@ async fn hand_over(d: &Daemon, o: &Owed) -> Result<(), String> {
             }
         } else if !d
             .session(o.sid)
-            .is_ok_and(|s| crate::sent::saves(&s, &o.text))
+            .is_ok_and(|s| crate::sent::saves(d, &s, &o.text))
         {
             return Err(UNSURE.to_owned());
         }
@@ -234,12 +234,13 @@ fn rows(d: &Daemon, sid: Sid) -> impl Iterator<Item = Item> {
 /// It is off the list, and what it was for knows how it went: one change, so that no restart falls
 /// in between.
 fn settle(d: &Daemon, o: &Owed, sent: Result<(), String>) {
+    let command = crate::sent::is_command(d, &o.text);
     let next = d.org.change(|st| {
         st.owed.retain(|x| x.op != o.op);
         if sent.is_err() {
             st.untold(o.sid, &o.op);
         }
-        went(st, o, &sent)
+        went(st, o, command, &sent)
     });
     if let Some(sid) = next {
         post(d, sid);
@@ -256,7 +257,7 @@ fn settle(d: &Daemon, o: &Owed, sent: Result<(), String>) {
 }
 
 /// What comes of a message that was handed over, or was not; the chat that is owed one for it.
-fn went(st: &mut State, o: &Owed, sent: &Result<(), String>) -> Option<Sid> {
+fn went(st: &mut State, o: &Owed, command: bool, sent: &Result<(), String>) -> Option<Sid> {
     match (&o.what, sent) {
         (What::Talk { id }, sent) => {
             let mine = |t: &&mut Talk| t.op.as_ref() == Some(&o.op);
@@ -264,7 +265,7 @@ fn went(st: &mut State, o: &Owed, sent: &Result<(), String>) -> Option<Sid> {
             match sent {
                 Err(why) => (t.state, t.why) = (Doing::Failed, Some(why.clone())),
                 // the agent's own business: nothing in the chat answers it
-                Ok(()) if o.text.starts_with('/') => t.state = Doing::Done,
+                Ok(()) if command => t.state = Doing::Done,
                 Ok(()) => {}
             }
         }

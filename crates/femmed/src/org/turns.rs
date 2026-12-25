@@ -40,9 +40,6 @@ impl Asked {
         if peer || ours.iter().any(|o| text.starts_with(o)) {
             return Asked::Report;
         }
-        if text.starts_with('/') {
-            return Asked::Command;
-        }
         let marked = text
             .strip_prefix('[')
             .and_then(|t| t.split_once(']'))
@@ -253,10 +250,14 @@ fn turn(
     said.reverse();
     let b = body(d, i);
     let asked = text_in(&b, i);
+    let kind = match crate::sent::is_command(d, &asked) {
+        true => Asked::Command,
+        false => Asked::of(&asked, i.kind == ItemKind::PeerMessage),
+    };
     Turn {
         item: i.item_id.clone(),
         op: b["op"].as_str().map(str::to_owned),
-        kind: Asked::of(&asked, i.kind == ItemKind::PeerMessage),
+        kind,
         asked,
         at: i.ts,
         read,
