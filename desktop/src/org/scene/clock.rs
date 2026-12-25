@@ -5,8 +5,10 @@ use super::{Frame, Scene, When};
 use crate::rng::Rng;
 
 /// The least time between two redraws for the animation, in ms: changes that fall close together
-/// are shown together.
-pub const PACE: u64 = 100;
+/// are shown together. A redraw is the whole window's, and with everybody at their own point of their
+/// own loop something changes every few ms: this is what the picture costs. Nearly every frame of the
+/// art shows for as long or longer.
+pub const PACE: u64 = 200;
 /// Nothing is going to change.
 pub const NEVER: u64 = u64::MAX;
 

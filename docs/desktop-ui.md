@@ -1003,7 +1003,7 @@ VS Code (`docs/smooth.md` has the sources):
   turn over in 420 ms, the view slides to another person in 320 ms, `ROUND 2` and `FIGHT!` stand for
   1.1 s over the page (they take no input), and the heads change frame every 420 ms (every second beside
   a transcript, and only while somebody works or waits). The select screen's picture moves in frames of
-  its own, redrawn when one changes and at most ten times a second. Low power and "reduce motion" stop all of it.
+  its own, redrawn when one changes and at most five times a second. Low power and "reduce motion" stop all of it.
 - Motion runs at the display's own rate: never cap a transition's frame rate, and let it dirty only
   what it moves (the panels are `.cached` leaves). A leaving element keeps no hover handler.
 - Hover, selection, tab switches and typing are instant. Motion never blocks input.
