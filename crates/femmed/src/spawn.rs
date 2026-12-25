@@ -50,6 +50,28 @@ pub(crate) async fn own_chat() -> Option<Session> {
     srv.session(sid).await
 }
 
+/// The longest name [`rename`] gives, in characters.
+const NAME_MAX: usize = 80;
+
+/// Names the chat this process runs in (`femmed rename`).
+pub async fn rename(name: &str) -> anyhow::Result<String> {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let name: String = words.join(" ").chars().take(NAME_MAX).collect();
+    anyhow::ensure!(!name.is_empty(), "a name, please");
+    let srv = crate::mcp::connect("femmed rename").await?;
+    let sid = own_sid(&srv.client)
+        .await
+        .ok_or_else(|| anyhow::anyhow!("not inside a FEMME chat"))?;
+    let req = Req::SessionLabel {
+        sid,
+        label: Some(name.clone()),
+    };
+    match srv.client.request_timeout(req, ANSWER_WAIT).await? {
+        Resp::Ok => Ok(format!("renamed to {name}")),
+        other => anyhow::bail!("unexpected answer {other:?}"),
+    }
+}
+
 /// Starts one chat per name in `names` on `task`, and prints `<id> <name>` for each. Every name
 /// is resolved before any chat starts, so a misspelt one starts nothing.
 pub async fn spawn(

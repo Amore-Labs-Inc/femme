@@ -141,6 +141,8 @@ pub enum Command {
     Stop { chat: String },
     /// Close a chat: its agent is ended and not restarted.
     Close { chat: String },
+    /// Name the chat this runs in, as the sidebar shows it.
+    Rename { name: String },
     /// Print the answer of each chat (ids from `spawn`) as its turn ends.
     Wait {
         #[arg(required = true)]
@@ -931,6 +933,7 @@ pub async fn run(cli: Cli) -> ExitCode {
             "stop",
             chat("stop_chat", serde_json::json!({"chat": c})).await,
         ),
+        Command::Rename { name } => finish("rename", crate::spawn::rename(&name).await),
         Command::Close { chat: c } => finish(
             "close",
             chat("close_chat", serde_json::json!({"chat": c})).await,
