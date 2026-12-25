@@ -8,7 +8,11 @@
 //! tree is shown.
 
 pub mod art;
+pub mod clock;
+pub mod lay;
 pub mod pick;
+pub mod places;
+pub mod walk;
 
 #[cfg(test)]
 mod tests;
