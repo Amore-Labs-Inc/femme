@@ -322,6 +322,9 @@ pub struct Dock {
     moved: Option<Instant>,
     /// The timer that waits for the view to stand still, while one runs.
     settling: Option<Task<()>>,
+    /// Copies of pictures that left the tile, waiting for a frame: gpui frees a texture only with a
+    /// window to free it from, and an event has none. Freed by [`Dock::release_retired`].
+    retired: Vec<Arc<RenderImage>>,
 }
 
 impl Dock {
@@ -339,6 +342,7 @@ impl Dock {
             last: None,
             moved: None,
             settling: None,
+            retired: Vec::new(),
         }
     }
 
@@ -388,7 +392,7 @@ impl Dock {
             Step::Show => {
                 // A new picture starts fitted, whatever the one before it was.
                 let size = picture_size(&image);
-                self.drop_shown(cx);
+                self.drop_shown();
                 self.last = None;
                 self.moved = None;
                 self.pointer = Pointer::default();
@@ -409,7 +413,7 @@ impl Dock {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
-        self.drop_shown(cx);
+        self.drop_shown();
         self.tile = None;
         self.visible = false;
         self.pointer = Pointer::default();
@@ -418,11 +422,11 @@ impl Dock {
         cx.notify();
     }
 
-    /// Gives the picture's copies back to the app: the screen's copy and the whole picture as gpui
-    /// draws it. Called before the tile goes or takes another picture.
-    fn drop_shown(&mut self, cx: &mut App) {
+    /// Hands the picture's copies to [`Dock::release_retired`]: the screen's copy and the whole
+    /// picture as gpui draws it. Called before the tile goes or takes another picture.
+    fn drop_shown(&mut self) {
         if let Some((_, img)) = self.shown.take() {
-            cx.drop_image(img, None);
+            self.retired.push(img);
         }
         if let Some(Tile {
             content: Content::Picture { pixels, .. },
@@ -430,8 +434,16 @@ impl Dock {
         }) = self.tile.as_mut()
         {
             if let Source::Read { whole, .. } = std::mem::replace(pixels, Source::Unread) {
-                cx.drop_image(whole, None);
+                self.retired.push(whole);
             }
+        }
+    }
+
+    /// Frees the pictures that left the tile. Called by the app each frame, with the window that
+    /// draws it: a texture is freed from that window, and one taken out during an event is kept.
+    fn release_retired(&mut self, window: &mut Window, cx: &mut App) {
+        for img in self.retired.drain(..) {
+            cx.drop_image(img, Some(window));
         }
     }
 
@@ -873,7 +885,10 @@ impl super::FemmeApp {
             right,
             splits: splits.len(),
         };
-        self.dock.update(cx, |d, _| d.lay_out(room, shown, &splits));
+        self.dock.update(cx, |d, cx| {
+            d.lay_out(room, shown, &splits);
+            d.release_retired(window, cx);
+        });
         let dock = self.dock.read(cx);
         if !dock.visible && dock.focus.is_focused(window) {
             self.land_focus(window, cx);
