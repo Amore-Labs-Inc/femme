@@ -89,7 +89,7 @@ fn piece(prompt: &str) -> Value {
 
 fn meeting(id: &str) -> Value {
     json!({
-        "id": id, "title": "Weekly\n sync", "started": 1000, "ended": 2000,
+        "id": id, "title": "Weekly\n sync", "started": 1000, "ended": 2000, "when": "2026-12-25 11:03 to 11:45, UTC+03:00",
         "people": ["Ada", "Bob"], "audio": "/laptop/m1",
         "transcript": "[00:01] me: hello\n", "notes": "",
     })
