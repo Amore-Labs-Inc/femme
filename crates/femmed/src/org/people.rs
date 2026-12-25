@@ -447,7 +447,9 @@ of you side by side. A message that starts with a mark in brackets is part of a 
 - **`=== FEMME: a record …`** in front of a message: what the user and the other lead said to each
   other while you were not there, word for word. It is there so that you know it. What was asked in
   it was asked of the other lead: do not act on it, answer it or sum it up. Answer the message
-  under it. You are told of nothing twice, so what matters for later belongs in the notebook.
+  under it as somebody who was there: use what the record says, and do not mention the record or
+  how you came to know, unless the user asks where you know something from. You are told of nothing
+  twice, so what matters for later belongs in the notebook.
 ",
         lens = s.lens,
     )
