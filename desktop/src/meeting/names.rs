@@ -1,4 +1,4 @@
-//! Who speaks when, from outside FEMME. The one source today is the Meet add-on (`browser/meet`),
+//! Who speaks when, from outside FEMME. The one source today is the add-on for Meet and Teams (`browser/meet`),
 //! which posts what it knows once a second to [`PORT`] on this computer while a meeting is
 //! recorded; each post is kept as a line of `names.jsonl`. [`read`] turns the file into spans and
 //! names. Another source only has to give those two; with none, every line says "unknown".
@@ -30,13 +30,16 @@ struct Heard {
     /// A message came, and one that says who speaks.
     message: AtomicBool,
     speaker: AtomicBool,
+    /// The last message said that no name can come: the page is not as the add-on knows it.
+    blind: AtomicBool,
 }
 
 impl Listener {
-    /// Whether the add-on has said anything, and whether it has said who speaks.
-    pub fn heard(&self) -> (bool, bool) {
+    /// Whether the add-on has said anything, whether it has said who speaks, and whether it now says
+    /// that it cannot.
+    pub fn heard(&self) -> (bool, bool, bool) {
         let is = |b: &AtomicBool| b.load(Ordering::Relaxed);
-        (is(&self.0.message), is(&self.0.speaker))
+        (is(&self.0.message), is(&self.0.speaker), is(&self.0.blind))
     }
 }
 
@@ -102,6 +105,8 @@ fn serve(conn: TcpStream, file: &PathBuf, heard: &Heard) -> std::io::Result<()> 
                     .open(file)?;
                 f.write_all(format!("{v}\n").as_bytes())?;
                 heard.message.store(true, Ordering::Relaxed);
+                let blind = v["health"]["blind"].is_string();
+                heard.blind.store(blind, Ordering::Relaxed);
                 if v["spans"]
                     .as_array()
                     .is_some_and(|s| s.iter().any(|s| s["id"].is_string()))
@@ -280,6 +285,10 @@ broken
             std::fs::read_to_string(dir.join(FILE)).unwrap(),
             "{\"spans\":[]}\n"
         );
+        assert_eq!(l.heard(), (true, false, false));
+        let said = r#"{"health":{"blind":"no call object"},"spans":[{"id":null}]}"#;
+        ask(format!("POST /meet HTTP/1.1\r\nHost: {host}\r\nOrigin: chrome-extension://abc\r\nContent-Length: {}\r\n\r\n{said}", said.len()));
+        assert_eq!(l.heard(), (true, false, true));
         drop(l);
         std::fs::remove_dir_all(dir).ok();
     }

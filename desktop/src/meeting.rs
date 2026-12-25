@@ -132,11 +132,11 @@ fn read(answer: Result<Resp, String>) -> Answer {
 }
 
 /// What the user should know during the meeting, the worst first. `(mic, others, played)`: whether
-/// the microphone gives no signal, how long the others have been silent and how much sound came from the others, ms; `(message, speaker)`: what
-/// the names add-on has said.
+/// the microphone gives no signal, how long the others have been silent and how much sound came from the
+/// others, ms; `(message, speaker, blind)`: what the names add-on has said.
 fn notice(
     (mic, others, played): (bool, i64, i64),
-    (message, speaker): (bool, bool),
+    (message, speaker, blind): (bool, bool, bool),
 ) -> Option<&'static str> {
     if mic {
         return Some("Your microphone is silent");
@@ -146,9 +146,12 @@ fn notice(
     }
     match (played > 8_000, message, speaker) {
         (true, false, _) => {
-            Some("No names: speakers will be unknown (names need Google Meet and its add-on)")
+            Some("No names: they need Google Meet, or (new) Teams in the browser, and the add-on")
         }
-        (true, true, false) => Some("No names from Meet, speakers will be unknown"),
+        (true, true, false) if blind => {
+            Some("Teams is open but its call cannot be read: speakers will be unknown")
+        }
+        (true, true, false) => Some("Nobody is named yet: speakers will be unknown"),
         _ => None,
     }
 }
@@ -260,7 +263,7 @@ impl Meeting {
                         t.trouble = rec.trouble();
                         let heard = names
                             .as_ref()
-                            .map_or((false, false), names::Listener::heard);
+                            .map_or((false, false, false), names::Listener::heard);
                         t.notice = notice(rec.heard(), heard);
                         // each trouble is told once, when it starts
                         if t.trouble.is_some() && t.trouble != before.0 {
@@ -700,22 +703,28 @@ mod tests {
     #[test]
     fn what_the_recording_misses_is_said_while_it_can_be_helped() {
         let fine = (false, 0, 60_000);
-        assert_eq!(notice(fine, (true, true)), None);
+        assert_eq!(notice(fine, (true, true, false)), None);
         assert_eq!(
-            notice((false, 5_000, 2_000), (false, false)),
+            notice((false, 5_000, 2_000), (false, false, false)),
             None,
             "too early to say"
         );
-        assert!(notice((true, 0, 0), (true, true))
+        assert!(notice((true, 0, 0), (true, true, false))
             .unwrap()
             .contains("microphone"));
-        assert!(notice((false, 61_000, 0), (true, true))
+        assert!(notice((false, 61_000, 0), (true, true, false))
             .unwrap()
             .contains("others"));
-        assert!(notice(fine, (false, false))
+        assert!(notice(fine, (false, false, false))
             .unwrap()
             .contains("Google Meet"));
-        assert!(notice(fine, (true, false)).unwrap().contains("from Meet"));
+        let blind = notice(fine, (true, false, true)).unwrap();
+        assert!(blind.contains("Teams"), "{blind}");
+        // a name came after all: the page can be read
+        assert_eq!(notice(fine, (true, true, true)), None);
+        assert!(notice(fine, (true, false, false))
+            .unwrap()
+            .contains("Nobody"));
     }
 
     #[test]
