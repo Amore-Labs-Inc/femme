@@ -15,7 +15,7 @@ pub mod places;
 pub mod walk;
 
 #[cfg(test)]
-mod tests;
+pub(in crate::org) mod tests;
 
 use std::collections::{BTreeMap, HashMap};
 

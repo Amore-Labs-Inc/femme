@@ -42,6 +42,64 @@ pub fn with(change: impl Fn(&mut Value)) -> Scene {
     changed(change).expect("it still reads")
 }
 
+/// The people of [`row`], from left to right.
+pub const ROW: [&str; 7] = [
+    "exposure",
+    "desk",
+    "inference",
+    "cola",
+    "accountant",
+    "femme",
+    "academy",
+];
+
+/// Another building in the same format, made here: 900x400, everybody in one row in the order of
+/// [`ROW`], with two places at a table instead of six and the count over it. Not one position is the
+/// bento house's.
+pub fn row() -> Vec<File> {
+    let people = org().people;
+    let (mut groups, mut draw) = (
+        json!({}),
+        vec![json!({"file": "all.png", "x": 0, "y": 0, "z": 0})],
+    );
+    let mut sprites = json!({});
+    let pose = json!({"anchor": [5, 10], "states": {"idle": [{"src": [0, 0, 10, 10], "ms": 500}]}});
+    sprites["other"] = pose.clone();
+    for (i, id) in ROW.iter().enumerate() {
+        let x = 90 + 120 * i as i32;
+        let person = people.iter().find(|p| p.id == *id).unwrap();
+        let place = |x: i32, y: i32, w: i32| {
+            json!({"foot": [x, y], "label": [x, y - 40], "mark": [x, y - 28],
+                "hit": [x - w / 2, y - 20, w, 20]})
+        };
+        let mut leads = Vec::new();
+        for (n, seat) in person.seats.iter().enumerate() {
+            let mut lead = place(x + 40 * n as i32, 200, 30);
+            lead["key"] = json!(key(id, &seat.key));
+            sprites[key(id, &seat.key)] = pose.clone();
+            draw.push(json!({"lead": lead["key"], "z": 200}));
+            leads.push(lead);
+        }
+        let slots: Vec<Value> = (0..2).map(|n| place(x + 30 * n, 240, 16)).collect();
+        draw.extend((0..2).map(|n| json!({"group": id, "slot": n, "z": 240})));
+        groups[*id] = json!({"leads": leads, "slots": slots, "more": [x, 120]});
+    }
+    let mark = json!({"file": "all.png", "src": [0, 0, 12, 12]});
+    let file = json!({
+        "size": [900, 400], "atlas": "all.png", "sprites": sprites, "groups": groups, "draw": draw,
+        "marks": {"focus": mark, "waiting": mark},
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    let sheet = image::RgbaImage::from_pixel(900, 400, image::Rgba([9, 20, 30, 255]));
+    sheet
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("a picture");
+    vec![
+        ("scene.json", file.to_string().into_bytes().leak()),
+        ("all.png", png.into_inner().leak()),
+    ]
+}
+
 fn org() -> Org {
     Fixture::new("start", Instant::now()).look(Instant::now())
 }
@@ -194,4 +252,57 @@ fn a_file_that_would_not_draw_says_what_is_wrong() {
         assert!(e.contains(why), "{e:?} does not say {why:?}");
     }
     assert!(Scene::read(b"<html>", size).is_err());
+}
+
+/// Nothing is shared between two scenes: seats, tables, the count and the way the arrows go are the
+/// shown one's.
+#[test]
+fn another_building_has_its_own_places_and_the_keys_follow_them() {
+    use crate::org::view::tree::Dir;
+    let scene = art::Art::load(&row(), 2)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .scene;
+    let house = bento();
+    let org = Fixture::new("crowd", Instant::now()).look(Instant::now());
+    assert!(scene.holds(&org));
+    let mut table = places::Table::default();
+    for p in &org.people {
+        let g = &scene.groups[&p.id];
+        table.seat(p, g.slots.len(), |_| SeatState::Idle);
+        assert_eq!(
+            table.standing(p).count(),
+            p.branches.len() - 2,
+            "two places"
+        );
+        let other = &house.groups[&p.id];
+        assert_ne!(g.more, other.more);
+        for (a, b) in g.leads.iter().zip(&other.leads) {
+            assert_ne!((a.seat.foot, a.seat.hit), (b.seat.foot, b.seat.hit));
+        }
+    }
+    let all = places::targets(&scene, &org.people, &table);
+    for id in ROW {
+        let at = scene.groups[id].leads[0].seat.hit.centre();
+        let lead = places::Target::Lead(id.to_owned());
+        assert_eq!(places::find(&all, at), Some(&lead));
+    }
+    // One row: right and left walk it from end to end, and nobody is above or below.
+    let on = |id: &str| walk::At::Person(id.to_owned());
+    let go = |from: &str, dir| walk::arrow(&scene, &org, &table, &on(from), dir);
+    for pair in ROW.windows(2) {
+        assert_eq!(go(pair[0], Dir::Right), on(pair[1]));
+        assert_eq!(go(pair[1], Dir::Left), on(pair[0]));
+        assert_eq!(go(pair[0], Dir::Down), on(pair[0]));
+    }
+    // Tab goes round a table of this one: the managers, two workers, the count.
+    let mut at = on("cola");
+    let mut round = 0;
+    loop {
+        at = walk::tab(&scene, &org, &table, &at, false);
+        round += 1;
+        if at == on("cola") {
+            break;
+        }
+    }
+    assert_eq!(round, 4);
 }

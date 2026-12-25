@@ -281,6 +281,31 @@ fn a_click_opens_whom_it_hits(cx: &mut TestAppContext) {
     assert_eq!(pair.as_deref(), Some("femme"));
 }
 
+/// Put into the open screen, another building is what the mouse and the keys then go by.
+#[gpui::test]
+fn another_building_takes_the_mouse_and_the_keys_at_its_own_places(cx: &mut TestAppContext) {
+    use crate::org::scene::tests::{row, ROW};
+    let mut s = stage(cx, "crowd", ROOM);
+    s.open();
+    let step = s.house(|h| h.art.as_ref().unwrap().step);
+    s.cx.update(|_, cx| {
+        s.view.update(cx, |v, cx| {
+            v.house.retire();
+            v.house.art = Some(Art::load(&row(), step).unwrap_or_else(|e| panic!("{e}")));
+            cx.notify();
+        })
+    });
+    s.cx.run_until_parked();
+    assert_eq!(s.at(), At::Person("accountant".into()));
+    s.cx.simulate_keystrokes("left left");
+    assert_eq!(s.at(), At::Person(ROW[2].into()));
+    // The tables have two places: the third chat stands, and the count opens the list of all.
+    assert!(s.house(|h| h.table.at("cola", 1).is_some() && h.table.at("cola", 2).is_none()));
+    let worker = s.house(|h| h.table.at("cola", 1).unwrap());
+    s.click(|h| h.art.as_ref().unwrap().scene.slot("cola", 1).unwrap().hit);
+    assert_eq!(*s.shown.borrow(), [worker]);
+}
+
 #[gpui::test]
 fn the_keys_go_to_the_list_of_those_without_a_place_and_back(cx: &mut TestAppContext) {
     let mut s = stage(cx, "crowd", ROOM);
