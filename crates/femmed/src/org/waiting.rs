@@ -68,6 +68,11 @@ impl Waiting {
     }
 }
 
+/// Whether `text` is a lead's closing report of a job (the briefs ask for this start).
+pub(crate) fn closes(text: &str) -> bool {
+    text.trim_start().starts_with("DONE:")
+}
+
 /// Whose the message `text` is that chat `sid` reads, `first` since the daemon started. Only a
 /// worker's messages can be its manager's: a seat's chat is where the user gets the news.
 fn whose(d: &Daemon, sid: Sid, text: &str, peer: bool, first: bool) -> Whose {

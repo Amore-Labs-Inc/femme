@@ -784,7 +784,7 @@ fn done(d: &Daemon, person: &str, seat: &str, t: &Turn) {
     ) {
         return;
     }
-    let says = |l: &&super::turns::Line| l.text.trim_start().starts_with("DONE:");
+    let says = |l: &&super::turns::Line| super::waiting::closes(&l.text);
     let Some(l) = t.said.iter().rev().find(says) else {
         return;
     };

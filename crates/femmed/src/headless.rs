@@ -647,6 +647,9 @@ struct Actor {
     /// closed, asking the user something or not ([`crate::router::asks`]): its push says so.
     said: Option<String>,
     ending: Ending,
+    /// The same two for a lead's closing report ([`crate::org::waiting::closes`]).
+    said_done: bool,
+    done: bool,
     /// Who waits for this chat's work: a worker's `finished` is its manager's news.
     waiting: crate::org::waiting::Waiting,
 }
@@ -748,6 +751,8 @@ impl Actor {
             asked: Default::default(),
             said: None,
             ending: Ending::Finished,
+            said_done: false,
+            done: false,
             waiting: Default::default(),
         }
     }
@@ -1933,6 +1938,7 @@ impl Actor {
                 // preview, so nothing is read
                 ItemKind::AssistantMessage => {
                     self.said = body["text"].as_str().map(str::to_owned);
+                    self.said_done = crate::org::waiting::closes(&item.preview);
                 }
                 ItemKind::TurnEnd => {
                     self.waiting.turn_ended(body["stop"]["Error"].is_null());
@@ -2083,6 +2089,7 @@ impl Actor {
             self.ending = Ending::Finished;
         }
         if ended {
+            self.done = std::mem::take(&mut self.said_done);
             self.ending = match self.said.take() {
                 Some(said) => {
                     crate::router::hint::said(&self.sid.to_string(), &said);
@@ -2235,9 +2242,10 @@ impl Actor {
     }
 
     /// Whether this is a manager that others woke, and the phone heard of such a turn of it within the
-    /// hour.
+    /// hour. The report that closes a job is what the user waits for: it always goes out.
     fn woken_again(&self, d: &Daemon) -> bool {
         self.waiting.woken()
+            && !self.done
             && d.org.read(|st| st.seat_of(self.sid).is_some())
             && !d.manager_hour.take(self.sid, now_ms())
     }
@@ -6059,11 +6067,21 @@ mod tests {
         rx: &std::sync::mpsc::Receiver<Value>,
         asked: &str,
     ) -> Option<String> {
+        answers(rig, rx, asked, "done").await
+    }
+
+    /// [`told`] of a chat that answers `answer`.
+    async fn answers(
+        rig: &mut Rig,
+        rx: &std::sync::mpsc::Receiver<Value>,
+        asked: &str,
+        answer: &str,
+    ) -> Option<String> {
         let at = rig.a.recv_end;
         let id = format!("m{at}");
         let read = json!({"type": "user", "isReplay": true, "uuid": format!("u{at}"),
             "message": {"role": "user", "content": asked}});
-        let lines = format!("{read}\n{}", turn_lines(&id, "done"));
+        let lines = format!("{read}\n{}", turn_lines(&id, answer));
         rig.a.ingest(&rig.d, at, Bytes::from(lines)).await;
         pushed(rx)
     }
@@ -6138,6 +6156,9 @@ mod tests {
             "[from FEMME chat work02; answer with: femmed send work02 \"<text>\"]\nit is out";
         let finished = Some("finished (fix-ci)".to_owned());
         let (mut rig, rx) = org_rig(None, |st| seat(st, SID)).await;
+        // the report that closes a job goes out, and does not use the hour up
+        const DONE: &str = "DONE: it is on the site.";
+        assert_eq!(answers(&mut rig, &rx, report, DONE).await, finished);
         assert_eq!(told(&mut rig, &rx, report).await, finished);
 
         // once an hour: the next report is silent, and so is a background result
@@ -6148,6 +6169,8 @@ mod tests {
         // that may ask
         let stays = "(FEMME: the user stays here. Answer their last message yourself.)";
         assert_eq!(told(&mut rig, &rx, stays).await, finished);
+        // nor the report that closes a job
+        assert_eq!(answers(&mut rig, &rx, report, DONE).await, finished);
         assert_eq!(told(&mut rig, &rx, "and the docs?").await, finished);
         assert_eq!(told(&mut rig, &rx, report).await, None);
         rig.a
