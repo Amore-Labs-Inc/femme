@@ -192,39 +192,29 @@ fn picture_size(image: &Image) -> Option<Vec2> {
     Some(Vec2::new(w as f32, h as f32))
 }
 
-/// The picture's pixels, read on first need, with the whole picture as gpui draws it. `None` when
-/// they cannot be read.
-fn pixels_of(pixels: &mut Source, image: &Image) -> Option<(Arc<RgbaImage>, Arc<RenderImage>)> {
-    if let Source::Read { rgba, whole } = pixels {
-        let made = match whole {
-            Some(made) => made.clone(),
-            None => {
-                let made = bgra(rgba.dimensions(), rgba.as_raw().clone())?;
-                *whole = Some(made.clone());
-                made
-            }
-        };
-        return Some((rgba.clone(), made));
-    }
-    if matches!(pixels, Source::Unreadable) {
+/// A picture's pixels, and the whole picture as gpui draws it. Runs off the main thread (see
+/// [`Dock::read_pixels`]); `None` when the pixels cannot be read.
+fn decode(image: &Image) -> Option<(Arc<RgbaImage>, Arc<RenderImage>)> {
+    let rgba = Arc::new(image::load_from_memory(image.bytes()).ok()?.to_rgba8());
+    let whole = bgra(rgba.dimensions(), rgba.as_raw().clone())?;
+    Some((rgba, whole))
+}
+
+/// The picture's pixels and the whole picture as gpui draws it, once they are read. `None` until
+/// the background read has finished (gpui draws the picture meanwhile) and when they cannot be read.
+fn pixels_of(pixels: &mut Source) -> Option<(Arc<RgbaImage>, Arc<RenderImage>)> {
+    let Source::Read { rgba, whole } = pixels else {
         return None;
-    }
-    let rgba = match image::load_from_memory(image.bytes()) {
-        Ok(decoded) => Arc::new(decoded.to_rgba8()),
-        Err(_) => {
-            *pixels = Source::Unreadable;
-            return None;
+    };
+    let made = match whole {
+        Some(made) => made.clone(),
+        None => {
+            let made = bgra(rgba.dimensions(), rgba.as_raw().clone())?;
+            *whole = Some(made.clone());
+            made
         }
     };
-    let Some(whole) = bgra(rgba.dimensions(), rgba.as_raw().clone()) else {
-        *pixels = Source::Unreadable;
-        return None;
-    };
-    *pixels = Source::Read {
-        rgba: rgba.clone(),
-        whole: Some(whole.clone()),
-    };
-    Some((rgba, whole))
+    Some((rgba.clone(), made))
 }
 
 /// A screen image from RGBA pixels: the BGRA order the screen takes.
@@ -431,6 +421,7 @@ impl Dock {
                 self.last = None;
                 self.moved = None;
                 self.pointer = Pointer::default();
+                self.read_pixels(image.clone(), cx);
                 self.tile = Some(Tile {
                     origin,
                     content: Content::Picture {
@@ -483,6 +474,43 @@ impl Dock {
         for img in self.retired.drain(..) {
             cx.drop_image(img, Some(window));
         }
+    }
+
+    /// Reads the picture's pixels in the background, then hands them to the tile if it still shows
+    /// that picture. Until then the picture is drawn by gpui, as before.
+    fn read_pixels(&self, image: Arc<Image>, cx: &mut Context<Self>) {
+        let for_read = image.clone();
+        cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_executor()
+                .spawn(async move { decode(&for_read) })
+                .await;
+            this.update(cx, |d, cx| {
+                if let Some(Tile {
+                    content:
+                        Content::Picture {
+                            image: now,
+                            pixels: pixels @ Source::Unread,
+                            ..
+                        },
+                    ..
+                }) = d.tile.as_mut()
+                {
+                    if Arc::ptr_eq(now, &image) {
+                        *pixels = match read {
+                            Some((rgba, whole)) => Source::Read {
+                                rgba,
+                                whole: Some(whole),
+                            },
+                            None => Source::Unreadable,
+                        };
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The picture's box as the last frame measured it, when it has a size.
@@ -678,7 +706,7 @@ impl Render for Dock {
                     self.last = Some(key);
                 }
                 let still = self.moved.is_none_or(|t| now.duration_since(t) >= SETTLE);
-                let decoded = pixels_of(pixels, image);
+                let decoded = pixels_of(pixels);
                 let sharp = match &decoded {
                     Some((rgba, _)) if zoom::crisp(v.scale) && still => {
                         screen(&mut self.shown, rgba, key, window, cx)
