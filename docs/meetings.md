@@ -5,6 +5,15 @@ about the meeting then opens by itself, with a report (summary, decisions, who d
 answers questions about it. Nothing is recorded without the click, and FEMME shows a red
 `● Recording 0:12:34` for as long as it records. There are no live subtitles. FEMME does not tell the
 other people that they are recorded: that is yours to do.
+
+**Nothing leaves your computer before you agree.** When a recording stops, FEMME asks whether to send
+its sound to OpenAI for the transcript: "Always", "Only this one" or "Not this one". Without an answer
+nothing is sent, also after a restart, and after "Not this one" there is no transcript and no report.
+"Always" also covers what is still waiting; "Send meetings to OpenAI" in the `femme` menu turns it on
+and off. The names of the people in the call go with the sound, so that they are written right.
+
+The chats are under "Meetings" in the sidebar, named by day and time (`25 Dec 11:57`); the topic is
+added once the report is written.
 A desktop notification says when recording starts and stops, when the report is ready, and when something
 is wrong during the call (a dead microphone, no sound from the others, no names).
 
@@ -21,9 +30,10 @@ is wrong during the call (a dead microphone, no sound from the others, no names)
    source of names only has to fill `names.jsonl` its own way.
 3. **Cutting** (`cut.rs`): each stretch of speech of one speaker is one piece, at most 25 s.
 4. **Transcribing**: the pieces go through the daemon (`POST /api/meetings/stt`, it has the
-   `OPENAI_API_KEY`) to OpenAI's `gpt-transcribe` while the meeting goes on. The box does not keep them.
+   `OPENAI_API_KEY`) to OpenAI's `gpt-transcribe`: with "Always" while the meeting goes on, else once you agreed. The box
+   does not keep them.
 5. **The report**: `POST /api/meetings` stores the transcript on the box
-   (`<state>/meetings/<id>/`) and opens the chat there. The sound stays on your computer.
+   (`<state>/meetings/<id>/`) and opens the chat there. The recording itself stays on your computer.
 
 ## What can go wrong
 
