@@ -1321,8 +1321,12 @@ impl ClaudeDriver {
         let m = &v["message"];
         // a transcript read from disk has no `init`: the message says the model
         // (a mirror follows every line: the TUI's `/model` says a name, the reply the id)
-        if self.parent.is_none() && (self.model.is_none() || self.mirror) {
-            let said = m["model"].as_str().filter(|m| *m != "<synthetic>");
+        // and an answer from Haiku while this driver thinks of another model is always said: a
+        // driver made after a daemon restart missed the switch
+        let said = m["model"].as_str().filter(|m| *m != "<synthetic>");
+        let haiku = |m: Option<&str>| m.is_some_and(|m| m.contains("haiku"));
+        let strayed = haiku(said) && !haiku(self.model.as_deref());
+        if self.parent.is_none() && (self.model.is_none() || self.mirror || strayed) {
             if let Some(model) = said.filter(|m| self.model.as_deref() != Some(*m)) {
                 self.model = Some(model.to_owned());
                 ev.push(AgentEvent::ModelChanged(model.to_owned()));
