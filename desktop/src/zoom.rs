@@ -85,6 +85,12 @@ pub fn crisp(scale: f32) -> bool {
     scale >= 1. - EPS
 }
 
+/// How far a logical position `origin` must move so that it falls on a device pixel of a display of
+/// scale `sf`: the screen copy then lands on the device grid and is not blended.
+pub fn snap(origin: f32, sf: f32) -> f32 {
+    (origin * sf).round() / sf - origin
+}
+
 /// A logical size or position as device pixels on a display of scale `sf`.
 pub fn device(p: Vec2, sf: f32) -> Vec2 {
     Vec2::new(p.x * sf, p.y * sf)
@@ -726,6 +732,15 @@ mod tests {
             "after the edge is let go, a press pans again"
         );
         p.release();
+    }
+
+    #[test]
+    fn a_screen_copy_is_moved_onto_the_device_grid() {
+        // Logical 0.25 on a 2x screen is device 0.5: it moves by 0.25 to device 1.
+        assert!((snap(0.25, 2.) - 0.25).abs() < 1e-6);
+        // Already on the grid: no move.
+        assert!(snap(3.5, 2.).abs() < 1e-6);
+        assert!(snap(10., 1.).abs() < 1e-6);
     }
 
     #[test]
