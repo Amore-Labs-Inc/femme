@@ -28,6 +28,10 @@ pub fn state(chat: Option<&Session>) -> SeatState {
     match chat.map(|s| (s.status, s.attention)) {
         Some((SessionStatus::Working | SessionStatus::Starting, _)) => SeatState::Working,
         Some((SessionStatus::Blocked, _) | (_, Attention::Blocked)) => SeatState::Waiting,
+        Some((SessionStatus::Paused, _)) => SeatState::Paused,
+        Some((SessionStatus::Interrupted, _)) => SeatState::Interrupted,
+        Some((SessionStatus::Crashed, _)) => SeatState::Crashed,
+        Some((SessionStatus::Failed, _)) => SeatState::Failed,
         Some((SessionStatus::Idle, _)) => SeatState::Idle,
         // Its process has ended, or the chat has.
         _ => SeatState::Asleep,
@@ -69,7 +73,7 @@ impl Table {
         let mut standing: Vec<Sid> = p.branches.clone();
         standing.retain(|sid| !seats.contains(&Some(*sid)));
         standing.sort_by_key(|sid| match state(*sid) {
-            SeatState::Waiting => 0,
+            s if s.needs_you() => 0,
             SeatState::Working => 1,
             SeatState::Idle => 2,
             _ => 3,
@@ -200,6 +204,36 @@ mod tests {
             p.branches.len(),
             "nobody is missing"
         );
+    }
+
+    #[test]
+    fn a_stopped_chat_sits_before_one_that_works_and_each_way_counts_as_waiting() {
+        let p = person("femme", 0..9);
+        let doing = |sid: Sid| match sid.0 {
+            7 => SeatState::Working,
+            6 => SeatState::Crashed,
+            5 => SeatState::Failed,
+            4 => SeatState::Interrupted,
+            3 => SeatState::Paused,
+            _ => SeatState::Idle,
+        };
+        let mut t = Table::default();
+        t.seat(&p, 6, doing);
+        let at: Vec<u128> = (0..6).map(|n| t.at("femme", n).unwrap().0).collect();
+        assert_eq!(
+            at,
+            [3, 4, 5, 6, 7, 0],
+            "stopped first, then working, then the rest"
+        );
+        assert!([
+            SeatState::Crashed,
+            SeatState::Failed,
+            SeatState::Interrupted,
+            SeatState::Paused
+        ]
+        .iter()
+        .all(|s| s.needs_you() && s.troubled()));
+        assert!(!SeatState::Asleep.needs_you() && !SeatState::Working.needs_you());
     }
 
     #[test]

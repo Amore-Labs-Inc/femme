@@ -190,7 +190,7 @@ impl Fixture {
         let mut n = 0;
         let counts = match scene {
             "crowd" => CROWD,
-            "quiet" | "waiting" => FEW,
+            "quiet" | "waiting" | "failed" => FEW,
             _ => BRANCHES,
         };
         for (p, branches) in org.people.iter_mut().zip(counts) {
@@ -235,6 +235,14 @@ impl Fixture {
                 "busy" | "newcomer" => SeatState::Working,
                 "waiting" if i % 3 == 0 => SeatState::Waiting,
                 "waiting" => SeatState::Idle,
+                "failed" => [
+                    SeatState::Crashed,
+                    SeatState::Idle,
+                    SeatState::Interrupted,
+                    SeatState::Working,
+                    SeatState::Failed,
+                    SeatState::Paused,
+                ][i % 6],
                 "crowd" => DOING[i % DOING.len()],
                 _ => continue,
             };
@@ -246,7 +254,7 @@ impl Fixture {
         let past = now - Duration::from_secs(600);
         let still = matches!(
             scene,
-            "start" | "quiet" | "busy" | "waiting" | "crowd" | "newcomer"
+            "start" | "quiet" | "busy" | "waiting" | "failed" | "crowd" | "newcomer"
         );
         if !still {
             let first = self.say("femme", script::SAID[0], past);
@@ -623,6 +631,7 @@ fn doing(scene: &str, i: usize) -> u128 {
         "quiet" => [0, 3, 0][i % 3],
         "busy" | "newcomer" => [1, 1, 0][i % 3],
         "waiting" => [2, 0][i % 2],
+        "failed" => [1, 0, 3][i % 3],
         _ => [1, 0, 3, 0, 2, 1][i % 6],
     }
 }

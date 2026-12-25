@@ -285,7 +285,7 @@ impl OrgView {
 }
 
 fn portrait_moves(seat: &Seat) -> bool {
-    crate::org::head::moves(seat, false) || seat.state == crate::org::model::SeatState::Waiting
+    crate::org::head::moves(seat, false) || seat.state.needs_you()
 }
 
 /// One fighter of the bar: head, name, model, and a mark for every line kept from them. The right

@@ -24,6 +24,12 @@ pub enum SeatState {
     Working,
     /// It asked the user something.
     Waiting,
+    /// Stopped by the user, or it stopped on its own: the chat needs a word from the user, and says
+    /// which way it stopped.
+    Paused,
+    Interrupted,
+    Crashed,
+    Failed,
     /// At rest, and any word this app does not know.
     #[default]
     #[serde(other)]
@@ -39,7 +45,25 @@ impl SeatState {
             SeatState::Idle => "ready",
             SeatState::Working => "working",
             SeatState::Waiting => "waits for you",
+            SeatState::Paused => "paused",
+            SeatState::Interrupted => "interrupted",
+            SeatState::Crashed => "crashed",
+            SeatState::Failed => "failed",
         }
+    }
+
+    /// Its chat stopped the way it did not mean to, or the user stopped it: it is drawn as one that
+    /// waits, and is red in the tree.
+    pub fn troubled(self) -> bool {
+        matches!(
+            self,
+            SeatState::Paused | SeatState::Interrupted | SeatState::Crashed | SeatState::Failed
+        )
+    }
+
+    /// Somebody has to look at it: it asked, or it stopped.
+    pub fn needs_you(self) -> bool {
+        self == SeatState::Waiting || self.troubled()
     }
 
     /// Its agent sleeps: the head is dimmed. One that was never started is not, it is new.

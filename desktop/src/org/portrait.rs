@@ -101,7 +101,7 @@ pub fn faces(seats: &[Seat], cell: f32, motion: Motion) -> Div {
 fn mark(seat: &Seat, cell: f32, beat: bool) -> Option<Div> {
     let small = cell < 2.5;
     match seat.state {
-        SeatState::Waiting => {
+        s if s.needs_you() => {
             // It hops, so it is found at a glance.
             let hop = if beat { 3. } else { 0. };
             let mark = st("!", pause()).top(px(-10. - hop)).mr(px(-6.));

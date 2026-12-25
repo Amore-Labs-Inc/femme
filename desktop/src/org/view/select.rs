@@ -21,8 +21,8 @@ use crate::org::model::{Person, Seat, SeatState};
 use crate::org::portrait::{self, Motion};
 use crate::sidebar::{status_color, DraggedChat};
 use crate::theme::{
-    accent, accent_soft, bar, bar_dim, bar_text, ink, muted, neon, on_accent_strong, on_bar, panel,
-    paper, pause, queue, shadow, work, BODY_SIZE, FONT_PIXEL, FONT_UI, GUTTER, META_SIZE,
+    accent, accent_soft, bad, bar, bar_dim, bar_text, ink, muted, neon, on_accent_strong, on_bar,
+    panel, paper, pause, queue, shadow, work, BODY_SIZE, FONT_PIXEL, FONT_UI, GUTTER, META_SIZE,
 };
 use crate::ui::{self, brand_tile, dot, meta, ruled, Brand, Glyph};
 
@@ -479,7 +479,7 @@ fn plate_size(name: &str, wide: f32) -> f32 {
 pub(super) fn counts(p: &Person) -> String {
     let n = p.branches.len();
     let mut line = format!("{n} {}", if n == 1 { "branch" } else { "branches" });
-    if p.seats.iter().any(|s| s.state == SeatState::Waiting) {
+    if p.seats.iter().any(|s| s.state.needs_you()) {
         line.push_str(" · waits for you");
     }
     line
@@ -490,6 +490,7 @@ pub(super) fn state_color(state: SeatState) -> gpui::Rgba {
     match state {
         SeatState::Working => work(),
         SeatState::Waiting => pause(),
+        s if s.troubled() => bad(),
         _ => queue(),
     }
 }
