@@ -92,6 +92,11 @@ fn installed(cx: &App) -> Option<Entity<Lightbox>> {
     cx.try_global::<Installed>().map(|g| g.0.clone())
 }
 
+/// Whether a picture or a video is over the window now: what is under it holds still meanwhile.
+pub fn is_showing(cx: &App) -> bool {
+    installed(cx).is_some_and(|this| this.read(cx).open.is_some())
+}
+
 impl Lightbox {
     /// Makes the one lightbox and lets [`Lightbox::show`] find it. The shell renders what this
     /// returns as the last child of its root.

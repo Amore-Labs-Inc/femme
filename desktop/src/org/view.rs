@@ -521,9 +521,10 @@ fn trouble(why: String) -> gpui::Div {
         .child(why)
 }
 
-/// `Some` when nothing should move: the system's "reduce motion", or low power.
+/// `Some` when nothing should move: the system's "reduce motion", low power, or a picture on the
+/// lightbox over it.
 fn still_motion(cx: &App) -> Option<()> {
-    (cx.reduce_motion() || crate::power::low()).then_some(())
+    (cx.reduce_motion() || crate::power::low() || crate::lightbox::is_showing(cx)).then_some(())
 }
 
 /// What the empty message box of a pair says.
