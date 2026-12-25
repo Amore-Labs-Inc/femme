@@ -251,8 +251,10 @@ fn record(s: &Shared, dir: &Path, track: &'static str, props: &str) -> Result<()
         let bytes = &buf[..n - n % 2];
         let samples = bytes.len() as i64 / 2;
         let peak = bytes
-            .chunks_exact(2)
-            .map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs())
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes(*b).unsigned_abs())
             .max();
         let sounds = peak > Some(SILENT);
         if track == "me" {
@@ -505,8 +507,10 @@ pub fn sound(part: &Part, from: i64, to: i64) -> std::io::Result<Vec<i16>> {
     f.take(((to - from) * RATE_MS) as u64 * 2)
         .read_to_end(&mut bytes)?;
     Ok(bytes
-        .chunks_exact(2)
-        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b))
         .collect())
 }
 
