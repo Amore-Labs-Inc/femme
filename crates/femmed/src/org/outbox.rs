@@ -39,6 +39,8 @@ const ECHOED: u32 = 12;
 /// Why a message stands as not sent, for the user.
 const UNSURE: &str = "FEMME restarted while it was being sent: it may have arrived";
 const NEVER_SENT: &str = "FEMME restarted before it was sent";
+const GONE: &str = "its message is gone from its chat";
+const TAKEN_BACK: &str = "the message was taken back in its own chat";
 
 /// What a message is, for what comes of it once it is handed over or not.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,6 +250,13 @@ fn settle(d: &Daemon, o: &Owed, sent: Result<(), String>) {
     if let What::Side { round, .. } = &o.what {
         rounds::settle(d, round);
     }
+    // taken back before it was off the list
+    let row = sent.is_ok()
+        && d.session(o.sid)
+            .is_ok_and(|s| crate::sent::saves(d, &s, &o.text));
+    if row && !came(d, o.sid, &o.op) {
+        taken_back(d, o.sid);
+    }
     let mut waits = d.org.outcomes.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(tell) = waits.remove(&o.op) {
         let _ = tell.send(sent);
@@ -297,8 +306,14 @@ fn went(st: &mut State, o: &Owed, command: bool, sent: &Result<(), String>) -> O
 
 /// The daemon has started: what the one before it left is handed over.
 pub(super) fn resume(d: &Daemon) {
-    forsaken(d);
-    forsaken_rounds(d);
+    let waits = |s| {
+        if s == Doing::Waiting {
+            NEVER_SENT
+        } else {
+            GONE
+        }
+    };
+    forsaken(d, None, |s| (Doing::Failed, waits(s)));
     let mut sids: Vec<Sid> = d.org.read(|st| st.owed.iter().map(|o| o.sid).collect());
     sids.sort_unstable();
     sids.dedup();
@@ -307,68 +322,88 @@ pub(super) fn resume(d: &Daemon) {
     }
 }
 
-/// Messages that wait while nobody has them on a list: an older daemon kept none. They may be days
-/// old, so they are not sent by themselves; the user has the button. A chat shown as a terminal
-/// keeps no rows, so there a talk without one may well have been read: it is left as it is.
-fn forsaken(d: &Daemon) {
+/// The user took back a message in the lead's own chat, right after it was sent: it is gone there,
+/// and nothing will answer it.
+pub(super) fn taken_back(d: &Daemon, sid: Sid) {
+    forsaken(d, Some(sid), |_| (Doing::Stopped, TAKEN_BACK));
+}
+
+/// Looks for messages that something waits on though they are neither on the list nor in their chat
+/// (`only` that one, when given): nothing will come of them, and they say so. Not sent by
+/// themselves: an older daemon kept no list, so they may be days old. The user has the button. A chat
+/// shown as a terminal keeps no rows, so there a talk without one may well have been read: it is
+/// left as it is.
+fn forsaken(d: &Daemon, only: Option<Sid>, ends: impl Fn(Doing) -> (Doing, &'static str)) {
     let terminal = |sid| d.session(sid).is_ok_and(|s| s.mode == Mode::Tui);
-    let waiting: Vec<(String, String, Option<Sid>)> = d.org.read(|st| {
-        let all = st
-            .talks
-            .iter()
-            .flat_map(|(p, all)| all.iter().map(move |t| (p, t)));
-        all.filter(|(_, t)| t.state == Doing::Waiting && !t.text.is_empty())
-            .filter_map(|(p, t)| {
-                let op = t.op.clone()?;
-                let seat = st.person(p)?.seats.iter().find(|s| s.key == t.seat)?;
-                let listed = st.owed.iter().any(|o| o.op == op);
-                (!listed).then(|| (t.id.clone(), op, seat.sid))
-            })
-            .collect()
-    });
-    for (id, op, sid) in waiting {
+    let (talks, sides) = d.org.read(|st| (talks_on(st, only), sides_on(st, only)));
+    for (id, op, sid, state) in talks {
         if sid.is_some_and(|sid| terminal(sid) || came(d, sid, &op)) {
             continue;
         }
+        let (state, why) = ends(state);
         d.org.change(|st| {
+            // typed into that chat: the words are back in its input
+            let typed = |t: &Talk| state == Doing::Stopped && t.items.first() == Some(&t.id);
+            for all in st.talks.values_mut() {
+                all.retain(|t| t.id != id || !typed(t));
+            }
             if let Some(t) = st.talk_mut(&id) {
-                (t.state, t.why) = (Doing::Failed, Some(NEVER_SENT.to_owned()));
+                (t.state, t.why) = (state, Some(why.to_owned()));
+                t.said.clear();
             }
         });
     }
-}
-
-/// The same for the rounds: a side that still thinks about a message its chat never got.
-fn forsaken_rounds(d: &Daemon) {
-    let waiting: Vec<(String, String, String, Option<Sid>)> = d.org.read(|st| {
-        let mut out = Vec::new();
-        for r in st.rounds.values().flatten() {
-            let (seats, mark) = r.waits_for();
-            for seat in seats {
-                let what = What::Side {
-                    round: r.id.clone(),
-                    seat: seat.clone(),
-                };
-                if st.owed.iter().any(|o| o.what == what) {
-                    continue;
-                }
-                let p = st.person(&r.person);
-                let s = p.and_then(|p| p.seats.iter().find(|s| s.key == seat));
-                let sid = s.and_then(|s| s.sid);
-                out.push((r.id.clone(), seat, mark.clone(), sid));
-            }
-        }
-        out
-    });
-    for (round, seat, mark, sid) in waiting {
+    for (round, seat, mark, sid) in sides {
         if sid.is_some_and(|sid| rows(d, sid).any(|i| i.preview.starts_with(&mark))) {
             continue;
         }
+        let (_, why) = ends(Doing::Waiting);
         d.org.change(|st| {
             if let Some(r) = st.round_mut(&round) {
-                r.no_answer(&seat, NEVER_SENT);
+                r.no_answer(&seat, why);
             }
         });
         rounds::settle(d, &round);
     }
+}
+
+/// The talks that wait for an answer and are not on the list: the talk, what it was sent under, the
+/// chat and how it stands.
+fn talks_on(st: &State, only: Option<Sid>) -> Vec<(String, String, Option<Sid>, Doing)> {
+    let mut out = Vec::new();
+    for (p, t) in st
+        .talks
+        .iter()
+        .flat_map(|(p, all)| all.iter().map(move |t| (p, t)))
+    {
+        let (Some(op), Doing::Waiting | Doing::Working) = (&t.op, t.state) else {
+            continue;
+        };
+        let sid = st.chat_of(p, &t.seat);
+        let listed = st.owed.iter().any(|o| o.op == *op);
+        if !listed && !t.text.is_empty() && (only.is_none() || sid == only) {
+            out.push((t.id.clone(), op.clone(), sid, t.state));
+        }
+    }
+    out
+}
+
+/// The same for the sides of the rounds: the round, the seat, the mark of its message and the chat.
+fn sides_on(st: &State, only: Option<Sid>) -> Vec<(String, String, String, Option<Sid>)> {
+    let mut out = Vec::new();
+    for r in st.rounds.values().flatten() {
+        let (seats, mark) = r.waits_for();
+        for seat in seats {
+            let sid = st.chat_of(&r.person, &seat);
+            let what = What::Side {
+                round: r.id.clone(),
+                seat: seat.clone(),
+            };
+            let listed = st.owed.iter().any(|o| o.what == what);
+            if !listed && (only.is_none() || sid == only) {
+                out.push((r.id.clone(), seat, mark.clone(), sid));
+            }
+        }
+    }
+    out
 }

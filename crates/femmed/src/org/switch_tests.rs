@@ -200,6 +200,24 @@ impl Lead {
         *self.unread.lock().unwrap() = true;
     }
 
+    /// Esc right after sending, in its own chat: the newest message and its turn go.
+    pub fn gives_back(&self) {
+        let page = |c: &rusqlite::Connection| femme_store::items::page_items(c, self.sid, None, 50);
+        let items = self.d.store.read(page).unwrap();
+        let mark = items
+            .iter()
+            .find_map(|i| Some((i, crate::sent::read_row(i)?)));
+        let (mark, row) = mark.unwrap();
+        let gone = self.d.write_items(|tx, _, _| {
+            tx.delete_item(self.sid, &row)?;
+            tx.delete_item(self.sid, &mark.item_id)
+        });
+        gone.unwrap();
+        let idle = |s: &mut Session| s.status = SessionStatus::Idle;
+        self.d.update(self.sid, idle).unwrap();
+        taken_back(&self.d, self.sid);
+    }
+
     pub fn reads(&self) {
         *self.unread.lock().unwrap() = false;
     }
@@ -604,6 +622,41 @@ async fn a_message_that_begins_with_a_path_is_answered_like_any_other() {
     p.say("so").await;
     let before = p.opus.nth(2).await.before.unwrap();
     once_in_order(&before, &[path, "it is old"]);
+}
+
+#[tokio::test]
+async fn a_message_taken_back_in_the_lead_s_own_chat_ends_its_talk_and_its_record() {
+    let p = Pair::new();
+    p.turn_to("opus").await;
+    p.say("paint it green").await;
+    p.opus.nth(1).await;
+    p.opus.answers("green it is");
+    p.turn_to("astra").await;
+    let talk = p.say("what colour").await["talk"].clone();
+    assert!(p.astra.nth(1).await.before.is_some());
+    solo::hear(&p.d, p.astra.sid);
+    assert_eq!(p.talks().last().unwrap()["state"], "working");
+
+    p.astra.gives_back();
+    let t = p.talks().last().unwrap().clone();
+    assert_eq!((&t["id"], &t["state"]), (&talk, &json!("stopped")));
+    assert_eq!(t["text"], "what colour", "it is not lost");
+    // the record went with it, so it is given again
+    p.does("again", json!({ "talk": talk })).await;
+    let before = p.astra.nth(2).await.before.unwrap();
+    once_in_order(&before, &["paint it green", "green it is"]);
+}
+
+#[tokio::test]
+async fn a_round_taken_back_in_one_chat_opens_with_the_other_answer() {
+    let p = Pair::new();
+    let id = p.say("an idea").await["round"].clone();
+    p.opus.nth(1).await;
+    p.astra.nth(1).await;
+    p.opus.answers(&form("opus would cache it"));
+    p.astra.gives_back();
+    until(|| p.round(&id)["stage"] == "open").await;
+    assert_eq!(p.round(&id)["sides"]["astra"]["state"], "failed");
 }
 
 #[tokio::test]

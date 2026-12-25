@@ -2190,6 +2190,7 @@ impl Actor {
         }
         // after the rows are gone: the client puts the text back into an input with no bubble
         if let Some(text) = f.taken_back {
+            crate::org::taken_back(d, self.sid);
             if let Some(reply) = self.taking.take() {
                 let _ = reply.send(Ok(Some(text)));
             }

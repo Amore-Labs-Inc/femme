@@ -132,6 +132,12 @@ impl State {
         None
     }
 
+    /// The chat in a person's seat.
+    fn chat_of(&self, person: &str, seat: &str) -> Option<Sid> {
+        let seats = &self.person(person)?.seats;
+        seats.iter().find(|s| s.key == seat)?.sid
+    }
+
     fn round_mut(&mut self, id: &str) -> Option<&mut Round> {
         self.rounds.values_mut().flatten().find(|r| r.id == id)
     }
@@ -534,6 +540,13 @@ pub(crate) fn spoke(d: &Daemon, sid: Sid) {
             solo::hear(&d, sid);
         }
     });
+}
+
+/// The user took a message of `sid` back: its rows are gone.
+pub(crate) fn taken_back(d: &Daemon, sid: Sid) {
+    if d.org.read(|st| st.seat_of(sid).is_some()) {
+        outbox::taken_back(d, sid);
+    }
 }
 
 /// A chat is back after a restart of the daemon, and what it had not got is settled.
