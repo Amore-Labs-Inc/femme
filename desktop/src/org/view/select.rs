@@ -19,6 +19,7 @@ use super::OrgView;
 use crate::org::fixture::{branch_look, branch_title};
 use crate::org::model::{Person, Seat, SeatState};
 use crate::org::portrait::{self, Motion};
+use crate::org::scene::places;
 use crate::sidebar::{status_color, DraggedChat};
 use crate::theme::{
     accent, accent_soft, bad, bar, bar_dim, bar_text, ink, muted, neon, on_accent_strong, on_bar,
@@ -401,7 +402,14 @@ impl OrgView {
             .and_then(|n| n.read(cx).model.sessions.get(&sid).cloned());
         let title = self.branch_name(sid, cx);
         let (brand, color) = match &session {
-            Some(s) => (Brand::of(s.agent, s.model.as_deref()), status_color(s)),
+            Some(s) => {
+                // A chat the user stopped is at rest here, not in trouble.
+                let color = match places::state(Some(s)) {
+                    rest @ (SeatState::Paused | SeatState::Interrupted) => state_color(rest),
+                    _ => status_color(s),
+                };
+                (Brand::of(s.agent, s.model.as_deref()), color)
+            }
             None => match branch_look(sid) {
                 Some((agent, state)) => (Brand::of(agent, None), state_color(state)),
                 None => (Brand::Claude, queue()),

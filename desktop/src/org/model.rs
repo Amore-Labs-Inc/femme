@@ -24,10 +24,10 @@ pub enum SeatState {
     Working,
     /// It asked the user something.
     Waiting,
-    /// Stopped by the user, or it stopped on its own: the chat needs a word from the user, and says
-    /// which way it stopped.
+    /// Its turn was stopped, mostly by the user: it is at rest, and the words say so.
     Paused,
     Interrupted,
+    /// It broke by itself: the user has to look at it.
     Crashed,
     Failed,
     /// At rest, and any word this app does not know.
@@ -52,16 +52,13 @@ impl SeatState {
         }
     }
 
-    /// Its chat stopped the way it did not mean to, or the user stopped it: it is drawn as one that
-    /// waits, and is red in the tree.
+    /// Its chat broke: it is drawn as one that waits, and is red. One that was paused or interrupted
+    /// is not: that is mostly the user's own stop.
     pub fn troubled(self) -> bool {
-        matches!(
-            self,
-            SeatState::Paused | SeatState::Interrupted | SeatState::Crashed | SeatState::Failed
-        )
+        matches!(self, SeatState::Crashed | SeatState::Failed)
     }
 
-    /// Somebody has to look at it: it asked, or it stopped.
+    /// Somebody has to look at it: it asked, or it broke.
     pub fn needs_you(self) -> bool {
         self == SeatState::Waiting || self.troubled()
     }

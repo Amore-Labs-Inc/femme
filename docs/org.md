@@ -216,10 +216,11 @@ scenes share nothing, not the seats, the number of places at a table or the way 
   number of chats, "waits for you") is one row, and two rows under 1200 px wide.
   Enter on a lit `+N` opens its list whichever way it is lit. The open list is the person's it was opened
   for: it closes when they are gone. A name the list would cover moves just past its near edge.
-- **Stopped chats.** `paused`, `interrupted`, `crashed` and `failed` (the daemon's words for a chat that
-  stopped the way it did not mean to) sit before the working ones, stand in the waiting pose with its `!`,
-  count in the `+N` mark when hidden, say their word on the line and are red in the tree. Only a chat that
-  has ended (`closed`) sleeps. Two seats of a pair are named without the pair's name, so `Inference · Neon`
+- **Stopped chats.** `crashed` and `failed` sit with those who wait, stand in the waiting pose with its
+  `!`, count in the `+N` mark when hidden, say their word on the line and are red, in the tree too.
+  `paused` and `interrupted` are mostly the user's own stop: at rest in the idle pose, seated after the
+  working ones and before the sleeping, no `!`, not red; only the line says the word. A chat that has
+  ended (`closed`) sleeps. Two seats of a pair are named without the pair's name, so `Inference · Neon`
   is `Neon` under the pair.
 - **Loops and eggs.** At most ten loops. An egg plays once for its trigger (`plays` for another number) and
   is not there otherwise: `rare` (one at a time, after `everyMs`, by default two to six minutes), `hover`

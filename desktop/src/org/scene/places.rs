@@ -60,7 +60,7 @@ pub struct Table {
 
 impl Table {
     /// Seats the workers of `p` at `places` places: who waits for the user first, then who works,
-    /// then the newest chats.
+    /// then who is at rest or was stopped, then who sleeps; the newest chats first among them.
     pub fn seat(&mut self, p: &Person, places: usize, state: impl Fn(Sid) -> SeatState) {
         let seats = self.seats.entry(p.id.clone()).or_default();
         seats.resize(places, None);
@@ -75,7 +75,8 @@ impl Table {
         standing.sort_by_key(|sid| match state(*sid) {
             s if s.needs_you() => 0,
             SeatState::Working => 1,
-            SeatState::Idle => 2,
+            // One the user stopped is at rest, not away.
+            SeatState::Idle | SeatState::Paused | SeatState::Interrupted => 2,
             _ => 3,
         });
         let mut next = standing.into_iter();
@@ -207,7 +208,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stopped_chat_sits_before_one_that_works_and_each_way_counts_as_waiting() {
+    fn a_chat_that_broke_sits_first_and_one_the_user_stopped_after_the_working_ones() {
         let p = person("femme", 0..9);
         let doing = |sid: Sid| match sid.0 {
             7 => SeatState::Working,
@@ -215,24 +216,16 @@ mod tests {
             5 => SeatState::Failed,
             4 => SeatState::Interrupted,
             3 => SeatState::Paused,
-            _ => SeatState::Idle,
+            _ => SeatState::Asleep,
         };
         let mut t = Table::default();
         t.seat(&p, 6, doing);
         let at: Vec<u128> = (0..6).map(|n| t.at("femme", n).unwrap().0).collect();
-        assert_eq!(
-            at,
-            [3, 4, 5, 6, 7, 0],
-            "stopped first, then working, then the rest"
-        );
-        assert!([
-            SeatState::Crashed,
-            SeatState::Failed,
-            SeatState::Interrupted,
-            SeatState::Paused
-        ]
-        .iter()
-        .all(|s| s.needs_you() && s.troubled()));
+        assert_eq!(at, [5, 6, 7, 3, 4, 0], "broken, working, stopped, asleep");
+        let broke = [SeatState::Crashed, SeatState::Failed];
+        assert!(broke.iter().all(|s| s.needs_you() && s.troubled()));
+        let stopped = [SeatState::Interrupted, SeatState::Paused];
+        assert!(!stopped.iter().any(|s| s.needs_you() || s.troubled()));
         assert!(!SeatState::Asleep.needs_you() && !SeatState::Working.needs_you());
     }
 

@@ -279,11 +279,10 @@ fn word(state: SeatState) -> &'static str {
         SeatState::Asleep => "asleep",
         SeatState::Working => "working",
         SeatState::Waiting => "waiting",
-        // Drawn as one that waits: the mark says so, and the words say which way it stopped.
-        SeatState::Paused | SeatState::Interrupted | SeatState::Crashed | SeatState::Failed => {
-            "waiting"
-        }
-        SeatState::Idle => "idle",
+        // It broke: drawn as one that waits, and the words say which way it stopped.
+        SeatState::Crashed | SeatState::Failed => "waiting",
+        // Mostly the user's own stop: at rest, and only the words say so.
+        SeatState::Idle | SeatState::Paused | SeatState::Interrupted => "idle",
     }
 }
 
