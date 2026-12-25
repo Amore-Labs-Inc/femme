@@ -5503,16 +5503,20 @@ mod tests {
         rig.a.recompact_step(&rig.d).await;
         assert_eq!(held(&rig).len(), 4);
         // a typed one takes the same steps with the user's own words, and resumes nothing
+        rig.a
+            .update(&rig.d, None, |s| s.model = Some("claude-opus-5-6".into()));
         let typed = "/compact keep the plan";
         rig.a.prompt(&rig.d, typed, how, None).await.unwrap();
         assert!(is_compact(typed) && !is_compact("/compacted") && !is_compact("compact"));
         // (the prompt ran the Haiku step already) the step that sends the typed command: Working
         rig.a.recompact_step(&rig.d).await;
         assert_eq!(rig.d.session(SID).unwrap().status, SessionStatus::Working);
+        // the way back; neither the row nor the settings name an effort: the CLI's default
+        rig.a.recompact_step(&rig.d).await;
         // its last step sends nothing: the chat is idle, not Working forever
         rig.a.recompact_step(&rig.d).await;
         assert!(rig.a.recompact.is_none());
-        assert_eq!(held(&rig)[4..], ["/effort xhigh", typed]);
+        assert_eq!(held(&rig)[4..], ["/effort xhigh", typed, "/effort auto"]);
         assert_eq!(rig.d.session(SID).unwrap().status, SessionStatus::Idle);
     }
 
