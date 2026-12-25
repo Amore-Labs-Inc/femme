@@ -1,0 +1,407 @@
+//! The picture in a window: that it gives everything back, stands still when nobody sees it, and
+//! does for the mouse and the keys what the tree does.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui::{point, size, Entity, Modifiers, Pixels, Render, TestAppContext, VisualTestContext};
+
+use super::over::{over_mark, NAME};
+use super::*;
+use crate::org::fixture::Fixture;
+use crate::org::source::Source;
+use crate::org::view::OrgEvent;
+use crate::org::Org as Chart;
+
+/// The shell, as far as the org sees it: it draws the view while that has the centre, and has it put
+/// its pictures away each time.
+struct Shell {
+    view: Entity<OrgView>,
+    covered: bool,
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let shown = self.view.read(cx).is_open();
+        let covered = self.covered;
+        self.view
+            .update(cx, |v, cx| v.put_away(shown, covered, window, cx));
+        div().size_full().children(shown.then(|| self.view.clone()))
+    }
+}
+
+struct Stage<'a> {
+    cx: &'a mut VisualTestContext,
+    shell: Entity<Shell>,
+    view: Entity<OrgView>,
+    /// The chats the shell was told to show.
+    shown: Rc<RefCell<Vec<Sid>>>,
+}
+
+/// A window of `wide` by `high` pixels over the fake org at `scene`, the select screen closed.
+fn stage<'a>(cx: &'a mut TestAppContext, scene: &str, (wide, high): (f32, f32)) -> Stage<'a> {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        bind_keys(cx);
+    });
+    let fake = Fixture::new(scene, Instant::now());
+    let source = Source::Fixture(Rc::new(RefCell::new(fake)), None);
+    let chart = cx.new(|cx| Chart::over(source, cx));
+    let view = cx.new(|cx| OrgView::new(chart, None, cx));
+    let inner = view.clone();
+    let (shell, cx) = cx.add_window_view(|_, cx| {
+        cx.observe(&inner, |_, _, cx| cx.notify()).detach();
+        Shell {
+            view: inner,
+            covered: false,
+        }
+    });
+    cx.simulate_resize(size(px(wide), px(high)));
+    let shown = Rc::new(RefCell::new(Vec::new()));
+    let told = shown.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, ev: &OrgEvent, _| {
+            if let OrgEvent::Show(sid) = ev {
+                told.borrow_mut().push(*sid);
+            }
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    Stage {
+        cx,
+        shell,
+        view,
+        shown,
+    }
+}
+
+impl Stage<'_> {
+    fn open(&mut self) {
+        self.cx.update(|window, cx| {
+            self.view.update(cx, |v, cx| v.select(None, cx));
+            let focus = self.view.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn close(&mut self) {
+        self.cx.update(|_, cx| {
+            self.view.update(cx, |v, cx| v.close(cx));
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn house<T>(&mut self, look: impl FnOnce(&House) -> T) -> T {
+        self.cx.update(|_, cx| look(&self.view.read(cx).house))
+    }
+
+    fn images(&mut self) -> Vec<Arc<RenderImage>> {
+        self.house(|h| h.art.iter().flat_map(|a| a.images().cloned()).collect())
+    }
+
+    /// How many of `images` the window has a texture of.
+    fn textures(&mut self, images: &[Arc<RenderImage>]) -> usize {
+        self.cx.update(|window, _| {
+            let there = images.iter().filter(|i| window.has_image_atlas_entry(i));
+            there.count()
+        })
+    }
+
+    /// Another size; the page is laid out for it at the frame after the one that measured it.
+    fn resize(&mut self, wide: f32, high: f32) {
+        self.cx.simulate_resize(size(px(wide), px(high)));
+        self.cx.run_until_parked();
+        self.cx.update(|window, _| window.refresh());
+        self.cx.run_until_parked();
+    }
+
+    fn at(&mut self) -> At {
+        self.cx.update(|_, cx| {
+            let v = self.view.read(cx);
+            let org = v.org.read(cx).data().cloned().unwrap();
+            v.at(&org)
+        })
+    }
+
+    /// The middle of `cut` in the window.
+    fn point(&mut self, cut: impl FnOnce(&House) -> Cut) -> gpui::Point<Pixels> {
+        self.cx.update(|window, cx| {
+            let v = self.view.read(cx);
+            let h = &v.house;
+            let art = h.art.as_ref().unwrap();
+            let (wide, high) = v.page_size(window);
+            let rule = 2. * f32::from(RULE);
+            let high = high - TITLE - LINE - 2. * f32::from(GUTTER) - rule;
+            let scale = window.scale_factor();
+            let lay = Lay::new(art.scene.size, art.step, wide - rule, high, scale);
+            let (x, y) = lay.spot(cut(h).centre());
+            // The title bar is a little lower than the room that is kept for it.
+            point(px(x), px(y + TITLE + f32::from(GUTTER) - 6.))
+        })
+    }
+
+    fn click(&mut self, cut: impl FnOnce(&House) -> Cut) {
+        let at = self.point(cut);
+        self.cx.simulate_click(at, Modifiers::default());
+        self.cx.run_until_parked();
+    }
+}
+
+const ROOM: (f32, f32) = (1300., 900.);
+
+#[gpui::test]
+fn every_texture_is_given_back_each_time_it_closes(cx: &mut TestAppContext) {
+    let mut s = stage(cx, "crowd", ROOM);
+    let mut all = Vec::new();
+    for round in 0..5 {
+        s.open();
+        let images = s.images();
+        let painted = s.textures(&images);
+        assert!(painted > 40, "round {round}: only {painted} were painted");
+        all.extend(images);
+        s.close();
+        assert_eq!(s.textures(&all), 0, "round {round}");
+        assert!(s.house(|h| h.art.is_none() && h.retired.is_empty()));
+    }
+}
+
+#[gpui::test]
+fn nothing_is_kept_timed_or_made_while_it_is_closed(cx: &mut TestAppContext) {
+    let mut s = stage(cx, "busy", ROOM);
+    let idle = |s: &mut Stage| {
+        let beats = s.cx.update(|_, cx| s.view.read(cx).beat.is_some());
+        beats || s.house(|h| h.making.is_some() || h.want.is_some() || h.eggs.is_some())
+    };
+    assert!(!idle(&mut s), "before it is opened");
+    s.open();
+    assert!(s.cx.update(|_, cx| s.view.read(cx).beat.is_some()));
+    s.close();
+    assert!(!idle(&mut s));
+    // Closed before the pictures were ready: they are not taken in.
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.select(None, cx)));
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.close(cx)));
+    s.cx.run_until_parked();
+    assert!(!idle(&mut s) && s.images().is_empty());
+}
+
+#[gpui::test]
+fn it_stands_still_under_the_board_and_with_less_motion(cx: &mut TestAppContext) {
+    let mut s = stage(cx, "busy", ROOM);
+    s.open();
+    let moves = |s: &mut Stage| s.cx.update(|_, cx| s.view.read(cx).beat.is_some());
+    let cover = |s: &mut Stage, on| {
+        s.cx.update(|_, cx| {
+            s.shell.update(cx, |t, cx| {
+                t.covered = on;
+                cx.notify();
+            })
+        });
+        s.cx.run_until_parked();
+    };
+    assert!(moves(&mut s));
+    cover(&mut s, true);
+    assert!(!moves(&mut s));
+    cover(&mut s, false);
+    assert!(moves(&mut s));
+    s.cx.update(|window, cx| {
+        cx.set_reduce_motion(true);
+        window.refresh();
+    });
+    s.cx.run_until_parked();
+    assert!(!moves(&mut s));
+    assert!(
+        s.house(|h| h.art.is_some()),
+        "the picture is there all the same"
+    );
+}
+
+#[gpui::test]
+fn a_small_window_shows_the_tree_and_has_no_picture(cx: &mut TestAppContext) {
+    // Two device pixels to a logical one here: 480x330 art pixels at 2x are 480x330 logical ones.
+    let mut s = stage(cx, "crowd", ROOM);
+    s.open();
+    let images = s.images();
+    assert!(!images.is_empty());
+    s.resize(460., 700.);
+    assert!(!s.house(House::is_up));
+    assert_eq!(s.textures(&images), 0);
+    s.resize(1300., 900.);
+    assert!(s.house(House::is_up));
+    // Another size, other pictures: the old ones are gone.
+    let images = s.images();
+    s.resize(600., 500.);
+    assert!(s.house(|h| h.art.as_ref().unwrap().step == 2));
+    assert_eq!(s.textures(&images), 0);
+}
+
+#[gpui::test]
+fn an_org_with_somebody_the_picture_does_not_know_is_the_tree(cx: &mut TestAppContext) {
+    let mut s = stage(cx, "newcomer", ROOM);
+    s.open();
+    assert!(!s.house(House::is_up));
+    assert!(s.images().is_empty() && s.house(|h| h.retired.is_empty()));
+    // Drawn again it stays the tree: the picture is not made anew each time.
+    for _ in 0..3 {
+        s.cx.update(|window, _| window.refresh());
+        s.cx.run_until_parked();
+        assert!(s.house(|h| h.want.is_none() && h.making.is_none()));
+    }
+    // The tree's own keys: down goes into the branches.
+    s.cx.simulate_keystrokes("down");
+    let branch = s.cx.update(|_, cx| s.view.read(cx).cursor.branch);
+    assert_eq!(branch, Some(0));
+}
+
+#[gpui::test]
+fn a_click_opens_whom_it_hits(cx: &mut TestAppContext) {
+    let mut s = stage(cx, "crowd", ROOM);
+    s.open();
+    let worker = s.house(|h| h.table.at("cola", 1).unwrap());
+    s.click(|h| h.art.as_ref().unwrap().scene.slot("cola", 1).unwrap().hit);
+    assert_eq!(*s.shown.borrow(), [worker]);
+    assert!(s.house(|h| h.art.is_none()), "the chat has the centre");
+    // One seat: its chat. Two: the versus screen.
+    s.open();
+    s.click(|h| h.art.as_ref().unwrap().scene.lead("cola/opus").unwrap().hit);
+    assert_eq!(s.shown.borrow().len(), 2);
+    s.open();
+    s.click(|h| {
+        h.art
+            .as_ref()
+            .unwrap()
+            .scene
+            .lead("femme/astra")
+            .unwrap()
+            .hit
+    });
+    let pair =
+        s.cx.update(|_, cx| s.view.read(cx).pair().map(str::to_owned));
+    assert_eq!(pair.as_deref(), Some("femme"));
+}
+
+#[gpui::test]
+fn the_keys_go_to_the_list_of_those_without_a_place_and_back(cx: &mut TestAppContext) {
+    let mut s = stage(cx, "crowd", ROOM);
+    s.open();
+    assert_eq!(s.at(), At::Person("accountant".into()));
+    s.cx.simulate_keystrokes("up");
+    assert_eq!(s.at(), At::Person("femme".into()));
+    s.cx.simulate_keystrokes("tab");
+    let first = s.house(|h| h.table.at("femme", 0).unwrap());
+    assert_eq!(s.at(), At::Worker("femme".into(), first));
+    s.cx.simulate_keystrokes("shift-tab shift-tab");
+    assert_eq!(s.at(), At::More("femme".into()));
+    s.cx.simulate_keystrokes("enter");
+    assert!(s.house(|h| h.listed));
+    // Esc closes the list and only then the screen.
+    s.cx.simulate_keystrokes("escape");
+    assert!(!s.house(|h| h.listed));
+    assert_eq!(s.at(), At::More("femme".into()));
+    // In the list the arrows are the tree's; every branch is in it.
+    s.cx.simulate_keystrokes("enter right enter");
+    let second = s.cx.update(|_, cx| {
+        let v = s.view.read(cx);
+        v.org
+            .read(cx)
+            .data()
+            .unwrap()
+            .person("femme")
+            .unwrap()
+            .branches[1]
+    });
+    assert_eq!(*s.shown.borrow(), [second]);
+    s.open();
+    s.cx.simulate_keystrokes("escape");
+    assert!(!s.cx.update(|_, cx| s.view.read(cx).is_open()));
+}
+
+#[gpui::test]
+fn a_worker_dragged_onto_somebody_is_filed_there(cx: &mut TestAppContext) {
+    let mut s = stage(cx, "quiet", ROOM);
+    s.open();
+    let sid = s.house(|h| h.table.at("cola", 0).unwrap());
+    let from = s.point(|h| h.art.as_ref().unwrap().scene.slot("cola", 0).unwrap().hit);
+    let to = s.point(|h| {
+        h.art
+            .as_ref()
+            .unwrap()
+            .scene
+            .lead("academy/fable")
+            .unwrap()
+            .hit
+    });
+    let (none, left) = (Modifiers::default(), gpui::MouseButton::Left);
+    s.cx.simulate_mouse_down(from, left, none);
+    for part in [0.1, 0.5, 1.] {
+        let at = point(
+            from.x + (to.x - from.x) * part,
+            from.y + (to.y - from.y) * part,
+        );
+        s.cx.simulate_mouse_move(at, left, none);
+    }
+    s.cx.simulate_mouse_up(to, left, none);
+    // The fake answers the next question after a moment.
+    s.cx.executor().advance_clock(Duration::from_secs(1));
+    s.cx.run_until_parked();
+    let filed = |s: &mut Stage, who: &str| {
+        s.cx.update(|_, cx| {
+            let org = s.view.read(cx).org.read(cx).data().unwrap();
+            org.person(who).unwrap().branches.contains(&sid)
+        })
+    };
+    assert!(filed(&mut s, "academy") && !filed(&mut s, "cola"));
+    assert!(
+        s.house(|h| h.table.place("academy", sid).is_some()),
+        "and sits there"
+    );
+    assert!(s.shown.borrow().is_empty(), "a drag is not a click");
+}
+
+#[gpui::test]
+fn the_cursor_follows_a_pointer_that_rests_and_not_one_that_passes(cx: &mut TestAppContext) {
+    let mut s = stage(cx, "quiet", ROOM);
+    s.open();
+    let lead = s.point(|h| {
+        h.art
+            .as_ref()
+            .unwrap()
+            .scene
+            .lead("academy/fable")
+            .unwrap()
+            .hit
+    });
+    let worker = s.point(|h| h.art.as_ref().unwrap().scene.slot("cola", 0).unwrap().hit);
+    let move_to = |s: &mut Stage, at| {
+        s.cx.simulate_mouse_move(at, None, Modifiers::default());
+        s.cx.run_until_parked();
+    };
+    move_to(&mut s, lead);
+    s.cx.executor().advance_clock(Duration::from_millis(40));
+    move_to(&mut s, point(px(2.), px(2.)));
+    s.cx.executor().advance_clock(Duration::from_millis(200));
+    s.cx.run_until_parked();
+    assert_eq!(s.at(), At::Person("accountant".into()), "it only passed");
+    move_to(&mut s, lead);
+    s.cx.executor().advance_clock(Duration::from_millis(100));
+    s.cx.run_until_parked();
+    assert_eq!(s.at(), At::Person("academy".into()));
+    // A worker's name shows at once.
+    move_to(&mut s, worker);
+    let sid = s.house(|h| h.table.at("cola", 0));
+    assert!(sid.is_some() && s.house(|h| h.hover) == sid);
+    move_to(&mut s, point(px(2.), px(2.)));
+    assert_eq!(s.house(|h| h.hover), None);
+}
+
+#[test]
+fn a_name_keeps_clear_of_the_mark_under_it() {
+    let art = Art::load(pick::files("bento").unwrap(), 2).unwrap();
+    let groups = art.scene.groups.values();
+    let leads = groups.flat_map(|g| g.leads.iter().map(|l| l.seat).chain(g.slots.clone()));
+    for seat in leads {
+        let [_, y] = over_mark(&seat);
+        assert!(y + NAME / 2 <= seat.mark[1] - 6);
+    }
+}
