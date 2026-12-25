@@ -1861,7 +1861,8 @@ impl Actor {
         self.replay_until = None;
         self.fold.done = false;
         // now, not at the start: what the agent read while the daemon was away counts too
-        self.waiting = crate::org::waiting::Waiting::recall(d, self.sid);
+        let running = self.driver.status() != AgentStatus::Idle;
+        self.waiting = crate::org::waiting::Waiting::recall(d, self.sid, running);
         for (id, text) in &self.fold.streams {
             if !text.is_empty() {
                 d.hub.publish_delta(self.sid, id.clone(), 0, text.clone());
@@ -6235,6 +6236,59 @@ mod tests {
         assert!(!rig.a.waiting.manager());
         assert_eq!(own, finished, "the user's own words");
         assert_eq!(while_away(&mut rig, &rx, boss, "done").await, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_restart_in_a_managers_turn_does_not_hide_who_began_it() {
+        let report =
+            "[from FEMME chat work02; answer with: femmed send work02 \"<text>\"]\nit is out";
+        let finished = Some("finished (fix-ci)".to_owned());
+        let (mut rig, rx) = org_rig(None, |st| seat(st, SID)).await;
+        assert_eq!(
+            told(&mut rig, &rx, report).await,
+            finished,
+            "the hour's one"
+        );
+
+        // the lines of a turn before the restart and after it
+        async fn over(
+            rig: &mut Rig,
+            rx: &std::sync::mpsc::Receiver<Value>,
+            before: &[&str],
+        ) -> Option<String> {
+            for text in before {
+                let at = rig.a.recv_end;
+                let read = json!({"type": "user", "isReplay": true, "uuid": format!("u{at}"),
+                    "message": {"role": "user", "content": text}});
+                rig.a
+                    .ingest(&rig.d, at, Bytes::from(format!("{read}\n")))
+                    .await;
+            }
+            let at = rig.a.recv_end;
+            let lines = turn_lines(&format!("m{at}"), "done");
+            let (says, ends) = lines.split_once('\n').unwrap();
+            rig.a
+                .ingest(&rig.d, at, Bytes::from(format!("{says}\n")))
+                .await;
+            restarted(rig).await;
+            let at = rig.a.recv_end;
+            rig.a.ingest(&rig.d, at, Bytes::from(ends.to_owned())).await;
+            pushed(rx)
+        }
+        assert_eq!(over(&mut rig, &rx, &[report]).await, None);
+        assert_eq!(over(&mut rig, &rx, &["and the docs?"]).await, finished);
+        assert_eq!(over(&mut rig, &rx, &[]).await, finished, "not known");
+        // two of the user's wait behind a turn and begin the next two, whatever is read in those
+        let queued = [report, "the docs", "and the site"];
+        assert_eq!(over(&mut rig, &rx, &queued).await, finished);
+        assert_eq!(over(&mut rig, &rx, &[]).await, finished, "the docs");
+        assert_eq!(over(&mut rig, &rx, &[report]).await, finished, "the site");
+        // the report may have waited too; after that turn nothing does
+        assert_eq!(over(&mut rig, &rx, &[]).await, finished);
+        assert_eq!(over(&mut rig, &rx, &[report]).await, None);
+        // at rest over the restart: what comes next is known
+        restarted(&mut rig).await;
+        assert_eq!(told(&mut rig, &rx, report).await, None);
     }
 
     #[tokio::test(flavor = "multi_thread")]

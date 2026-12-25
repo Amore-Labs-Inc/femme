@@ -35,14 +35,14 @@ pub(crate) struct Waiting {
     /// The turn that ended last was not the user's: another chat's word, a background result or
     /// nothing at all began it.
     woken: bool,
-    /// The chat has read a message since the daemon started.
+    /// The chat has read a message, as far as is known.
     begun: bool,
 }
 
 impl Waiting {
     /// Who waits for the work of chat `sid`, by its saved messages: a restart of the daemon does not
-    /// make a worker the user's.
-    pub(crate) fn recall(d: &Daemon, sid: Sid) -> Waiting {
+    /// make a worker the user's. `running`: a turn of it runs now.
+    pub(crate) fn recall(d: &Daemon, sid: Sid, running: bool) -> Waiting {
         let kinds = [
             ItemKind::UserMessage,
             ItemKind::PeerMessage,
@@ -53,6 +53,10 @@ impl Waiting {
         // from its very first message on, or from somewhere in between
         let mut task = items.len() < BACK && d.session(sid).is_ok_and(|s| s.parent.is_some());
         let mut w = Waiting::default();
+        // Messages sent into a turn are saved before its end and begin the turns after it, one each: how
+        // many are not through yet, and whether one of the user's may be among them.
+        let (mut queued, mut users) = (0_usize, false);
+        let mut silent = true;
         for i in items.iter().rev() {
             // one that still waits is read later
             if i.parent.is_some() || i.status != ItemStatus::Completed {
@@ -61,15 +65,24 @@ impl Waiting {
             if i.kind == ItemKind::TurnEnd {
                 let body = i.body.as_deref().unwrap_or_default();
                 let body: Value = serde_json::from_str(body).unwrap_or_default();
+                queued = queued.saturating_sub(1);
+                users &= queued > 0;
+                silent = true;
                 w.turn_ended(body["stop"]["Error"].is_null());
                 task = false;
             } else {
                 let peer = i.kind == ItemKind::PeerMessage;
-                w.read(whose(d, sid, &i.preview, peer, || task && !w.begun));
+                let whose = whose(d, sid, &i.preview, peer, || task && !w.begun);
+                queued += 1;
+                silent = false;
+                users |= whose == Whose::User;
+                w.read(whose);
             }
         }
-        // who began the turn that runs now, if one does, is not sure
-        (w.begun, w.woken) = (false, false);
+        // a turn with no message of its own may be the user's too: one push too many is fine, one of
+        // theirs too few is not
+        w.user_here = running && (users || silent);
+        w.woken = false;
         w
     }
 
@@ -91,7 +104,7 @@ impl Waiting {
 
     /// The turn ended, `well` or with an error.
     pub(crate) fn turn_ended(&mut self, well: bool) {
-        // before its first message since the daemon started, it is not known who began the turn
+        // when no message of it is known, it is not known who began the turn
         self.woken = well && self.begun && !self.user_here;
         self.user_here = false;
         self.manager &= well;
@@ -235,7 +248,7 @@ mod tests {
         use Whose::*;
         let mut w = Waiting::default();
         w.turn_ended(true);
-        assert!(!w.woken(), "the daemon started in the middle of it");
+        assert!(!w.woken(), "nothing is known of it");
         for (turn, woken) in [
             (&[Other][..], true),
             (&[Manager], true),
