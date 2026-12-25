@@ -207,7 +207,7 @@ Keep it current: when your module's public API changes, edit your section in the
   transcript; the floating right panels open over it.
   The chats come first: both halves keep 480 px, so in a centre narrower than 966 px (a smaller
   window, a wider sidebar), or with six chats on screen, the picture steps aside and comes back by
-  itself when there is room. It also leaves the screen with its chat and returns with it. While it is
+  itself when there is room. It also leaves the screen with its chat and returns with it. While it is away, its copies on the screen (the sharp copy and the whole picture as gpui draws it) go back to the app, so a hidden picture holds no texture; its pixels stay, and it comes back without a read. While it is
   away, or when there is no room to begin with, the button opens the lightbox. Videos and documents
   do not open beside. The co-leads' view draws no pictures, so it has none.
   The picture zooms and pans (`zoom.rs` holds the maths, `app/dock.rs` the tile). The wheel and a

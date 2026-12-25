@@ -91,7 +91,7 @@ pub fn has_slot(splits: usize) -> bool {
 }
 
 /// Where a picture came from: the chat it is in and its file there. It names the picture for as long
-/// as the chat lives, while the decoded image is thrown away and read again on every chat change.
+/// as the chat lives; its copies on the screen are given back while it is not on screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Origin {
     pub sid: Sid,
@@ -152,12 +152,13 @@ fn closes_on(key: &str) -> bool {
 const SETTLE: Duration = Duration::from_millis(120);
 
 /// Where a picture's pixels are: read once, the first time it is shown. `whole` is the picture as
-/// gpui draws it (smoothed), kept so it can be given back to the app when the picture goes.
+/// gpui draws it (smoothed), made when the picture is on screen and given back to the app when it
+/// goes or steps aside; the pixels stay, so it comes back without a read.
 enum Source {
     Unread,
     Read {
         rgba: Arc<RgbaImage>,
-        whole: Arc<RenderImage>,
+        whole: Option<Arc<RenderImage>>,
     },
     /// Not readable as pixels (an SVG, say): such a picture is drawn fitted, as it always was.
     Unreadable,
@@ -195,7 +196,15 @@ fn picture_size(image: &Image) -> Option<Vec2> {
 /// they cannot be read.
 fn pixels_of(pixels: &mut Source, image: &Image) -> Option<(Arc<RgbaImage>, Arc<RenderImage>)> {
     if let Source::Read { rgba, whole } = pixels {
-        return Some((rgba.clone(), whole.clone()));
+        let made = match whole {
+            Some(made) => made.clone(),
+            None => {
+                let made = bgra(rgba.dimensions(), rgba.as_raw().clone())?;
+                *whole = Some(made.clone());
+                made
+            }
+        };
+        return Some((rgba.clone(), made));
     }
     if matches!(pixels, Source::Unreadable) {
         return None;
@@ -213,7 +222,7 @@ fn pixels_of(pixels: &mut Source, image: &Image) -> Option<(Arc<RgbaImage>, Arc<
     };
     *pixels = Source::Read {
         rgba: rgba.clone(),
-        whole: whole.clone(),
+        whole: Some(whole.clone()),
     };
     Some((rgba, whole))
 }
@@ -352,6 +361,32 @@ impl Dock {
         self.room = room;
         let owner = self.tile.as_ref().map(|t| t.origin.sid);
         self.visible = visible(owner, room, shown, splits);
+        if !self.visible {
+            self.hide_copies();
+            self.last = None;
+            self.moved = None;
+        }
+    }
+
+    /// While the picture is not on screen, its copies on the screen go back to the app: the sharp
+    /// copy and the whole picture as gpui draws it. Its pixels stay, so it comes back without a read.
+    fn hide_copies(&mut self) {
+        if let Some((_, img)) = self.shown.take() {
+            self.retired.push(img);
+        }
+        if let Some(Tile {
+            content:
+                Content::Picture {
+                    pixels: Source::Read { whole, .. },
+                    ..
+                },
+            ..
+        }) = self.tile.as_mut()
+        {
+            if let Some(img) = whole.take() {
+                self.retired.push(img);
+            }
+        }
     }
 
     /// Drops the tile when its chat is no longer live.
@@ -433,7 +468,10 @@ impl Dock {
             ..
         }) = self.tile.as_mut()
         {
-            if let Source::Read { whole, .. } = std::mem::replace(pixels, Source::Unread) {
+            if let Source::Read {
+                whole: Some(whole), ..
+            } = std::mem::replace(pixels, Source::Unread)
+            {
                 self.retired.push(whole);
             }
         }
