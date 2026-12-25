@@ -13,7 +13,15 @@
 #          result says so, the turn ends, and 1 s later the task's notification starts a turn
 #   (a `rewind_conversation` control request answers `rewound` with the named message's text)
 #   quit   exits 0 mid-turn        crash   exits 1 with text on stderr
+#   refuse  headless only: after 1 s our PreCompact hook refuses the CLI's own compaction, then
+#          50 lines 200 ms apart (the daemon interrupts them)
+#   stray  headless only: the CLI is on Haiku from here on without saying so; replies "echo: stray"
+#   stranded  headless only: as `stray`, and the transcript on disk says a compaction did it
+#   /...   a command takes `$HOME/claude.slash-secs` seconds, when that file is there
 #   <any>  replies "echo: <any>", with a 100 ms pause mid-turn
+#          With `$HOME/claude.notify` there, a turn nobody asked for (a tool call, then 50 lines)
+#          starts once after `/effort xhigh`, as when a background task ends
+# Every prompt that runs is a line `<model>\t<text>` of `$HOME/claude.ran`.
 # Other owner (claude 2.1.341): with `1` in env FAKE_CLAUDE_OTHER_OWNER or in the file
 # `$HOME/claude.other-owner` (femmed's holder passes the agent only an allowlist of the daemon's
 # environment, so there the file is the switch), every resumed conversation began under another
@@ -54,6 +62,14 @@ def version():
 
 
 VERSION = version()
+
+
+def slash_secs():
+    try:
+        with open(os.path.join(HOME, "claude.slash-secs")) as f:
+            return float(f.read())
+    except OSError:
+        return 0
 
 
 def other_owner():
@@ -137,15 +153,26 @@ def uid():
 inbox = []  # stdin lines read while a turn runs, in order
 
 
-def read_line(timeout):
-    """One stdin line within `timeout` s (None: wait), parsed; None on timeout or EOF."""
-    if inbox:
+BUF = b""  # stdin read ahead: `select` sees nothing of what Python's own buffer holds
+
+
+def read_line(timeout, queued=True):
+    """One stdin line within `timeout` s (None: wait), parsed; None on timeout. `queued`: the
+    messages set aside come first; a turn that runs passes False, or it would read them for ever
+    and never see an interrupt."""
+    global BUF
+    if queued and inbox:
         return inbox.pop(0)
-    if timeout is not None and not select.select([sys.stdin], [], [], timeout)[0]:
-        return None
-    line = sys.stdin.readline()
-    if not line:
-        sys.exit(0)  # stdin closed: the daemon wants us gone
+    end = None if timeout is None else time.monotonic() + timeout
+    while b"\n" not in BUF:
+        left = None if end is None else max(0, end - time.monotonic())
+        if not select.select([0], [], [], left)[0]:
+            return None
+        data = os.read(0, 65536)
+        if not data:
+            sys.exit(0)  # stdin closed: the daemon wants us gone
+        BUF += data
+    line, BUF = BUF.split(b"\n", 1)
     line = line.strip()
     return json.loads(line) if line else {}
 
@@ -255,7 +282,7 @@ def pause(secs, interruptible):
         left = end - time.monotonic()
         if left <= 0:
             return True
-        v = read_line(left)
+        v = read_line(left, queued=False)
         if v is None:
             return True
         if control(v) == "interrupt" and interruptible:
@@ -312,7 +339,7 @@ def ask(u, two=False):
         "subtype": "can_use_tool", "tool_name": "AskUserQuestion", "display_name": "AskUserQuestion",
         "input": {"questions": questions}, "tool_use_id": tid, "requires_user_interaction": True}})
     while True:
-        v = read_line(None)
+        v = read_line(None, queued=False)
         if v.get("type") == "control_response" and v.get("response", {}).get("request_id") == rid:
             r = v["response"].get("response", {})
             break
@@ -354,7 +381,7 @@ def bgtask(u):
            task_type="local_bash")
     end, bg = time.monotonic() + 5, False
     while time.monotonic() < end:
-        v = read_line(end - time.monotonic())
+        v = read_line(end - time.monotonic(), queued=False)
         if v is None:
             break
         if v.get("type") == "control_request" and v.get("request", {}).get("subtype") == "background_tasks":
@@ -400,8 +427,29 @@ def turn(v):
         sys.stderr.write("fake claude: crash\n")
         sys.stderr.flush()
         sys.exit(1)
+    global MODEL
+    with open(os.path.join(HOME, "claude.ran"), "a") as ran:
+        ran.write(f"{MODEL}\t{word}\n")
+    if word == "stranded":
+        d = os.path.join(HOME, ".claude", "projects", "-w")
+        os.makedirs(d, exist_ok=True)
+        said = "<local-command-stdout>Set model to `haiku (claude-haiku-5-5)`</local-command-stdout>"
+        with open(os.path.join(d, f"{SID}.jsonl"), "a") as t:
+            for line in ({"type": "assistant", "effort": "high", "message": {"model": MODEL, "content": []}},
+                         {"type": "user", "message": {"role": "user", "content": said}}):
+                t.write(json.dumps(line, separators=(",", ":")) + "\n")
+    if word == "stray":
+        MODEL = "claude-haiku-5-5"
     if word in ("ask", "ask2"):
         ok = ask(u, word == "ask2")
+    elif word == "refuse":
+        ok = pause(1, True)
+        if ok:
+            system("status", status="compacting")
+            system("status", status="requesting")
+            ok = stream(f"msg_{uid()[:8]}", [f"tick {i}\n" for i in range(1, 51)], 0.2, True, u)
+    elif text.startswith("/") and slash_secs():
+        ok = stream(f"msg_{uid()[:8]}", ["echo: ", text], slash_secs(), True, u)
     elif word == "slow":
         ok = stream(f"msg_{uid()[:8]}", [f"tick {i}\n" for i in range(1, 51)], 0.2, True, u, fold=True)
     elif word == "bgtask":
@@ -420,6 +468,24 @@ def turn(v):
     if ok:
         out({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "resetsAt": 1793617200, "rateLimitType": "five_hour",
              "unifiedWindows": {"five_hour": {"utilization": 0.31, "resetsAt": 1793617200}}}, "uuid": uid(), "session_id": SID})
+    result(u, ok)
+    if word == "stranded":
+        # after its last line: the daemon that watches now sees nothing of it
+        MODEL = "claude-haiku-5-5"
+    notify = os.path.join(HOME, "claude.notify")
+    if word == "/effort xhigh" and os.path.exists(notify):
+        os.remove(notify)
+        unprompted()
+
+
+def unprompted():
+    with open(os.path.join(HOME, "claude.ran"), "a") as ran:
+        ran.write(f"{MODEL}\tunprompted\n")
+    u = uid()
+    out({"type": "assistant", "message": {"model": MODEL, "id": f"msg_{uid()[:8]}", "type": "message", "role": "assistant",
+         "content": [{"type": "tool_use", "id": f"toolu_{uid()[:8]}", "name": "Bash", "input": {"command": "true"}}],
+         "stop_reason": None, "usage": usage(7)}, "parent_tool_use_id": None, "session_id": SID, "uuid": uid()})
+    ok = stream(f"msg_{uid()[:8]}", [f"tick {i}\n" for i in range(1, 51)], 0.2, True, u)
     result(u, ok)
 
 
