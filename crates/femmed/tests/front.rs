@@ -2807,7 +2807,7 @@ async fn a_board_api_call_is_made_with_the_owner_token_and_answered_as_the_board
     assert_eq!(kept(op), None, "a GET's answer was kept");
 }
 
-/// A meeting over the wire: a piece Groq is slow with holds up no other request, a big transcript
+/// A meeting over the wire: a piece OpenAI is slow with holds up no other request, a big transcript
 /// fits, the chat opens in the meeting's folder, and nothing of either is in the `ops` table.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_meeting_is_transcribed_and_given_a_chat_while_other_requests_go_on() {
@@ -2828,10 +2828,10 @@ async fn a_meeting_is_transcribed_and_given_a_chat_while_other_requests_go_on() 
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-    let rig = Rig::with_config(false, Waits::default(), |c| c.groq_url = url).await;
+    let rig = Rig::with_config(false, Waits::default(), |c| c.stt_url = url).await;
     let state = rig.b.dir.path().join("state");
     let key = KeyOp::Put {
-        name: "GROQ_API_KEY".into(),
+        name: "OPENAI_API_KEY".into(),
         about: String::new(),
         value: "not-a-key".into(),
     };

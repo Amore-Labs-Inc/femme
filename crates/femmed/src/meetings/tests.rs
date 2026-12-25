@@ -1,4 +1,4 @@
-//! The meeting calls against a stub standing in for Groq, and a `FakeCore` for the chats.
+//! The meeting calls against a stub standing in for OpenAI, and a `FakeCore` for the chats.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -21,19 +21,19 @@ struct Rig {
 }
 
 impl Rig {
-    fn new(groq: &str) -> Rig {
+    fn new(openai: &str) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = Config::from_vars(HashMap::new());
         cfg.home = dir.path().to_owned();
         cfg.state_dir = dir.path().join("state");
-        cfg.groq_url = groq.to_owned();
+        cfg.stt_url = openai.to_owned();
         fs::create_dir_all(&cfg.state_dir).unwrap();
         let core = FakeCore::new(cfg);
         Rig { dir, core }
     }
 
-    fn with_key(groq: &str) -> Rig {
-        let rig = Rig::new(groq);
+    fn with_key(openai: &str) -> Rig {
+        let rig = Rig::new(openai);
         let put = KeyOp::Put {
             name: KEY.into(),
             about: String::new(),
@@ -56,8 +56,8 @@ impl Rig {
 
 type Seen = Arc<Mutex<Vec<(String, HeaderMap, Vec<u8>)>>>;
 
-/// A Groq that answers every call with `status`, `headers` and `body`, and what it was sent.
-async fn groq(
+/// A OpenAI that answers every call with `status`, `headers` and `body`, and what it was sent.
+async fn openai(
     status: u16,
     headers: &'static [(&'static str, &'static str)],
     body: String,
@@ -96,14 +96,14 @@ fn meeting(id: &str) -> Value {
 }
 
 #[tokio::test]
-async fn a_piece_goes_to_groq_whole_and_its_words_come_back() {
+async fn a_piece_goes_to_openai_whole_and_its_words_come_back() {
     let answer = json!({
         "task": "transcribe", "language": "turkish", "duration": 2.5, "text": " Merhaba.",
         "segments": [{"id": 0, "seek": 0, "start": 0, "end": 2.5, "text": " Merhaba.",
             "tokens": [1, 2], "temperature": 0, "avg_logprob": -0.25,
             "compression_ratio": 0.8, "no_speech_prob": 0.01}],
     });
-    let (url, seen) = groq(200, &[], answer.to_string()).await;
+    let (url, seen) = openai(200, &[], answer.to_string()).await;
     let rig = Rig::with_key(&url);
     let want = json!({
         "language": "turkish", "text": " Merhaba.",
@@ -125,8 +125,8 @@ async fn a_piece_goes_to_groq_whole_and_its_words_come_back() {
         )
     };
     let mut want = [
-        field("model", "whisper-large-v3"),
-        field("response_format", "verbose_json"),
+        field("model", "gpt-transcribe"),
+        field("response_format", "json"),
         field("temperature", "0"),
         field("prompt", "Ada, Bob"),
     ]
@@ -159,7 +159,7 @@ async fn a_piece_goes_to_groq_whole_and_its_words_come_back() {
 async fn a_429_says_how_long_to_wait() {
     let said = |m: &str| json!({"error": {"message": m}}).to_string();
     let long = said("Rate limit reached for model. Please try again in 1m2.5s. Need more?");
-    let (url, _) = groq(429, &[("retry-after", "7")], long.clone()).await;
+    let (url, _) = openai(429, &[("retry-after", "7")], long.clone()).await;
     let rig = Rig::with_key(&url);
     let got = rig.post(STT, &piece("")).await;
     assert_eq!(got, (429, json!({"retry_after": 7.0})));
@@ -169,7 +169,7 @@ async fn a_429_says_how_long_to_wait() {
         (said("slow down"), 10.0),
         (String::new(), 10.0),
     ] {
-        let (url, _) = groq(429, &[], body).await;
+        let (url, _) = openai(429, &[], body).await;
         let rig = Rig::with_key(&url);
         let got = rig.post(STT, &piece("")).await;
         assert_eq!(got, (429, json!({"retry_after": want})));
@@ -197,7 +197,7 @@ fn a_wait_is_read_out_of_the_message() {
 
 #[tokio::test]
 async fn without_a_key_the_answer_says_so() {
-    let (url, seen) = groq(200, &[], String::new()).await;
+    let (url, seen) = openai(200, &[], String::new()).await;
     let (status, body) = Rig::new(&url).post(STT, &piece("")).await;
     assert_eq!(status, 412);
     assert!(body["error"].as_str().unwrap().contains(KEY), "{body}");
@@ -211,7 +211,7 @@ async fn any_other_failure_is_a_502_that_is_short_and_holds_no_key() {
     // The key also where the message is cut, and in an answer that is not JSON.
     let cut = format!("{}{SECRET}", "y".repeat(WHY_MAX - 5));
     for (status, answer) in [(401, refused), (500, cut), (200, "<html>".into())] {
-        let (url, _) = groq(status, &[], answer).await;
+        let (url, _) = openai(status, &[], answer).await;
         let (got, body) = Rig::with_key(&url).post(STT, &piece("")).await;
         assert_eq!(got, 502, "{status}");
         let why = body["error"].as_str().unwrap();
@@ -222,12 +222,12 @@ async fn any_other_failure_is_a_502_that_is_short_and_holds_no_key() {
     let (status, body) = gone.post(STT, &piece("")).await;
     assert_eq!(status, 502);
     let why = body["error"].as_str().unwrap();
-    assert!(why.starts_with("cannot reach Groq") && !why.contains("gsk_"));
+    assert!(why.starts_with("cannot reach OpenAI") && !why.contains("gsk_"));
 }
 
 #[tokio::test]
 async fn a_piece_that_cannot_be_one_never_leaves_the_box() {
-    let (url, seen) = groq(200, &[], String::new()).await;
+    let (url, seen) = openai(200, &[], String::new()).await;
     let rig = Rig::with_key(&url);
     let big = STANDARD.encode(vec![0u8; AUDIO_MAX + 1]);
     for bad in [

@@ -66,11 +66,11 @@ pub struct Config {
     pub tool_path: Option<String>,
     /// Where magic links are mailed through; tests point it at a local listener.
     pub resend_url: String,
-    /// `FEMME_GROQ_API` (a base URL such as `http://127.0.0.1:9000/openai/v1`, no trailing slash;
-    /// default `https://api.groq.com/openai/v1`): where a meeting's audio is transcribed
-    /// (`meetings.rs` adds `/audio/transcriptions`). It is sent the vault's `GROQ_API_KEY`. For a
-    /// scratch daemon behind a relay, and for tests that stand a stub in for Groq.
-    pub groq_url: String,
+    /// `FEMME_STT_API` (a base URL such as `http://127.0.0.1:9000/openai/v1`, no trailing slash;
+    /// default `https://api.openai.com/v1`): where a meeting's audio is transcribed
+    /// (`meetings.rs` adds `/audio/transcriptions`). It is sent the vault's `OPENAI_API_KEY`. For a
+    /// scratch daemon behind a relay, and for tests that stand a stub in for OpenAI.
+    pub stt_url: String,
     /// `$XDG_RUNTIME_DIR`, else `/run/user/<uid>`: holder sockets live under `<runtime>/femme/s/`.
     pub runtime_dir: PathBuf,
     /// `FEMME_UPGRADE_IDLE_SECS` (default 3600): how long a chat must have been quiet before it is
@@ -153,9 +153,9 @@ impl Config {
                 .map(String::from),
             tool_path: None,
             resend_url: DEFAULT_RESEND.into(),
-            groq_url: Some(get("FEMME_GROQ_API").trim_end_matches('/'))
+            stt_url: Some(get("FEMME_STT_API").trim_end_matches('/'))
                 .filter(|u| !u.is_empty())
-                .unwrap_or(crate::meetings::GROQ)
+                .unwrap_or(crate::meetings::OPENAI)
                 .into(),
             runtime_dir: match get("XDG_RUNTIME_DIR") {
                 "" => runtime_dir(),
@@ -418,14 +418,14 @@ mod tests {
     }
 
     #[test]
-    fn the_groq_api_override_is_a_base_url_and_groq_is_the_default() {
-        let api = |v: &str| Config::from_vars(vars(&[("FEMME_GROQ_API", v)])).groq_url;
+    fn the_openai_api_override_is_a_base_url_and_openai_is_the_default() {
+        let api = |v: &str| Config::from_vars(vars(&[("FEMME_STT_API", v)])).stt_url;
         assert_eq!(
             api(" http://127.0.0.1:9999/v1/ "),
             "http://127.0.0.1:9999/v1"
         );
         for unset in ["", "/"] {
-            assert_eq!(api(unset), "https://api.groq.com/openai/v1");
+            assert_eq!(api(unset), "https://api.openai.com/v1");
         }
     }
 

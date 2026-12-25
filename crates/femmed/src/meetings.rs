@@ -3,7 +3,7 @@
 //!
 //! | path | body | answer |
 //! |---|---|---|
-//! | `/api/meetings/stt` | `{audio, ext, prompt}`: one short piece, base64 | Groq's words for it |
+//! | `/api/meetings/stt` | `{audio, ext, prompt}`: one short piece, base64 | OpenAI's words for it |
 //! | `/api/meetings` | `{id, title, started, ended, when, people, audio, transcript, notes}` | `{sid}`: the chat about it |
 //!
 //! A piece of audio is passed on and forgotten: neither it nor its text is written to disk, to the
@@ -35,19 +35,19 @@ use crate::session::MAIN;
 const MEETINGS: &str = "/api/meetings";
 const STT: &str = "/api/meetings/stt";
 
-/// Groq's API; `Config::groq_url` names another place, for a test.
-pub(crate) const GROQ: &str = "https://api.groq.com/openai/v1";
-const KEY: &str = "GROQ_API_KEY";
-const MODEL: &str = "whisper-large-v3";
-/// The most one piece of audio weighs, decoded: Groq's free tier refuses a file over 25 MB.
+/// OpenAI's API; `Config::stt_url` names another place, for a test.
+pub(crate) const OPENAI: &str = "https://api.openai.com/v1";
+const KEY: &str = "OPENAI_API_KEY";
+const MODEL: &str = "gpt-transcribe";
+/// The most one piece of audio weighs, decoded: OpenAI refuses a file over 25 MB.
 const AUDIO_MAX: usize = 24_000_000;
 /// The most a meeting's request weighs. A day of talk is about a megabyte of text.
 const MEETING_MAX: usize = 8 << 20;
-/// How long Groq gets for one piece, the upload included.
+/// How long OpenAI gets for one piece, the upload included.
 const WAIT: Duration = Duration::from_secs(90);
 /// The wait after a 429 that does not say how long, in seconds.
 const RETRY_AFTER: f64 = 10.0;
-/// The most characters of Groq's own message that go into an error.
+/// The most characters of OpenAI's own message that go into an error.
 const WHY_MAX: usize = 200;
 /// The longest label a chat gets, in characters (as `front/req.rs` cuts a client's).
 const LABEL_MAX: usize = 60;
@@ -141,7 +141,7 @@ pub(crate) async fn call(
         _ if !method.eq_ignore_ascii_case("POST") => Err(problem(405, "meetings take POST only")),
         STT => {
             let cfg = core.config();
-            transcribe(&cfg.groq_url, &cfg.state_dir, body).await
+            transcribe(&cfg.stt_url, &cfg.state_dir, body).await
         }
         MEETINGS => open(core, owner, body).await,
         _ => Err(problem(404, "not a meetings route")),
@@ -174,12 +174,12 @@ struct Piece {
 }
 
 /// The multipart body of a transcription request. It names no language on purpose: told one,
-/// Whisper translates what is said in another.
+/// a speech model may translate what is said in another.
 fn form(boundary: &str, audio: &[u8], ext: &str, prompt: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(audio.len() + prompt.len() + 1024);
     let mut fields = vec![
         ("model", MODEL),
-        ("response_format", "verbose_json"),
+        ("response_format", "json"),
         ("temperature", "0"),
     ];
     if !prompt.is_empty() {
@@ -238,9 +238,9 @@ fn retry_after(header: Option<&str>, message: &str) -> f64 {
         .unwrap_or(RETRY_AFTER)
 }
 
-/// Groq's message as an error shows it: never the key, and short.
+/// OpenAI's message as an error shows it: never the key, and short.
 fn shown(message: &str, key: &str) -> String {
-    let message = message.replace(key, "[GROQ_API_KEY]");
+    let message = message.replace(key, "[OPENAI_API_KEY]");
     let mut out: String = message.chars().take(WHY_MAX).collect();
     if out.len() < message.len() {
         out.push('…');
@@ -248,7 +248,7 @@ fn shown(message: &str, key: &str) -> String {
     out
 }
 
-/// What the desktop gets of Groq's answer; `None` when it is not a transcription.
+/// What the desktop gets of OpenAI's answer (`segments` stay empty: this model gives the text only); `None` when it is not a transcription.
 fn words(v: &Value) -> Option<Value> {
     let number = |s: &Value, k: &str| s[k].as_f64().unwrap_or(0.0);
     let segments: Vec<Value> = v["segments"]
@@ -273,7 +273,7 @@ fn words(v: &Value) -> Option<Value> {
     }))
 }
 
-/// Has the Groq at `base` transcribe the piece in `body`, with the key of the vault in `state`.
+/// Has the OpenAI at `base` transcribe the piece in `body`, with the key of the vault in `state`.
 async fn transcribe(base: &str, state: &Path, body: String) -> Answer {
     let boundary = format!("femme-{}", femme_proto::Id::new());
     let (state, mark) = (state.to_owned(), boundary.clone());
@@ -294,7 +294,7 @@ async fn transcribe(base: &str, state: &Path, body: String) -> Answer {
             .ok_or_else(|| {
                 problem(
                     412,
-                    "no GROQ_API_KEY in the key vault: add it in the Keys panel",
+                    "no OPENAI_API_KEY in the key vault: add it in the Keys panel",
                 )
             })?;
         Ok((key, form(&mark, &audio, &piece.ext, piece.prompt.trim())))
@@ -303,9 +303,9 @@ async fn transcribe(base: &str, state: &Path, body: String) -> Answer {
 
     let unreachable = |e: reqwest::Error| {
         let why = if e.is_timeout() {
-            format!("Groq did not answer in {} s", WAIT.as_secs())
+            format!("OpenAI did not answer in {} s", WAIT.as_secs())
         } else {
-            shown(&format!("cannot reach Groq: {}", e.without_url()), &key)
+            shown(&format!("cannot reach OpenAI: {}", e.without_url()), &key)
         };
         problem(502, why)
     };
@@ -332,15 +332,16 @@ async fn transcribe(base: &str, state: &Path, body: String) -> Answer {
     let text = res.text().await.map_err(unreachable)?;
     let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     if status.is_success() {
-        return words(&v).ok_or_else(|| problem(502, "Groq's answer is not a transcription"));
+        return words(&v).ok_or_else(|| problem(502, "OpenAI's answer is not a transcription"));
     }
     let message = v["error"]["message"].as_str().unwrap_or(&text);
-    if status.as_u16() == 429 {
+    // out of credit is a 429 too, and no wait ends it: that is said in OpenAI's own words
+    if status.as_u16() == 429 && v["error"]["code"] != "insufficient_quota" {
         let wait = retry_after(header.as_deref(), message);
         return Err((429, json!({"retry_after": wait}).to_string()));
     }
     let why = format!(
-        "Groq answered {}: {}",
+        "OpenAI answered {}: {}",
         status.as_u16(),
         shown(message, &key)
     );
