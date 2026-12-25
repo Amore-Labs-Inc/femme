@@ -54,6 +54,10 @@ an ordinary chat on one model) and a notebook of what the user wants. Every othe
   everyone at the next deploy.
 - `~/org/<person>/NOTEBOOK.md`: the requirements, shared by co-leads. Private; never in a repo.
 - `~/org/<person>/<seat>/`: the seat's folder. `CLAUDE.md` and `AGENTS.md` in it say who it is.
+- `FEMME_ORG=<folder>` puts `~/org` elsewhere, for a throwaway daemon. The leads there are told that it
+  is a test, and a chat that another chat starts must work under that folder (`<folder>/work`); any
+  other folder is refused. Set it on every test daemon with real leads: without it a lead's worker
+  starts in the real checkout.
 
 ## The switch: one lead alone
 
@@ -79,7 +83,8 @@ seat's `key`, or `fight`, the default), so it survives a restart and stays until
 A lead the user talks to alone does not hear the round, so the other one is caught up when it is next
 spoken to. FEMME copies over what it has not seen, once: the user's messages and the other lead's
 answers, as they were, under the heading that they are a record of what was said, not requests to act
-on. No lead summarises itself, and tool calls are left out.
+on. No lead summarises itself, and tool calls are left out. The lead uses what it reads there without
+mentioning it, unless the user asks where it knows something from.
 
 - The record keeps the newest part, up to about 24,000 characters. What was left out is named, with
   `femmed read <chat>` to read it.
