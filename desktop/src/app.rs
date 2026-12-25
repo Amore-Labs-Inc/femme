@@ -383,6 +383,8 @@ pub struct FemmeApp {
     eyecare: EyeCare,
     /// The dictation switch of the menu, and the speech model it loads.
     dictation: Entity<crate::dictation::Dictation>,
+    /// The meeting recorder, in the top bar.
+    meeting: Entity<crate::meeting::Meeting>,
     /// The local models switch of the menu, and the llama.cpp server it runs.
     local_models: Entity<crate::local_models::LocalModels>,
     /// The chats open beside the selected one (`app/split.rs`).
@@ -558,6 +560,16 @@ impl FemmeApp {
         };
         dictation_row(&dictation, cx);
         subs.push(cx.observe(&dictation, move |_, d, cx| dictation_row(&d, cx)));
+        let meeting = cx.new(|cx| crate::meeting::Meeting::new(net.clone(), cx));
+        subs.push(cx.subscribe_in(
+            &meeting,
+            window,
+            |t, _, ev: &crate::meeting::Opened, window, cx| {
+                t.screen.update(cx, |s, cx| s.close(window, cx));
+                t.org_view.update(cx, |v, cx| v.close(cx));
+                t.open_session(ev.0, cx)
+            },
+        ));
         let local_models = cx.new(crate::local_models::LocalModels::new);
         let local_models_row = {
             let menu = menu.clone();
@@ -607,6 +619,7 @@ impl FemmeApp {
             lightbox,
             eyecare,
             dictation,
+            meeting,
             local_models,
             splits: Vec::new(),
             panes,
@@ -988,6 +1001,7 @@ impl FemmeApp {
                 .min_w_0()
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
         )
+        .child(self.meeting.clone())
         .children(self.eyecare.indicator(cx))
     }
 

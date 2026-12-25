@@ -1,0 +1,568 @@
+//! The meeting recorder (`docs/meetings.md`). One click in the top bar records the microphone and
+//! the computer's sound as two tracks on this computer, one click ends it; the speech is transcribed
+//! in pieces through the daemon (which has the Groq key) while the meeting goes on, and at the end
+//! the daemon opens a chat about it, with a report. Nothing records without the click.
+//!
+//! Everything that matters is in the meeting's folder ([`store`]), so FEMME may end at any moment:
+//! at the next start a stopped meeting goes on being transcribed, and one that was cut off asks
+//! whether to go on recording or to finish.
+
+mod cut;
+mod names;
+mod rec;
+mod store;
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use base64::Engine as _;
+use femme_proto::rpc::{Req, Resp};
+use femme_proto::Sid;
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, px, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Task, Window,
+};
+use gpui_component::tooltip::Tooltip;
+use serde_json::{json, Value};
+
+use crate::accounts::clock;
+use crate::net::{BoxId, Net};
+use crate::theme::{self, bad, FONT_MONO, META_SIZE};
+use crate::ui;
+use store::Meta;
+
+/// How often the recording is looked at for finished speech.
+const LOOK: Duration = Duration::from_secs(3);
+/// How long one answer may take: a piece is at most half a minute of speech.
+const ANSWER: Duration = Duration::from_secs(90);
+/// The wait after a failure that may pass: no connection, Groq in trouble.
+const AGAIN: Duration = Duration::from_secs(20);
+/// Refusals of one piece before it is left out (and said so in the transcript).
+const REFUSALS: u32 = 3;
+/// A `sid` of a meeting that got no chat because nothing was said.
+const NO_CHAT: &str = "none";
+
+/// The chat of a finished meeting is there.
+pub struct Opened(pub Sid);
+
+enum Now {
+    Idle,
+    Recording {
+        dir: PathBuf,
+        meta: Meta,
+        rec: rec::Recorder,
+        /// Listens for names while it lives; `None` when the port is taken.
+        names: Option<names::Listener>,
+    },
+    /// FEMME ended while this was recorded; its last sound was at `at`.
+    CutOff {
+        dir: PathBuf,
+        meta: Meta,
+        at: i64,
+    },
+}
+
+/// A meeting being transcribed.
+struct Job {
+    id: String,
+    done: usize,
+    total: usize,
+    /// Why it stands still.
+    wait: Option<String>,
+    _run: Task<()>,
+}
+
+/// The recorder, and the meetings being written up.
+pub struct Meeting {
+    net: Option<Entity<Net>>,
+    now: Now,
+    jobs: Vec<Job>,
+    /// What went wrong with the last click, or with the recording.
+    trouble: Option<String>,
+    /// What the recording will miss if it goes on like this ([`notice`]).
+    notice: Option<&'static str>,
+    tick: Option<Task<()>>,
+}
+
+impl EventEmitter<Opened> for Meeting {}
+
+/// What the daemon said to one call.
+enum Answer {
+    Ok(String),
+    /// Groq's limit: again in this many seconds.
+    Limit(f64),
+    /// This request will never work.
+    Refused(String),
+    /// It may work later.
+    Later(String),
+}
+
+fn read(answer: Result<Resp, String>) -> Answer {
+    let (status, body) = match answer {
+        Ok(Resp::BoardApi { status, body }) => (status, body),
+        Ok(_) => return Answer::Later("the daemon answered something else".into()),
+        Err(e) => return Answer::Later(e),
+    };
+    let v: Value = serde_json::from_str(&body).unwrap_or_default();
+    let why = || v["error"].as_str().unwrap_or("no reason given").to_owned();
+    match status {
+        200 => Answer::Ok(body),
+        429 => Answer::Limit(v["retry_after"].as_f64().unwrap_or(10.).clamp(1., 3600.)),
+        400 | 413 => Answer::Refused(why()),
+        _ => Answer::Later(why()),
+    }
+}
+
+/// What the user should know during the meeting, the worst first. `(mic, others, played)`: how long
+/// each side has been silent and how much sound came from the others, ms; `(message, speaker)`: what
+/// the names add-on has said.
+fn notice(
+    (mic, others, played): (i64, i64, i64),
+    (message, speaker): (bool, bool),
+) -> Option<&'static str> {
+    if mic > 20_000 {
+        return Some("Your microphone is silent");
+    }
+    if others > 60_000 {
+        return Some("No sound from the others");
+    }
+    match (played > 15_000, message, speaker) {
+        (true, false, _) => {
+            Some("No names: the Meet add-on is not heard, speakers will be unknown")
+        }
+        (true, true, false) => Some("No names from Meet, speakers will be unknown"),
+        _ => None,
+    }
+}
+
+impl Meeting {
+    /// Takes up what the last run left: see the module.
+    pub fn new(net: Option<Entity<Net>>, cx: &mut Context<Self>) -> Self {
+        // the children die with their parent anyway; this ends them in order
+        cx.on_app_quit(|t: &mut Meeting, _| {
+            t.now = Now::Idle;
+            async {}
+        })
+        .detach();
+        let mut this = Meeting {
+            net,
+            now: Now::Idle,
+            jobs: Vec::new(),
+            trouble: None,
+            notice: None,
+            tick: None,
+        };
+        let mut left = store::root().map_or_else(Vec::new, |r| store::unfinished(&r));
+        // the newest one without an end was cut off: the user says what becomes of it
+        if let Some(i) = left.iter().rposition(|(_, m)| m.ended.is_none()) {
+            let (dir, meta) = left.remove(i);
+            let at = store::last_sound(&dir).unwrap_or(meta.started);
+            this.now = Now::CutOff { dir, meta, at };
+        }
+        for (dir, mut meta) in left {
+            if meta.ended.is_none() {
+                meta.ended = store::last_sound(&dir).or(Some(meta.started));
+                store::save(&dir, &meta).ok();
+            }
+            this.work(dir, meta, cx);
+        }
+        this
+    }
+
+    fn click(&mut self, cx: &mut Context<Self>) {
+        match &self.now {
+            Now::Recording { .. } => self.stop(cx),
+            Now::Idle => {
+                crate::usage::used("meeting recorder", cx);
+                let started = rec::now();
+                let secs = started / 1000;
+                let meta = Meta {
+                    id: format!("m{started}"),
+                    title: format!(
+                        "Meeting {}",
+                        clock::long_when(secs, clock::local_offset(secs))
+                    ),
+                    started,
+                    ..Meta::default()
+                };
+                let made = store::root()
+                    .ok_or_else(|| "no home directory".to_owned())
+                    .and_then(|r| store::create(&r, &meta).map_err(|e| e.to_string()));
+                match made {
+                    Ok(dir) => self.record(dir, meta, cx),
+                    Err(e) => self.trouble = Some(format!("Not recording: {e}")),
+                }
+            }
+            Now::CutOff { .. } => {}
+        }
+        cx.notify();
+    }
+
+    fn record(&mut self, dir: PathBuf, meta: Meta, cx: &mut Context<Self>) {
+        self.trouble = None;
+        self.now = Now::Recording {
+            rec: rec::Recorder::start(&dir),
+            names: names::listen(&dir).ok(),
+            dir: dir.clone(),
+            meta: meta.clone(),
+        };
+        self.work(dir, meta, cx);
+        self.tick = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            let on = this.update(cx, |t, cx| {
+                cx.notify();
+                match &t.now {
+                    Now::Recording { rec, names, .. } => {
+                        t.trouble = rec.trouble();
+                        let heard = names
+                            .as_ref()
+                            .map_or((false, false), names::Listener::heard);
+                        t.notice = notice(rec.heard(), heard);
+                        true
+                    }
+                    _ => false,
+                }
+            });
+            if !matches!(on, Ok(true)) {
+                return;
+            }
+        }));
+    }
+
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        let Now::Recording {
+            dir,
+            mut meta,
+            rec,
+            names,
+            ..
+        } = std::mem::replace(&mut self.now, Now::Idle)
+        else {
+            return;
+        };
+        drop((rec, names));
+        meta.ended = Some(rec::now());
+        self.trouble = store::save(&dir, &meta).err().map(|e| e.to_string());
+        self.notice = None;
+        self.tick = None;
+        cx.notify();
+    }
+
+    /// What becomes of a meeting that was cut off: on with it, or its report from what there is.
+    fn settle(&mut self, go_on: bool, cx: &mut Context<Self>) {
+        let Now::CutOff { dir, mut meta, at } = std::mem::replace(&mut self.now, Now::Idle) else {
+            return;
+        };
+        if go_on {
+            self.record(dir, meta, cx);
+        } else {
+            meta.ended = Some(at);
+            self.trouble = store::save(&dir, &meta).err().map(|e| e.to_string());
+            self.work(dir, meta, cx);
+        }
+        cx.notify();
+    }
+
+    fn call(&mut self, path: &str, body: Value, cx: &mut Context<Self>) -> Task<Answer> {
+        let Some(net) = self.net.clone() else {
+            return Task::ready(Answer::Later("no daemon connection".into()));
+        };
+        let req = Req::BoardApi {
+            method: "POST".into(),
+            path: path.into(),
+            body: body.to_string(),
+        };
+        let sent = net.update(cx, |n, cx| n.try_run_for(BoxId::Remote, req, ANSWER, cx));
+        cx.background_spawn(async move { read(sent.await) })
+    }
+
+    /// Transcribes a meeting, from wherever it stands, until its chat is there.
+    fn work(&mut self, dir: PathBuf, meta: Meta, cx: &mut Context<Self>) {
+        let id = meta.id.clone();
+        let run = cx.spawn({
+            let id = id.clone();
+            async move |this, cx| {
+                let mut st = {
+                    let dir = dir.clone();
+                    cx.background_spawn(async move { store::load(&dir) }).await
+                };
+                let mut refused = (0, 0);
+                loop {
+                    let d = dir.clone();
+                    let (back, meta, next, err) = cx
+                        .background_spawn(async move {
+                            // the end is read before the cut: what is recorded until then is all
+                            let meta = store::meta(&d).unwrap_or_default();
+                            let err = store::cut(&d, &mut st, meta.ended.is_some()).err();
+                            let next = st
+                                .next()
+                                .map(|(n, p)| (n, store::wav(&d, &p), store::hint(&d)));
+                            (st, meta, next, err)
+                        })
+                        .await;
+                    st = back;
+                    let (done, total) = (st.done(), st.pieces.len());
+                    let say = |wait: Option<String>| {
+                        let id = id.clone();
+                        move |t: &mut Meeting, cx: &mut Context<Meeting>| {
+                            if let Some(j) = t.jobs.iter_mut().find(|j| j.id == id) {
+                                (j.done, j.total, j.wait) = (done, total, wait);
+                                cx.notify();
+                            }
+                        }
+                    };
+                    let mut pause = Duration::ZERO;
+                    let mut wait = None;
+                    if let Some(e) = err {
+                        (wait, pause) = (Some(format!("the recording cannot be read: {e}")), AGAIN);
+                    } else if let Some((n, wav, hint)) = next {
+                        let answer = match wav {
+                            Ok(wav) => {
+                                let audio = base64::engine::general_purpose::STANDARD.encode(wav);
+                                let body = json!({"audio": audio, "ext": "wav", "prompt": hint});
+                                let Ok(sent) =
+                                    this.update(cx, |t, cx| t.call("/api/meetings/stt", body, cx))
+                                else {
+                                    return;
+                                };
+                                sent.await
+                            }
+                            Err(e) => Answer::Later(format!("the recording cannot be read: {e}")),
+                        };
+                        let kept = match answer {
+                            Answer::Ok(body) => store::answered(&dir, &mut st, n, &body, &hint),
+                            Answer::Limit(secs) => {
+                                wait = Some("Groq's limit".to_owned());
+                                pause = Duration::from_secs_f64(secs + 0.5);
+                                Ok(())
+                            }
+                            Answer::Refused(why) => {
+                                refused = (n, if refused.0 == n { refused.1 + 1 } else { 1 });
+                                if refused.1 >= REFUSALS {
+                                    store::failed(&dir, &mut st, n, &why).map_err(|e| e.to_string())
+                                } else {
+                                    Err(why)
+                                }
+                            }
+                            Answer::Later(why) => Err(why),
+                        };
+                        if let Err(why) = kept {
+                            (wait, pause) = (Some(why), AGAIN);
+                        }
+                    } else if meta.ended.is_some() {
+                        match finish(&this, &dir, &st, meta, cx).await {
+                            None => return,
+                            Some(why) => (wait, pause) = (Some(why), AGAIN),
+                        }
+                    } else {
+                        pause = LOOK;
+                    }
+                    if this.update(cx, say(wait)).is_err() {
+                        return;
+                    }
+                    if !pause.is_zero() {
+                        cx.background_executor().timer(pause).await;
+                    }
+                }
+            }
+        });
+        self.jobs.push(Job {
+            id,
+            done: 0,
+            total: 0,
+            wait: None,
+            _run: run,
+        });
+    }
+
+    fn status(&self) -> Option<(String, String)> {
+        let recording = match &self.now {
+            Now::Recording { meta, .. } => Some(meta.id.as_str()),
+            _ => None,
+        };
+        let j = self
+            .jobs
+            .iter()
+            .find(|j| Some(j.id.as_str()) != recording)?;
+        let short = format!("meeting report: {}/{} heard", j.done, j.total);
+        Some(match &j.wait {
+            Some(w) => (
+                format!("{short}, waiting"),
+                format!(
+                    "Waiting: {w}. It goes on by itself; the recording is safe on this computer."
+                ),
+            ),
+            None => (
+                short,
+                "The speech is being transcribed. The meeting's chat opens when it is done.".into(),
+            ),
+        })
+    }
+}
+
+/// Hands the finished transcript to the daemon, which opens the chat. Why not, when it did not.
+async fn finish(
+    this: &gpui::WeakEntity<Meeting>,
+    dir: &Path,
+    st: &store::State,
+    mut meta: Meta,
+    cx: &mut gpui::AsyncApp,
+) -> Option<String> {
+    let (text, people, notes) = store::transcript(dir, st, &meta);
+    let sid = if text.is_empty() {
+        NO_CHAT.to_owned()
+    } else {
+        let body = json!({
+            "id": meta.id, "title": meta.title, "started": meta.started, "ended": meta.ended,
+            "people": people, "audio": dir, "transcript": text, "notes": notes,
+        });
+        let sent = this
+            .update(cx, |t, cx| t.call("/api/meetings", body, cx))
+            .ok()?;
+        match sent.await {
+            Answer::Ok(body) => {
+                let v: Value = serde_json::from_str(&body).unwrap_or_default();
+                match v["sid"].as_str() {
+                    Some(s) => s.to_owned(),
+                    None => return Some("the daemon named no chat".into()),
+                }
+            }
+            Answer::Limit(_) => return Some("the daemon is busy".into()),
+            Answer::Refused(why) | Answer::Later(why) => return Some(why),
+        }
+    };
+    std::fs::write(dir.join("transcript.md"), &text).ok();
+    meta.sid = Some(sid.clone());
+    if let Err(e) = store::save(dir, &meta) {
+        return Some(e.to_string());
+    }
+    this.update(cx, |t, cx| {
+        t.jobs.retain(|j| j.id != meta.id);
+        match sid.parse() {
+            Ok(sid) => cx.emit(Opened(sid)),
+            Err(_) => {
+                t.trouble = Some("Nobody spoke in that recording, so there is no report.".into())
+            }
+        }
+        cx.notify();
+    })
+    .ok();
+    None
+}
+
+impl Render for Meeting {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let small = |text: String| {
+            div()
+                .flex_none()
+                .font_family(FONT_MONO)
+                .text_size(META_SIZE)
+                .child(text)
+        };
+        let bar = div().flex().flex_none().items_center().gap(px(8.));
+        let bar = bar.when_some(self.status(), |b, (text, tip)| {
+            b.child(
+                small(text)
+                    .id("meeting-status")
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
+            )
+        });
+        let bar = bar.when_some(self.trouble.clone(), |b, why| {
+            b.child(small(why).text_color(bad()))
+        });
+        let bar = bar.when_some(self.notice, |b, what| {
+            b.child(small(format!("! {what}")).text_color(bad()))
+        });
+        match &self.now {
+            Now::Idle => bar.child(
+                ui::button_box("meeting-record")
+                    .child(div().text_color(bad()).child("●"))
+                    .child("Record")
+                    .tooltip(|window, cx| {
+                        Tooltip::new(
+                            "Record this meeting: your microphone and the computer's sound",
+                        )
+                        .build(window, cx)
+                    })
+                    .on_click(cx.listener(|t, _, _, cx| t.click(cx))),
+            ),
+            Now::Recording { meta, .. } => {
+                let on = theme::text_on(bad());
+                bar.child(
+                    ui::button_live("meeting-stop")
+                        .child(format!(
+                            "● Recording {}",
+                            cut::clock(rec::now() - meta.started)
+                        ))
+                        .child(div().w(px(1.)).h(px(12.)).bg(on))
+                        .child("■ Stop")
+                        .tooltip(|window, cx| {
+                            Tooltip::new("Stop recording and write the report").build(window, cx)
+                        })
+                        .on_click(cx.listener(|t, _, _, cx| t.click(cx))),
+                )
+            }
+            Now::CutOff { at, .. } => {
+                let secs = at / 1000;
+                let when = clock::long_when(secs, clock::local_offset(secs));
+                bar.child(small(format!("The recording stopped with FEMME, {when}")))
+                    .child(
+                        ui::button("meeting-go-on", "Go on recording")
+                            .on_click(cx.listener(|t, _, _, cx| t.settle(true, cx))),
+                    )
+                    .child(
+                        ui::button("meeting-finish", "Write the report")
+                            .on_click(cx.listener(|t, _, _, cx| t.settle(false, cx))),
+                    )
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_the_recording_misses_is_said_while_it_can_be_helped() {
+        let fine = (0, 0, 60_000);
+        assert_eq!(notice(fine, (true, true)), None);
+        assert_eq!(
+            notice((0, 5_000, 2_000), (false, false)),
+            None,
+            "too early to say"
+        );
+        assert!(notice((25_000, 0, 0), (true, true))
+            .unwrap()
+            .contains("microphone"));
+        assert!(notice((0, 61_000, 0), (true, true))
+            .unwrap()
+            .contains("others"));
+        assert!(notice(fine, (false, false)).unwrap().contains("add-on"));
+        assert!(notice(fine, (true, false)).unwrap().contains("from Meet"));
+    }
+
+    #[test]
+    fn a_limit_waits_a_refusal_counts_and_the_rest_comes_again() {
+        let api = |status, body: &str| {
+            read(Ok(Resp::BoardApi {
+                status,
+                body: body.into(),
+            }))
+        };
+        assert!(matches!(api(200, "{}"), Answer::Ok(_)));
+        assert!(matches!(api(429, r#"{"retry_after": 6.5}"#), Answer::Limit(s) if s == 6.5));
+        assert!(matches!(api(429, "?"), Answer::Limit(s) if s == 10.));
+        assert!(matches!(api(400, r#"{"error":"bad"}"#), Answer::Refused(w) if w == "bad"));
+        // no key yet, Groq down, a daemon too old, no connection: the sound waits
+        for a in [
+            api(412, "{}"),
+            api(502, "{}"),
+            api(404, ""),
+            read(Err("off".into())),
+        ] {
+            assert!(matches!(a, Answer::Later(_)));
+        }
+    }
+}
