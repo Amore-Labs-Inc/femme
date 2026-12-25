@@ -9,6 +9,8 @@
   const KEEP = 60_000; // spans are repeated, and can still be corrected, this long
   const LOBBY = 7; // participant.state: waits to be let in
 
+  const inCall = globalThis.__femmeCall();
+  delete globalThis.__femmeCall;
   const pcs = new Set(), people = new Map(), owners = new Map(), seen = new Map(), channels = {};
   let spans = [], sound = 0, heard = 0, named = 0, bad = 0, call = null, calls = 0;
   const changes = []; // [when, source, from, to]: how late Teams says that a number is another's now
@@ -151,6 +153,13 @@
     return c;
   };
 
+  /** In the call: connected or on hold, in the frame that has the connection. Not the lobby (10). */
+  function onCall() {
+    const c = current(), s = c ? quiet(() => c.state, null) : null;
+    const live = [...pcs].some((pc) => pc.connectionState === "connected");
+    inCall([3, 4, 5].includes(s) && live ? true : [0, 6, 7, 10].includes(s) ? false : null);
+  }
+  setInterval(onCall, 1000);
   setInterval(poll, 100);
   // without a voice too: who is there, and that the add-on is heard
   setInterval(() => tell(participants()), 1000);

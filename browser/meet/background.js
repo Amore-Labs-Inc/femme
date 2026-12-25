@@ -1,9 +1,14 @@
-// Asks FEMME on this computer whether it records; only then hands over who speaks. No other address.
-const FEMME = "http://127.0.0.1:8178/meet";
+// Talks to FEMME on this computer, and to no other address.
+// - Who speaks: asks FEMME whether it records, and only then hands it over.
+// - Whether a call is on: a random id, yes or no; nothing else.
+const FEMME = "http://127.0.0.1:8178";
+const post = (path, body) =>
+  fetch(FEMME + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 chrome.runtime.onMessage.addListener((m) => {
   (async () => {
-    const r = await fetch(FEMME);
+    if (m.femmeCall === 1) return void (await post("/call", { id: String(m.id), in: m.in === true }));
+    const r = await fetch(FEMME + "/meet");
     if (!r.ok || !(await r.json()).recording) return;
-    await fetch(FEMME, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(m) });
+    await post("/meet", m);
   })().catch(() => {}); // FEMME is not running
 });

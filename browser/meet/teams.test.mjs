@@ -17,14 +17,15 @@ function page(call, { level, frame } = {}) {
   }
   const w = {
     RTCPeerConnection: PC, location: { origin: "x" }, performance: { now: () => now - 1.8e12, timeOrigin: 1.8e12 }, Date: { now: () => now },
-    postMessage: (m) => { told = structuredClone(m); }, setInterval: (f, ms) => timers.push([f, ms]), TextDecoder, ArrayBuffer,
+    addEventListener() {}, crypto: globalThis.crypto, document: { querySelectorAll: () => [] }, 
+    postMessage: (m) => { if (m.femmeMeet) told = structuredClone(m); }, setInterval: (f, ms) => timers.push([f, ms]), TextDecoder, ArrayBuffer,
   };
   w.window = w; w.top = w; w.parent = w;
   const box = { call };
   if (frame) w.parent = { callingDebug: { get observableCall() { return box.call; } } };
   else w.msteamscalling = { deref: () => ({ callingService: { getActiveCall: () => box.call } }) };
   vm.createContext(w);
-  vm.runInContext(readFileSync(new URL("teams.js", import.meta.url), "utf8"), w);
+  for (const f of ["call.js", "teams.js"]) vm.runInContext(readFileSync(new URL(f, import.meta.url), "utf8"), w);
   const pc = new w.RTCPeerConnection();
   return {
     now: () => now, told: () => told, all, box, channel: (l) => pc.createDataChannel(l),

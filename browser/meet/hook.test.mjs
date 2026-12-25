@@ -23,11 +23,12 @@ function page(sync) {
   const w = {
     RTCPeerConnection: PC, location: { origin: "x" }, performance: { now: () => now - 1.8e12 }, Date: { now: () => now },
     fetch: async () => new Response(Buffer.from(sync).toString("base64")),
-    postMessage: (m) => { told = structuredClone(m); }, setInterval: (f, ms) => timers.push([f, ms]),
+    addEventListener() {}, crypto: globalThis.crypto, document: { querySelectorAll: () => [] }, 
+    postMessage: (m) => { if (m.femmeMeet) told = structuredClone(m); }, setInterval: (f, ms) => timers.push([f, ms]),
     Blob, Response, DecompressionStream, TextDecoder, Uint8Array, ArrayBuffer, atob, btoa, String, console,
   };
   w.window = w; vm.createContext(w);
-  for (const f of ["decode.js", "hook.js"]) vm.runInContext(readFileSync(new URL(f, import.meta.url), "utf8"), w);
+  for (const f of ["decode.js", "call.js", "hook.js"]) vm.runInContext(readFileSync(new URL(f, import.meta.url), "utf8"), w);
   const pc = new w.RTCPeerConnection(), channel = Object.assign(new EventTarget(), { label: "collections" });
   pc.dispatchEvent(Object.assign(new Event("datachannel"), { channel }));
   const settle = () => new Promise((r) => setTimeout(r, 15));

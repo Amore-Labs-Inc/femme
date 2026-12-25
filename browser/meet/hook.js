@@ -4,6 +4,9 @@
 (() => {
   const { scan, unpack } = globalThis.__femmeMeet;
   delete globalThis.__femmeMeet;
+  const inCall = globalThis.__femmeCall();
+  delete globalThis.__femmeCall;
+  const JOINED = 1; // Meet's own word on a person who is in the call, not waiting to be let in
   const LOUDEST = 42; // Meet's marker for "the loudest", not a person
   const LEVEL = 0.01; // quieter than this is not speech
   const HOLD = 400; // ms without sound that end a span
@@ -18,6 +21,7 @@
   // as they came, and what the receivers show. All of it stays on this computer.
   const channels = {}, raw = [];
   let rawSize = 0;
+  let me = null; // the user in the call, as Meet's server says it: {id, status}
 
   /** The server says source `csrc` is person `id` now. Meet gives a number to someone else later on. */
   function owner(csrc, id) {
@@ -43,6 +47,8 @@
       const r = scan(b);
       for (const p of r.people) {
         people.set(p.id, { ...p, self: p.self || people.get(p.id)?.self || false });
+        // an earlier join of theirs may be said to have left after the new one began
+        if (people.get(p.id).self && p.status !== null && (p.status === JOINED || !me || me.id === p.id)) me = { id: p.id, status: p.status };
         if (p.status === 6 || p.status === 7) // left, or removed: their number is free for another
           for (const [csrc, id] of sources) if (id === p.id) sources.delete(csrc);
       }
@@ -131,8 +137,18 @@
     if (ticks++ % 30 === 0) health.raw = raw;
     window.postMessage({ femmeMeet: 1, now, people: [...people.values()], sources: [...sources], spans, health }, location.origin);
   }
+  /** In the call: connected, and let in. The page shows its hang-up button to somebody who waits to
+   *  be let in too, so that button alone says nothing; without it and a connection the call is over. */
+  function call() {
+    const live = [...pcs].some((pc) => pc.connectionState === "connected");
+    const button = () => [...document.querySelectorAll("i")].some((i) => i.textContent.trim() === "call_end");
+    const state = live && me?.status === JOINED ? true : me?.status === 6 || me?.status === 7 || (!live && !button()) ? false : null;
+    // the next join is told anew: the old word on it would take a waiting room for a call
+    if (!inCall(state) && !live) me = null;
+  }
   // ponytail: a hidden tab silent for 30 s polls once a second, so the first word after a long silence
   // starts up to 1 s late; the join moves it back to where the sound starts in the recording
   setInterval(poll, 100);
   setInterval(tell, 1000);
+  setInterval(call, 1000);
 })();
