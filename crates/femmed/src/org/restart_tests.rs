@@ -113,6 +113,24 @@ async fn a_message_saved_but_never_handed_over_is_sent_once() {
     assert!(p.talks().iter().all(|t| t["state"] == "done"));
 }
 
+/// As when the restart fell into a compaction, which goes on for a minute.
+#[tokio::test]
+async fn a_message_lost_while_the_chat_is_at_work_is_sent_when_it_rests() {
+    let (p, _) = saved_and_not_handed_over().await;
+    let is = |status| p.d.update(p.opus.sid, |s| s.status = status).unwrap();
+    is(SessionStatus::Working);
+    started(&p.d);
+    // longer than a chat at rest is waited for
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert!(p.opus.got().is_empty(), "neither it nor the one after it");
+    p.opus.refuses("first");
+    is(SessionStatus::Idle);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    until(|| p.opus.got().len() >= 2).await;
+    a_while().await;
+    assert_eq!(texts(&p.opus), ["first", "second"]);
+}
+
 #[tokio::test]
 async fn a_message_the_agent_reads_after_all_is_not_sent_again() {
     let (p, row) = saved_and_not_handed_over().await;

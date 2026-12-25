@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use femme_proto::rpc::Attachment;
-use femme_proto::state::{Item, ItemKind, ItemStatus};
+use femme_proto::state::{Item, ItemKind, ItemStatus, SessionStatus};
 use femme_proto::{OpId, Sid};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
@@ -27,8 +27,10 @@ use crate::daemon::Daemon;
 
 /// How often a chat is looked at after a restart for a message that was on its way.
 const LOOK: Duration = Duration::from_millis(250);
-/// So many looks until a chat that is back has said what it did not get: 10 s. One that still
-/// waits then is in the chat's own queue.
+/// The same while the chat is at work: that can take minutes.
+const LOOK_BUSY: Duration = Duration::from_secs(1);
+/// So many looks until a chat at rest has said what it did not get: 10 s. One that still waits then
+/// is in the chat's own queue.
 const SETTLED: u32 = 40;
 /// So many looks at one it did not get until that is sure: 3 s.
 const ECHOED: u32 = 12;
@@ -157,21 +159,30 @@ async fn hand_over(d: &Daemon, o: &Owed) -> Result<(), String> {
 }
 
 /// The chat has a row of the message: whether the agent never got it, in which case the row goes
-/// and the message can be sent anew. The chat says so once it is back ([`crate::sent::settle`]); an
-/// agent that did get it reads it within a moment, and then it was got after all.
+/// and the message can be sent anew. The chat says so once it rests ([`crate::sent::settle`]): at
+/// once when it is back, or, where a turn or a compaction still runs, at its end. An agent that did
+/// get it reads it within a moment, and then it was got after all.
 async fn never_got(d: &Daemon, o: &Owed) -> bool {
+    let row = || rows(d, o.sid).find(|i| op_of(d, i).as_deref() == Some(&*o.op));
     let (mut waits, mut missed) = (0, 0);
     while waits < SETTLED && missed < ECHOED {
-        let row = rows(d, o.sid).find(|i| op_of(d, i).as_deref() == Some(&*o.op));
-        match row.map(|i| (i.status, i.item_id)) {
-            Some((ItemStatus::Pending, _)) => waits += 1,
-            Some((ItemStatus::Failed, _)) => missed += 1,
+        let mut look = LOOK;
+        match row().map(|i| i.status) {
+            Some(ItemStatus::Pending) if is_busy(d, o.sid) => (waits, look) = (0, LOOK_BUSY),
+            Some(ItemStatus::Pending) => waits += 1,
+            Some(ItemStatus::Failed) => missed += 1,
             _ => return false,
         }
-        tokio::time::sleep(LOOK).await;
+        tokio::time::sleep(look).await;
     }
-    let row = rows(d, o.sid).find(|i| op_of(d, i).as_deref() == Some(&*o.op));
-    row.is_some_and(|i| d.forget_missed(o.sid, &i.item_id))
+    row().is_some_and(|i| d.forget_missed(o.sid, &i.item_id))
+}
+
+/// Something still runs in the chat, or it waits for an answer.
+fn is_busy(d: &Daemon, sid: Sid) -> bool {
+    use SessionStatus::{Blocked, Starting, Working};
+    let status = d.session(sid).map(|s| s.status);
+    matches!(status, Ok(Starting | Working | Blocked))
 }
 
 /// Whether the chat has the message sent under `op`, read or not.

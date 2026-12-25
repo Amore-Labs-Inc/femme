@@ -5792,6 +5792,50 @@ mod tests {
         }
     }
 
+    /// The daemon ended in the middle of a compaction on Haiku with one message in line and one
+    /// saved that nobody had: the steps go on, the second is not received, and the first goes out
+    /// once, after the last step.
+    #[tokio::test]
+    async fn a_restart_in_a_compaction_settles_the_lost_message_and_sends_the_held_one_once() {
+        let mut rig = Rig::new(Mode::Headless).await;
+        rig.row();
+        rig.a.live = true;
+        let s = rig.d.session(SID).unwrap();
+        let save = |text: &str| rig.d.save_prompt(&s, text, None).unwrap().unwrap();
+        let (lost, held) = (save("lost"), save("held"));
+        rig.a.resend = vec![HeldPrompt {
+            text: "held".into(),
+            how: PromptHow::Queue,
+            queued_at_ms: 0,
+            id: held.echo,
+        }];
+        rig.a.recompact = Some(Recompact {
+            step: Step::Effort,
+            model: None,
+            effort: None,
+            command: "/compact".into(),
+            id: None,
+            resume: false,
+            compacted: false,
+        });
+        rig.a.end_replay(&rig.d).await;
+        let step = rig.a.recompact.as_ref().map(|r| r.step);
+        assert_eq!(step, Some(Step::Compacting), "the steps go on");
+        assert_eq!(rig.item(&lost.item_id).status, ItemStatus::Failed);
+        assert_eq!(rig.item(&held.item_id).status, ItemStatus::Pending);
+        let given = |rig: &Rig| -> Vec<String> {
+            let all = rig.a.driver.held_prompts();
+            all.into_iter().map(|h| h.text).collect()
+        };
+        assert_eq!(given(&rig), ["/compact"], "it would run on Haiku");
+
+        rig.a.recompact_step(&rig.d).await;
+        assert!(rig.a.recompact.is_none());
+        assert_eq!(given(&rig), ["/compact", "held"]);
+        assert!(rig.a.resend.is_empty());
+        assert_eq!(rig.item(&held.item_id).status, ItemStatus::Pending);
+    }
+
     #[tokio::test]
     async fn a_prompt_the_dead_agent_dropped_is_forgotten_when_the_terminal_takes_over() {
         let mut rig = Rig::new(Mode::Headless).await;
