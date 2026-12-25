@@ -243,6 +243,28 @@ fn a_small_window_shows_the_tree_and_has_no_picture(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_pictures_themselves_are_freed_when_the_screen_closes(cx: &mut TestAppContext) {
+    let mut s = stage(cx, "busy", ROOM);
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        s.open();
+        assert!(s.house(House::is_up));
+        held.extend(s.images().iter().map(Arc::downgrade));
+        s.close();
+        s.cx.update(|window, _| window.refresh());
+        s.cx.run_until_parked();
+    }
+    assert!(!held.is_empty());
+    let alive = held.iter().filter(|w| w.upgrade().is_some()).count();
+    assert_eq!(
+        alive,
+        0,
+        "{alive} of {} pictures are still in memory",
+        held.len()
+    );
+}
+
+#[gpui::test]
 fn an_org_with_somebody_the_picture_does_not_know_is_the_tree(cx: &mut TestAppContext) {
     let mut s = stage(cx, "newcomer", ROOM);
     s.open();
