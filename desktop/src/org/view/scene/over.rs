@@ -12,6 +12,7 @@ use super::super::select::{counts, state_color};
 use super::super::{still_motion, OrgView};
 use crate::org::model::{self, Org, Person, SeatState};
 use crate::org::portrait;
+use crate::org::scene::art::Art;
 use crate::org::scene::lay::Lay;
 use crate::org::scene::places::{self, Target};
 use crate::org::scene::walk::At;
@@ -129,12 +130,13 @@ impl OrgView {
     }
 
     /// The names: every manager's, and that of the worker under the pointer or the cursor.
-    pub(super) fn names(&self, org: &Org, lay: Lay, wide: f32, cx: &App) -> Vec<Div> {
+    pub(super) fn names(&self, org: &Org, lay: Lay, wide: f32, high: f32, cx: &App) -> Vec<Div> {
         let h = &self.house;
         let Some(art) = &h.art else {
             return Vec::new();
         };
         let at = self.at(org);
+        let band = self.list_band(art, high);
         let mut all = Vec::new();
         for p in &org.people {
             // A chat held over somebody's table lights their name up: that is where it would go.
@@ -156,12 +158,26 @@ impl OrgView {
                 let here = here && !p.is_pair();
                 let spot = over_mark(&lead.seat);
                 heads.push(spot);
-                all.push(name_at(name, spot, here, art.ground, lay, wide));
+                all.push(name_at(
+                    name,
+                    spot,
+                    here,
+                    art.ground,
+                    lay,
+                    (wide, high, band),
+                ));
             }
             // A pair's table has a name of its own over those of the two.
             if let ([a, b], true) = (heads.as_slice(), p.is_pair()) {
                 let over = [(a[0] + b[0]) / 2, a[1].min(b[1]) - NAME - 1];
-                all.push(name_at(p.title.clone(), over, here, art.ground, lay, wide));
+                all.push(name_at(
+                    p.title.clone(),
+                    over,
+                    here,
+                    art.ground,
+                    lay,
+                    (wide, high, band),
+                ));
             }
             let slots = art.scene.groups.get(&p.id).map_or(0, |g| g.slots.len());
             for n in 0..slots {
@@ -172,7 +188,14 @@ impl OrgView {
                 let here = matches!(&at, At::Worker(_, on) if *on == sid);
                 if here || h.hover == Some(sid) {
                     let name = self.branch_name(sid, cx);
-                    all.push(name_at(name, over_mark(seat), here, art.ground, lay, wide));
+                    all.push(name_at(
+                        name,
+                        over_mark(seat),
+                        here,
+                        art.ground,
+                        lay,
+                        (wide, high, band),
+                    ));
                 }
             }
         }
@@ -180,7 +203,7 @@ impl OrgView {
     }
 
     /// `+3` at each table with more branches than places: opens their list. It says so when one of
-    /// those waits for the user.
+    /// those waits for the user, or stopped.
     pub(super) fn counts_left(
         &self,
         org: &Org,
@@ -198,7 +221,7 @@ impl OrgView {
             let (Some(g), false) = (art.scene.groups.get(&p.id), left.is_empty()) else {
                 continue;
             };
-            let waits = |sid: &Sid| self.worker(*sid, cx).1 == SeatState::Waiting;
+            let waits = |sid: &Sid| self.worker(*sid, cx).1.needs_you();
             let waits = left.iter().any(waits);
             let here = matches!(&at, At::More(on) if *on == p.id);
             let text = match waits {
@@ -230,6 +253,17 @@ impl OrgView {
 
     /// The list of the branches of the person under the cursor, over the half of the picture their
     /// own table is not in.
+    /// Where the open list lies, as `clear_of_list` wants it: at the top (true) or the bottom, and its
+    /// height. None when no list is open.
+    pub(super) fn list_band(&self, art: &Art, high: f32) -> Option<(bool, f32)> {
+        if !self.house.listed {
+            return None;
+        }
+        let table = art.scene.groups.get(&self.cursor.person)?;
+        let low = table.more[1] > art.scene.size[1] as i32 / 2;
+        Some((low, high * 0.45))
+    }
+
     pub(super) fn list(&self, org: &Org, high: f32, cx: &mut Context<Self>) -> Option<Div> {
         let art = self.house.art.as_ref().filter(|_| self.house.listed)?;
         let p = org.person(&self.cursor.person)?;
@@ -359,12 +393,30 @@ fn plate(text: String, here: bool, waits: bool, ground: Rgba, lay: Lay) -> Div {
         .child(div().max_w(px(NAME_W)).truncate().child(text))
 }
 
+/// Where a name's middle goes so the open list does not cover it: beyond the list's near edge when
+/// the middle is under the list. `band` is the list's side (true: at the top) and its height in px.
+pub(super) fn clear_of_list(y: f32, half: f32, stage: f32, band: Option<(bool, f32)>) -> f32 {
+    match band {
+        Some((true, px)) if y < px => px + half + 4.,
+        Some((false, px)) if y > stage - px => stage - px - half - 4.,
+        _ => y,
+    }
+}
+
 /// A name with its middle at `at`, kept inside a stage `wide` px across.
-fn name_at(name: String, at: Spot, here: bool, ground: Rgba, lay: Lay, wide: f32) -> Div {
+fn name_at(
+    name: String,
+    at: Spot,
+    here: bool,
+    ground: Rgba,
+    lay: Lay,
+    (wide, stage, band): (f32, f32, Option<(bool, f32)>),
+) -> Div {
     let (x, y) = lay.spot(at);
     let high = lay.len(NAME).max(16.);
     let half = NAME_W / 2. + 8.;
     let x = x.clamp(half, (wide - half).max(half));
+    let y = clear_of_list(y, high / 2., stage, band);
     div()
         .absolute()
         .left(px(x - half))

@@ -177,12 +177,12 @@ fn every_texture_is_given_back_each_time_it_closes(cx: &mut TestAppContext) {
 fn nothing_is_kept_timed_or_made_while_it_is_closed(cx: &mut TestAppContext) {
     let mut s = stage(cx, "busy", ROOM);
     let idle = |s: &mut Stage| {
-        let beats = s.cx.update(|_, cx| s.view.read(cx).beat.is_some());
+        let beats = s.cx.update(|_, cx| s.view.read(cx).scene_beat.is_some());
         beats || s.house(|h| h.making.is_some() || h.want.is_some() || h.eggs.is_some())
     };
     assert!(!idle(&mut s), "before it is opened");
     s.open();
-    assert!(s.cx.update(|_, cx| s.view.read(cx).beat.is_some()));
+    assert!(s.cx.update(|_, cx| s.view.read(cx).scene_beat.is_some()));
     s.close();
     assert!(!idle(&mut s));
     // Closed before the pictures were ready: they are not taken in.
@@ -193,10 +193,116 @@ fn nothing_is_kept_timed_or_made_while_it_is_closed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_neighbours_rest_is_not_stopped_by_the_leave_of_the_one_before(cx: &mut TestAppContext) {
+    let mut s = stage(cx, "crowd", ROOM);
+    s.open();
+    // The pointer reaches the next neighbour before it has left the one before, in either order.
+    s.cx.update(|_, cx| {
+        s.view.update(cx, |v, cx| {
+            v.rest_on("femme".into(), true, cx);
+            v.rest_on("desk".into(), false, cx);
+        })
+    });
+    s.cx.executor().advance_clock(Duration::from_millis(120));
+    s.cx.run_until_parked();
+    assert_eq!(
+        s.cx.update(|_, cx| s.view.read(cx).cursor.person.clone()),
+        "femme"
+    );
+}
+
+#[test]
+fn a_name_under_the_open_list_moves_just_past_its_edge() {
+    use super::over::clear_of_list;
+    // The list at the top covers [0, 100) of a 300 px stage: a name under it goes below it.
+    assert_eq!(clear_of_list(50., 10., 300., Some((true, 100.))), 114.);
+    assert_eq!(clear_of_list(200., 10., 300., Some((true, 100.))), 200.);
+    // At the bottom it covers [200, 300): a name under it goes above it.
+    assert_eq!(clear_of_list(280., 10., 300., Some((false, 100.))), 186.);
+    assert_eq!(clear_of_list(120., 10., 300., Some((false, 100.))), 120.);
+    // No list: nothing moves.
+    assert_eq!(clear_of_list(50., 10., 300., None), 50.);
+}
+
+#[gpui::test]
+fn the_open_list_closes_when_its_person_is_gone(cx: &mut TestAppContext) {
+    let mut s = stage(cx, "crowd", ROOM);
+    s.open();
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.open_list("desk", cx)));
+    assert!(s.house(|h| h.listed));
+    s.cx.update(|_, cx| {
+        let org = s.view.read(cx).org.clone();
+        org.update(cx, |o, cx| {
+            if let Some(data) = o.data.as_mut() {
+                data.people.retain(|p| p.id != "desk");
+            }
+            cx.notify();
+        });
+    });
+    s.cx.update(|window, _| window.refresh());
+    s.cx.run_until_parked();
+    assert!(!s.house(|h| h.listed), "the list closed with its person");
+    assert_ne!(
+        s.cx.update(|_, cx| s.view.read(cx).cursor.person.clone()),
+        "desk"
+    );
+}
+
+#[gpui::test]
+fn enter_on_a_lit_count_opens_the_list_whichever_way_it_is_lit(cx: &mut TestAppContext) {
+    let mut s = stage(cx, "crowd", ROOM);
+    s.open();
+    let listed = |s: &mut Stage| s.house(|h| h.listed);
+    // Lit by the pointer's rest, the cursor on a place: Enter opens the list of that person.
+    s.cx.update(|_, cx| {
+        s.view.update(cx, |v, _| {
+            v.cursor = Cursor::on("desk");
+            v.house.more = true;
+        })
+    });
+    s.cx.simulate_keystrokes("enter");
+    assert!(listed(&mut s), "lit by the pointer");
+    s.close();
+    s.open();
+    // Lit by the cursor, on a branch that has no place: Enter opens it too.
+    s.cx.update(|_, cx| {
+        s.view.update(cx, |v, _| {
+            v.cursor = Cursor {
+                branch: Some(7),
+                ..Cursor::on("desk")
+            };
+            v.house.more = false;
+        })
+    });
+    s.cx.simulate_keystrokes("enter");
+    assert!(listed(&mut s), "lit by the cursor");
+}
+
+#[gpui::test]
+fn the_heads_keep_their_own_frames_after_the_picture_has_had_its_timer(cx: &mut TestAppContext) {
+    let mut s = stage(cx, "busy", ROOM);
+    s.open();
+    // The picture's timer runs out first; the heads then ask for their frame, and it must come.
+    s.cx.executor().advance_clock(Duration::from_secs(2));
+    s.cx.run_until_parked();
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| _ = v.frame(true, cx)));
+    assert!(
+        s.cx.update(|_, cx| s.view.read(cx).beat.is_some()),
+        "the heads armed their timer"
+    );
+    s.cx.executor().advance_clock(Duration::from_secs(2));
+    s.cx.run_until_parked();
+    assert!(
+        s.cx.update(|_, cx| s.view.read(cx).beat.is_none()),
+        "the heads' timer ran out and let go of its slot"
+    );
+}
+
+#[gpui::test]
 fn it_stands_still_under_the_board_and_with_less_motion(cx: &mut TestAppContext) {
     let mut s = stage(cx, "busy", ROOM);
     s.open();
-    let moves = |s: &mut Stage| s.cx.update(|_, cx| s.view.read(cx).beat.is_some());
+    let moves = |s: &mut Stage| s.cx.update(|_, cx| s.view.read(cx).scene_beat.is_some());
     let cover = |s: &mut Stage, on| {
         s.cx.update(|_, cx| {
             s.shell.update(cx, |t, cx| {

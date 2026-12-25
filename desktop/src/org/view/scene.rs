@@ -76,6 +76,8 @@ pub(super) struct House {
     eggs: Option<Eggs>,
     /// The cursor is on the count of those without a place.
     more: bool,
+    /// The person the open list is of.
+    list_of: Option<String>,
     /// The list of somebody's branches is open over the picture.
     pub(super) listed: bool,
     /// The worker under the pointer.
@@ -112,6 +114,7 @@ impl House {
             since: Instant::now(),
             eggs: None,
             more: false,
+            list_of: None,
             listed: false,
             hover: None,
             over: None,
@@ -202,6 +205,16 @@ impl OrgView {
             return None;
         }
         self.sit_down(org, cx);
+        // The open list is the person's it was opened for: it closes when they are gone.
+        let gone = self
+            .house
+            .list_of
+            .as_deref()
+            .is_some_and(|p| org.person(p).is_none());
+        if self.house.listed && gone {
+            self.house.listed = false;
+            self.house.list_of = None;
+        }
         if !cx.has_active_drag() {
             self.house.over = None;
         }
@@ -215,7 +228,7 @@ impl OrgView {
             stage = stage
                 .child(painted(puts, lay))
                 .children(self.hits(org, lay, cx))
-                .children(self.names(org, lay, wide, cx))
+                .children(self.names(org, lay, wide, high, cx))
                 .children(self.counts_left(org, lay, cx))
                 .children(self.list(org, high, cx));
         }
@@ -248,7 +261,7 @@ impl OrgView {
     /// The page shows something else for now: the pictures go, and so does their timer.
     pub(super) fn no_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.house.art.is_some() {
-            self.beat = None;
+            self.scene_beat = None;
         }
         self.house.drop_art();
         self.house.listed = false;
@@ -316,7 +329,7 @@ impl OrgView {
         self.house.covered = covered;
         if !shown || self.page != Page::Select {
             if !shown {
-                self.beat = None;
+                self.scene_beat = None;
             }
             self.house.leave();
         }
@@ -326,7 +339,7 @@ impl OrgView {
     /// Redraws in `wait` ms, when the next picture changes. A redraw for another reason shows what is
     /// due by then, so only the last one asked for counts.
     fn wake(&mut self, wait: u64, cx: &mut Context<Self>) {
-        self.beat = (wait != clock::NEVER).then(|| {
+        self.scene_beat = (wait != clock::NEVER).then(|| {
             let wait = Duration::from_millis(wait.max(clock::PACE));
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(wait).await;
@@ -435,9 +448,14 @@ impl OrgView {
         cx.notify();
     }
 
-    /// Enter on the count: the list opens. False when the cursor is on somebody.
+    /// Enter on a lit count: the list opens, whichever way the count is lit (the cursor on it now, or
+    /// the pointer resting there). False when the cursor is on somebody.
     pub(super) fn enter_more(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.house.is_up() || self.house.listed || !self.house.more {
+        let Some(org) = self.org.read(cx).data().cloned() else {
+            return false;
+        };
+        let lit = self.house.more || matches!(self.at(&org), At::More(_));
+        if !self.house.is_up() || self.house.listed || !lit {
             return false;
         }
         let person = self.cursor.person.clone();
@@ -453,6 +471,7 @@ impl OrgView {
         });
         self.house.more = false;
         self.house.listed = true;
+        self.house.list_of = Some(person.to_owned());
         self.resting = None;
         cx.notify();
     }
@@ -558,7 +577,7 @@ impl OrgView {
                 seat.foot[1] - anchor[1],
             );
             // Who waits keeps the mark that says so under the cursor too: the name shows the cursor.
-            if state == SeatState::Waiting {
+            if state.needs_you() {
                 marks.push(("waiting", seat.mark));
             } else if here {
                 marks.push(("focus", seat.mark));

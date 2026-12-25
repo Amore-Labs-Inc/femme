@@ -214,6 +214,13 @@ scenes share nothing, not the seats, the number of places at a table or the way 
   chats and `+N`. Enter opens what has the cursor. Down with nobody below goes into that person's chats,
   and the arrows then walk the open list. A line under the picture (name, area, model and effort, state,
   number of chats, "waits for you") is one row, and two rows under 1200 px wide.
+  Enter on a lit `+N` opens its list whichever way it is lit. The open list is the person's it was opened
+  for: it closes when they are gone. A name the list would cover moves just past its near edge.
+- **Stopped chats.** `paused`, `interrupted`, `crashed` and `failed` (the daemon's words for a chat that
+  stopped the way it did not mean to) sit before the working ones, stand in the waiting pose with its `!`,
+  count in the `+N` mark when hidden, say their word on the line and are red in the tree. Only a chat that
+  has ended (`closed`) sleeps. Two seats of a pair are named without the pair's name, so `Inference · Neon`
+  is `Neon` under the pair.
 - **Loops and eggs.** At most ten loops. An egg plays once for its trigger (`plays` for another number) and
   is not there otherwise: `rare` (one at a time, after `everyMs`, by default two to six minutes), `hover`
   or `click` on its `hit`. A person is always in front of an egg for the mouse.

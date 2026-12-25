@@ -94,8 +94,13 @@ pub struct OrgView {
     /// The person being opened: their seat is being given a chat.
     opening: Option<Task<()>>,
     resting: Option<Task<()>>,
+    /// Whom the timer in `resting` is for: a leave of somebody else does not stop it.
+    resting_for: Option<String>,
     /// Redraws at the next frame of the heads' animation.
+    /// The heads' next frame (versus, tree).
     beat: Option<Task<()>>,
+    /// The picture's next frame; its own slot, so it never stops the heads' one.
+    scene_beat: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
 
@@ -131,7 +136,9 @@ impl OrgView {
             busy: HashSet::new(),
             opening: None,
             resting: None,
+            resting_for: None,
             beat: None,
+            scene_beat: None,
             _subs: subs,
         }
     }
@@ -479,7 +486,17 @@ impl OrgView {
 
     /// The pointer came to rest on `person` (or left): the cursor follows after a moment.
     fn rest_on(&mut self, person: String, on: bool, cx: &mut Context<Self>) {
-        self.resting = on.then(|| {
+        // The pointer leaves one neighbour as it reaches the next, in either order: only the leave of
+        // the one that rests stops its timer.
+        if !on {
+            if self.resting_for.as_deref() == Some(person.as_str()) {
+                self.resting = None;
+                self.resting_for = None;
+            }
+            return;
+        }
+        self.resting_for = Some(person.clone());
+        self.resting = Some({
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(REST).await;
                 this.update(cx, |t, cx| {
