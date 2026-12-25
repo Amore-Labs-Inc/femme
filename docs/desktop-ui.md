@@ -212,11 +212,12 @@ Keep it current: when your module's public API changes, edit your section in the
   do not open beside. The co-leads' view draws no pictures, so it has none.
   The picture zooms and pans (`zoom.rs` holds the maths, `app/dock.rs` the tile). The wheel and a
   trackpad pinch zoom about the pointer; `−`, the percentage, `+` and `fit` sit in the title bar, and
-  one picture pixel is one screen pixel at 100%. From 100% up the buttons stop at whole steps (100,
+  100% is one picture pixel per real screen pixel, whatever the display's scale. From 100% up the buttons stop at whole steps (100,
   200, 300 …); the wheel may stop between them. The range runs from fitted to eight times the real
   size, and a small picture may go further (at least twice its fitted size). A press in the picture
   and a drag moves it: a press that moves less than 4 px is a click, which takes the keyboard as it
-  always did, and a double click fits. The picture stays in view, and one smaller than the tile in a
+  always did. Two clicks in place in a row fit the picture; a drag, or the release of one, never
+  starts that pair, so letting go after a drag does not reset the view. The picture stays in view, and one smaller than the tile in a
   direction stays centred there. From 100% up the pixels are drawn hard-edged (a nearest-neighbour
   copy made for the tile's size, because the toolkit has no sharp scaling); below it the picture is
   smoothed. With the keyboard on the picture: `+` and `-` step, `0` fits, and the arrows move it.
