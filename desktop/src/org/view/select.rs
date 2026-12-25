@@ -1,4 +1,5 @@
-//! The select screen: who there is, as a fighting game lets you pick a fighter. The top person, the
+//! The select screen as a tree, for a window too small for the picture (`view/scene.rs`) and for
+//! people it has no place for: who there is, as a fighting game lets you pick a fighter. The top person, the
 //! managers' row and the wires between them stand on the desk's dots; under them the branches of
 //! the person the cursor is on. The arrow keys move the cursor, Enter opens, Esc goes back; the
 //! pointer moves the cursor where it rests and a click opens. A chat dropped on somebody is filed
@@ -7,16 +8,15 @@
 use femme_proto::Sid;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, px, AnyElement, AppContext as _, Context, Div, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString, Size,
+    canvas, div, px, AnyElement, App, AppContext as _, Context, Div, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString, Size, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::scroll::ScrollableElement as _;
 
 use super::tree::{self, Rect, PLATE};
 use super::OrgView;
-use crate::net;
-use crate::org::fixture::branch_title;
+use crate::org::fixture::{branch_look, branch_title};
 use crate::org::model::{Person, Seat, SeatState};
 use crate::org::portrait::{self, Motion};
 use crate::sidebar::{status_color, DraggedChat};
@@ -32,6 +32,8 @@ const BRANCH_H: f32 = 56.;
 const BRANCH_GAP: f32 = 12.;
 /// Padding inside the branches' panel.
 const PAD: f32 = 12.;
+/// The keys of the tree, for its title bar.
+const KEYS: &str = "arrows move · enter talks · esc goes back";
 /// The least the branches' panel is left with, in height.
 const BRANCHES_MIN: f32 = 150.;
 
@@ -50,7 +52,7 @@ fn at(el: Div, r: Rect) -> Div {
 
 impl OrgView {
     /// The page's size as last laid out; before the first time, a guess from the window.
-    fn page_size(&self, window: &Window) -> (f32, f32) {
+    pub(super) fn page_size(&self, window: &Window) -> (f32, f32) {
         let size: Size<Pixels> = self.size.get();
         if size.width > px(0.) {
             return (size.width.into(), size.height.into());
@@ -101,8 +103,6 @@ impl OrgView {
             stage = stage.child(self.person_box(person, *rect, t.cell, beat, cx));
         }
 
-        let size = self.size.clone();
-        let view = cx.entity().downgrade();
         div()
             .id("org-select")
             .relative()
@@ -112,22 +112,8 @@ impl OrgView {
             .gap(GUTTER)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
-            .child(
-                canvas(
-                    move |bounds, window, _| {
-                        if size.replace(bounds.size) != bounds.size {
-                            let view = view.clone();
-                            window.on_next_frame(move |_, cx| {
-                                view.update(cx, |_, cx| cx.notify()).ok();
-                            });
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
-            .child(self.header(cx))
+            .child(self.measure(cx))
+            .child(self.header(KEYS, None, cx))
             .children(
                 entity
                     .read(cx)
@@ -145,12 +131,36 @@ impl OrgView {
                     .justify_center()
                     .child(stage),
             )
-            .children(picked.map(|p| self.branches(p, high - t.high - 34. - 12., cx)))
+            .children(picked.map(|p| self.branches(p, high - t.high - 34. - 12., None, cx)))
             .into_any_element()
     }
 
-    /// The black bar: the screen's name, the keys, and the way out.
-    fn header(&self, cx: &mut Context<Self>) -> Div {
+    /// Keeps the page's size, and draws again when it is another one.
+    pub(super) fn measure(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let size = self.size.clone();
+        let view = cx.entity().downgrade();
+        canvas(
+            move |bounds, window, _| {
+                if size.replace(bounds.size) != bounds.size {
+                    let view = view.clone();
+                    window.on_next_frame(move |_, cx| {
+                        view.update(cx, |_, cx| cx.notify()).ok();
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
+
+    /// The black bar: the screen's name, the keys, `extra`, and the way out.
+    pub(super) fn header(
+        &self,
+        keys: &'static str,
+        extra: Option<Stateful<Div>>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         ruled(div().flex_none()).child(
             ui::title_bar("choose who to talk to")
                 .child(
@@ -158,8 +168,9 @@ impl OrgView {
                         .flex_none()
                         .text_size(px(18.))
                         .text_color(bar_dim())
-                        .child("arrows move · enter talks · esc goes back"),
+                        .child(keys),
                 )
+                .children(extra)
                 .child(
                     ui::title_button("org-close", Glyph::Close).on_click(cx.listener(
                         |t, _, _, cx| {
@@ -179,7 +190,7 @@ impl OrgView {
             .gap(GUTTER)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
-            .child(self.header(cx))
+            .child(self.header(KEYS, None, cx))
             .child(
                 ui::card().child(
                     "The daemon has no org chart right now. Your chats are where they were.",
@@ -304,7 +315,14 @@ impl OrgView {
 
     /// The panel under the tree: the chats filed under `p`, in rows of small boxes. As high as its
     /// rows, up to `room`; more scroll.
-    fn branches(&self, p: &Person, room: f32, cx: &mut Context<Self>) -> Div {
+    /// `extra` goes at the end of its title.
+    pub(super) fn branches(
+        &self,
+        p: &Person,
+        room: f32,
+        extra: Option<Stateful<Div>>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let per_row = self.branches_per_row();
         let rows: Vec<_> =
             p.branches
@@ -333,13 +351,15 @@ impl OrgView {
                 .bg(paper()),
         )
         .child(
-            ui::title_bar(title).child(
-                div()
-                    .flex_none()
-                    .text_size(px(18.))
-                    .text_color(on_bar())
-                    .child(p.branches.len().to_string()),
-            ),
+            ui::title_bar(title)
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(18.))
+                        .text_color(on_bar())
+                        .child(p.branches.len().to_string()),
+                )
+                .children(extra),
         )
         .child(if empty {
             div()
@@ -368,23 +388,28 @@ impl OrgView {
         })
     }
 
+    /// The name of a branch.
+    pub(super) fn branch_name(&self, sid: Sid, cx: &App) -> String {
+        let net = self.net.as_ref();
+        match net.and_then(|n| n.read(cx).model.sessions.get(&sid)) {
+            Some(s) => crate::net::title(s),
+            None => branch_title(sid).unwrap_or("a chat that has ended").into(),
+        }
+    }
+
     /// A branch: its name, what it is doing, and its model's tile poking out above.
     fn branch(&self, sid: Sid, ix: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let session = self
             .net
             .as_ref()
             .and_then(|n| n.read(cx).model.sessions.get(&sid).cloned());
-        let (title, brand, color) = match &session {
-            Some(s) => (
-                net::title(s),
-                Brand::of(s.agent, s.model.as_deref()),
-                status_color(s),
-            ),
-            None => (
-                branch_title(sid).unwrap_or("a chat that has ended").into(),
-                Brand::Claude,
-                queue(),
-            ),
+        let title = self.branch_name(sid, cx);
+        let (brand, color) = match &session {
+            Some(s) => (Brand::of(s.agent, s.model.as_deref()), status_color(s)),
+            None => match branch_look(sid) {
+                Some((agent, state)) => (Brand::of(agent, None), state_color(state)),
+                None => (Brand::Claude, queue()),
+            },
         };
         let here = self.cursor.branch == Some(ix);
         let chip = title.clone();
@@ -447,7 +472,7 @@ fn plate_size(name: &str, wide: f32) -> f32 {
 }
 
 /// `7 branches · 1 waits for you`.
-fn counts(p: &Person) -> String {
+pub(super) fn counts(p: &Person) -> String {
     let n = p.branches.len();
     let mut line = format!("{n} {}", if n == 1 { "branch" } else { "branches" });
     if p.seats.iter().any(|s| s.state == SeatState::Waiting) {
@@ -456,13 +481,17 @@ fn counts(p: &Person) -> String {
     line
 }
 
-/// A seat on the right-hand card: name, effort, model, and what it is doing.
-fn seat_line(seat: &Seat) -> Div {
-    let state = match seat.state {
+/// The dot of a seat's state.
+pub(super) fn state_color(state: SeatState) -> gpui::Rgba {
+    match state {
         SeatState::Working => work(),
         SeatState::Waiting => pause(),
         _ => queue(),
-    };
+    }
+}
+
+/// A seat on the right-hand card: name, effort, model, and what it is doing.
+fn seat_line(seat: &Seat) -> Div {
     div()
         .flex()
         .flex_col()
@@ -490,7 +519,7 @@ fn seat_line(seat: &Seat) -> Div {
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .child(dot(state))
+                .child(dot(state_color(seat.state)))
                 .child(meta(seat.state.word()))
                 .child(div().flex_1())
                 .child(meta(seat.engine())),
