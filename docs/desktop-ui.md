@@ -861,7 +861,9 @@ sends nothing anywhere.
   anywhere in the window; what is typed and attached stays in the message box, which has the keyboard
   again after a click. `run with X` moves it too. On one lead, the header reads SOLO and the other
   lead steps back. The messages to one lead alone are drawn in `org/view/talk.rs`, in one window with
-  its answers, a `its own chat` link, and `say it again` on a failed one.
+  its answers, a `its own chat` link, and `say it again` on a failed one. A limit's reset time is
+  shown on this machine's clock, with the day when it is not today (`org/reset.rs`); the agent names
+  it in the box's, which is UTC.
 - **The versus screen** (`org/view/versus.rs`, `round.rs`): what opens for a person with two seats. The
   leads stand left and right with their score (lines kept), the idea is in the middle, and one composer
   below speaks to both (`say it to both`; pictures, files, dictation and the draft work as in a chat).

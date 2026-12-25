@@ -11,6 +11,7 @@ pub mod head;
 pub mod model;
 pub mod offer;
 pub mod portrait;
+mod reset;
 pub mod source;
 pub mod view;
 
@@ -71,7 +72,8 @@ impl Org {
     /// Takes an answer in; how long to wait before the next question.
     fn take(&mut self, answer: Fetched, cx: &mut Context<Self>) -> Duration {
         match answer {
-            Fetched::Data(org) => {
+            Fetched::Data(mut org) => {
+                reset::on_our_clock(&mut org);
                 let same = self.data.as_ref().is_some_and(|d| *d == org);
                 if same {
                     return match self.source {
