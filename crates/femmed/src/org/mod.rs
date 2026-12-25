@@ -14,6 +14,7 @@
 
 pub(crate) mod cli;
 mod filing;
+pub(crate) mod hour;
 mod outbox;
 mod people;
 #[cfg(test)]
@@ -25,7 +26,6 @@ mod switch_tests;
 #[cfg(test)]
 mod tests;
 mod turns;
-pub(crate) mod hour;
 pub(crate) mod waiting;
 
 use std::collections::{BTreeMap, BTreeSet};

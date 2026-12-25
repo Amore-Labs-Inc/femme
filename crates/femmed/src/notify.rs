@@ -50,7 +50,7 @@ const DAY_USED_UP: u64 = 42908;
 const FINISHED: &str = "finished";
 
 /// The day's last messages, kept for every push that says more than `finished`.
-const KEPT: u64 = 50;
+const KEPT: u64 = 100;
 /// The very last ones, kept for questions alone: not even an [`Ending::Unsure`] takes them.
 const KEPT_TO_ASK: u64 = 20;
 /// How long ntfy's count of the messages left is used before it is asked again.
