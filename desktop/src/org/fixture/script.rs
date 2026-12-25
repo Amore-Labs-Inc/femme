@@ -103,10 +103,31 @@ pub const REPORT: &str =
     - it stops when you type or speak\n\
     - with no headset it says so once and stays silent";
 
-/// The checker's.
-pub const CHECK: &str =
-    "Checked against what you kept. All three are there. One thing is not what \
-    you asked: it also reads **questions** aloud. I sent that back.";
+/// What the user says to one lead alone, in the scenes.
+pub const ALONE: [&str; 3] = [
+    "does it also read the questions it asks me?",
+    "good. and if two answers come in at the same time?",
+    "make the voice a bit slower please",
+];
+
+/// The two parts of what a lead answers alone.
+pub fn told(n: usize) -> (&'static str, &'static str) {
+    match n % 2 {
+        1 => (
+            "It did in the first version. The check found that, and I sent it back.",
+            "Now a question is only announced: **\"Opus asks you something\"**. The words stay on \
+             the screen, because you have to look to answer anyway.",
+        ),
+        _ => (
+            "They wait for each other. The one you are looking at goes first.",
+            "- `F9` skips to the next one\n- after a minute the rest is dropped: old news read \
+             aloud is worse than none",
+        ),
+    }
+}
+
+/// Why a lead cannot answer.
+pub const LIMIT: &str = "You've hit your 5-hour limit · resets 6:50pm (UTC)";
 
 /// Names of branch chats.
 pub const BRANCHES: [&str; 11] = [

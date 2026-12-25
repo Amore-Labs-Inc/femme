@@ -1,6 +1,7 @@
 //! The versus screen of a pair of co-leads: both fighters in the bar on top with what has been kept
-//! from each, the rounds under it (the newest in view, older ones above), and one message box for
-//! both. A round is drawn by `view/round.rs`.
+//! from each, their history under it (the newest in view, older ones above), and one message box with
+//! the switch that says who hears it (`view/switch.rs`). A round is drawn by `view/round.rs`, what was
+//! said to one of them alone by `view/talk.rs`.
 
 use femme_proto::Sid;
 use gpui::{
@@ -11,7 +12,7 @@ use gpui_component::input::{Copy as CopyAction, Escape};
 use gpui_component::scroll::ScrollableElement as _;
 
 use super::{OrgView, BANNER};
-use crate::org::model::{Person, Round, Seat};
+use crate::org::model::{Entry, Org, Person, Round, Seat};
 use crate::org::offer;
 use crate::org::portrait::{self, Motion};
 use crate::theme::{bar_dim, desk, ink, muted, neon, BODY_SIZE, FONT_PIXEL, FONT_UI, GUTTER};
@@ -29,33 +30,61 @@ impl OrgView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let entity = self.org.clone();
-        let (person, rounds, trouble) = {
+        let (data, trouble) = {
             let org = entity.read(cx);
-            let data = org.data();
-            (
-                data.and_then(|o| o.person(id)).cloned(),
-                data.map(|o| o.rounds_of(id).to_vec()).unwrap_or_default(),
-                org.trouble().map(str::to_owned),
-            )
+            // of this pair alone: the page is drawn from one state while it draws
+            let only = |o: &Org| Org {
+                people: o.people.iter().filter(|p| p.id == id).cloned().collect(),
+                rounds: [(id.to_owned(), o.rounds_of(id).to_vec())].into(),
+                talks: o
+                    .talks
+                    .get(id)
+                    .map(|t| (id.to_owned(), t.clone()))
+                    .into_iter()
+                    .collect(),
+                ..Org::default()
+            };
+            let data = org.data().map(only).unwrap_or_default();
+            (data, org.trouble().map(str::to_owned))
         };
+        let person = data.person(id).cloned();
+        let rounds = data.rounds_of(id);
+        let history = data.history(id);
         let Some(person) = person else {
             return ui::card()
                 .child("They are not on the org chart any more.")
                 .into_any_element();
         };
         let last = rounds.last();
-        let waiting = last.is_some_and(|r| !r.is_open() || r.shots_pending());
+        let waiting = last.is_some_and(|r| !r.is_open() || r.shots_pending())
+            || history
+                .iter()
+                .any(|e| matches!(e, Entry::Talk(t) if t.is_on()));
         let working = waiting || person.seats.iter().any(portrait_moves);
         let beat = self.frame(working, cx);
 
         let n = rounds.len();
-        self.follow(n, window);
-        let list: Vec<AnyElement> = rounds
+        let on_round = matches!(history.last(), Some(Entry::Round(..)));
+        self.follow(history.len(), on_round, window);
+        // messages to the same lead, one after the other, stand in one window
+        let lead = |i: Option<usize>| match i.and_then(|i| history.get(i)) {
+            Some(Entry::Talk(t)) => Some(t.seat.as_str()),
+            _ => None,
+        };
+        let list: Vec<AnyElement> = history
             .iter()
             .enumerate()
-            .map(|(i, r)| {
-                self.round(&person, r, (i + 1, n), beat, window, cx)
-                    .into_any_element()
+            .map(|(row, e)| match e {
+                Entry::Round(i, r) => self
+                    .round(&person, r, row, (*i, n), beat, window, cx)
+                    .into_any_element(),
+                Entry::Talk(t) => {
+                    let here = Some(t.seat.as_str());
+                    let first = lead(row.checked_sub(1)) != here;
+                    let last = lead(Some(row + 1)) != here;
+                    self.talk(&person, t, row, (first, last), beat, cx)
+                        .into_any_element()
+                }
             })
             .collect();
         let empty = list.is_empty();
@@ -125,6 +154,7 @@ impl OrgView {
             .child(body)
             .children(trouble.map(super::trouble))
             .children(card)
+            .children(person.has_switch().then(|| self.switch(&person, beat, cx)))
             .children(self.composer.clone().map(|c| div().flex_none().child(c)))
             .children(self.banner(window))
             .into_any_element()
@@ -144,14 +174,15 @@ impl OrgView {
             lively: false,
         };
         let kept = |s: &Seat| round.map_or(0, |r| r.score(&s.key));
-        let left = person
-            .seats
-            .first()
-            .map(|s| fighter(s, kept(s), false, motion));
-        let right = person
-            .seats
-            .get(1)
-            .map(|s| fighter(s, kept(s), true, motion));
+        // whoever does not hear the next message steps back
+        let alone = person.alone();
+        let there = |s: &Seat| alone.is_none_or(|a| a.key == s.key);
+        let stand = |s: &Seat, mirrored: bool| {
+            let shade = if there(s) { 1. } else { 0.4 };
+            fighter(s, kept(s), mirrored, motion).opacity(shade)
+        };
+        let left = person.seats.first().map(|s| stand(s, false));
+        let right = person.seats.get(1).map(|s| stand(s, true));
         let middle = div()
             .flex()
             .flex_col()
@@ -163,12 +194,12 @@ impl OrgView {
                     .text_size(px(38.))
                     .line_height(px(30.))
                     .text_color(ink())
-                    .child("VS"),
+                    .child(if alone.is_some() { "SOLO" } else { "VS" }),
             )
-            .child(meta(if n == 0 {
-                "say something".to_owned()
-            } else {
-                format!("round {n}")
+            .child(meta(match (alone, n) {
+                (Some(s), _) => format!("{} only", s.title()),
+                (None, 0) => "say something".to_owned(),
+                (None, n) => format!("round {n}"),
             }));
         ui::win()
             .flex_none()

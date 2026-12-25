@@ -41,30 +41,32 @@ enum Hand {
     Right,
 }
 
-/// A row key for a round's texts, the same as long as the round is there.
-fn key(id: &str) -> u64 {
+/// A row key for an entry's texts, the same as long as the entry is there.
+pub(super) fn key(id: &str) -> u64 {
     let hash = id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     });
     hash >> 25
 }
 
-fn words(text: &str, sel: &Sel) -> AnyElement {
+pub(super) fn words(text: &str, sel: &Sel) -> AnyElement {
     md_view::doc(&markdown::parse(text), ink(), sel)
 }
 
 impl OrgView {
-    /// Round `i` of `n`, counted from one.
+    /// Round `i` of `n`, counted from one, as entry `row` of the history.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn round(
         &self,
         person: &Person,
         r: &Round,
+        row: usize,
         (i, n): (usize, usize),
         beat: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let sel = Sel::new(i, key(&r.id));
+        let sel = Sel::new(row, key(&r.id));
         let latest = i == n;
         let mut cards: Vec<AnyElement> = Vec::new();
         let mut seats = person.seats.iter();
@@ -406,8 +408,7 @@ impl OrgView {
             let who = winner.map_or("The winner", Seat::title);
             let line = match r.notes.len() {
                 0 => format!("{who} is briefing a worker with the plan."),
-                1 => "Done. The other one is checking it against the plan.".to_owned(),
-                _ => "Done and checked: the notes are below.".to_owned(),
+                _ => format!("{who} runs it. What came of it is below."),
             };
             return foot.child(note(&line));
         }
@@ -612,12 +613,12 @@ fn mark(glyph: &'static str) -> Div {
 }
 
 /// A plain sentence where lines would be.
-fn quiet(text: &'static str) -> Div {
+pub(super) fn quiet(text: impl Into<SharedString>) -> Div {
     div()
         .px(px(8.))
         .text_size(BODY_SIZE)
         .text_color(muted())
-        .child(text)
+        .child(text.into())
 }
 
 /// The sentence over the buttons.

@@ -141,7 +141,14 @@ pub struct Person {
     pub seats: Vec<Seat>,
     #[serde(deserialize_with = "sids")]
     pub branches: Vec<Sid>,
+    /// Where the switch of a pair stands: [`FIGHT`], or the seat that gets the next message alone.
+    /// Empty from a daemon that knows no switch.
+    #[serde(deserialize_with = "or_none")]
+    pub to: String,
 }
+
+/// The switch on both leads at once.
+pub const FIGHT: &str = "fight";
 
 impl Person {
     pub fn seat(&self, key: &str) -> Option<&Seat> {
@@ -155,6 +162,16 @@ impl Person {
 
     pub fn holds(&self, sid: Sid) -> bool {
         self.seats.iter().any(|s| s.sid == Some(sid))
+    }
+
+    /// The daemon lets the user talk to one of the pair alone.
+    pub fn has_switch(&self) -> bool {
+        self.is_pair() && !self.to.is_empty()
+    }
+
+    /// Who gets the next message alone; `None`: both, as a round.
+    pub fn alone(&self) -> Option<&Seat> {
+        self.seat(&self.to).filter(|_| self.is_pair())
     }
 }
 
@@ -352,6 +369,67 @@ impl Round {
     }
 }
 
+/// How a message to one lead alone is getting on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TalkState {
+    /// Sent, and not read yet: the lead is still on something else.
+    Waiting,
+    Working,
+    Stopped,
+    Failed,
+    #[default]
+    #[serde(other)]
+    Done,
+}
+
+/// Something a lead said to the user, as it said it.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Words {
+    pub text: String,
+    pub at: i64,
+}
+
+/// A message to one lead alone and what came back. Without `text` the lead spoke by itself.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Talk {
+    pub id: String,
+    pub seat: String,
+    pub text: String,
+    pub files: Vec<String>,
+    pub at: i64,
+    pub state: TalkState,
+    pub said: Vec<Words>,
+    /// Why there is no answer.
+    pub why: Option<String>,
+}
+
+impl Talk {
+    /// Something may still come.
+    pub fn is_on(&self) -> bool {
+        matches!(self.state, TalkState::Waiting | TalkState::Working)
+    }
+}
+
+/// One entry of a pair's history.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Entry<'a> {
+    /// A round and its number, counted from one.
+    Round(usize, &'a Round),
+    Talk(&'a Talk),
+}
+
+impl Entry<'_> {
+    fn at(&self) -> i64 {
+        match self {
+            Entry::Round(_, r) => r.at,
+            Entry::Talk(t) => t.at,
+        }
+    }
+}
+
 /// Everything `GET /api/org` says.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -362,6 +440,7 @@ pub struct Org {
     pub filed: HashMap<String, String>,
     pub offers: Vec<Offer>,
     pub rounds: HashMap<String, Vec<Round>>,
+    pub talks: HashMap<String, Vec<Talk>>,
 }
 
 /// Where a chat stands in the org.
@@ -415,6 +494,20 @@ impl Org {
     /// The rounds of `person`, oldest first.
     pub fn rounds_of(&self, person: &str) -> &[Round] {
         self.rounds.get(person).map_or(&[], Vec::as_slice)
+    }
+
+    /// The history of a pair: its rounds and what was said to one of them alone, oldest first.
+    pub fn history(&self, person: &str) -> Vec<Entry<'_>> {
+        let rounds = self.rounds_of(person).iter().enumerate();
+        let talks = self.talks.get(person).into_iter().flatten();
+        let mut all: Vec<Entry> = rounds.map(|(i, r)| Entry::Round(i + 1, r)).collect();
+        all.extend(talks.map(Entry::Talk));
+        all.sort_by_key(Entry::at);
+        all
+    }
+
+    pub fn person_mut(&mut self, id: &str) -> Option<&mut Person> {
+        self.people.iter_mut().find(|p| p.id == id)
     }
 
     /// Finds a round by its id.

@@ -235,6 +235,49 @@ pub fn head(seat: &Seat, cell: f32, second: bool, lit: bool) -> impl IntoElement
     .h(px(TALL as f32 * cell))
 }
 
+/// Two crossed swords, drawn like the heads: the fonts have none.
+const SWORDS: [&str; 15] = [
+    "KK...........KK",
+    "KWK.........KWK",
+    ".KWK.......KWK.",
+    "..KWK.....KWK..",
+    "...KWK...KWK...",
+    "....KWK.KWK....",
+    ".....KWKWK.....",
+    "......KWK......",
+    ".....KWKWK.....",
+    ".GG.KWK.KWK.GG.",
+    "..GGWK...KWGG..",
+    "...GG.....GG...",
+    "..BGGG...GGGB..",
+    ".BB..G...G..BB.",
+    "BB...........BB",
+];
+
+/// The swords of the switch, on something the colour of `on`.
+pub fn swords(cell: f32, on: Rgba) -> impl IntoElement {
+    let side = SWORDS.len() as f32 * cell;
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let rows: Vec<Vec<char>> = SWORDS.iter().map(|r| r.chars().collect()).collect();
+            let edge = crate::theme::text_on(on);
+            let art = Art::of(&rows, |c| {
+                Some(match c {
+                    'K' => edge,
+                    'W' => mix(on, edge, 0.35),
+                    'G' => rgb8(0xF4B41A),
+                    'B' => rgb8(0x8A4B2A),
+                    _ => return None,
+                })
+            });
+            paint(&art, bounds, cell, 0, false, window);
+        },
+    )
+    .w(px(side))
+    .h(px(side))
+}
+
 /// Whether `seat`'s head moves: it is working (or `lively`: the one under the cursor).
 pub fn moves(seat: &Seat, lively: bool) -> bool {
     lively || seat.state == SeatState::Working

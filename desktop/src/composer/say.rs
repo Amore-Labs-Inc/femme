@@ -38,6 +38,14 @@ impl Composer {
         cx.notify();
     }
 
+    /// What the empty input says: who hears the next message.
+    pub(crate) fn set_say_hint(&mut self, hint: String, cx: &mut Context<Self>) {
+        if self.say_hint.as_ref() != Some(&hint) {
+            self.say_hint = Some(hint);
+            cx.notify();
+        }
+    }
+
     /// Hands a message that may go out to the [`Say`]; the input is cleared once it is taken, and a
     /// refusal shows under it.
     pub(super) fn send_said(

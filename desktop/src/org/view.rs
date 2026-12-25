@@ -4,6 +4,8 @@
 
 mod round;
 mod select;
+mod switch;
+mod talk;
 pub mod tree;
 mod versus;
 
@@ -20,7 +22,7 @@ use gpui::{
 };
 use serde_json::json;
 
-use super::model::{Person, Place, Stage};
+use super::model::{Entry, Person, Place, Stage, TalkState};
 use super::{head, Org};
 use crate::composer::{say, Composer};
 use crate::net::Net;
@@ -55,6 +57,15 @@ enum Page {
     Versus(String),
 }
 
+/// What of a pair's history the user has seen: a change moves the view and may raise a banner.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Seen {
+    /// The newest round, how far it was and how many notes it had.
+    round: Option<(String, Stage, usize)>,
+    /// The newest message to one lead alone, how it was getting on and how much had come back.
+    talk: Option<(String, TalkState, usize)>,
+}
+
 /// The org's view of the centre.
 pub struct OrgView {
     org: Entity<Org>,
@@ -69,9 +80,7 @@ pub struct OrgView {
     size: Rc<Cell<Size<gpui::Pixels>>>,
     branches: ScrollHandle,
     rounds: ScrollHandle,
-    /// The newest round the user has seen, how far it was and how many notes it had: a change moves
-    /// the view and may raise a banner.
-    seen: Option<(String, Stage, usize)>,
+    seen: Option<Seen>,
     /// Frames for which the rounds still go to the news. A round that has just grown is measured one
     /// frame before it can be scrolled to.
     follow: u8,
@@ -223,7 +232,12 @@ impl OrgView {
         let (org, to) = (self.org.clone(), person.id.clone());
         let hand_over: say::Say = Rc::new(move |text, files, cx| {
             let files: Vec<_> = files.iter().map(say::file_json).collect();
-            let body = json!({"person": to, "text": text, "files": files});
+            let mut body = json!({"person": to, "text": text, "files": files});
+            // where the switch stands as the user sees it, whatever is still on its way
+            let person = org.read(cx).data().and_then(|o| o.person(&to));
+            if let Some(p) = person.filter(|p| p.has_switch()) {
+                body["to"] = json!(p.to);
+            }
             org.update(cx, |o, cx| {
                 let sent = o.post("say", body, cx);
                 cx.spawn(async move |_, _| sent.await.map(|_| ()))
@@ -235,6 +249,7 @@ impl OrgView {
                 c.set_dictation(d);
             }
             c.set_say(draft_id(&person.id), hand_over, cx);
+            c.set_say_hint(hint(person), cx);
         });
         self.page = Page::Versus(person.id.clone());
         self.banner = None;
@@ -277,17 +292,26 @@ impl OrgView {
         }
     }
 
-    /// New data: the versus screen goes to a round that is new or has moved on, with its banner.
+    /// New data: the versus screen goes to what is new or has moved on, a round with its banner.
     fn org_changed(&mut self, cx: &mut Context<Self>) {
         if let (Page::Versus(id), Some(org)) = (&self.page, self.org.read(cx).data()) {
             let rounds = org.rounds_of(id);
-            let now = rounds
+            let round = rounds
                 .last()
                 .map(|r| (r.id.clone(), r.stage, r.notes.len()));
+            let talk = org.history(id).iter().rev().find_map(|e| match e {
+                Entry::Talk(t) => Some((t.id.clone(), t.state, t.said.len())),
+                Entry::Round(..) => None,
+            });
+            let said = org.person(id).map(hint);
+            let now = Some(Seen { round, talk });
             if now != self.seen {
                 let first = self.seen.is_none();
-                let new = now.as_ref().map(|n| &n.0) != self.seen.as_ref().map(|s| &s.0);
-                let word = match &now {
+                let was = self.seen.take().unwrap_or_default().round;
+                let is = now.as_ref().and_then(|n| n.round.as_ref());
+                let new = is.map(|n| &n.0) != was.as_ref().map(|s| &s.0);
+                let word = match is {
+                    _ if is == was.as_ref() => None,
                     Some((_, Stage::Fight, _)) => Some("FIGHT!".into()),
                     Some(_) if new => Some(format!("ROUND {}", rounds.len())),
                     _ => None,
@@ -299,15 +323,19 @@ impl OrgView {
                 self.follow = 3;
                 self.seen = now;
             }
+            if let (Some(composer), Some(said)) = (self.composer.clone(), said) {
+                composer.update(cx, |c, cx| c.set_say_hint(said, cx));
+            }
         }
         if self.is_open() {
             cx.notify();
         }
     }
 
-    /// Brings the news into view: the top of the newest round, or its notes, which stand under it.
-    /// With no news, rounds that stand at their end stay there while they grow: the buttons are there.
-    fn follow(&mut self, rounds: usize, window: &mut Window) {
+    /// Brings the news into view: the newest of the `n` entries of the history, from its top when it
+    /// is a round that is still being read or an answer longer than the page, else to its end. With no
+    /// news, a history that stands at its end stays there while it grows: the buttons are there.
+    fn follow(&mut self, n: usize, on_round: bool, window: &mut Window) {
         if self.follow == 0 {
             let below = self.rounds.max_offset().y + self.rounds.offset().y;
             if below <= px(2.) {
@@ -316,9 +344,19 @@ impl OrgView {
             return;
         }
         self.follow -= 1;
-        match &self.seen {
-            Some((_, _, notes)) if *notes > 0 => self.rounds.scroll_to_bottom(),
-            _ => self.rounds.scroll_to_top_of_item(rounds.saturating_sub(1)),
+        let last = n.saturating_sub(1);
+        let page = self.rounds.bounds().size.height;
+        let long = |ix| {
+            self.rounds
+                .bounds_for_item(ix)
+                .is_some_and(|b| b.size.height > page)
+        };
+        let noted = self.seen.as_ref().and_then(|s| s.round.as_ref());
+        let noted = noted.is_some_and(|(_, _, notes)| *notes > 0);
+        match on_round {
+            true if !noted => self.rounds.scroll_to_top_of_item(last),
+            false if long(last) => self.rounds.scroll_to_top_of_item(last),
+            _ => self.rounds.scroll_to_bottom(),
         }
         window.request_animation_frame();
     }
@@ -452,6 +490,14 @@ fn still_motion(cx: &App) -> Option<()> {
     (cx.reduce_motion() || crate::power::low()).then_some(())
 }
 
+/// What the empty message box of a pair says.
+fn hint(person: &Person) -> String {
+    match person.alone() {
+        Some(seat) => format!("say it to {} only", seat.title()),
+        None => "say it to both".to_owned(),
+    }
+}
+
 /// The id a pair's draft is kept under: no session has it, and it is the same after a restart.
 fn draft_id(person: &str) -> Sid {
     let hash = person.bytes().fold(0x6c62_272e_07bb_0142_u128, |h, b| {
@@ -484,6 +530,20 @@ impl Render for OrgView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_message_box_says_who_hears_it() {
+        let org = crate::org::fixture::Fixture::new("open", Instant::now()).look(Instant::now());
+        let mut pair = org.person("femme").unwrap().clone();
+        assert_eq!(hint(&pair), "say it to both");
+        pair.to = "opus".into();
+        assert_eq!(hint(&pair), "say it to Opus only");
+        // a daemon that knows no switch, or a lead who has left: both
+        for to in ["", "nobody"] {
+            pair.to = to.into();
+            assert_eq!(hint(&pair), "say it to both");
+        }
+    }
 
     #[test]
     fn every_pair_keeps_its_own_draft_and_always_the_same_one() {

@@ -78,6 +78,8 @@ pub struct Composer {
     reload: bool,
     /// The placeholder the input shows now.
     placeholder: String,
+    /// What it says instead when the message goes to somebody of the org ([`say`]).
+    say_hint: Option<String>,
     /// Whether the input holds no text, kept so the send button follows without re-reading it.
     input_empty: bool,
     /// Images pasted so far: names the next `paste-<n>.png`.
@@ -270,6 +272,7 @@ impl Composer {
             disk: disk::default_dir(),
             reload: true,
             placeholder: String::new(),
+            say_hint: None,
             input_empty: true,
             pastes: 0,
             last_target: Target::NoSession,
@@ -391,6 +394,9 @@ impl Composer {
     fn hint(&self, cx: &App) -> String {
         if matches!(self.esc_req(cx), Some(Req::TakeBack { .. })) {
             return takeback::HINT.to_owned();
+        }
+        if let Some(hint) = self.say_hint.as_ref().filter(|_| self.say.is_some()) {
+            return hint.clone();
         }
         let session = self
             .net

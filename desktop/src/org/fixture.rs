@@ -9,7 +9,10 @@ use std::time::{Duration, Instant};
 use femme_proto::{Id, Sid};
 use serde_json::{json, Value};
 
-use super::model::{Note, Offer, Org, Person, Round, Seat, SeatState, Side, SideState, Stage};
+use super::model::{
+    Note, Offer, Org, Person, Round, Seat, SeatState, Side, SideState, Stage, Talk, TalkState,
+    Words, FIGHT,
+};
 
 mod script;
 
@@ -30,6 +33,11 @@ enum Event {
     /// A side has written its answer or its shot.
     Ready(&'static str),
     Note(&'static str, &'static str),
+    /// The lead reads the message of a talk, says a part of its answer, and is done, or cannot go on.
+    Read,
+    Part(&'static str),
+    End(&'static str),
+    Fail(&'static str),
 }
 
 /// The fake.
@@ -60,6 +68,7 @@ fn person(id: &str, title: &str, area: &str, seats: Vec<Seat>) -> Person {
         title: title.into(),
         area: area.into(),
         top: id == "desk",
+        to: if seats.len() > 1 { FIGHT } else { "" }.into(),
         seats,
         branches: Vec::new(),
     }
@@ -208,13 +217,30 @@ impl Fixture {
         for line in ["opus:pitch:0", "astra:roast:0", "opus:pitch:2"] {
             self.keep(&round, line, true);
         }
-        if matches!(scene, "fight" | "run") {
+        if matches!(scene, "fight" | "run" | "solo" | "limit" | "astra") {
             self.fight(&round, past).ok();
             self.settle();
         }
-        if scene == "run" {
-            self.run(&round, None, past).ok();
+        if scene == "astra" {
+            if let Some(p) = self.org.person_mut("femme") {
+                p.to = "astra".into();
+            }
+        }
+        if matches!(scene, "run" | "solo" | "limit") {
+            self.run(&round, Some("opus"), past).ok();
             self.settle();
+        }
+        if matches!(scene, "solo" | "limit") {
+            for n in 0..2 {
+                self.tell("femme", "opus", script::ALONE[n], past);
+                self.settle();
+            }
+        }
+        if scene == "limit" {
+            self.tell("femme", "opus", script::ALONE[2], past);
+            self.due.clear();
+            let id = format!("talk-{}", self.said);
+            self.happen(&id, Event::Fail(script::LIMIT));
         }
     }
 
@@ -285,6 +311,23 @@ impl Fixture {
 
     fn happen(&mut self, round: &str, what: Event) {
         self.org.rev += 1;
+        let talks = self.org.talks.values_mut().flatten();
+        if let Some(t) = talks.into_iter().find(|t| t.id == round) {
+            let mut say = |text: &str| {
+                let (text, at) = (text.to_owned(), t.at + 1000);
+                t.said.push(Words { text, at });
+            };
+            match what {
+                Event::Part(text) => say(text),
+                Event::End(text) => {
+                    say(text);
+                    t.state = TalkState::Done;
+                }
+                Event::Fail(why) => (t.state, t.why) = (TalkState::Failed, Some(why.into())),
+                _ => t.state = TalkState::Working,
+            }
+            return;
+        }
         let Some(r) = self.org.round_mut(round) else {
             return;
         };
@@ -303,6 +346,7 @@ impl Fixture {
                 text: text.into(),
                 at: r.at + 60_000,
             }),
+            _ => {}
         }
     }
 
@@ -360,6 +404,35 @@ impl Fixture {
         id
     }
 
+    /// A message to one lead alone: read after a moment, answered in two parts.
+    fn tell(&mut self, person: &str, seat: &str, text: &str, now: Instant) -> String {
+        self.said += 1;
+        let id = format!("talk-{}", self.said);
+        let talk = Talk {
+            id: id.clone(),
+            seat: seat.into(),
+            text: text.into(),
+            at: 1_798_136_000_000 + self.said as i64 * 900_000,
+            state: TalkState::Waiting,
+            ..Talk::default()
+        };
+        self.org
+            .talks
+            .entry(person.to_owned())
+            .or_default()
+            .push(talk);
+        self.answer(&id, now);
+        id
+    }
+
+    fn answer(&mut self, talk: &str, now: Instant) {
+        let (part, end) = script::told(self.said);
+        self.later(now + THINK / 4, talk, Event::Read);
+        self.later(now + THINK, talk, Event::Part(part));
+        self.later(now + THINK + GAP, talk, Event::End(end));
+        self.org.rev += 1;
+    }
+
     fn keep(&mut self, round: &str, line: &str, on: bool) {
         if let Some(r) = self.org.round_mut(round) {
             r.kept.retain(|k| k != line);
@@ -392,12 +465,15 @@ impl Fixture {
         let winner = winner.map(str::to_owned).or(lead);
         r.winner = Some(winner.ok_or("it is a tie: say who runs it")?);
         r.stage = Stage::Running;
-        let (who, other) = match r.winner.as_deref() {
-            Some("astra") => ("astra", "opus"),
-            _ => ("opus", "astra"),
+        let who = match r.winner.as_deref() {
+            Some("astra") => "astra",
+            _ => "opus",
         };
         self.later(now + REPORT, round, Event::Note(who, script::REPORT));
-        self.later(now + REPORT * 2, round, Event::Note(other, script::CHECK));
+        // whoever runs it is who the user goes on with, and who hears what the other one found
+        if let Some(p) = self.org.person_mut("femme") {
+            p.to = who.into();
+        }
         self.org.rev += 1;
         Ok(())
     }
@@ -415,7 +491,32 @@ impl Fixture {
                 if !self.org.person(&person).is_some_and(Person::is_pair) {
                     return Err("only a pair takes a round here".into());
                 }
+                let stands = self.org.person(&person).map(|p| p.to.clone());
+                let to = text("to").map(str::to_owned).or(stands).unwrap_or_default();
+                if to != FIGHT {
+                    return Ok(json!({"talk": self.tell(&person, &to, &said, now)}));
+                }
                 Ok(json!({"round": self.say(&person, &said, now)}))
+            }
+            "talk" => {
+                let to = text("to").unwrap_or(FIGHT).to_owned();
+                let who = text("person").unwrap_or_default();
+                let p = self.org.person_mut(who).ok_or("nobody has that name")?;
+                p.to = to;
+                self.org.rev += 1;
+                Ok(Value::Null)
+            }
+            "again" => {
+                let id = text("talk").unwrap_or_default().to_owned();
+                let all = self.org.talks.values_mut().flatten();
+                let t = all
+                    .into_iter()
+                    .find(|t| t.id == id)
+                    .ok_or("that message is gone")?;
+                (t.state, t.why) = (TalkState::Waiting, None);
+                t.said.clear();
+                self.answer(&id, now);
+                Ok(Value::Null)
             }
             "keep" => {
                 self.keep(&round, text("line").unwrap_or_default(), on("on"));

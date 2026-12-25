@@ -1,4 +1,5 @@
 use super::*;
+use crate::org::model::Entry;
 
 fn at(secs: u64, from: Instant) -> Instant {
     from + Duration::from_secs(secs)
@@ -49,7 +50,36 @@ fn a_message_a_kept_line_a_fight_and_a_run() {
         .unwrap();
     let done = fake.look(at(60, now));
     assert_eq!(last(&done).winner.as_deref(), Some("astra"));
-    assert_eq!(last(&done).notes.len(), 2);
+    assert_eq!(last(&done).notes.len(), 1);
+    assert_eq!(
+        done.person("femme").unwrap().to,
+        "astra",
+        "who runs it is who hears the next one"
+    );
+}
+
+#[test]
+fn one_lead_alone_until_the_switch_moves() {
+    let now = Instant::now();
+    let mut fake = Fixture::new("open", now);
+    let rounds = fake.look(now).rounds_of("femme").len();
+    let to = |to: &str| json!({"person": "femme", "to": to});
+    fake.post("talk", &to("opus"), now).unwrap();
+    let say = json!({"person": "femme", "text": "only you"});
+    fake.post("say", &say, now).unwrap();
+    let org = fake.look(at(3, now));
+    assert_eq!(org.rounds_of("femme").len(), rounds, "no round");
+    let Some(Entry::Talk(t)) = org.history("femme").last().copied() else {
+        panic!("the message stands at the end of the history");
+    };
+    assert_eq!(
+        (t.seat.as_str(), t.said.len(), t.is_on()),
+        ("opus", 1, true)
+    );
+    assert!(!fake.look(at(6, now)).talks["femme"][0].is_on());
+    fake.post("talk", &to(FIGHT), at(6, now)).unwrap();
+    fake.post("say", &say, at(6, now)).unwrap();
+    assert_eq!(fake.look(at(6, now)).rounds_of("femme").len(), rounds + 1);
 }
 
 #[test]

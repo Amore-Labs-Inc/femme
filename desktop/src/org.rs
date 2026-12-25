@@ -171,6 +171,34 @@ impl Org {
         .detach();
     }
 
+    /// Moves a pair's switch. It shows at once; a refusal takes it back.
+    pub fn talk_to(&mut self, person: &str, to: &str, cx: &mut Context<Self>) {
+        let Some(p) = self.data.as_mut().and_then(|d| d.person_mut(person)) else {
+            return;
+        };
+        let was = std::mem::replace(&mut p.to, to.to_owned());
+        if was == to {
+            return;
+        }
+        crate::usage::used("org: switch", cx);
+        cx.notify();
+        let sent = self.post("talk", json!({"person": person, "to": to}), cx);
+        let (person, to) = (person.to_owned(), to.to_owned());
+        cx.spawn(async move |this, cx| {
+            if sent.await.is_err() {
+                this.update(cx, |t, cx| {
+                    let p = t.data.as_mut().and_then(|d| d.person_mut(&person));
+                    if let Some(p) = p.filter(|p| p.to == to) {
+                        p.to = was;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
     /// Files a chat under a person, or nowhere.
     pub fn file(&mut self, sid: Sid, person: Option<&str>, cx: &mut Context<Self>) {
         crate::usage::used("org: file a chat", cx);
