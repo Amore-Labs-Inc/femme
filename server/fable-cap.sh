@@ -24,6 +24,10 @@
 # femme-cswap.service (`cswap auto --threshold $CAP --strategy consume-first`) also moves the box off
 # the active account at the global CAP, so a per-account cap above CAP cannot keep the box on that
 # account: set CAP=99 (the highest a cap can be) and only the per-account caps move it.
+# An account the user switched to by hand is held for them ($STATE/claude-hold.json, written by
+# femmed; see cswap-auto.sh): none of the rules above touches it. This loop ends that hold early, with
+# the reason in $STATE/claude-hold-ended.json, when the account has run out (a window at 99%), its
+# sign-in ended, it was disabled or removed, or the box is on another account.
 # $STATE is $FEMME_STATE, else ~/.local/state/femme. FABLE_CAP_ONCE=1 runs one pass and exits.
 set -u
 cd "$(dirname "$0")/.." || exit 1  # the checkout root: .env and every path below are relative to it
@@ -34,6 +38,7 @@ interval=${FABLE_CAP_INTERVAL:-60}
 state=${FEMME_STATE:-$HOME/.local/state/femme}
 held=$state/fable-held      # account numbers this loop disabled, one per line
 caps_file=$state/caps.json  # per-account caps, written by femmed
+hold_file=$state/claude-hold.json  # the account the user switched to by hand, written by femmed
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
 case $FABLE_CAP in ''|*[!0-9]*) log "FABLE_CAP is not a whole percent: $FABLE_CAP"; exit 1 ;; esac
 case $interval in ''|*[!0-9]*) log "FABLE_CAP_INTERVAL is not a whole number of seconds: $interval"; exit 1 ;; esac
@@ -133,12 +138,58 @@ release() {  # account, its rules now
   fi
 }
 
+# jq over `cswap list --json`: why the hold on account $n is over, or nothing while it stands. $ours is
+# "1" when this loop disabled the account. For its first minute a hold may be ahead of the switch.
+# shellcheck disable=SC2016
+hold_over_jq='
+  def full: type == "object" and (.pct | type) == "number" and .pct >= 99;
+  (.accounts | map(select(.number == $n)) | first) as $a
+  | if $a == null then "the account was removed"
+    elif ($a.loginExpiresAt | type) == "string"
+      and ($a.loginExpiresAt | sub("\\.[0-9]+Z$"; "Z")) <= $now then "its sign-in ended"
+    elif ($a.usage.fiveHour? | full) then "its 5-hour limit is reached"
+    elif ($a.usage.sevenDay? | full) then "its weekly limit is reached"
+    elif $a.disabled == true and $ours != "1" then "the account was disabled"
+    elif $a.active != true and $age >= 60 then "the box is on another account"
+    else empty end'
+
+# Sets pick to the account the user holds, or to nothing; ends the hold when it is over, and then
+# sets ended to its account.
+load_hold() {
+  pick='' ended=''
+  [ -s "$hold_file" ] || return 0
+  hold_was=$(cat "$hold_file")
+  at=$(date +%s)
+  # shellcheck disable=SC2016
+  if ! read -r n since until <<HOLD
+$(printf '%s' "$hold_was" | jq -r '[.account, .since, .until] | select(all(type == "number")) | map(floor | tostring) | join(" ")' 2>/dev/null)
+HOLD
+  then n=''; fi
+  if [ -z "$n" ]; then
+    log "claude-hold.json ignored: not an account and its times"
+    return 0
+  fi
+  [ "$until" -gt "$at" ] || { log "account $n: the user's hold is over"; rm -f "$hold_file"; return 0; }
+  ours=0; is_held "$n" && ours=1
+  why=$(printf '%s\n' "$list" | jq -r --argjson n "$n" --arg ours "$ours" --argjson age "$((at - since))" \
+    --arg now "$(date -u +%FT%TZ)" "$hold_over_jq" 2>/dev/null) || why=''
+  if [ -z "$why" ]; then pick=$n; return 0; fi
+  # the user may have picked again since: that hold is not ours to end
+  [ "$(cat "$hold_file" 2>/dev/null)" = "$hold_was" ] || return 0
+  jq -n --argjson account "$n" --argjson at "$at" --arg why "$why" '{account: $account, at: $at, why: $why}' \
+    > "$state/claude-hold-ended.json.tmp" && mv -f "$state/claude-hold-ended.json.tmp" "$state/claude-hold-ended.json"
+  rm -f "$hold_file"
+  ended=$n
+  log "account $n: the user's hold ended early: $why"
+}
+
 pass() {
   if ! list=$(cswap list --json </dev/null 2>/dev/null); then
     log "cswap list --json failed: nothing changed this pass"
     return 0
   fi
   load_caps
+  load_hold
   fable=0
   fable_running && fable=1
   if ! rows=$(printf '%s\n' "$list" \
@@ -150,6 +201,12 @@ pass() {
   move='' fable_move=''
   while read -r n active disabled fable_trip trip known what; do
     [ -n "$n" ] || continue
+    if [ "$n" = "$pick" ]; then
+      if [ "$disabled" = true ] && is_held "$n"; then release "$n" "the user switched to it"; fi
+      continue
+    fi
+    # a hold that just ended: off the account at once, whatever its caps say
+    [ "$n" != "$ended" ] || [ "$active" != true ] || move=$n
     if [ "$trip" = true ]; then
       if [ "$active" = true ]; then
         move=$n

@@ -120,6 +120,68 @@ weekly_cap() {
   run && calls_are "disable 2" && held_are 2 && logged "account 2 held: 7-day at 91% (cap 90%)"
 }
 
+# hold_on N [AGE [LEFT]]: the user switched to N by hand AGE seconds ago; the hold has LEFT to go
+hold_on() {
+  t=$(date +%s)
+  printf '{"account":%s,"since":%s,"until":%s}' "$1" "$((t - ${2:-300}))" "$((t + ${3:-6000}))" > "$FEMME_STATE/claude-hold.json"
+}
+standing() { [ -f "$FEMME_STATE/claude-hold.json" ]; }
+ended_for() { ! standing && [ "$(jq -r .why "$FEMME_STATE/claude-hold-ended.json")" = "$1" ]; }
+
+hold_beats_caps() {  # past its caps and Fable-spent, and still the user's; 2 is held out as ever
+  fresh
+  hold_on 1
+  accounts "$(account 1 active "$(usage 98 95 100)")" "$(account 2 idle "$(usage 85 5 5)")"
+  caps '{"1": {"five_hour": 80, "weekly": 90}, "2": {"five_hour": 80}}'
+  run && calls_are "disable 2" && held_are 2 && standing
+}
+
+hold_frees_parked() {  # picked while this loop had it out: back in
+  fresh
+  hold_on 1
+  held 1
+  accounts "$(account 1 active-disabled "$(usage 85 5 5)")" "$(account 2 idle "$(usage 5 5 5)")"
+  caps '{"1": {"five_hour": 80}}'
+  run && calls_are "enable 1" && none_held && standing
+}
+
+hold_ends_when_out() {  # no cap set: the box moves at once all the same
+  fresh
+  hold_on 1
+  accounts "$(account 1 active "$(usage 99 5 5)")" "$(account 2 idle "$(usage 5 5 5)")"
+  run && calls_are "switch --strategy best" && ended_for "its 5-hour limit is reached"
+}
+
+hold_ends_otherwise() {
+  fresh; hold_on 1
+  accounts "$(account 1 active "$(usage 5 5 5)" '"2020-01-01T00:00:00.5Z"')" "$(account 2 idle "$(usage 5 5 5)")"
+  run && calls_are "disable 1" "switch --strategy best" && ended_for "its sign-in ended" || return 1
+  fresh; hold_on 1
+  accounts "$(account 1 active-disabled "$(usage 5 5 5)")" "$(account 2 idle "$(usage 5 5 5)")"
+  run && calls_are "switch --strategy best" && ended_for "the account was disabled" || return 1
+  fresh; hold_on 7
+  accounts "$(account 1 active "$(usage 5 5 5)")"
+  run && no_calls && ended_for "the account was removed" || return 1
+  fresh; hold_on 2
+  accounts "$(account 1 active "$(usage 5 5 5)")" "$(account 2 idle "$(usage 5 5 5)")"
+  run && no_calls && ended_for "the box is on another account" || return 1
+  fresh; hold_on 2 5  # only just picked: the switch is still on its way
+  accounts "$(account 1 active "$(usage 5 5 5)")" "$(account 2 idle "$(usage 5 5 5)")"
+  run && no_calls && standing
+}
+
+hold_runs_out_of_time() {  # the caps count again in the same pass
+  fresh
+  hold_on 1 7201 -1
+  accounts "$(account 1 active "$(usage 85 5 5)")" "$(account 2 idle "$(usage 5 5 5)")"
+  caps '{"1": {"five_hour": 80}}'
+  run && calls_are "disable 1" "switch --strategy best" && ! standing || return 1
+  fresh
+  echo 'not json' > "$FEMME_STATE/claude-hold.json"
+  accounts "$(account 1 active "$(usage 5 5 5)")"
+  run && no_calls && logged "claude-hold.json ignored"
+}
+
 release_below_caps() {  # 2 drops below both caps; 3 is still at its cap
   fresh
   held 3 2
@@ -356,6 +418,11 @@ for sh in sh dash bash; do
   check "l: a new sign-in moves the date ahead: enabled again; still ended: still held" signin_renewed
   check "l: no, null or garbled loginExpiresAt: no sign-in rule, neither holds nor blocks a release" signin_unknown
   check "cswap list failing or without accounts changes nothing" list_fails
+  check "hold: caps and the Fable rule leave the account the user picked alone" hold_beats_caps
+  check "hold: a picked account this loop had out comes back in" hold_frees_parked
+  check "hold: ends at 99% of a window, and the box moves at once" hold_ends_when_out
+  check "hold: ends on sign-in end, disable, removal, another account; not while switching" hold_ends_otherwise
+  check "hold: over after its time; a garbled file is ignored" hold_runs_out_of_time
   check ".env is optional and still read when present" env_file
   check "a bad FABLE_CAP stops the script before any change" bad_fable_cap
 done
