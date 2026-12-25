@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."  # the checkout: gh finds the repo from its remote
 export PATH="$HOME/.cargo/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 state=${FEMME_STATE:-$HOME/.local/state/femme}
 mkdir -p "$state"
-days=14
+export days=14  # server/sweep.sh takes it too
 problems=''
 problem() { problems="$problems$1"$'\n'; echo "PROBLEM: $1"; logger -p user.warning -t femme-box-health -- "$1" 2>/dev/null || true; }
 used() { df --output=used,pcent -h / | tail -n1 | tr -s ' '; }

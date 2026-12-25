@@ -6,7 +6,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."  # the checkout root: .env and every path below are relative to it
 # Braces: bash reads the whole block before running it, so the reset below can rewrite this file.
 {
-  state=$HOME/.local/state/femme
+  state=${FEMME_STATE:-$HOME/.local/state/femme}
   mkdir -p "$state"
   report() {  # ok(true/false/null) message
     jq -nc --argjson ok "$1" --arg m "$2" '{ok:$ok, message:$m, at:now}' > "$state/deploy.tmp" && mv "$state/deploy.tmp" "$state/deploy.json"
