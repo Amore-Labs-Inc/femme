@@ -170,7 +170,13 @@ pub fn zoom_at(zoom: Zoom, boxed: Vec2, pic: Vec2, at: Vec2, factor: f32) -> Zoo
 /// stopping at 100%.
 fn next_up(s: f32) -> f32 {
     if s < 1. - EPS {
-        (s * 1.25).min(1.)
+        // Within 2% of 100% counts as 100%: the label would read 99 otherwise.
+        let t = s * 1.25;
+        if t >= 0.98 {
+            1.
+        } else {
+            t
+        }
     } else {
         (s + EPS).floor() + 1.
     }
@@ -462,6 +468,17 @@ mod tests {
         assert!(close(scale_of(z, BOX(), BIG()), 0.512));
         z = step(z, BOX(), BIG(), false);
         assert_eq!(z, Zoom::Fit, "down to the fitted size is fitted");
+    }
+
+    #[test]
+    fn a_step_up_from_just_under_a_hundred_lands_on_a_hundred() {
+        // 79.45% times 1.25 is 99.3%: the step lands on 100%, not on a label of 99.
+        let (boxed, size) = (v(800., 600.), v(1600., 1000.));
+        let z = Zoom::At {
+            scale: 0.7945,
+            centre: v(800., 500.),
+        };
+        assert!(close(scale_of(step(z, boxed, size, true), boxed, size), 1.));
     }
 
     #[test]
