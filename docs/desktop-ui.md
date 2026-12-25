@@ -207,8 +207,8 @@ Keep it current: when your module's public API changes, edit your section in the
   transcript; the floating right panels open over it.
   The chats come first: both halves keep 480 px, so in a centre narrower than 966 px (a smaller
   window, a wider sidebar), or with six chats on screen, the picture steps aside and comes back by
-  itself when there is room. It also leaves the screen with its chat and returns with it. While it is away, its copies on the screen (the sharp copy and the whole picture as gpui draws it) go back to the app, so a hidden picture holds no texture; its pixels stay, and it comes back without a read. While it is
-  away, or when there is no room to begin with, the button opens the lightbox. Videos and documents
+  itself when there is room. It also leaves the screen with its chat and returns with it. A hidden picture
+  holds no texture but stays decoded, so it comes back with nothing to read or copy. While it is away, or when there is no room to begin with, the button opens the lightbox. Videos and documents
   do not open beside. The co-leads' view draws no pictures, so it has none.
   The picture zooms and pans (`zoom.rs` holds the maths, `app/dock.rs` the tile). The wheel and a
   trackpad pinch zoom about the pointer; `−`, the percentage, `+` and `fit` sit in the title bar, and
@@ -216,8 +216,8 @@ Keep it current: when your module's public API changes, edit your section in the
   200, 300 …); the wheel may stop between them. The range runs from fitted to eight times the real
   size, and a small picture may go further (at least twice its fitted size). A press in the picture
   and a drag moves it: a press that moves less than 4 px is a click, which takes the keyboard as it
-  always did. Two clicks in place in a row fit the picture; a drag, or the release of one, never
-  starts that pair, so letting go after a drag does not reset the view. The picture stays in view, and one smaller than the tile in a
+  always did. Two clicks in place in a row fit the picture, though the hand moves a little
+  between them; a drag, or the release of one, never starts that pair, so letting go after a drag does not reset the view. The picture stays in view, and one smaller than the tile in a
   direction stays centred there. From 100% up the pixels are drawn hard-edged (a nearest-neighbour
   copy made for the tile's size, because the toolkit has no sharp scaling); below it the picture is
   smoothed. While the view moves the picture is smoothed too: it turns hard-edged once the view has
@@ -225,7 +225,8 @@ Keep it current: when your module's public API changes, edit your section in the
   A new picture starts fitted; the same picture keeps its zoom while it steps aside or its chat is
   away, and a closed and reopened one starts fitted. A resized tile keeps a fitted picture fitted and
   otherwise keeps the middle. The wheel over the picture does not scroll the chat; over the chat it
-  does not zoom. A picture whose size cannot be read (an SVG) is drawn fitted, without zoom.
+  does not zoom. A drawing (an SVG) has
+  no pixels of its own and is drawn fitted, without zoom. A picture that moves is smoothed at every size.
 - **Chats talk to each other**: from a shell in any chat, whatever harness runs it (Claude Code,
   opencode, pi, Antigravity, Codex), `femmed chats` lists the open chats, `femmed read <chat>`
   prints one's latest messages, `femmed send <chat> "<text>"` sends it a message (after its
@@ -555,7 +556,17 @@ Keep it current: when your module's public API changes, edit your section in the
   transcript shows a still of it with a ▶, and a click plays it in the lightbox
   (`desktop/src/video.rs`: `ffmpeg` decodes raw frames and the sound, `pw-play` or `paplay` plays
   it). A bigger one goes as a silent, looping animated GIF that ffmpeg makes on the box (640 px,
-  the first minute, at most 200 frames; gpui animates a GIF held in memory, not a WebP).
+  the first minute, at most 200 frames).
+- **Pictures and memory** (`desktop/src/picture.rs`): a chat draws small copies of its pictures, made
+  off the window's thread for their box on this screen (its scale too) and freed when the chat is
+  left. The whole picture is decoded only for the lightbox and the tile beside the chat, off the
+  window's thread too, and freed when it is closed or replaced; until it is there the small copy
+  stands in its place, enlarged. An animated GIF or WebP moves in both of those (not while the window
+  is in the background, the system asks for less motion or the app runs in low power) and stands
+  still in the chat, under a `GIF` tag; its frames are decoded one at a time and not kept. A picture
+  over 8192 px a side or 50 megapixels is scaled down and the title says so (`shown at … of …`); one
+  that would take more than 512 MB to read is not read and says that it is too large. Never draw a picture of the user's with
+  `img(Arc<Image>)`: gpui keeps it, decoded and as a texture, until the app closes.
 - **The lightbox**: a click on a picture or video, in the transcript or the files panel, opens it
   over the whole window like the board. A video has play/pause, the time, a track to click or drag,
   and the sound; space, left/right (5 s) and `m` work too. `↓` in its title saves the file under
