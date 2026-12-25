@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use femme_proto::rpc::Attachment;
-use femme_proto::state::{Attention, ItemKind, ItemStatus};
+use femme_proto::state::{Attention, ItemStatus};
 use femme_proto::{OpId, Sid};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -93,14 +93,37 @@ pub(crate) struct Caught {
     pub of: Sid,
     /// Everything up to here has been given.
     pub seq: u64,
-    /// The message the last part went with, and how far it was before: a message the agent never
-    /// got gave it nothing.
-    pub op: String,
-    pub was: u64,
+    /// The newest part of it.
+    #[serde(flatten)]
+    pub part: Part,
+    /// The parts before that one that nobody had read when it went, oldest first.
+    #[serde(default)]
+    pub earlier: Vec<Part>,
     /// The oldest item of the other chat at that time: another one now means that the chat was
     /// cleared since, and its numbers began again at 1.
     #[serde(default)]
     pub first: Option<String>,
+}
+
+/// One record that went with a message: a message the agent never got gave it nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Part {
+    /// What the message was sent under.
+    pub op: String,
+    /// How far the lead had been told before it.
+    pub was: u64,
+    /// The message leaves a row in the chat, so none there means that it was taken back.
+    #[serde(default)]
+    pub row: bool,
+}
+
+/// What became of the message a part went with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fate {
+    Read,
+    Waits,
+    /// It never arrived, or arrived without the record.
+    Lost,
 }
 
 impl Caught {
@@ -112,6 +135,20 @@ impl Caught {
             // written by an older daemon
             None => newest >= self.seq,
         }
+    }
+
+    /// How far the lead has really been told, and the parts that still wait to be read. What was
+    /// lost is told again, with all that came after it.
+    fn told(self, fate: impl Fn(&Part) -> Fate) -> (u64, Vec<Part>) {
+        let mut waits = Vec::new();
+        for p in self.earlier.into_iter().chain([self.part]) {
+            match fate(&p) {
+                Fate::Lost => return (p.was, waits),
+                Fate::Waits => waits.push(p),
+                Fate::Read => {}
+            }
+        }
+        (self.seq, waits)
     }
 }
 
@@ -139,6 +176,13 @@ impl State {
 
     pub(super) fn talk_mut(&mut self, id: &str) -> Option<&mut Talk> {
         self.talks.values_mut().flatten().find(|t| t.id == id)
+    }
+
+    /// The message `op` did not reach `sid`, and neither did what stood in front of it.
+    pub(super) fn untold(&mut self, sid: Sid, op: &str) {
+        if let Some(c) = self.caught.get_mut(&sid).filter(|c| c.part.op == op) {
+            c.seq = c.part.was;
+        }
     }
 
     /// Takes the newest message out when it went to the lead `sid` alone. False when it was a round.
@@ -286,21 +330,24 @@ pub(super) async fn deliver(
         false => missed(d, sid),
     };
     let before = missed.as_ref().and_then(|m| m.text.clone());
-    send(d, sid, text, blobs, Some(op), before).await?;
     if let Some(m) = missed {
-        d.org.change(|st| {
-            let op = op.to_string();
-            let caught = Caught {
-                of: m.of,
-                seq: m.seq,
-                op,
-                was: m.was,
-                first: m.first,
-            };
-            st.caught.insert(sid, caught);
-        });
+        let row = d.session(sid).is_ok_and(|s| crate::sent::saves(&s, text));
+        let part = Part {
+            op: op.to_string(),
+            was: m.was,
+            row,
+        };
+        let caught = Caught {
+            of: m.of,
+            seq: m.seq,
+            part,
+            earlier: m.waits,
+            first: m.first,
+        };
+        // before it goes: its row says later whether it arrived, over a restart too
+        d.org.change(|st| st.caught.insert(sid, caught));
     }
-    Ok(())
+    send(d, sid, text, blobs, Some(op), before).await
 }
 
 /// What the other lead's chat has that this one was not told.
@@ -311,6 +358,8 @@ pub(super) struct Missed {
     seq: u64,
     was: u64,
     first: Option<String>,
+    /// The parts given before that still wait to be read.
+    waits: Vec<Part>,
 }
 
 /// One entry of a record: who speaks (nobody: FEMME says what happened), and what.
@@ -346,11 +395,9 @@ pub(super) fn missed(d: &Daemon, sid: Sid) -> Option<Missed> {
     };
     let (first, newest) = d.store.read(ends).ok()?;
     let holds = |c: &Caught| c.of == handle_of && c.holds(first.as_deref(), newest);
-    let from = match from.filter(holds) {
-        None => 0,
-        Some(c) if never_got(d, sid, &c.op) => c.was,
-        Some(c) => c.seq,
-    };
+    let (from, waits) = from
+        .filter(holds)
+        .map_or((0, Vec::new()), |c| c.told(|part| fate(d, sid, part)));
     let user = "The user".to_owned();
     let (mut out, mut seq, mut held) = (Vec::<Entry>::new(), from, false);
     for t in turns(d, handle_of, 1, from) {
@@ -449,17 +496,24 @@ pub(super) fn missed(d: &Daemon, sid: Sid) -> Option<Missed> {
         seq,
         was: from,
         first,
+        waits,
     })
 }
 
-/// Whether the message sent under `op` never reached the agent.
-fn never_got(d: &Daemon, sid: Sid, op: &str) -> bool {
-    let failed = [ItemStatus::Failed];
-    let rows = d
-        .store
-        .read(|c| femme_store::items::items_with_status(c, sid, ItemKind::UserMessage, &failed));
-    let sent = |i: &femme_proto::state::Item| super::turns::op_of(d, i).as_deref() == Some(op);
-    rows.unwrap_or_default().iter().any(sent)
+/// What became of the message `part` went with to `sid`.
+fn fate(d: &Daemon, sid: Sid, part: &Part) -> Fate {
+    let Some((row, body)) = outbox::row_of(d, sid, &part.op) else {
+        // taken back, or the chat was cleared: the lead does not know it either way
+        return if part.row { Fate::Lost } else { Fate::Read };
+    };
+    // sent again from its own chat: the message alone
+    let again = !body["sent_at"].is_null();
+    match row.status {
+        ItemStatus::Failed => Fate::Lost,
+        _ if again => Fate::Lost,
+        ItemStatus::Pending => Fate::Waits,
+        _ => Fate::Read,
+    }
 }
 
 /// The entries as the lead reads them: the newest that fit, whole, and what was left out.

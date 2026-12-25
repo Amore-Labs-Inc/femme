@@ -32,6 +32,8 @@ pub(super) struct Lead {
     pub down: Arc<Mutex<Option<String>>>,
     /// Set: the agent is not ready for a message yet; how often it was asked.
     pub busy: Arc<Mutex<Option<usize>>>,
+    /// Set: the agent takes messages and does not read them yet.
+    unread: Arc<Mutex<bool>>,
 }
 
 pub(super) fn row(d: &Daemon, sid: Sid, id: &str, kind: ItemKind, body: Value) {
@@ -119,9 +121,10 @@ impl Lead {
             got: Arc::default(),
             down: Arc::default(),
             busy: Arc::default(),
+            unread: Arc::default(),
         };
         let (me, got, down) = (d.me.clone(), lead.got.clone(), lead.down.clone());
-        let busy = lead.busy.clone();
+        let (busy, unread) = (lead.busy.clone(), lead.unread.clone());
         let head = Head::stand_in(move |text, echo, before| {
             if let Some(asked) = busy.lock().unwrap().as_mut() {
                 *asked += 1;
@@ -140,9 +143,11 @@ impl Lead {
                 &json!({ "text": text }),
                 0,
             );
-            d.write_items(|tx, now, out| {
-                crate::sent::reconcile(tx, sid, &Item { ts: now, ..read }, out)
-            })?;
+            if !*unread.lock().unwrap() {
+                d.write_items(|tx, now, out| {
+                    crate::sent::reconcile(tx, sid, &Item { ts: now, ..read }, out)
+                })?;
+            }
             got.lock().unwrap().push(Got { text, before });
             Ok(())
         });
@@ -189,6 +194,14 @@ impl Lead {
             crate::sent::reconcile(tx, self.sid, &echo, out)
         };
         assert!(self.d.write_items(pair).unwrap());
+    }
+
+    pub fn does_not_read(&self) {
+        *self.unread.lock().unwrap() = true;
+    }
+
+    pub fn reads(&self) {
+        *self.unread.lock().unwrap() = false;
     }
 
     pub fn got(&self) -> Vec<Got> {
@@ -520,6 +533,53 @@ async fn two_quick_messages_bring_the_record_once() {
     until(|| p.astra.got().len() == 2).await;
     let told = |g: &&Got| g.before.is_some();
     assert_eq!(p.astra.got().iter().filter(told).count(), 1);
+}
+
+#[tokio::test]
+async fn a_record_that_never_arrived_is_given_again() {
+    let p = Pair::new();
+    p.turn_to("opus").await;
+    p.say("paint it green").await;
+    p.opus.nth(1).await;
+    p.opus.answers("green it is");
+    p.turn_to("astra").await;
+
+    // two messages wait at the agent, the first with the record; it is refused later
+    p.astra.does_not_read();
+    p.say("first").await;
+    assert!(p.astra.nth(1).await.before.is_some());
+    p.say("second").await;
+    assert!(p.astra.nth(2).await.before.is_none(), "it waits: told once");
+    p.astra.refuses("first");
+    p.astra.reads();
+    p.say("third").await;
+    let before = p.astra.nth(3).await.before.unwrap();
+    once_in_order(&before, &["paint it green", "green it is"]);
+
+    // that one arrived, so it is told
+    p.say("fourth").await;
+    assert!(p.astra.nth(4).await.before.is_none());
+}
+
+#[tokio::test]
+async fn a_message_sent_again_from_the_lead_s_own_chat_brings_no_record() {
+    let p = Pair::new();
+    p.turn_to("opus").await;
+    p.say("paint it green").await;
+    p.opus.nth(1).await;
+    p.opus.answers("green it is");
+    p.turn_to("astra").await;
+    p.astra.does_not_read();
+    p.say("first").await;
+    assert!(p.astra.nth(1).await.before.is_some());
+    let row = p.astra.refuses("first");
+
+    p.astra.reads();
+    p.d.resend(p.astra.sid, &row).await.unwrap();
+    assert!(p.astra.nth(2).await.before.is_none());
+    p.say("second").await;
+    let before = p.astra.nth(3).await.before.unwrap();
+    once_in_order(&before, &["paint it green", "green it is"]);
 }
 
 #[tokio::test]

@@ -17,11 +17,12 @@ use femme_proto::rpc::Attachment;
 use femme_proto::state::{Item, ItemKind, ItemStatus, Mode, SessionStatus};
 use femme_proto::{OpId, Sid};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::sync::oneshot;
 
 use super::rounds;
 use super::solo::{self, deliver, plain, Doing, Talk};
-use super::turns::op_of;
+use super::turns::body;
 use super::State;
 use crate::daemon::Daemon;
 
@@ -176,7 +177,7 @@ enum Fared {
 /// at its end. Until it is back nothing it said counts, and no time runs. An agent that did get the
 /// message reads it within a moment, and then it was got after all.
 async fn fared(d: &Daemon, o: &Owed) -> Fared {
-    let row = || rows(d, o.sid).find(|i| op_of(d, i).as_deref() == Some(&*o.op));
+    let row = || row_of(d, o.sid, &o.op).map(|(i, _)| i);
     let (mut away, mut waits, mut missed) = (0, 0, 0);
     while away < AWAY && waits < SETTLED {
         let mut look = LOOK;
@@ -205,7 +206,16 @@ fn is_busy(d: &Daemon, sid: Sid) -> bool {
 
 /// Whether the chat has the message sent under `op`, read or not.
 fn came(d: &Daemon, sid: Sid, op: &str) -> bool {
-    rows(d, sid).any(|i| op_of(d, &i).as_deref() == Some(op))
+    row_of(d, sid, op).is_some()
+}
+
+/// The message a chat was sent under `op`, with its body.
+pub(super) fn row_of(d: &Daemon, sid: Sid, op: &str) -> Option<(Item, Value)> {
+    let mut all = rows(d, sid).map(|i| {
+        let b = body(d, &i);
+        (i, b)
+    });
+    all.find(|(_, b)| b["op"].as_str() == Some(op))
 }
 
 /// The messages a chat was sent, newest first.
@@ -226,6 +236,9 @@ fn rows(d: &Daemon, sid: Sid) -> impl Iterator<Item = Item> {
 fn settle(d: &Daemon, o: &Owed, sent: Result<(), String>) {
     let next = d.org.change(|st| {
         st.owed.retain(|x| x.op != o.op);
+        if sent.is_err() {
+            st.untold(o.sid, &o.op);
+        }
         went(st, o, &sent)
     });
     if let Some(sid) = next {

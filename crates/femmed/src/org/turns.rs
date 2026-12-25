@@ -132,7 +132,7 @@ impl Turn {
 }
 
 /// An item's body as JSON, from its blob when it is long.
-fn body(d: &Daemon, i: &Item) -> Value {
+pub(super) fn body(d: &Daemon, i: &Item) -> Value {
     let raw = match (&i.body, i.blob_hash) {
         (Some(b), _) => b.clone().into_bytes(),
         (None, Some(h)) => d.store.get_blob(&h).ok().flatten().unwrap_or_default(),
@@ -150,11 +150,6 @@ fn text_in(b: &Value, i: &Item) -> String {
 /// A message's text.
 pub(super) fn text_of(d: &Daemon, i: &Item) -> String {
     text_in(&body(d, i), i)
-}
-
-/// The id a stored message was sent under.
-pub(super) fn op_of(d: &Daemon, i: &Item) -> Option<String> {
-    body(d, i)["op"].as_str().map(str::to_owned)
 }
 
 fn end_of(b: &Value) -> End {
