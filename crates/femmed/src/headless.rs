@@ -5824,9 +5824,22 @@ mod tests {
         assert_eq!(step, Some(Step::Compacting), "the steps go on");
         assert_eq!(rig.item(&lost.item_id).status, ItemStatus::Failed);
         assert_eq!(rig.item(&held.item_id).status, ItemStatus::Pending);
+        // what the agent was given, in order, and what its driver keeps for after that turn
         let given = |rig: &Rig| -> Vec<String> {
-            let all = rig.a.driver.held_prompts();
-            all.into_iter().map(|h| h.text).collect()
+            let mut all = Vec::new();
+            for r in rig.fake.asked() {
+                let HolderReq::AgentWrite(b) = r else {
+                    continue;
+                };
+                for l in String::from_utf8(b).unwrap().lines() {
+                    let l: Value = serde_json::from_str(l).unwrap();
+                    let said = &l["message"]["content"];
+                    let said = said.as_str().or_else(|| said[0]["text"].as_str());
+                    all.extend(said.filter(|_| l["type"] == "user").map(str::to_owned));
+                }
+            }
+            all.extend(rig.a.driver.held_prompts().into_iter().map(|h| h.text));
+            all
         };
         assert_eq!(given(&rig), ["/compact"], "it would run on Haiku");
 
