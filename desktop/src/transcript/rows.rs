@@ -383,7 +383,13 @@ impl Transcript {
                             let menu = cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                                 this.thumb_menu(&path, ev.position, window, cx)
                             });
-                            thumb::attachment(format!("attached-{seq}-{i}"), file, thumb, menu)
+                            thumb::attachment(
+                                format!("attached-{seq}-{i}"),
+                                file,
+                                thumb,
+                                menu,
+                                self.items.sid(),
+                            )
                         }),
                     ))
                 })
@@ -596,7 +602,13 @@ impl Transcript {
                             let menu = cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                                 this.thumb_menu(&path, ev.position, window, cx)
                             });
-                            thumb::shown(format!("shown-{seq}-{i}"), file, thumb, menu)
+                            thumb::shown(
+                                format!("shown-{seq}-{i}"),
+                                file,
+                                thumb,
+                                menu,
+                                self.items.sid(),
+                            )
                         }),
                     ))
                 })

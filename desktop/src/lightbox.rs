@@ -15,6 +15,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use femme_proto::Sid;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     canvas, div, img, px, relative, AnyElement, App, AppContext as _, Bounds, Context, Div, Entity,
@@ -23,6 +25,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window,
 };
 
+use crate::app::dock;
 use crate::files::transfer::{downloads_dir, save_new, tilde};
 use crate::theme::{
     self, bad, bar, bar_text, ink, muted, neon, panel, paper, BODY_SIZE, FONT_MONO, FONT_PIXEL,
@@ -62,6 +65,9 @@ struct Open {
     body: Body,
     /// Where `↓` put it on this machine, or why it could not.
     saved: Option<Result<String, String>>,
+    /// The chat the picture came from: its "open beside" button needs it. `None` for a picture from
+    /// the files panel or the board.
+    from: Option<Sid>,
 }
 
 /// The layer over the window: empty while nothing is open.
@@ -110,6 +116,19 @@ impl Lightbox {
         if let Some(this) = installed(cx) {
             crate::usage::used("lightbox: picture", cx);
             this.update(cx, |t, cx| t.set(name, Body::Picture(image), cx));
+        }
+    }
+
+    /// [`Lightbox::show`] for a picture of the chat `from`, which gets the "open beside" button.
+    pub fn picture_from(from: Option<Sid>, name: &str, image: Arc<Image>, cx: &mut App) {
+        if let Some(this) = installed(cx) {
+            crate::usage::used("lightbox: picture", cx);
+            this.update(cx, |t, cx| {
+                t.set(name, Body::Picture(image), cx);
+                if let Some(open) = t.open.as_mut() {
+                    open.from = from;
+                }
+            });
         }
     }
 
@@ -171,6 +190,7 @@ impl Lightbox {
             name: name.to_owned().into(),
             body,
             saved: None,
+            from: None,
         });
         cx.notify();
     }
@@ -430,6 +450,13 @@ impl Render for Lightbox {
         };
         let name = open.name.clone();
         let saved = open.saved.clone();
+        // A picture of a chat opens beside it when there is room; the button is there only then.
+        let beside = match (open.from, &open.body) {
+            (Some(sid), Body::Picture(image)) if dock::can_open(cx) => {
+                Some((sid, image.clone(), name.clone()))
+            }
+            _ => None,
+        };
         let can_save = matches!(
             open.body,
             Body::Picture(_) | Body::Video(_) | Body::File(..)
@@ -494,6 +521,17 @@ impl Render for Lightbox {
                     .on_click(cx.listener(|t, _, window, cx| t.close(window, cx))),
             )
             .child(div().flex_1().truncate().child(name))
+            .when_some(beside, |d, (sid, image, name)| {
+                d.child(
+                    dock::beside_button("lightbox-beside", "open beside").on_click(cx.listener(
+                        move |t, _, window, cx| {
+                            if dock::show_beside(sid, &name, image.clone(), cx) {
+                                t.close(window, cx);
+                            }
+                        },
+                    )),
+                )
+            })
             .when_some(saved, |d, s| match s {
                 Ok(where_) => d.child(div().flex_none().text_color(muted()).child(where_)),
                 Err(why) => d.child(div().flex_none().text_color(bad()).child(why)),

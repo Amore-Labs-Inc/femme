@@ -69,6 +69,7 @@ mod org;
 mod right;
 mod screen;
 mod split;
+pub(crate) mod dock;
 mod tasks;
 mod gpanel;
 mod mail;
@@ -386,6 +387,8 @@ pub struct FemmeApp {
     board: Entity<Board>,
     /// A picture opened over the whole window (a click on a transcript thumbnail).
     lightbox: Entity<crate::lightbox::Lightbox>,
+    /// The picture beside the chat, a tile of the centre's right half (`dock.rs`).
+    dock: Entity<dock::Dock>,
     /// The blink reminder (its heart is a layer over everything) and the screen warmth.
     eyecare: EyeCare,
     /// The dictation switch of the menu, and the speech model it loads.
@@ -461,6 +464,7 @@ impl FemmeApp {
         let (org, org_view) = org::install(net.clone(), &sidebar, cx);
         let board = cx.new(Board::new);
         let lightbox = crate::lightbox::Lightbox::install(cx);
+        let dock = dock::install(cx);
         // Synthetic terminals exist for the benchmark only; the app itself has no mock.
         let panes: Vec<Entity<TerminalPane>> = (0..cfg.panes)
             .filter(|_| cfg.bench.is_some())
@@ -523,6 +527,12 @@ impl FemmeApp {
                 t.on_screen(ev, window, cx)
             }),
             cx.observe(&screen, |_, _, cx| cx.notify()),
+            cx.observe(&dock, |_, _, cx| cx.notify()),
+            // The picture's tile gave up the keyboard (it closed): the centre takes it back.
+            cx.subscribe(&dock, |t, _, _: &dock::DockEvent, cx| {
+                t.want_focus = true;
+                cx.notify();
+            }),
             cx.observe_in(&terminal, window, |t, _, window, cx| {
                 t.terminal_changed(window, cx)
             }),
@@ -636,6 +646,7 @@ impl FemmeApp {
             org_ui: org::OrgUi::default(),
             board,
             lightbox,
+            dock,
             eyecare,
             dictation,
             meeting,
@@ -1090,7 +1101,8 @@ impl FemmeApp {
         if self.centre_now(cx) == Centre::Org {
             return first;
         }
-        self.tiled(first, cx)
+        let grid = self.tiled(first, cx);
+        self.beside(grid, cx)
     }
 
     /// The centre: a transcript over its composer, a terminal, or a card.
@@ -1173,6 +1185,24 @@ impl Render for FemmeApp {
         self.org_tick(cx);
         let viewport = f32::from(window.viewport_size().width);
         self.right.fit(viewport);
+        // The picture beside the chat measures the centre, and whether a picture may open now.
+        let (centre_left, centre_right) =
+            dock::span(viewport, f32::from(self.sidebar.read(cx).width()));
+        let free = self
+            .dock
+            .read(cx)
+            .on_screen(self.shown.sid, &self.split_sids())
+            || dock::has_slot(self.splits.len());
+        self.dock.update(cx, |d, _| {
+            d.set_room(dock::Room {
+                centre: centre_right - centre_left,
+                right: centre_right,
+                free,
+            })
+        });
+        if self.want_focus {
+            self.focus_centre(window, cx);
+        }
         let right = motion::appear("right-panel", self.right.open().is_some(), window, cx);
         // The benchmark's `--full-height`: the synthetic terminals alone, no frame.
         if self.cfg.full_height && !self.panes.is_empty() {

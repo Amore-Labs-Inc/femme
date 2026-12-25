@@ -24,9 +24,11 @@ use gpui::Div;
 use gpui_component::WindowExt as _;
 
 use femme_proto::rpc::{Req, Resp};
+use femme_proto::Sid;
 
 use super::attach::{self, Attached};
 use super::live::Transcript;
+use crate::app::dock;
 use crate::lightbox::Lightbox;
 use crate::theme::{self, bad, muted, panel, paper, FONT_MONO};
 use crate::ui::ctx::Item;
@@ -81,7 +83,7 @@ impl Thumb {
 /// box's own background shows around it. It is placed absolutely and takes the box's size, so the
 /// box must have one: an image in the flow is never laid out shorter than its width over its
 /// ratio, which leaves a tall one no room to be letterboxed.
-fn picture(image: &Arc<Image>) -> Img {
+pub(crate) fn picture(image: &Arc<Image>) -> Img {
     img(image.clone())
         .absolute()
         .top_0()
@@ -147,32 +149,36 @@ impl Render for Preview {
 }
 
 /// An attached file as a chip (a file) or a thumbnail (a picture), with `thumb` what is known of
-/// it. `id` tells it apart from the other attachments on screen. `on_menu` hears a right click on
-/// a thumbnail that shows its picture.
+/// it. `id` tells it apart from the other attachments on screen; `sid` is the chat it is in, whose
+/// picture an "open beside" button under it opens. `on_menu` hears a right click on a thumbnail
+/// that shows its picture.
 pub fn attachment(
-    id: impl Into<ElementId>,
+    id: String,
     file: &Attached,
     thumb: Option<&Thumb>,
     on_menu: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    sid: Option<Sid>,
 ) -> AnyElement {
-    framed(id, file, thumb, on_menu, THUMB, THUMB)
+    framed(id, file, thumb, on_menu, sid, THUMB, THUMB)
 }
 
 /// A file the agent shows the user: a picture as a readable-sized box, any other file as a chip.
 pub fn shown(
-    id: impl Into<ElementId>,
+    id: String,
     file: &Attached,
     thumb: Option<&Thumb>,
     on_menu: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    sid: Option<Sid>,
 ) -> AnyElement {
-    framed(id, file, thumb, on_menu, SHOWN.0, SHOWN.1)
+    framed(id, file, thumb, on_menu, sid, SHOWN.0, SHOWN.1)
 }
 
 fn framed(
-    id: impl Into<ElementId>,
+    id: String,
     file: &Attached,
     thumb: Option<&Thumb>,
     on_menu: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    sid: Option<Sid>,
     w: f32,
     h: f32,
 ) -> AnyElement {
@@ -181,7 +187,7 @@ fn framed(
     }
     let frame = ruled(
         div()
-            .id(id.into())
+            .id(id.clone())
             .relative()
             .flex_none()
             .w(px(w))
@@ -194,20 +200,47 @@ fn framed(
             let (image, name) = (image.clone(), SharedString::from(name.clone()));
             let thumb = picture(&image);
             let opened = (name.clone(), image.clone(), clip.clone());
-            frame
+            let frame = frame
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Right, on_menu)
                 .on_click(move |_, _, cx| match &opened.2 {
                     Some(clip) => Lightbox::play(&opened.0, clip.clone(), cx),
-                    None => Lightbox::show(&opened.0, opened.1.clone(), cx),
+                    None => Lightbox::picture_from(sid, &opened.0, opened.1.clone(), cx),
                 })
                 .tooltip_show_delay(PREVIEW_DELAY)
-                .tooltip(move |_, cx: &mut App| {
+                .tooltip({
                     let (name, image) = (name.clone(), image.clone());
-                    cx.new(|_| Preview { name, image }).into()
+                    move |_, cx: &mut App| {
+                        let (name, image) = (name.clone(), image.clone());
+                        cx.new(|_| Preview { name, image }).into()
+                    }
                 })
                 .child(thumb)
-                .when(clip.is_some(), |d| d.child(play_mark()))
+                .when(clip.is_some(), |d| d.child(play_mark()));
+            // A picture (not a video) has its button under it, always shown, beside the picture
+            // rather than on it, so the picture stays whole. A video's still does not open beside.
+            let beside = clip.is_none().then(|| {
+                let (name, image) = (name.clone(), image.clone());
+                // A thumbnail of 88 px cannot hold "open beside" in its label: "beside" only.
+                let label = if w < 200. { "beside" } else { "open beside" };
+                dock::beside_button(format!("{id}-beside"), label)
+                    .w(px(w))
+                    .on_click(move |_, _, cx| {
+                        let docked =
+                            sid.is_some_and(|sid| dock::open(sid, &name, image.clone(), cx));
+                        if !docked {
+                            Lightbox::picture_from(sid, &name, image.clone(), cx);
+                        }
+                    })
+            });
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .flex_none()
+                .w(px(w))
+                .child(frame)
+                .children(beside)
                 .into_any_element()
         }
         Some(Thumb::Failed) => frame.child(note("unavailable", bad())).into_any_element(),
