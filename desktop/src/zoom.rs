@@ -85,6 +85,11 @@ pub fn crisp(scale: f32) -> bool {
     scale >= 1. - EPS
 }
 
+/// A logical size or position as device pixels on a display of scale `sf`.
+pub fn device(p: Vec2, sf: f32) -> Vec2 {
+    Vec2::new(p.x * sf, p.y * sf)
+}
+
 /// Where the middle of the box may sit along one axis. A picture smaller than the box along it sits
 /// in the middle; a larger one keeps its edges out of the box no further than they reach.
 fn hold(c: f32, pic: f32, boxed: f32, scale: f32) -> f32 {
@@ -242,54 +247,71 @@ pub fn sample(src: &[u8], pic: (u32, u32), view: View, out: (u32, u32)) -> Vec<u
     buf
 }
 
-/// What a press in the picture does while the pointer is held: nothing, a pan, or the tile's edge
-/// being dragged to change its width. One at a time: an edge drag never pans the picture.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Hold {
-    /// No press is held.
+/// What a press in the picture is doing: nothing, a pan, or the tile's edge being dragged to change its
+/// width. One at a time: an edge drag never pans the picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Hold {
+    #[default]
     Nothing,
-    /// The picture is held from `from`, which was zoomed as `zoom` at the press; `moved` once past the
-    /// click slop.
-    Picture {
-        /// Where the press was, in box pixels.
-        from: Vec2,
-        /// The zoom at the press: the drag is measured from it.
-        zoom: Zoom,
-        /// Whether the pointer has moved past [`CLICK_SLOP`].
-        moved: bool,
-    },
+    /// The picture is held from `from` (logical pixels), zoomed as `zoom` at the press; `moved` once
+    /// past the click slop.
+    Picture { from: Vec2, zoom: Zoom, moved: bool },
     /// The tile's edge is being dragged.
     Edge,
 }
 
-impl Hold {
-    /// A press in the picture starts a pan, unless something else is held.
-    pub fn grab(&mut self, from: Vec2, zoom: Zoom) {
-        if *self == Hold::Nothing {
-            *self = Hold::Picture {
-                from,
+/// The pointer over the picture: one gesture at a time, and whether the last gesture ended as a click in
+/// place. Only a press right after such a click is a double click, which fits the picture. A drag, or a
+/// release that was no click, never starts one. Positions are logical pixels; the zoom is in device
+/// pixels, so a drag is scaled by the display's scale.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pointer {
+    hold: Hold,
+    clicked: bool,
+}
+
+impl Pointer {
+    /// A press at `at` in a series of `clicks`, over a picture zoomed as `zoom` (`None` when it cannot
+    /// be zoomed: nothing is held then). True when this press is a double click that fits the picture.
+    pub fn press(&mut self, at: Vec2, zoom: Option<Zoom>, clicks: usize) -> bool {
+        // Something still held: that gesture never ended as a click.
+        if self.hold != Hold::Nothing {
+            self.hold = Hold::Nothing;
+            self.clicked = false;
+        }
+        let double = clicks >= 2 && self.clicked;
+        // A press starts afresh; only its release can make it a click again.
+        self.clicked = false;
+        if double {
+            return true;
+        }
+        if let Some(zoom) = zoom {
+            self.hold = Hold::Picture {
+                from: at,
                 zoom,
                 moved: false,
             };
         }
+        false
     }
 
-    /// The edge's drag is under way: the picture is not panned until it ends.
+    /// The edge's drag is under way: the picture is not panned, and no press is a click.
     pub fn edge(&mut self) {
-        *self = Hold::Edge;
+        self.hold = Hold::Edge;
+        self.clicked = false;
     }
 
-    /// The button came up, or was never down: nothing is held.
+    /// The button came up, or was never down: what was held ends, and it counts as a click only when
+    /// the pointer did not move past the slop.
     pub fn release(&mut self) {
-        *self = Hold::Nothing;
+        self.clicked = matches!(self.hold, Hold::Picture { moved: false, .. });
+        self.hold = Hold::Nothing;
     }
 
-    /// The zoom for the pointer at `to` while the picture is held. A press that has not moved
-    /// [`CLICK_SLOP`] yet is still a click.
-    /// The zoom for the pointer at `to` while the picture is held. A press that has not moved
-    /// [`CLICK_SLOP`] yet is still a click.
-    pub fn moved_to(&mut self, to: Vec2, boxed: Vec2, size: Vec2) -> Option<Zoom> {
-        let Hold::Picture { from, zoom, moved } = self else {
+    /// The zoom for the pointer at `to` (logical pixels) while the picture is held, in a box of `boxed`
+    /// device pixels on a display of scale `sf`. None while the press is still a click.
+    pub fn moved_to(&mut self, to: Vec2, boxed: Vec2, size: Vec2, sf: f32) -> Option<Zoom> {
+        let Hold::Picture { from, zoom, moved } = &mut self.hold else {
             return None;
         };
         let d = Vec2::new(to.x - from.x, to.y - from.y);
@@ -299,7 +321,7 @@ impl Hold {
             }
             *moved = true;
         }
-        Some(pan(*zoom, boxed, size, d))
+        Some(pan(*zoom, boxed, size, Vec2::new(d.x * sf, d.y * sf)))
     }
 }
 
@@ -631,47 +653,134 @@ mod tests {
 
     #[test]
     fn a_press_that_does_not_move_is_a_click_and_a_drag_pans() {
-        let (boxed, size) = (Vec2::new(800., 600.), Vec2::new(1600., 1000.));
+        let (boxed, size) = (v(800., 600.), v(1600., 1000.));
         let zoom = Zoom::At {
             scale: 2.,
-            centre: Vec2::new(500., 300.),
+            centre: v(500., 300.),
         };
-        let mut hold = Hold::Nothing;
-        hold.grab(Vec2::new(100., 100.), zoom);
+        let mut p = Pointer::default();
+        assert!(!p.press(v(100., 100.), Some(zoom), 1));
         assert_eq!(
-            hold.moved_to(Vec2::new(102., 101.), boxed, size),
+            p.moved_to(v(102., 101.), boxed, size, 1.),
             None,
             "under 4 px: a click, the picture stays"
         );
-        let to = Vec2::new(160., 100.);
-        let panned = hold.moved_to(to, boxed, size).expect("a drag pans");
-        assert_eq!(panned, pan(zoom, boxed, size, Vec2::new(60., 0.)));
-        hold.release();
-        assert_eq!(hold, Hold::Nothing);
+        let panned = p
+            .moved_to(v(160., 100.), boxed, size, 1.)
+            .expect("a drag pans");
+        assert_eq!(panned, pan(zoom, boxed, size, v(60., 0.)));
+        p.release();
+    }
+
+    #[test]
+    fn a_drag_is_measured_in_device_pixels_on_a_scaled_screen() {
+        let (boxed, size) = (v(800., 600.), v(1600., 1000.));
+        let zoom = Zoom::At {
+            scale: 2.,
+            centre: v(500., 300.),
+        };
+        let mut p = Pointer::default();
+        p.press(v(100., 100.), Some(zoom), 1);
+        // 30 logical pixels on a 2x screen are 60 device pixels.
+        let panned = p
+            .moved_to(v(130., 100.), boxed, size, 2.)
+            .expect("a drag pans");
+        assert_eq!(panned, pan(zoom, boxed, size, v(60., 0.)));
     }
 
     #[test]
     fn an_edge_drag_never_pans_the_picture() {
-        let (boxed, size) = (Vec2::new(800., 600.), Vec2::new(1600., 1000.));
+        let (boxed, size) = (v(800., 600.), v(1600., 1000.));
         let zoom = Zoom::At {
             scale: 2.,
-            centre: Vec2::new(500., 300.),
+            centre: v(500., 300.),
         };
-        let mut hold = Hold::Nothing;
-        hold.edge();
-        hold.grab(Vec2::new(10., 10.), zoom);
+        let mut p = Pointer::default();
+        p.edge();
         assert_eq!(
-            hold,
-            Hold::Edge,
-            "a press in the picture during an edge drag is not a pan"
+            p.moved_to(v(200., 10.), boxed, size, 1.),
+            None,
+            "while the edge is held the picture is not panned"
         );
-        assert_eq!(hold.moved_to(Vec2::new(200., 10.), boxed, size), None);
-        hold.release();
-        hold.grab(Vec2::new(10., 10.), zoom);
+        p.release();
+        p.press(v(10., 10.), Some(zoom), 1);
         assert!(
-            matches!(hold, Hold::Picture { .. }),
-            "after it, a press pans again"
+            p.moved_to(v(200., 10.), boxed, size, 1.).is_some(),
+            "after the edge is let go, a press pans again"
         );
+        p.release();
+    }
+
+    #[test]
+    fn a_double_click_on_the_picture_fits_it() {
+        let zoom = Zoom::At {
+            scale: 2.,
+            centre: v(500., 300.),
+        };
+        let mut p = Pointer::default();
+        assert!(!p.press(v(100., 100.), Some(zoom), 1));
+        p.release();
+        assert!(
+            p.press(v(100., 100.), Some(zoom), 2),
+            "the second of a clean pair fits"
+        );
+        p.release();
+        assert!(
+            !p.press(v(100., 100.), Some(zoom), 3),
+            "a third click does not fit again"
+        );
+    }
+
+    #[test]
+    fn a_drag_and_its_release_never_make_a_double_click() {
+        let (boxed, size) = (v(800., 600.), v(1600., 1000.));
+        let zoom = Zoom::At {
+            scale: 2.,
+            centre: v(500., 300.),
+        };
+        let mut p = Pointer::default();
+        p.press(v(100., 100.), Some(zoom), 1);
+        assert!(p.moved_to(v(160., 100.), boxed, size, 1.).is_some());
+        p.release();
+        assert!(
+            !p.press(v(160., 100.), Some(zoom), 2),
+            "a quick press after a drag is not a double click"
+        );
+        p.release();
+        // A drag that moves a little and ends at once is no click either.
+        p.press(v(100., 100.), Some(zoom), 1);
+        assert!(p.moved_to(v(120., 100.), boxed, size, 1.).is_some());
+        p.release();
+        assert!(!p.press(v(100., 100.), Some(zoom), 2));
+    }
+
+    #[test]
+    fn a_press_that_never_ended_is_no_click() {
+        let zoom = Zoom::At {
+            scale: 2.,
+            centre: v(500., 300.),
+        };
+        let mut p = Pointer::default();
+        p.press(v(10., 10.), Some(zoom), 1);
+        // Its release never came (it ended outside the tile): the next press starts afresh.
+        assert!(!p.press(v(10., 10.), Some(zoom), 2));
+    }
+
+    #[test]
+    fn on_a_scaled_screen_a_hundred_percent_is_one_device_pixel() {
+        // A 400 x 400 picture in a 100 x 100 logical box on a 2x screen: the box is 200 device pixels.
+        let boxed = device(v(100., 100.), 2.);
+        let pic = v(400., 400.);
+        assert!(close(scale_of(Zoom::Fit, boxed, pic), 0.5), "fitted at 50%");
+        let mut z = Zoom::Fit;
+        for _ in 0..4 {
+            z = step(z, boxed, pic, true);
+        }
+        assert!(
+            close(scale_of(z, boxed, pic), 1.),
+            "the whole step at 100%: one device pixel each"
+        );
+        assert!(crisp(scale_of(z, boxed, pic)));
     }
 
     #[test]

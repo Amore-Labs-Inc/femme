@@ -38,7 +38,9 @@ use crate::frame::Centre;
 use crate::theme::{panel, GUTTER, STRIP_W};
 use crate::transcript::thumb::picture;
 use crate::ui::{button_box, button_held, icon, name_bar, win, Glyph};
-use crate::zoom::{self, act_of_key, apply, wheel_factor, Act, Hold, Vec2, View, Zoom, WHEEL_LINE};
+use crate::zoom::{
+    self, act_of_key, apply, wheel_factor, Act, Pointer, Vec2, View, Zoom, WHEEL_LINE,
+};
 
 /// The least each half of the centre keeps, the chat's composer and the picture alike.
 pub const MIN_HALF: f32 = 480.;
@@ -228,11 +230,10 @@ fn screen(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Arc<RenderImage>> {
-    let sf = window.scale_factor();
-    let out = ((boxed.x * sf).round() as u32, (boxed.y * sf).round() as u32);
+    let out = (boxed.x.round() as u32, boxed.y.round() as u32);
     let dv = View {
-        scale: v.scale * sf,
-        at: Vec2::new((v.at.x * sf).round(), (v.at.y * sf).round()),
+        scale: v.scale,
+        at: Vec2::new(v.at.x.round(), v.at.y.round()),
     };
     let drawn = Drawn {
         size: out,
@@ -263,7 +264,10 @@ pub struct Dock {
     focus: FocusHandle,
     /// The picture's box as the last frame measured it on screen.
     body: Rc<Cell<Option<Bounds<Pixels>>>>,
-    hold: Hold,
+    pointer: Pointer,
+    /// The display's scale: the box and the zoom are in device pixels, so 100% is one picture pixel
+    /// per screen pixel whatever the scale.
+    sf: f32,
     /// The picture at 100% or more, as the screen draws it now.
     shown: Option<(Drawn, Arc<RenderImage>)>,
 }
@@ -277,7 +281,8 @@ impl Dock {
             room: Room::default(),
             focus: cx.focus_handle(),
             body: Rc::new(Cell::new(None)),
-            hold: Hold::Nothing,
+            pointer: Pointer::default(),
+            sf: 1.,
             shown: None,
         }
     }
@@ -329,7 +334,7 @@ impl Dock {
                 // A new picture starts fitted, whatever the one before it was.
                 let size = picture_size(&image);
                 self.drop_shown(cx);
-                self.hold = Hold::Nothing;
+                self.pointer = Pointer::default();
                 self.tile = Some(Tile {
                     origin,
                     content: Content::Picture {
@@ -349,7 +354,7 @@ impl Dock {
     fn close(&mut self, cx: &mut Context<Self>) {
         self.tile = None;
         self.visible = false;
-        self.hold = Hold::Nothing;
+        self.pointer = Pointer::default();
         self.drop_shown(cx);
         cx.notify();
     }
@@ -365,15 +370,15 @@ impl Dock {
     fn box_size(&self) -> Option<Vec2> {
         let b = self.body.get()?;
         let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-        (w > 0. && h > 0.).then(|| Vec2::new(w, h))
+        (w > 0. && h > 0.).then(|| zoom::device(Vec2::new(w, h), self.sf))
     }
 
     /// A window position as the picture's box sees it.
     fn local(&self, at: Point<Pixels>) -> Option<Vec2> {
         let b = self.body.get()?;
         Some(Vec2::new(
-            f32::from(at.x) - f32::from(b.origin.x),
-            f32::from(at.y) - f32::from(b.origin.y),
+            (f32::from(at.x) - f32::from(b.origin.x)) * self.sf,
+            (f32::from(at.y) - f32::from(b.origin.y)) * self.sf,
         ))
     }
 
@@ -400,40 +405,45 @@ impl Dock {
         let Some((boxed, size, zoom)) = self.frame() else {
             return false;
         };
+        // The keys' moves are logical pixels; the zoom works in device pixels.
+        let a = match a {
+            Act::Move(x, y) => Act::Move(x * self.sf, y * self.sf),
+            other => other,
+        };
         let next = apply(a, zoom, boxed, size);
         self.set_zoom(next, cx);
         true
     }
 
-    /// A press in the picture: a double click fits it, any other press may start a pan.
+    /// A press in the picture: a double click after a clean click fits it; any other press may start a
+    /// pan. What the press means is decided by [`Pointer`].
     fn press(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) {
-        if ev.click_count >= 2 {
-            self.hold.release();
+        let at = Vec2::new(f32::from(ev.position.x), f32::from(ev.position.y));
+        let zoom = self.zoom_now();
+        if self.pointer.press(at, zoom, ev.click_count) {
             self.act(Act::Fit, cx);
-            return;
         }
-        let Some((_, _, zoom)) = self.frame() else {
-            return;
-        };
-        self.hold.grab(
-            Vec2::new(f32::from(ev.position.x), f32::from(ev.position.y)),
-            zoom,
-        );
     }
 
     /// The pointer moved: a held picture follows it.
     fn drag_to(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
         if ev.pressed_button != Some(MouseButton::Left) {
-            self.hold.release();
+            self.pointer.release();
             return;
         }
         let Some((boxed, size, _)) = self.frame() else {
             return;
         };
         let to = Vec2::new(f32::from(ev.position.x), f32::from(ev.position.y));
-        if let Some(z) = self.hold.moved_to(to, boxed, size) {
+        if let Some(z) = self.pointer.moved_to(to, boxed, size, self.sf) {
             self.set_zoom(z, cx);
         }
+    }
+
+    /// The zoom of the picture, when it can be zoomed (its size is known).
+    fn zoom_now(&self) -> Option<Zoom> {
+        let Content::Picture { size, zoom, .. } = &self.tile.as_ref()?.content;
+        size.map(|_| *zoom)
     }
 
     /// The wheel over the picture zooms about the pointer; the chat behind it does not scroll.
@@ -489,6 +499,8 @@ impl Render for DockGrip {
 
 impl Render for Dock {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sf = window.scale_factor();
+        let sf = self.sf;
         let boxed = self.box_size();
         let width = clamp(
             self.width.unwrap_or(half(self.room.centre)),
@@ -509,7 +521,7 @@ impl Render for Dock {
             .inside(HandleEdge::Leading)
             .on_drag(DockGrip, |grip, _, _, cx| cx.new(|_| grip.clone()))
             .on_drag_move::<DockGrip>(cx.listener(|d, ev: &DragMoveEvent<DockGrip>, _, cx| {
-                d.hold.edge();
+                d.pointer.edge();
                 let x = f32::from(ev.event.position.x);
                 d.width = Some(clamp(d.room.right - x, d.room.centre));
                 cx.notify();
@@ -536,10 +548,10 @@ impl Render for Dock {
                         .into_any_element(),
                     None => div()
                         .absolute()
-                        .left(px(v.at.x))
-                        .top(px(v.at.y))
-                        .w(px(s.x * v.scale))
-                        .h(px(s.y * v.scale))
+                        .left(px(v.at.x / sf))
+                        .top(px(v.at.y / sf))
+                        .w(px(s.x * v.scale / sf))
+                        .h(px(s.y * v.scale / sf))
                         .child(img(image.clone()).size_full().object_fit(ObjectFit::Fill))
                         .into_any_element(),
                 }
@@ -649,7 +661,7 @@ impl Render for Dock {
             .on_mouse_move(cx.listener(|d, ev: &MouseMoveEvent, _, cx| d.drag_to(ev, cx)))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|d, _: &MouseUpEvent, _, _| d.hold.release()),
+                cx.listener(|d, _: &MouseUpEvent, _, _| d.pointer.release()),
             )
             .child(win().size_full().overflow_hidden().child(head).child(body))
             .child(grip)
