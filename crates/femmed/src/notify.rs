@@ -97,8 +97,8 @@ pub fn wants(rules: &PushRules, sid: Sid, next: Attention, hour: u8) -> bool {
     kind && allowed(rules, sid, hour)
 }
 
-/// [`wants`] for a push that is a question or not. A turn that ended by asking is both: a phone
-/// that takes only `needs you` gets it, and so does one that takes only `finished`. Pure.
+/// [`wants`] for a push that is, or may be, a question or not. A turn that ended with one is both: a
+/// phone that takes only `needs you` gets it, and so does one that takes only `finished`. Pure.
 fn wants_push(rules: &PushRules, sid: Sid, next: Attention, question: bool, hour: u8) -> bool {
     wants(rules, sid, next, hour) || question && wants(rules, sid, Attention::Blocked, hour)
 }
@@ -313,6 +313,7 @@ impl Notifier {
             last: self.last.clone(),
             store: self.store.clone(),
         });
+        let may_ask = question.is_some() || ending == Ending::Unsure;
         self.reload();
         let phones: Vec<String> = self
             .regs
@@ -320,8 +321,7 @@ impl Notifier {
             .unwrap()
             .iter()
             .filter(|r| {
-                r.platform == PushPlatform::Ntfy
-                    && wants_push(&r.rules, sid, next, question.is_some(), hour)
+                r.platform == PushPlatform::Ntfy && wants_push(&r.rules, sid, next, may_ask, hour)
             })
             .map(|r| r.token.clone())
             .collect();
@@ -1204,6 +1204,24 @@ pub(crate) mod tests {
             n.attention_at(ID, "docs", None, Attention::Done, 12, Ending::Unsure);
             assert_eq!(drain(&rx).len(), sent, "{left} left");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_ending_that_may_ask_goes_to_a_phone_that_takes_either() {
+        let (base, rx) = stub();
+        let n = Notifier::new(None).with_base(base);
+        n.set_registrations(vec![
+            reg("needs-you", rules(true, false)),
+            reg("done-only", rules(false, true)),
+            reg("neither", rules(false, false)),
+        ]);
+        n.attention_at(ID, "docs", None, Attention::Done, 12, Ending::Unsure);
+        let got = drain(&rx);
+        let mut topics: Vec<&str> = got.keys().map(String::as_str).collect();
+        topics.sort();
+        assert_eq!(topics, ["done-only", "needs-you"]);
+        assert_eq!(got["needs-you"]["message"], "finished (docs)");
+        assert_eq!(got["needs-you"]["priority"], 3);
     }
 
     #[tokio::test(flavor = "multi_thread")]
