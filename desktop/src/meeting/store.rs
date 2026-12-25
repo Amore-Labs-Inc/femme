@@ -207,12 +207,8 @@ pub fn cut(dir: &Path, st: &mut State, last: bool) -> std::io::Result<()> {
             let at = p.start.max(*from);
             // a part with another after it is over
             let over = last || i + 1 < parts.len();
-            let (found, done) = cut::stretches(
-                &rec::sound(p, at, p.end)?,
-                at,
-                rec::now() - NAMES_LATE,
-                over,
-            );
+            let sound = rec::sound(p, at, p.end)?;
+            let (found, done) = cut::stretches(&sound, at, rec::now() - NAMES_LATE, over);
             for (start, end) in found {
                 if me {
                     pieces.push(Piece {
@@ -222,7 +218,9 @@ pub fn cut(dir: &Path, st: &mut State, last: bool) -> std::io::Result<()> {
                         who: None,
                     });
                 } else {
-                    pieces.extend(cut::turns((start, end), &spans));
+                    pieces.extend(cut::turns((start, end), &spans, |a, b| {
+                        cut::quietest(&sound, at, a, b)
+                    }));
                 }
             }
             *from = done;
@@ -273,9 +271,8 @@ pub fn answered(
     let v: serde_json::Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
     let p = st.pieces.get(n).cloned().ok_or("no such piece")?;
     let from = p.start - PAD.0;
-    let segments = v["segments"]
-        .as_array()
-        .ok_or("an answer without segments")?;
+    let whole = v["text"].as_str().ok_or("an answer without a text")?.trim();
+    let segments = v["segments"].as_array().map_or(&[][..], Vec::as_slice);
     let mut said: Vec<Said> = Vec::new();
     for s in segments {
         let at = |k: &str| from + (s[k].as_f64().unwrap_or(0.) * 1000.) as i64;
@@ -289,6 +286,14 @@ pub fn answered(
                 text: text.to_owned(),
             });
         }
+    }
+    // a model that gives the text only: the piece is one line
+    if segments.is_empty() && !whole.is_empty() && !cut::is_hint(whole, hint) {
+        said.push(Said {
+            start: p.start,
+            end: p.end,
+            text: whole.to_owned(),
+        });
     }
     // the model sometimes stops where the language or the speaker changes: the rest is asked for
     // on its own, when there is speech in it
@@ -448,7 +453,8 @@ mod tests {
     }
 
     fn answer(text: &str, from: f64, to: f64) -> String {
-        serde_json::json!({"segments": [{"start": from, "end": to, "text": text}]}).to_string()
+        serde_json::json!({"text": text, "segments": [{"start": from, "end": to, "text": text}]})
+            .to_string()
     }
 
     #[test]
@@ -503,7 +509,7 @@ mod tests {
         let (n, rest) = st.next().unwrap();
         assert_eq!((n, rest.start, rest.end), (1, 104_000, 108_000));
         // an answer with nothing in it asks nothing more
-        answered(&dir, &mut st, 1, r#"{"segments":[]}"#, "").unwrap();
+        answered(&dir, &mut st, 1, r#"{"text":"","segments":[]}"#, "").unwrap();
         assert!(st.next().is_none());
         std::fs::remove_dir_all(dir.parent().unwrap()).ok();
     }
@@ -523,6 +529,26 @@ mod tests {
         assert_eq!(m.when(), "2026-12-25 11:16 to 2026-12-26 00:16, UTC+03:00");
         m.zone = -(3 * 3600 + 1800);
         assert!(m.when().ends_with("UTC-03:30"));
+    }
+
+    #[test]
+    fn a_text_without_times_is_the_whole_piece() {
+        let (dir, meta) = folder("text");
+        std::fs::write(dir.join("me-100000.pcm"), tone(9000, &[(1000, 8000)])).unwrap();
+        let mut st = load(&dir);
+        cut(&dir, &mut st, true).unwrap();
+        answered(
+            &dir,
+            &mut st,
+            0,
+            r#"{"text":"Merhaba, let's start.","segments":[]}"#,
+            "",
+        )
+        .unwrap();
+        assert!(st.next().is_none(), "nothing is asked for twice");
+        let (text, _, _) = transcript(&dir, &st, &meta);
+        assert_eq!(text, "[0:00:01] me: Merhaba, let's start.\n");
+        std::fs::remove_dir_all(dir.parent().unwrap()).ok();
     }
 
     #[test]

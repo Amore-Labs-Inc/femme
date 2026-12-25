@@ -106,8 +106,24 @@ pub fn stretches(sound: &[i16], at: i64, before: i64, last: bool) -> (Vec<(i64, 
     (out, done)
 }
 
-/// Splits one stretch of the computer's sound at the changes of speaker.
-pub fn turns((start, end): (i64, i64), spans: &[Span]) -> Vec<Piece> {
+/// The middle of the quietest moment of `sound` (which starts at `at`) between `from` and `to`.
+pub fn quietest(sound: &[i16], at: i64, from: i64, to: i64) -> i64 {
+    let index = |t: i64| (((t - at) * RATE_MS).max(0) as usize).min(sound.len());
+    sound[index(from)..index(to).max(index(from))]
+        .chunks((FRAME * RATE_MS) as usize)
+        .map(loudness)
+        .enumerate()
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(from, |(i, _)| (from + i as i64 * FRAME + FRAME / 2).min(to))
+}
+
+/// Splits one stretch of the computer's sound at the changes of speaker. `quiet` gives the quietest
+/// moment between two times.
+pub fn turns(
+    (start, end): (i64, i64),
+    spans: &[Span],
+    quiet: impl Fn(i64, i64) -> i64,
+) -> Vec<Piece> {
     let mut turns: Vec<Span> = Vec::new();
     let mut inside: Vec<&Span> = spans
         .iter()
@@ -134,6 +150,19 @@ pub fn turns((start, end): (i64, i64), spans: &[Span]) -> Vec<Piece> {
     if let Some(t) = turns.iter_mut().max_by_key(|t| t.end) {
         if end - t.end <= SAME_TURN {
             t.end = end;
+        }
+    }
+    // the same between two speakers: the end of a word alone would be heard as another word. A voice
+    // without a name has a turn of its own, so this never gives it a neighbour's name
+    let mut last = 0;
+    for i in 1..turns.len() {
+        let (a, b) = (turns[last].end, turns[i].start);
+        if a < b && b - a <= SAME_TURN {
+            let q = quiet(a, b);
+            (turns[last].end, turns[i].start) = (q, q);
+        }
+        if turns[i].end > turns[last].end {
+            last = i;
         }
     }
     let mut out: Vec<Piece> = Vec::new();
@@ -307,6 +336,25 @@ mod tests {
         assert_eq!((got[0].0, got.last().unwrap().1), (1000, 69_000));
     }
 
+    fn never(a: i64, b: i64) -> i64 {
+        panic!("no gap to split, yet asked for {a} to {b}")
+    }
+
+    #[test]
+    fn a_word_s_end_stays_with_its_speaker_though_the_name_let_go_early() {
+        // a speaks until 1400, but is named until 1000; b is named from 1700
+        let mut sound = vec![3000i16; 3000 * RATE_MS as usize];
+        sound[1400 * RATE_MS as usize..1600 * RATE_MS as usize].fill(0);
+        let spans = [span("a", 0, 1000), span("b", 1700, 3000)];
+        let got = turns((0, 3000), &spans, |a, b| quietest(&sound, 0, a, b));
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!((1400..=1600).contains(&got[0].end), "{got:?}");
+        assert_eq!(got[0].end, got[1].start);
+        // a longer time that nobody claims stays unknown
+        let spans = [span("a", 0, 500), span("b", 2000, 3000)];
+        assert_eq!(turns((0, 3000), &spans, never)[1], piece(500, 2000, None));
+    }
+
     #[test]
     fn a_stretch_is_split_at_speaker_changes_and_an_overlap_keeps_both() {
         let spans = [
@@ -315,16 +363,16 @@ mod tests {
             span("a", 9000, 9500),
         ];
         assert_eq!(
-            turns((1000, 6200), &spans),
+            turns((1000, 6200), &spans, never),
             [piece(1000, 4000, Some("a")), piece(3500, 6200, Some("b"))]
         );
     }
 
     #[test]
     fn what_no_name_covers_is_unknown_never_a_guess() {
-        assert_eq!(turns((0, 3000), &[]), [piece(0, 3000, None)]);
+        assert_eq!(turns((0, 3000), &[], never), [piece(0, 3000, None)]);
         assert_eq!(
-            turns((0, 9000), &[span("a", 3000, 5000)]),
+            turns((0, 9000), &[span("a", 3000, 5000)], never),
             [
                 piece(0, 3000, None),
                 piece(3000, 5000, Some("a")),
@@ -332,7 +380,11 @@ mod tests {
             ]
         );
         // "yes" inside someone else's sentence: the words heard there may be either's
-        let got = turns((0, 9000), &[span("a", 0, 9000), span("b", 4000, 4400)]);
+        let got = turns(
+            (0, 9000),
+            &[span("a", 0, 9000), span("b", 4000, 4400)],
+            never,
+        );
         assert_eq!(got, [piece(0, 9000, Some("a")), piece(4000, 4400, None)]);
     }
 
