@@ -51,6 +51,8 @@ const FINISHED: &str = "finished";
 
 /// The day's last messages, kept for every push that says more than `finished`.
 const KEPT: u64 = 50;
+/// The very last ones, kept for questions alone: not even an [`Ending::Unsure`] takes them.
+const KEPT_TO_ASK: u64 = 20;
 /// How long ntfy's count of the messages left is used before it is asked again.
 const LEFT_FOR: Duration = Duration::from_secs(60);
 
@@ -339,7 +341,13 @@ impl Notifier {
             };
             match &question {
                 Some(q) => self.ask(out, q.clone()),
-                None => self.post_to(out, ending == Ending::Finished),
+                None => {
+                    let kept = match ending {
+                        Ending::Finished => KEPT,
+                        _ => KEPT_TO_ASK,
+                    };
+                    self.post_to(out, Some(kept));
+                }
             }
         }
     }
@@ -414,16 +422,18 @@ impl Notifier {
             priority,
             click: None,
         };
-        self.post_to(out, false);
+        self.post_to(out, None);
     }
 
-    /// Posts one push in its own task: a failure is logged and touches no other push. `can_wait`:
-    /// not sent when ntfy has no message to [`spare`] today.
-    fn post_to(&self, out: Out, can_wait: bool) {
+    /// Posts one push in its own task: a failure is logged and touches no other push. With
+    /// `kept`, it is not sent when ntfy has no more than that many messages left today.
+    fn post_to(&self, out: Out, kept: Option<u64>) {
         let (client, base, left) = (self.client.clone(), self.base.clone(), self.left.clone());
         tokio::spawn(async move {
-            if can_wait && !spare(&client, &base, &left).await {
-                return;
+            if let Some(kept) = kept {
+                if !spare(&client, &base, &left, kept).await {
+                    return;
+                }
             }
             post(&client, &base, out.body()).await;
         });
@@ -478,9 +488,9 @@ impl Out {
     }
 }
 
-/// Whether ntfy has a message to spare today for a push that can be missed. A server that does not
+/// Whether ntfy has more than `kept` messages left today. A server that does not
 /// say how many are left (a user's own) has them.
-async fn spare(client: &reqwest::Client, base: &str, left: &Left) -> bool {
+async fn spare(client: &reqwest::Client, base: &str, left: &Left, kept: u64) -> bool {
     let mut known = left.lock().await;
     let n = match *known {
         Some((at, n)) if at.elapsed() < LEFT_FOR => n,
@@ -496,7 +506,7 @@ async fn spare(client: &reqwest::Client, base: &str, left: &Left) -> bool {
             n
         }
     };
-    n.is_none_or(|n| n > KEPT)
+    n.is_none_or(|n| n > kept)
 }
 
 /// How many messages ntfy still takes from this address today.
@@ -1184,6 +1194,16 @@ pub(crate) mod tests {
             .write(|tx| tx.update_session(sid, |s| s.attention = Attention::None))
             .unwrap();
         assert!(!question.holds(None) && !question.holds(Some("phone")));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_very_last_messages_are_for_questions_alone() {
+        for (left, sent) in [(21, 1), (20, 0)] {
+            let (base, rx) = stub_with(Some(left));
+            let n = Notifier::new(Some("owner".into())).with_base(base);
+            n.attention_at(ID, "docs", None, Attention::Done, 12, Ending::Unsure);
+            assert_eq!(drain(&rx).len(), sent, "{left} left");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
