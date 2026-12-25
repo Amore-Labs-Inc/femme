@@ -39,6 +39,7 @@ use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::Instant;
 
+use self::recompact::{is_compact, own_effort, Recompact, Step};
 use crate::config::Config;
 use crate::core::CoreError;
 use crate::daemon::{core_err, now_ms, Daemon};
@@ -58,6 +59,7 @@ pub(crate) mod fork;
 pub(crate) mod handoff;
 pub(crate) mod mcp;
 pub(crate) mod pi_convs;
+mod recompact;
 pub(crate) mod title;
 pub(crate) mod upgrade;
 
@@ -130,6 +132,10 @@ pub(crate) struct Saved {
     /// until a message was sent with it.
     #[serde(default)]
     carry: Option<String>,
+    /// A compaction on Haiku under way: a new daemon goes on with it, and so back to the chat's
+    /// model.
+    #[serde(default)]
+    recompact: Option<Recompact>,
 }
 
 impl Saved {
@@ -588,6 +594,14 @@ struct Actor {
     moving: Option<(crate::models::Spec, Instant)>,
     /// The CLI's own compaction was refused and the daemon is running it on Haiku.
     recompact: Option<Recompact>,
+    /// The user stopped the turn that runs: a compaction does not take it up again.
+    stopped: bool,
+    /// The agent is on Haiku and nobody asked for it ([`Actor::takes_model`]).
+    astray: bool,
+    /// The turn that runs began by itself (a background task ended, a scheduled fire).
+    unasked: bool,
+    /// The user asked for Haiku; the agent has not said yet that it is on it.
+    haiku_asked: bool,
     /// The agent was stopped to start again and read its MCP servers anew (`Req::McpRestart`).
     reconnecting: bool,
     /// The agent was stopped to start again on a newly installed Claude Code: the version it ran
@@ -662,6 +676,7 @@ impl Actor {
         saved: Saved,
     ) -> Actor {
         let (version, cron) = (saved.version.clone(), saved.cron);
+        let recompact = saved.recompact.clone();
         let wakeup_until = saved.wakeup.then(|| Instant::now() + WAKEUP_MAX);
         Actor {
             d: d.me.clone(),
@@ -709,7 +724,11 @@ impl Actor {
             failed: false,
             switching: false,
             moving: None,
-            recompact: None,
+            recompact,
+            stopped: false,
+            astray: false,
+            unasked: false,
+            haiku_asked: false,
             reconnecting: false,
             upgrading: None,
             upgraded_to: None,
@@ -994,12 +1013,21 @@ impl Actor {
         // between the steps of a compaction on Haiku the CLI is idle for a moment: a message sent
         // now would run on Haiku, so it waits for the steps to end
         if self.recompact.is_some() && model_switch(text).is_none() {
+            if let Some(r) = self
+                .recompact
+                .as_mut()
+                .filter(|_| how == PromptHow::InterruptThenSend)
+            {
+                r.resume = false;
+            }
             self.resend.push(HeldPrompt {
                 text: text.to_owned(),
                 how,
                 queued_at_ms: u64::try_from(now_ms()).unwrap_or(0),
                 id: id.map(str::to_owned),
             });
+            // saved at once: a daemon that ends now would lose it
+            self.commit(d, Vec::new()).await;
             return Ok(());
         }
         // `/model deepseek` and back: the CLI cannot change provider, the daemon restarts it
@@ -1026,14 +1054,16 @@ impl Actor {
             self.recompact = Some(Recompact {
                 step: Step::Stopping,
                 model: model_id(self.sid, row.model),
-                effort: known_effort(row.effort),
+                effort: Some(own_effort(d, row.effort)),
                 command: text.trim().to_owned(),
                 id: id.map(str::to_owned),
                 resume: false,
+                compacted: false,
             });
             if self.driver.status() == AgentStatus::Idle {
                 self.recompact_step(d).await;
             }
+            self.commit(d, Vec::new()).await;
             return Ok(());
         }
         // a moved chat's first message brings the history along, for an engine that reads none
@@ -1047,6 +1077,7 @@ impl Actor {
         let given = carried.as_deref().unwrap_or(text);
         self.account_prompted(text, how);
         self.account_sync(d).await;
+        self.stopped |= how == PromptHow::InterruptThenSend;
         match id {
             Some(id) => self.driver.prompt_with_id(id, given, how, &mut self.out),
             None => self.driver.prompt(given, how, &mut self.out),
@@ -1159,6 +1190,10 @@ impl Actor {
         }
         self.ready()?;
         self.driver.interrupt(&mut self.out).map_err(driver_err)?;
+        self.stopped = self.driver.status() != AgentStatus::Idle;
+        if let Some(r) = &mut self.recompact {
+            r.resume = false;
+        }
         self.flush().await;
         Ok(())
     }
@@ -1253,6 +1288,10 @@ impl Actor {
             self.update(d, None, |s| s.model = Some(model.to_owned()));
             self.switching = true;
             return self.holder.agent_close_stdin().await.map_err(holder_err);
+        }
+        if self.agent == Agent::Claude && self.picked_model(d, model) {
+            self.commit(d, Vec::new()).await;
+            return Ok(());
         }
         self.driver
             .set_model(model, &mut self.out)
@@ -1787,6 +1826,9 @@ impl Actor {
             }
         }
         if self.saved.asleep {
+            // its next process starts on the row's model
+            self.recompact_heal(d).await;
+            self.astray = false;
             if !self.resend.is_empty() {
                 self.wake(d).await;
             }
@@ -1826,7 +1868,10 @@ impl Actor {
                 };
             }
         });
-        self.send_held(d).await;
+        self.recompact_attached(d).await;
+        if self.recompact.is_none() {
+            self.send_held(d).await;
+        }
         self.commit(d, Vec::new()).await;
     }
 
@@ -1991,6 +2036,7 @@ impl Actor {
             }
         }
         if f.turn_started {
+            self.stopped = false;
             let _ = self.machine.step(Ev::TurnStarted);
             if live_line {
                 crate::org::turn_started(d, self.sid);
@@ -2002,6 +2048,7 @@ impl Actor {
             if f.puts.iter().any(spoke) {
                 crate::org::spoke(d, self.sid);
             }
+            self.recompact_guard(f.turn_started, &f.puts).await;
         }
         if f.turn_started {
             self.waits = false;
@@ -2030,10 +2077,16 @@ impl Actor {
                 }
             }
         }
+        if live_line && f.compacted > 0 {
+            if let Some(r) = &mut self.recompact {
+                // only of use before the first step: a message that went first compacted by itself
+                r.compacted |= r.step == Step::Stopping && r.command == "/compact";
+            }
+        }
+        let idle = live_line && (ended || matches!(f.state, Some((SessionStatus::Idle, _))));
         let row = RowFx {
             agent_sid: f.agent_sid,
-            // Haiku is on for the compaction alone: the row keeps the chat's model
-            model: f.model.filter(|_| self.recompact.is_none()),
+            model: f.model.filter(|m| self.takes_model(d, m)),
             state: if live_line { f.state } else { None },
             ready: live_line && std::mem::take(&mut self.starting),
             driver: self.driver.status(),
@@ -2078,110 +2131,8 @@ impl Actor {
         }
         if blocked {
             self.recompact_start(d).await;
-        } else if ended {
-            self.recompact_step(d).await;
-        }
-    }
-
-    /// The CLI's own compaction was refused by our hook ([`femme_agents::AgentEvent::CompactBlocked`]):
-    /// stop the turn, so the steps of [`Actor::recompact_step`] can run. The CLI fixes a turn's
-    /// model when the turn starts, so the switch to Haiku cannot be made inside the turn.
-    async fn recompact_start(&mut self, d: &Daemon) {
-        let Ok(row) = d.session(self.sid) else { return };
-        if self.recompact.is_some()
-            || self.agent != Agent::Claude
-            || is_gateway(row.model.as_deref())
-        {
-            return;
-        }
-        if let Err(e) = self.driver.interrupt(&mut self.out) {
-            // the hook lets the CLI's next try through
-            tracing::warn!(sid = %self.sid, %e, "a turn to compact on Haiku was not stopped");
-            return;
-        }
-        self.flush().await;
-        self.recompact = Some(Recompact {
-            step: Step::Stopping,
-            model: model_id(self.sid, row.model),
-            effort: known_effort(row.effort),
-            command: "/compact".to_owned(),
-            id: None,
-            resume: true,
-        });
-    }
-
-    /// A turn ended while a compaction on Haiku runs: the next step. Each step is a turn of its
-    /// own (a `/` command), so the model and effort it runs on are the ones set before it.
-    async fn recompact_step(&mut self, d: &Daemon) {
-        let Some(mut r) = self.recompact.take() else {
-            return;
-        };
-        let out = &mut self.out;
-        let (next, sent) = match r.step {
-            Step::Stopping => (
-                Some(Step::Effort),
-                self.driver
-                    .set_model(COMPACT_MODEL, out)
-                    .and_then(|()| self.driver.prompt("/effort xhigh", PromptHow::Queue, out)),
-            ),
-            Step::Effort => (
-                Some(Step::Compacting),
-                match &r.id {
-                    Some(id) => self
-                        .driver
-                        .prompt_with_id(id, &r.command, PromptHow::Queue, out),
-                    None => self.driver.prompt(&r.command, PromptHow::Queue, out),
-                },
-            ),
-            Step::Compacting => {
-                let back = match &r.model {
-                    Some(m) => self.driver.set_model(m, out),
-                    None => Ok(()),
-                };
-                match &r.effort {
-                    Some(e) => (
-                        Some(Step::Restoring),
-                        back.and_then(|()| {
-                            self.driver
-                                .prompt(&format!("/effort {e}"), PromptHow::Queue, out)
-                        }),
-                    ),
-                    None => (None, back),
-                }
-            }
-            Step::Restoring => (None, Ok(())),
-        };
-        if let Err(e) = &sent {
-            tracing::warn!(sid = %self.sid, %e, step = ?r.step, "a step of the compaction on Haiku was not sent");
-        }
-        // the work the refused compaction interrupted goes on, then what was sent meanwhile
-        let done = next.is_none() || sent.is_err();
-        // Working only while a prompt is out: a last step that sent nothing leaves the chat idle
-        let mut busy = false;
-        if done && r.resume {
-            match self.driver.prompt(RESUME, PromptHow::Queue, &mut self.out) {
-                Ok(()) => busy = true,
-                Err(e) => {
-                    tracing::warn!(sid = %self.sid, %e, "the turn was not resumed after its compaction")
-                }
-            }
-        } else if let Some(step) = next {
-            busy = sent.is_ok();
-            r.step = step;
-            self.recompact = Some(r);
-        }
-        self.flush().await;
-        self.update(d, None, |s| {
-            s.status = if busy {
-                SessionStatus::Working
-            } else {
-                SessionStatus::Idle
-            };
-            s.attention = Attention::None;
-        });
-        self.commit(d, Vec::new()).await;
-        if done {
-            self.send_held(d).await;
+        } else if idle {
+            self.recompact_next(d).await;
         }
     }
 
@@ -2304,6 +2255,7 @@ impl Actor {
             wakeup: self.wakeup_pending(),
             engines: self.saved.engines.clone(),
             carry: self.saved.carry.clone(),
+            recompact: self.recompact.clone(),
         };
         // not while replaying: the driver has not seen the questions it holds answers for yet
         let state = (self.replay_until.is_none() && saved != self.saved).then(|| saved.json());
@@ -2514,7 +2466,7 @@ impl Actor {
         let dozing = self.dozing.take().is_some();
         let before = d.session(self.sid).ok().map(|s| (s.status, s.attention));
         // the next process starts on the row's model and effort
-        self.recompact = None;
+        let steps = self.recompact.take();
         // The holder announces the exit once the agent's pipes are empty, but our spool stream is
         // another connection: take what it still carries.
         if let Some(hi) = self
@@ -2533,6 +2485,7 @@ impl Actor {
         self.replay_until = None;
         let events = self.driver.on_exit(Some(code));
         self.apply(d, Src::Exit, events).await;
+        self.recompact_drop(steps);
         self.fold.streams.clear();
         // its background tasks died with it, and nobody answers for their output any more
         self.tails.clear();
@@ -2846,44 +2799,6 @@ pub(crate) fn artifact_env(agent: Agent, model: Option<&str>) -> Vec<(String, St
 }
 
 /// A model of OpenGateway's (`deepseek/...`): another provider than Anthropic's.
-/// The model a Claude chat is compacted on: it writes a summary about twice as fast as the others.
-const COMPACT_MODEL: &str = "haiku";
-
-/// What the chat is told once it is compacted: the turn the compaction stopped goes on.
-const RESUME: &str = "Continue from where you left off.";
-
-/// A Claude chat being compacted on Haiku, and what it goes back to.
-struct Recompact {
-    step: Step,
-    model: Option<String>,
-    effort: Option<String>,
-    /// What compacts: `/compact`, or the user's own with what the summary should stress.
-    command: String,
-    /// The user's message id of that command, when it is theirs.
-    id: Option<String>,
-    /// The CLI's own compaction stopped a turn: it goes on afterwards.
-    resume: bool,
-}
-
-/// A typed `/compact`, with or without what the summary should stress.
-fn is_compact(text: &str) -> bool {
-    let t = text.trim();
-    t == "/compact" || t.starts_with("/compact ")
-}
-
-/// What the CLI is doing for [`Recompact`]; the next one starts when its turn ends.
-#[derive(Debug, Clone, Copy)]
-enum Step {
-    /// The turn whose compaction was refused is being interrupted.
-    Stopping,
-    /// On Haiku, `/effort xhigh`.
-    Effort,
-    /// `/compact`.
-    Compacting,
-    /// Back on the chat's model, `/effort <the chat's>`.
-    Restoring,
-}
-
 pub(crate) fn is_gateway(model: Option<&str>) -> bool {
     model.is_some_and(|m| m.contains('/'))
 }
@@ -5524,6 +5439,7 @@ mod tests {
     /// chat goes back to its own model, the turn is resumed, and a message sent meanwhile waits.
     #[tokio::test]
     async fn a_refused_compaction_runs_on_haiku_and_the_turn_goes_on_after_it() {
+        use super::recompact::RESUME;
         let mut rig = Rig::new(Mode::Headless).await;
         rig.row();
         rig.a.spawn_process(&rig.d, None).await.unwrap();
@@ -5553,6 +5469,7 @@ mod tests {
             command: "/compact".into(),
             id: None,
             resume: true,
+            compacted: false,
         });
 
         rig.a.recompact_step(&rig.d).await;

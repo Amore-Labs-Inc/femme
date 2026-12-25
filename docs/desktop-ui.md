@@ -487,9 +487,15 @@ Keep it current: when your module's public API changes, edit your section in the
   steps: a `PreCompact` hook (passed with `--settings`) refuses the automatic compaction, the
   daemon interrupts the turn, switches to Haiku, sends `/effort xhigh` and `/compact`, switches
   back to the chat's model and effort, and sends `Continue from where you left off.` Those
-  commands show in the transcript. A message sent meanwhile waits for the last step. Not for
+  commands show in the transcript. A message sent meanwhile waits for the last step; with `--now`
+  (stop and send) the stopped turn is not taken up again. Not for
   gateway models. The hook refuses once in ten minutes per process: if the daemon does not
   compact, Claude Code's next try runs as before.
+  The chat always comes back (`headless/recompact.rs`): a step waits until nothing is left in
+  Claude's own queue, the steps are saved so a restarted daemon goes on with them, a model picked
+  meanwhile is the one it goes back to, and a chat found on Haiku that nobody asked for is put back
+  on its model and effort when its turn ends. A chat with no effort of its own goes back to
+  `effortLevel` of Claude's settings, else to `auto`.
 - **Compaction in pi chats** (DeepSeek and the other OpenGateway models): a typed `/compact`, with
   or without instructions after it, is sent as pi's own `compact` command (pi's RPC mode would
   otherwise pass the text to the model); messages sent meanwhile wait for it, and the transcript
