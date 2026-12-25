@@ -1,6 +1,6 @@
 //! The meeting recorder (`docs/meetings.md`). One click in the top bar records the microphone and
 //! the computer's sound as two tracks on this computer, one click ends it; the speech is transcribed
-//! in pieces through the daemon (which has the Groq key) while the meeting goes on, and at the end
+//! in pieces through the daemon (which has the OpenAI key) while the meeting goes on, and at the end
 //! the daemon opens a chat about it, with a report. Nothing records without the click.
 //!
 //! Everything that matters is in the meeting's folder ([`store`]), so FEMME may end at any moment:
@@ -27,7 +27,7 @@ use gpui_component::tooltip::Tooltip;
 use serde_json::{json, Value};
 
 use crate::accounts::clock;
-use crate::net::{BoxId, Net};
+use crate::net::{notify, BoxId, Net};
 use crate::theme::{self, bad, FONT_MONO, META_SIZE};
 use crate::ui;
 use store::Meta;
@@ -36,7 +36,7 @@ use store::Meta;
 const LOOK: Duration = Duration::from_secs(3);
 /// How long one answer may take: a piece is at most half a minute of speech.
 const ANSWER: Duration = Duration::from_secs(100);
-/// The wait after a failure that may pass: no connection, Groq in trouble.
+/// The wait after a failure that may pass: no connection, OpenAI in trouble.
 const AGAIN: Duration = Duration::from_secs(20);
 /// Refusals of one piece before it is left out (and said so in the transcript).
 const REFUSALS: u32 = 3;
@@ -90,7 +90,7 @@ impl EventEmitter<Opened> for Meeting {}
 /// What the daemon said to one call.
 enum Answer {
     Ok(String),
-    /// Groq's limit: again in this many seconds.
+    /// OpenAI's limit: again in this many seconds.
     Limit(f64),
     /// This request will never work.
     Refused(String),
@@ -110,10 +110,10 @@ fn read(answer: Result<Resp, String>) -> Answer {
         200 => Answer::Ok(body),
         429 => Answer::Limit(v["retry_after"].as_f64().unwrap_or(10.).clamp(1., 3600.)),
         400 | 413 => Answer::Refused(why()),
-        // Groq's own refusal of this sound, as the daemon passes it on; a bad key is not one
+        // OpenAI's own refusal of this sound, as the daemon passes it on; a bad key is not one
         502 if [400, 413, 422]
             .iter()
-            .any(|c| why().starts_with(&format!("Groq answered {c}"))) =>
+            .any(|c| why().starts_with(&format!("OpenAI answered {c}"))) =>
         {
             Answer::Refused(why())
         }
@@ -141,6 +141,27 @@ fn notice(
         (true, true, false) => Some("No names from Meet, speakers will be unknown"),
         _ => None,
     }
+}
+
+/// What the transcriber's limit means for the user.
+fn limit(secs: f64) -> String {
+    if secs < 90. {
+        return "OpenAI's limit for a minute".to_owned();
+    }
+    format!(
+        "OpenAI's limit is used up, the next piece in {:.0} min",
+        secs / 60.
+    )
+}
+
+/// Tells the user on their desktop: during a call they look at the call, not at FEMME.
+fn tell(title: &str, more: &str) {
+    notify(title, more, "normal");
+}
+
+/// The same for what they should act on now: it stays until it is dismissed.
+fn warn(title: &str, more: &str) {
+    notify(title, more, "critical");
 }
 
 impl Meeting {
@@ -214,17 +235,31 @@ impl Meeting {
             meta: meta.clone(),
         };
         self.work(dir, meta, cx);
+        tell(
+            "Recording this meeting",
+            "Your microphone and the computer's sound. Stop it in FEMME's top bar.",
+        );
         self.tick = Some(cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
             let on = this.update(cx, |t, cx| {
                 cx.notify();
                 match &t.now {
                     Now::Recording { rec, names, .. } => {
+                        let before = (t.trouble.clone(), t.notice);
                         t.trouble = rec.trouble();
                         let heard = names
                             .as_ref()
                             .map_or((false, false), names::Listener::heard);
                         t.notice = notice(rec.heard(), heard);
+                        // each trouble is told once, when it starts
+                        if t.trouble.is_some() && t.trouble != before.0 {
+                            warn(
+                                "Meeting recording: trouble",
+                                t.trouble.as_deref().unwrap_or(""),
+                            );
+                        } else if t.notice.is_some() && t.notice != before.1 {
+                            tell("Meeting recording", t.notice.unwrap_or(""));
+                        }
                         true
                     }
                     _ => false,
@@ -252,6 +287,10 @@ impl Meeting {
         self.trouble = store::save(&dir, &meta).err().map(|e| e.to_string());
         self.notice = None;
         self.tick = None;
+        tell(
+            "Recording stopped",
+            "Writing the report: its chat opens in FEMME when it is ready.",
+        );
         cx.notify();
     }
 
@@ -339,8 +378,9 @@ impl Meeting {
                         let kept = match answer {
                             Answer::Ok(body) => store::answered(&dir, &mut st, n, &body, &hint),
                             Answer::Limit(secs) => {
-                                wait = Some("Groq's limit".to_owned());
-                                pause = Duration::from_secs_f64(secs + 0.5);
+                                wait = Some(limit(secs));
+                                // asked again each minute: a better plan bought meanwhile counts at once
+                                pause = Duration::from_secs_f64((secs + 0.5).min(60.));
                                 Ok(())
                             }
                             Answer::Refused(why) => {
@@ -394,7 +434,10 @@ impl Meeting {
         let short = format!("meeting report: {}/{} heard", j.done, j.total);
         Some(match &j.wait {
             Some(w) => (
-                format!("{short}, waiting"),
+                format!(
+                    "{short}, waiting: {}",
+                    w.chars().take(70).collect::<String>()
+                ),
                 format!(
                     "Waiting: {w}. It goes on by itself; the recording is safe on this computer."
                 ),
@@ -446,7 +489,10 @@ async fn finish(
     this.update(cx, |t, cx| {
         t.jobs.retain(|j| j.id != meta.id);
         match sid.parse() {
-            Ok(sid) => cx.emit(Opened(sid)),
+            Ok(sid) => {
+                tell("The meeting's chat is ready", &meta.title);
+                cx.emit(Opened(sid))
+            }
             Err(_) => {
                 t.trouble = Some("Nobody spoke in that recording, so there is no report.".into())
             }
@@ -563,14 +609,15 @@ mod tests {
         assert!(matches!(api(429, r#"{"retry_after": 6.5}"#), Answer::Limit(s) if s == 6.5));
         assert!(matches!(api(429, "?"), Answer::Limit(s) if s == 10.));
         assert!(matches!(api(400, r#"{"error":"bad"}"#), Answer::Refused(w) if w == "bad"));
-        let groq = |c| api(502, &format!(r#"{{"error":"Groq answered {c}: no"}}"#));
-        assert!(matches!(groq(400), Answer::Refused(_)));
+        let openai = |c| api(502, &format!(r#"{{"error":"OpenAI answered {c}: no"}}"#));
+        assert!(matches!(openai(400), Answer::Refused(_)));
         assert!(
-            matches!(groq(401), Answer::Later(_)),
+            matches!(openai(401), Answer::Later(_)),
             "a bad key loses no sound"
         );
-        assert!(matches!(groq(503), Answer::Later(_)));
-        // no key yet, Groq down, a daemon too old, no connection: the sound waits
+        assert!(matches!(openai(503), Answer::Later(_)));
+        assert!(limit(864.).contains("14 min") && !limit(6.).contains("min."));
+        // no key yet, OpenAI down, a daemon too old, no connection: the sound waits
         for a in [
             api(412, "{}"),
             api(502, "{}"),
