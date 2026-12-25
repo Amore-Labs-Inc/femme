@@ -110,6 +110,7 @@ fn api_key_reaches_its_agents_only() {
         ("POST", "api/issues"),
         ("GET", "api/accounts"),
         ("POST", "api/accounts/switch"),
+        ("POST", "api/accounts/release"),
         ("POST", "api/accounts/codex/switch"),
         ("POST", "api/accounts/codex/login"),
         ("DELETE", "api/accounts/codex/1"),
@@ -3124,6 +3125,10 @@ async fn switching_accounts() {
         "the list is read again after the switch"
     );
     assert!(h.tool_log().contains("cswap switch 2 --json"));
+    // The user's own switch holds that account for two hours.
+    assert_eq!(r.json()["hold"]["account"], 2);
+    let left = r.json()["hold"]["until"].as_u64().unwrap() - now();
+    assert!((7190..=7200).contains(&left), "{left}");
     // cswap's own error text comes back.
     let r = h
         .post("/api/accounts/switch", r#"{"account":"9"}"#)
@@ -3131,6 +3136,19 @@ async fn switching_accounts() {
         .send()
         .await;
     assert_eq!((r.status, r.error().as_str()), (502, "no such account"));
+    let get = || h.get("/api/accounts").cookie(&cookie).send();
+    assert_eq!(
+        get().await.json()["hold"]["account"],
+        2,
+        "a refused switch leaves the hold as it was"
+    );
+    let r = h
+        .post("/api/accounts/release", "{}")
+        .cookie(&cookie)
+        .send()
+        .await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert!(r.json()["hold"].is_null());
 }
 
 #[tokio::test]

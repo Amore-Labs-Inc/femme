@@ -12,6 +12,7 @@
 
 mod accounts;
 mod agents;
+mod claude_hold;
 mod devlog;
 mod issues;
 mod keys;
@@ -366,6 +367,7 @@ async fn route(app: &Arc<App>, req: &mut Req, parts: &[&str]) -> Response {
         }
         ("DELETE", ["api", "accounts", "codex", n]) => accounts::codex_remove(app, n).await,
         ("POST", ["api", "accounts", "switch"]) => accounts::switch(app, req).await,
+        ("POST", ["api", "accounts", "release"]) => accounts::release(app).await,
         ("POST", ["api", "accounts", kind @ "claude", "login"]) => accounts::login(app, kind).await,
         ("POST", ["api", "accounts", kind @ "claude", "code"]) => {
             accounts::code(app, req, kind).await

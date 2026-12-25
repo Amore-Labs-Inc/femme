@@ -82,6 +82,11 @@ pub(super) fn accounts_json(app: &App) -> Value {
         .filter_map(|(k, l)| Some((k.clone(), Value::from(l.url()?))))
         .collect();
     v["codex"] = app.codex_accounts.view();
+    if let Value::Object(hold) = super::claude_hold::view(app.cfg()) {
+        for (k, h) in hold {
+            v[k] = h;
+        }
+    }
     v
 }
 
@@ -136,9 +141,18 @@ pub(super) async fn switch(app: &Arc<App>, req: &mut Req) -> Response {
         return err(400, "account must be a number");
     }
     let cfg = app.cfg().clone();
-    let switched =
-        blocking(move || cswap(&cfg, &["switch", &n, "--json"], None).map(|_| cswap_list(&cfg)))
-            .await;
+    let switched = blocking(move || {
+        // held first, so the rotation cannot take the box back between the switch and the hold
+        let before = super::claude_hold::start(&cfg, &n)?;
+        match cswap(&cfg, &["switch", &n, "--json"], None) {
+            Ok(_) => Ok(cswap_list(&cfg)),
+            Err(e) => {
+                super::claude_hold::restore(&cfg, before);
+                Err(e)
+            }
+        }
+    })
+    .await;
     match switched {
         Ok(Ok(list)) => {
             lock(&app.accounts)["cswap"] = list;
@@ -146,6 +160,14 @@ pub(super) async fn switch(app: &Arc<App>, req: &mut Req) -> Response {
         }
         Ok(Err(e)) => err(502, &e),
         Err(r) => r,
+    }
+}
+
+/// Gives the account the user holds back to the rotation.
+pub(super) async fn release(app: &Arc<App>) -> Response {
+    match super::claude_hold::release(app.cfg()) {
+        Ok(()) => ok(accounts_json(app)),
+        Err(e) => err(500, &e),
     }
 }
 
