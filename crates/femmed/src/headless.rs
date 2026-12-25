@@ -753,7 +753,7 @@ impl Actor {
             ending: Ending::Finished,
             said_done: false,
             done: false,
-            waiting: crate::org::waiting::Waiting::recall(d, s.id),
+            waiting: Default::default(),
         }
     }
 
@@ -1832,11 +1832,36 @@ impl Actor {
         }
     }
 
+    /// Reads how the turn closed that ended while the daemon was away, if one did: a worker's question
+    /// must not pass for a `finished`.
+    async fn ended_away(&mut self, d: &Daemon) {
+        if d.session(self.sid)
+            .is_ok_and(|s| s.status != SessionStatus::Working)
+        {
+            return;
+        }
+        let kinds = [ItemKind::AssistantMessage];
+        let newest = |c: &_| store_items::newest_of(c, self.sid, &kinds, 20);
+        let newest = d.store.read(newest).unwrap_or_default();
+        let last = newest.into_iter().find(|i| i.parent.is_none());
+        self.done = last
+            .as_ref()
+            .is_some_and(|i| crate::org::waiting::closes(&i.preview));
+        let body = last.and_then(|i| i.body).unwrap_or_default();
+        let body: Value = serde_json::from_str(&body).unwrap_or_default();
+        self.ending = match body["text"].as_str() {
+            Some(said) => crate::router::asks::ending(&d.cfg, self.sid, said).await,
+            None => Ending::Unsure,
+        };
+    }
+
     /// The replay is through: the driver knows where the agent stands. Catch the clients up and
     /// the session row, and give the agent the prompts that were waiting.
     async fn end_replay(&mut self, d: &Daemon) {
         self.replay_until = None;
         self.fold.done = false;
+        // now, not at the start: what the agent read while the daemon was away counts too
+        self.waiting = crate::org::waiting::Waiting::recall(d, self.sid);
         for (id, text) in &self.fold.streams {
             if !text.is_empty() {
                 d.hub.publish_delta(self.sid, id.clone(), 0, text.clone());
@@ -1867,6 +1892,9 @@ impl Actor {
             _ => None,
         };
         let ds = self.driver.status();
+        if ds == AgentStatus::Idle {
+            self.ended_away(d).await;
+        }
         self.update(d, asked.as_deref(), |s| match ds {
             AgentStatus::Working => {
                 s.status = SessionStatus::Working;
@@ -6154,11 +6182,59 @@ mod tests {
         assert_eq!(pushed(&rx), finished);
     }
 
-    /// What the next daemon knows of the chat: only what is saved.
+    /// The next daemon takes the chat over: it knows only what is saved.
     async fn restarted(rig: &mut Rig) {
-        let holder = Holder::connect(&rig.d.sessions.dirs, SID).await.unwrap();
-        let row = rig.d.session(SID).unwrap();
-        rig.a.waiting = Actor::new(&rig.d, &row, holder, 0, 0, Saved::default()).waiting;
+        (rig.a.waiting, rig.a.ending) = (Default::default(), Ending::Finished);
+        rig.a.end_replay(&rig.d).await;
+    }
+
+    /// A turn that runs from its message to its end while no daemon is there: what the next one tells
+    /// the phone.
+    async fn while_away(
+        rig: &mut Rig,
+        rx: &std::sync::mpsc::Receiver<Value>,
+        asked: &str,
+        answer: &str,
+    ) -> Option<String> {
+        rig.d
+            .update(SID, |s| {
+                (s.status, s.attention) = (SessionStatus::Working, Attention::None);
+            })
+            .unwrap();
+        // the next daemon has told the phone nothing yet
+        rig.d.notifier.attention(SID, "", Attention::None);
+        (rig.a.waiting, rig.a.ending) = (Default::default(), Ending::Finished);
+        let at = rig.a.recv_end;
+        let read = json!({"type": "user", "isReplay": true, "uuid": format!("u{at}"),
+            "message": {"role": "user", "content": asked}});
+        let lines = format!("{read}\n{}", turn_lines(&format!("m{at}"), answer));
+        rig.a.replay_until = Some(at + lines.len() as u64);
+        rig.a.ingest(&rig.d, at, Bytes::from(lines)).await;
+        rig.a.replay_check(&rig.d).await;
+        assert!(rig.a.replay_until.is_none(), "the replay is through");
+        pushed(rx)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_a_worker_did_while_the_daemon_was_away_is_told_as_if_it_had_been_there() {
+        let peer =
+            "[from FEMME chat peer01; answer with: femmed send peer01 \"<text>\"]\nthe answer";
+        let boss = "[from FEMME chat boss01; answer with: femmed send boss01 \"<text>\"]\nfix it";
+        let finished = Some("finished (fix-ci)".to_owned());
+        let worker = |st: &mut crate::org::State| {
+            seat(st, BOSS);
+            st.filed.insert(SID, "femme".into());
+        };
+        let (mut rig, rx) = org_rig(None, worker).await;
+        assert_eq!(told(&mut rig, &rx, boss).await, None);
+        assert_eq!(while_away(&mut rig, &rx, peer, "done").await, None);
+        let asks = while_away(&mut rig, &rx, peer, "Shall I push it?").await;
+        assert_eq!(asks, finished, "it may ask");
+        assert!(rig.a.waiting.manager());
+        let own = while_away(&mut rig, &rx, "and the docs?", "done").await;
+        assert!(!rig.a.waiting.manager());
+        assert_eq!(own, finished, "the user's own words");
+        assert_eq!(while_away(&mut rig, &rx, boss, "done").await, None);
     }
 
     #[tokio::test(flavor = "multi_thread")]
