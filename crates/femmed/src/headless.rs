@@ -242,6 +242,34 @@ pub(crate) struct Head {
     tx: mpsc::Sender<Cmd>,
 }
 
+#[cfg(test)]
+impl Head {
+    /// A way in with no actor and no agent behind it: `on` gets each prompt's text, the id it is to
+    /// be echoed under and what stood in front of it, and says how handing it over went.
+    pub(crate) fn stand_in(
+        mut on: impl FnMut(String, Option<String>, Option<String>) -> Result<(), CoreError>
+            + Send
+            + 'static,
+    ) -> Head {
+        let (tx, mut rx) = mpsc::channel(8);
+        tokio::spawn(async move {
+            while let Some(cmd) = rx.recv().await {
+                if let Cmd::Prompt {
+                    text,
+                    id,
+                    before,
+                    reply,
+                    ..
+                } = cmd
+                {
+                    let _ = reply.send(on(text, id, before));
+                }
+            }
+        });
+        Head { tx }
+    }
+}
+
 impl Head {
     async fn call(&self, cmd: impl FnOnce(Reply) -> Cmd) -> Result<(), CoreError> {
         let (reply, answer) = oneshot::channel();

@@ -17,6 +17,8 @@ mod people;
 mod rounds;
 mod solo;
 #[cfg(test)]
+mod switch_tests;
+#[cfg(test)]
 mod tests;
 mod turns;
 
