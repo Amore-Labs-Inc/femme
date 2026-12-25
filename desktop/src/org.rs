@@ -14,6 +14,7 @@ pub mod portrait;
 mod reset;
 pub mod scene;
 pub mod source;
+mod turned;
 pub mod view;
 
 use std::time::Duration;
@@ -42,6 +43,8 @@ pub struct Org {
     trouble: Option<String>,
     /// Why the last question failed, for the log: said once, not every few seconds.
     failed: String,
+    /// The switches the user has moved and the answers do not show yet.
+    turned: turned::Turned,
     _poll: Task<()>,
 }
 
@@ -70,6 +73,7 @@ impl Org {
             data: None,
             trouble: None,
             failed: String::new(),
+            turned: Default::default(),
             _poll: poll,
         }
     }
@@ -79,6 +83,8 @@ impl Org {
         match answer {
             Fetched::Data(mut org) => {
                 reset::on_our_clock(&mut org);
+                self.turned
+                    .show(&mut org, self.data.as_ref().map_or(0, |d| d.rev));
                 let same = self.data.as_ref().is_some_and(|d| *d == org);
                 if same {
                     return match self.source {
@@ -189,11 +195,19 @@ impl Org {
         }
         crate::usage::used("org: switch", cx);
         cx.notify();
+        self.turned.moved(person, to);
         let sent = self.post("talk", json!({"person": person, "to": to}), cx);
         let (person, to) = (person.to_owned(), to.to_owned());
         cx.spawn(async move |this, cx| {
-            if sent.await.is_err() {
+            let answer = sent.await;
+            if let Ok(v) = &answer {
+                let rev = v["rev"].as_u64();
+                this.update(cx, |t, _| t.turned.taken(&person, &to, rev))
+                    .ok();
+            }
+            if answer.is_err() {
                 this.update(cx, |t, cx| {
+                    t.turned.forget(&person, &to);
                     let p = t.data.as_mut().and_then(|d| d.person_mut(&person));
                     if let Some(p) = p.filter(|p| p.to == to) {
                         p.to = was;
