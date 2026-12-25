@@ -275,6 +275,8 @@ impl PdfView {
             // The window's texture atlas keeps a page bitmap until told to let go.
             if let State::Ready(doc) = &this.state {
                 for bitmap in doc.slots.iter().filter_map(|s| s.bitmap.as_ref()) {
+                    // Runs as the view is dropped, after the event that dropped it: the window is back in the
+                    // app, so None reaches its texture.
                     cx.drop_image(bitmap.image.clone(), None);
                 }
             }
@@ -336,6 +338,8 @@ impl PdfView {
                     image,
                     wanted: want,
                 }) {
+                    // Runs in the page's own task, not inside a window event: the window is in the app, so
+                    // None reaches its texture.
                     cx.drop_image(old.image, None);
                 }
             }
