@@ -645,6 +645,11 @@ pub(crate) fn stranded(home: &Path, uuid: &str) -> Option<(String, Option<String
         compact |= c.starts_with("<command-name>/compact<");
         if let Some(m) = c.strip_prefix(SET) {
             if m.starts_with("haiku (") {
+                if back.is_some() && !(effort && compact) {
+                    // the switch before this one had no steps after it: the user's own, and this
+                    // is the compaction of a chat they put on Haiku
+                    (own, back) = (None, None);
+                }
                 if back.is_none() {
                     (effort, compact) = (false, false);
                 }
@@ -1181,6 +1186,17 @@ mod tests {
             ]),
             None
         );
+        // typed in the terminal, and compacted later: still the user's
+        let typed_first = [
+            own(),
+            bare(),
+            haiku(),
+            compaction(),
+            set("claude-haiku-5-5"),
+            haiku(),
+        ];
+        assert_eq!(of(&typed_first), None);
+        assert_eq!(of(&[own(), bare(), haiku(), compaction(), haiku()]), None);
         // compacted again while stranded: it went back to Haiku, by the id
         let twice = [
             own(),

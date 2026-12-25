@@ -1056,7 +1056,7 @@ impl Actor {
             return Err(CoreError::Busy);
         }
         // a typed `/compact` runs on Haiku too: at once when nothing runs, else when the turn ends
-        let back = model_id(self.sid, row.model.clone());
+        let back = as_id(row.model.clone());
         if self.agent == Agent::Claude
             && back.is_some()
             && !is_gateway(back.as_deref())
@@ -2952,12 +2952,16 @@ fn known_effort(effort: Option<String>) -> Option<String> {
 /// answers with) is not an id: Claude Code refuses to start on one, so the process starts without
 /// `--model` and its init says the model.
 fn model_id(sid: Sid, model: Option<String>) -> Option<String> {
-    let name = |m: &String| m.is_empty() || m.contains(char::is_whitespace);
-    if let Some(m) = model.as_ref().filter(|m| name(m)) {
+    let id = as_id(model.clone());
+    if let Some(m) = model.filter(|_| id.is_none()) {
         tracing::warn!(%sid, model = %m, "the session's model is not an id: started without --model");
-        return None;
     }
-    model
+    id
+}
+
+/// `model` when it is an id, not empty or a display name.
+fn as_id(model: Option<String>) -> Option<String> {
+    model.filter(|m| !m.is_empty() && !m.contains(char::is_whitespace))
 }
 
 /// The effort a Codex chat's `/effort <level>` or `/model <name> <level>` asks for.

@@ -15,7 +15,7 @@ use femme_proto::rpc::PromptHow;
 use femme_proto::state::{Agent, Attention, ItemKind, SessionStatus};
 use serde::{Deserialize, Serialize};
 
-use super::{backfill, is_gateway, known_effort, model_id, Actor, HeldPrompt, Phase, Put};
+use super::{as_id, backfill, is_gateway, known_effort, Actor, HeldPrompt, Phase, Put};
 use crate::daemon::Daemon;
 
 /// The model a Claude chat is compacted on: it writes a summary about twice as fast as the others.
@@ -101,7 +101,7 @@ impl Actor {
     pub(super) async fn recompact_start(&mut self, d: &Daemon) {
         let Ok(row) = d.session(self.sid) else { return };
         // with no model to come back to, the CLI compacts by itself: the hook lets its next try through
-        let model = model_id(self.sid, row.model);
+        let model = as_id(row.model);
         if self.recompact.is_some()
             || self.agent != Agent::Claude
             || model.is_none()
@@ -225,7 +225,7 @@ impl Actor {
     async fn bring_back(&mut self, d: &Daemon) {
         self.astray = false;
         let Ok(row) = d.session(self.sid) else { return };
-        let model = model_id(self.sid, row.model);
+        let model = as_id(row.model);
         if model.is_none() || is_gateway(model.as_deref()) {
             return;
         }
@@ -257,7 +257,7 @@ impl Actor {
         }
         // a display name was never given to the agent: nothing to come back to
         let row = d.session(self.sid).ok().and_then(|s| s.model);
-        let row = model_id(self.sid, row);
+        let row = as_id(row);
         self.astray = is_haiku(model)
             && !self.haiku_asked
             && self.agent == Agent::Claude
