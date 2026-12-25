@@ -28,6 +28,13 @@ other people that they are recorded: that is yours to do.
 - **FEMME or the computer stops**: what was recorded is on disk to within a fraction of a second.
   At the next start FEMME asks whether to go on recording or to write the report. What was said while
   it was closed is not recorded.
+- **Google Meet gives a voice number to another person** and says so late: what was said on it in the
+  last minute becomes `unknown`, also after the fact. Were Meet more than a minute late, lines of
+  the new person could keep the old name. This is the one known way to a wrong name.
+- **More than three people talk at once**: Meet passes on about three voices at a time, so a fourth is
+  not heard, and not recorded.
+- **Teams, Zoom and everything else** are recorded and written up the same way, but no names come from
+  them: the others are `unknown`.
 - **The laptop sleeps**: recording goes on after it wakes; the gap is said in the chat.
 - **No connection, or Groq's limit**: the pieces wait and go on by themselves, also after a restart.
   The free plan takes 10 requests a minute and little sound an hour, so a long meeting's report comes late there.

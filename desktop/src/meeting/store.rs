@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::cut::{self, Line, Piece};
 use super::{names, rec};
+use crate::accounts::clock::civil_from_days;
 
 /// Names come up to this late: nothing younger is cut while recording.
 const NAMES_LATE: i64 = 4_000;
@@ -23,6 +24,8 @@ pub struct Meta {
     pub id: String,
     pub title: String,
     pub started: i64,
+    /// How far the computer's time zone was east of UTC then, seconds.
+    pub zone: i64,
     /// When the user stopped it; `None` while it records, or when FEMME ended before that.
     pub ended: Option<i64>,
     /// The chat that has the report.
@@ -89,6 +92,34 @@ impl State {
         let n = (0..self.pieces.len())
             .find(|n| !self.said.contains_key(n) && !self.failed.contains(n))?;
         Some((n, self.pieces[n].clone()))
+    }
+}
+
+impl Meta {
+    /// When it was, on the user's own clock: `2026-12-25 11:03 to 11:45, UTC+03:00`.
+    pub fn when(&self) -> String {
+        let local = |ms: i64| {
+            let secs = ms.div_euclid(1000) + self.zone;
+            let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
+            let of_day = secs.rem_euclid(86_400);
+            (
+                format!("{y}-{m:02}-{d:02}"),
+                format!("{:02}:{:02}", of_day / 3600, of_day % 3600 / 60),
+            )
+        };
+        let (day, from) = local(self.started);
+        let (last, to) = local(self.ended.unwrap_or(self.started));
+        let to = if last == day {
+            to
+        } else {
+            format!("{last} {to}")
+        };
+        let (sign, off) = (if self.zone < 0 { '-' } else { '+' }, self.zone.abs() / 60);
+        format!(
+            "{day} {from} to {to}, UTC{sign}{:02}:{:02}",
+            off / 60,
+            off % 60
+        )
     }
 }
 
@@ -475,6 +506,23 @@ mod tests {
         answered(&dir, &mut st, 1, r#"{"segments":[]}"#, "").unwrap();
         assert!(st.next().is_none());
         std::fs::remove_dir_all(dir.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn a_meeting_says_when_it_was_on_the_users_clock() {
+        // 08:16 UTC
+        let mut m = Meta {
+            started: 1_798_186_598_865,
+            zone: 3 * 3600,
+            ..Meta::default()
+        };
+        m.ended = Some(m.started + 42 * 60_000);
+        assert_eq!(m.when(), "2026-12-25 11:16 to 11:58, UTC+03:00");
+        // over midnight, and west of UTC by a half hour more
+        m.ended = Some(m.started + 13 * 3_600_000);
+        assert_eq!(m.when(), "2026-12-25 11:16 to 2026-12-26 00:16, UTC+03:00");
+        m.zone = -(3 * 3600 + 1800);
+        assert!(m.when().ends_with("UTC-03:30"));
     }
 
     #[test]

@@ -35,7 +35,7 @@ use store::Meta;
 /// How often the recording is looked at for finished speech.
 const LOOK: Duration = Duration::from_secs(3);
 /// How long one answer may take: a piece is at most half a minute of speech.
-const ANSWER: Duration = Duration::from_secs(90);
+const ANSWER: Duration = Duration::from_secs(100);
 /// The wait after a failure that may pass: no connection, Groq in trouble.
 const AGAIN: Duration = Duration::from_secs(20);
 /// Refusals of one piece before it is left out (and said so in the transcript).
@@ -110,26 +110,33 @@ fn read(answer: Result<Resp, String>) -> Answer {
         200 => Answer::Ok(body),
         429 => Answer::Limit(v["retry_after"].as_f64().unwrap_or(10.).clamp(1., 3600.)),
         400 | 413 => Answer::Refused(why()),
+        // Groq's own refusal of this sound, as the daemon passes it on; a bad key is not one
+        502 if [400, 413, 422]
+            .iter()
+            .any(|c| why().starts_with(&format!("Groq answered {c}"))) =>
+        {
+            Answer::Refused(why())
+        }
         _ => Answer::Later(why()),
     }
 }
 
-/// What the user should know during the meeting, the worst first. `(mic, others, played)`: how long
-/// each side has been silent and how much sound came from the others, ms; `(message, speaker)`: what
+/// What the user should know during the meeting, the worst first. `(mic, others, played)`: whether
+/// the microphone gives no signal, how long the others have been silent and how much sound came from the others, ms; `(message, speaker)`: what
 /// the names add-on has said.
 fn notice(
-    (mic, others, played): (i64, i64, i64),
+    (mic, others, played): (bool, i64, i64),
     (message, speaker): (bool, bool),
 ) -> Option<&'static str> {
-    if mic > 20_000 {
+    if mic {
         return Some("Your microphone is silent");
     }
     if others > 60_000 {
         return Some("No sound from the others");
     }
-    match (played > 15_000, message, speaker) {
+    match (played > 8_000, message, speaker) {
         (true, false, _) => {
-            Some("No names: the Meet add-on is not heard, speakers will be unknown")
+            Some("No names: speakers will be unknown (names need Google Meet and its add-on)")
         }
         (true, true, false) => Some("No names from Meet, speakers will be unknown"),
         _ => None,
@@ -177,13 +184,12 @@ impl Meeting {
                 crate::usage::used("meeting recorder", cx);
                 let started = rec::now();
                 let secs = started / 1000;
+                let zone = clock::local_offset(secs);
                 let meta = Meta {
                     id: format!("m{started}"),
-                    title: format!(
-                        "Meeting {}",
-                        clock::long_when(secs, clock::local_offset(secs))
-                    ),
+                    title: format!("Meeting {}", clock::long_when(secs, zone)),
                     started,
+                    zone,
                     ..Meta::default()
                 };
                 let made = store::root()
@@ -414,7 +420,7 @@ async fn finish(
         NO_CHAT.to_owned()
     } else {
         let body = json!({
-            "id": meta.id, "title": meta.title, "started": meta.started, "ended": meta.ended,
+            "id": meta.id, "title": meta.title, "started": meta.started, "ended": meta.ended, "when": meta.when(),
             "people": people, "audio": dir, "transcript": text, "notes": notes,
         });
         let sent = this
@@ -526,20 +532,22 @@ mod tests {
 
     #[test]
     fn what_the_recording_misses_is_said_while_it_can_be_helped() {
-        let fine = (0, 0, 60_000);
+        let fine = (false, 0, 60_000);
         assert_eq!(notice(fine, (true, true)), None);
         assert_eq!(
-            notice((0, 5_000, 2_000), (false, false)),
+            notice((false, 5_000, 2_000), (false, false)),
             None,
             "too early to say"
         );
-        assert!(notice((25_000, 0, 0), (true, true))
+        assert!(notice((true, 0, 0), (true, true))
             .unwrap()
             .contains("microphone"));
-        assert!(notice((0, 61_000, 0), (true, true))
+        assert!(notice((false, 61_000, 0), (true, true))
             .unwrap()
             .contains("others"));
-        assert!(notice(fine, (false, false)).unwrap().contains("add-on"));
+        assert!(notice(fine, (false, false))
+            .unwrap()
+            .contains("Google Meet"));
         assert!(notice(fine, (true, false)).unwrap().contains("from Meet"));
     }
 
@@ -555,6 +563,13 @@ mod tests {
         assert!(matches!(api(429, r#"{"retry_after": 6.5}"#), Answer::Limit(s) if s == 6.5));
         assert!(matches!(api(429, "?"), Answer::Limit(s) if s == 10.));
         assert!(matches!(api(400, r#"{"error":"bad"}"#), Answer::Refused(w) if w == "bad"));
+        let groq = |c| api(502, &format!(r#"{{"error":"Groq answered {c}: no"}}"#));
+        assert!(matches!(groq(400), Answer::Refused(_)));
+        assert!(
+            matches!(groq(401), Answer::Later(_)),
+            "a bad key loses no sound"
+        );
+        assert!(matches!(groq(503), Answer::Later(_)));
         // no key yet, Groq down, a daemon too old, no connection: the sound waits
         for a in [
             api(412, "{}"),
