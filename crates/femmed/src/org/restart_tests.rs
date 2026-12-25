@@ -311,3 +311,25 @@ async fn a_round_an_older_daemon_left_hanging_can_be_used() {
     p.does("run", json!({ "round": id, "winner": "opus" }))
         .await;
 }
+
+/// A side that was handed over and still thinks is not failed by a restart: its message is in its
+/// chat, and the round waits for the answer.
+#[tokio::test]
+async fn a_side_handed_over_that_still_thinks_is_left_alone_by_a_restart() {
+    let old = Pair::new();
+    let id = old.say("an idea").await["round"].clone();
+    old.opus.nth(1).await;
+    old.astra.nth(1).await;
+    let p = old.killed(|v| {
+        v.as_object_mut().unwrap().remove("owed");
+    });
+    started(&p.d);
+    a_while().await;
+    let r = p.round(&id);
+    assert_eq!(r["stage"], "blind");
+    assert_ne!(r["sides"]["astra"]["state"], "failed");
+    assert!(p.opus.got().is_empty() && p.astra.got().is_empty());
+    p.opus.answers(&form("opus would cache it"));
+    p.astra.answers(&form("astra would delete it"));
+    until(|| p.round(&id)["stage"] == "open").await;
+}
