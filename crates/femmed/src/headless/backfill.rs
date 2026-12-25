@@ -593,7 +593,61 @@ pub(crate) fn last_run(home: &Path, uuid: &str) -> (Option<String>, Option<Strin
             break;
         }
     }
+    // left on Haiku by a compaction: what it ran on before is its own
+    if model.as_deref().is_some_and(|m| m.contains("haiku")) {
+        if let Some((m, e)) = stranded(home, uuid) {
+            return (Some(m), e.or(effort));
+        }
+    }
     (model, effort)
+}
+
+/// The model and effort of a conversation that a compaction left on Haiku, `None` for any other,
+/// also for one the user put on Haiku. The transcript tells them apart: the compaction switches by
+/// the bare name, which the CLI answers with `haiku (<id>)`; a pick goes out as the id. A stranded
+/// chat's later compactions went back to Haiku by its id, which is no pick either.
+pub(crate) fn stranded(home: &Path, uuid: &str) -> Option<(String, Option<String>)> {
+    use std::io::BufRead;
+    const SET: &str = "<local-command-stdout>Set model to `";
+    let mut file = std::io::BufReader::new(std::fs::File::open(find(home, uuid)?).ok()?);
+    let (mut own, mut back) = (None, None);
+    let mut again = false;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if file.read_until(b'\n', &mut line).ok()? == 0 {
+            return back;
+        }
+        let Ok(text) = std::str::from_utf8(&line) else {
+            continue;
+        };
+        let (reply, set) = (text.contains(r#""type":"assistant""#), text.contains(SET));
+        if !reply && !set {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(text) else {
+            continue;
+        };
+        if reply && v["type"] == "assistant" && v["isSidechain"] != true {
+            let m = v["message"]["model"].as_str().unwrap_or("<synthetic>");
+            if m != "<synthetic>" && !m.contains("haiku") {
+                own = Some((m.to_owned(), v["effort"].as_str().map(str::to_owned)));
+            }
+        } else if let Some(m) = v["message"]["content"]
+            .as_str()
+            .filter(|_| v["type"] == "user")
+            .and_then(|c| c.strip_prefix(SET))
+        {
+            if m.starts_with("haiku (") {
+                again = back.is_some();
+                back = back.or_else(|| own.clone());
+            } else if again && m.starts_with("claude-haiku") {
+                again = false;
+            } else {
+                back = None;
+            }
+        }
+    }
 }
 
 /// The folder conversation `uuid` ran in, as its transcript's first line says.
@@ -1055,6 +1109,65 @@ mod tests {
             (Some("claude-fable-5-1".into()), None)
         );
         assert_eq!(last_run(dir.path(), "u-3"), (None, None));
+    }
+
+    /// The lines as Claude Code 2.1.357 writes them, of a chat a compaction left on Haiku.
+    #[test]
+    fn a_chat_a_compaction_left_on_haiku_is_told_from_one_the_user_put_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join(".claude/projects/-w");
+        std::fs::create_dir_all(&proj).unwrap();
+        let said = |model: &str, effort: &str| {
+            serde_json::json!({"type":"assistant","isSidechain":false,"effort":effort,
+                "message":{"id":"a","model":model,"content":[]}})
+            .to_string()
+        };
+        let set = |name: &str| {
+            let out = format!("<local-command-stdout>Set model to `{name}`</local-command-stdout>");
+            serde_json::json!({"type":"user","message":{"role":"user","content":out}}).to_string()
+        };
+        let own = || said("claude-opus-5-6", "high");
+        let haiku = || said("claude-haiku-5-5", "xhigh");
+        let compaction = || set("haiku (claude-haiku-5-5)");
+        let of = |lines: &[String]| {
+            std::fs::write(proj.join("u.jsonl"), lines.join("\n") + "\n").unwrap();
+            stranded(dir.path(), "u")
+        };
+        let back = Some(("claude-opus-5-6".to_owned(), Some("high".to_owned())));
+        assert_eq!(of(&[own(), compaction(), haiku()]), back);
+        assert_eq!(
+            last_run(dir.path(), "u"),
+            (Some("claude-opus-5-6".into()), Some("high".into())),
+            "a chat opened again from it is on its own model"
+        );
+        // compacted again while stranded: it went back to Haiku, by the id
+        let twice = [
+            own(),
+            compaction(),
+            haiku(),
+            compaction(),
+            set("claude-haiku-5-5"),
+            haiku(),
+        ];
+        assert_eq!(of(&twice), back);
+        // came back, was put there by the user, and never ran on anything else
+        assert_eq!(
+            of(&[own(), compaction(), set("claude-opus-5-6"), own()]),
+            None
+        );
+        assert_eq!(of(&[own(), set("claude-haiku-5-5"), haiku()]), None);
+        let picked = [
+            own(),
+            compaction(),
+            set("claude-opus-5-6"),
+            set("claude-haiku-5-5"),
+            haiku(),
+        ];
+        assert_eq!(of(&picked), None);
+        assert_eq!(
+            of(&[haiku(), compaction(), set("claude-haiku-5-5"), haiku()]),
+            None
+        );
     }
 
     fn daemon() -> (std::sync::Arc<Daemon>, tempfile::TempDir) {
