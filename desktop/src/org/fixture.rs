@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use femme_proto::state::Agent;
 use femme_proto::{Id, Sid};
 use serde_json::{json, Value};
 
@@ -166,6 +167,16 @@ fn id(kind: u128, n: usize) -> Sid {
 
 /// Branches of each person when the daemon lists no chats of its own.
 const BRANCHES: [usize; 7] = [2, 2, 7, 4, 3, 1, 5];
+/// The same when everybody has more than a table holds, or hardly anybody.
+const CROWD: [usize; 7] = [8, 6, 14, 9, 7, 6, 11];
+const FEW: [usize; 7] = [1, 2, 1, 1, 2, 2, 3];
+/// What a branch does, by the number in its id.
+const DOING: [SeatState; 4] = [
+    SeatState::Idle,
+    SeatState::Working,
+    SeatState::Waiting,
+    SeatState::Asleep,
+];
 
 impl Fixture {
     /// The org with the pair's last round at `scene`.
@@ -177,12 +188,22 @@ impl Fixture {
             ..Org::default()
         };
         let mut n = 0;
-        for (p, branches) in org.people.iter_mut().zip(BRANCHES) {
+        let counts = match scene {
+            "crowd" => CROWD,
+            "quiet" | "waiting" => FEW,
+            _ => BRANCHES,
+        };
+        for (p, branches) in org.people.iter_mut().zip(counts) {
             for s in &mut p.seats {
                 s.sid = Some(id(1, n));
                 n += 1;
             }
-            p.branches = (0..branches).map(|i| id(2, n * 100 + i)).collect();
+            p.branches = (0..branches)
+                .map(|i| {
+                    let Id(plain) = id(2, n * 100 + i);
+                    Id(plain | doing(scene, n + i) << 64)
+                })
+                .collect();
         }
         let mut fake = Fixture {
             org,
@@ -190,23 +211,51 @@ impl Fixture {
             held: HashMap::new(),
             said: 0,
         };
+        fake.pose(scene);
         fake.file_branches();
         fake.org.offers = vec![fake.offer()];
         fake.play(scene, now);
         fake
     }
 
+    /// What the managers do in the scenes that are about the picture of them.
+    /// `newcomer` is `busy` with somebody no picture has a place for: that org is shown as the tree.
+    fn pose(&mut self, scene: &str) {
+        if scene == "newcomer" {
+            let seat = seat("opus", "Opus", "", "#5b8c5a", "claude-opus-5-6", "low");
+            let area = "Plants, water and light";
+            let who = person("gardener", "Gardener", area, vec![seat]);
+            self.org.people.push(who);
+        }
+        let seats = self.org.people.iter_mut().flat_map(|p| &mut p.seats);
+        for (i, s) in seats.enumerate() {
+            s.state = match scene {
+                "quiet" if i % 4 == 3 => SeatState::Asleep,
+                "quiet" => SeatState::Idle,
+                "busy" | "newcomer" => SeatState::Working,
+                "waiting" if i % 3 == 0 => SeatState::Waiting,
+                "waiting" => SeatState::Idle,
+                "crowd" => DOING[i % DOING.len()],
+                _ => continue,
+            };
+        }
+    }
+
     /// The scene's rounds, each brought to where it should be.
     fn play(&mut self, scene: &str, now: Instant) {
         let past = now - Duration::from_secs(600);
-        if scene != "start" {
+        let still = matches!(
+            scene,
+            "start" | "quiet" | "busy" | "waiting" | "crowd" | "newcomer"
+        );
+        if !still {
             let first = self.say("femme", script::SAID[0], past);
             self.settle();
             for line in ["opus:pitch:0", "astra:pitch:1"] {
                 self.keep(&first, line, true);
             }
         }
-        if matches!(scene, "start" | "blind") {
+        if still || scene == "blind" {
             if scene == "blind" {
                 self.say("femme", script::SAID[1], now);
             }
@@ -566,6 +615,31 @@ impl Fixture {
             _ => Err(format!("the fixture has no {what}")),
         }
     }
+}
+
+/// What branch `i` does in `scene`, as an index of [`DOING`].
+fn doing(scene: &str, i: usize) -> u128 {
+    match scene {
+        "quiet" => [0, 3, 0][i % 3],
+        "busy" | "newcomer" => [1, 1, 0][i % 3],
+        "waiting" => [2, 0][i % 2],
+        _ => [1, 0, 3, 0, 2, 1][i % 6],
+    }
+}
+
+/// The engine of an invented branch and what it does, when no daemon lists it.
+pub fn branch_look(sid: Sid) -> Option<(Agent, SeatState)> {
+    const AGENTS: [Agent; 7] = [
+        Agent::Claude,
+        Agent::Codex,
+        Agent::Qwen,
+        Agent::Claude,
+        Agent::Antigravity,
+        Agent::Pi,
+        Agent::Opencode,
+    ];
+    let doing = DOING[(sid.0 >> 64) as usize % DOING.len()];
+    (sid.0 >> 96 == 2).then(|| (AGENTS[sid.0 as usize % AGENTS.len()], doing))
 }
 
 /// What the invented branches are called when no daemon lists them.

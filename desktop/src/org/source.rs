@@ -4,7 +4,9 @@
 //! # `FEMME_ORG_FIXTURE=<scene>`
 //!
 //! With this variable set the org comes from [`Fixture`]: `start`, `blind`, `open`, `fight` or `run`
-//! is how far the pair's last round has got. The fake thinks for a few seconds and every button
+//! is how far the pair's last round has got; `quiet`, `busy`, `waiting` or `crowd` is what everybody
+//! does in the picture of them ([`super::scene`]), with no round, and `newcomer` has somebody the picture
+//! does not know. The fake thinks for a few seconds and every button
 //! works; nothing is sent anywhere. When the daemon lists chats the fake sits its people in them, so
 //! the head in the corner, the sidebar's groups and the offer can be tried on a scratch daemon.
 
