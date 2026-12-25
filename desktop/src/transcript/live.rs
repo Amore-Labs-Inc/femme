@@ -146,6 +146,8 @@ pub struct Transcript {
     sent_timer: Option<Task<()>>,
     _events: Option<Subscription>,
     _status: Option<Subscription>,
+    /// Redraws the pictures' buttons when the tile beside the chat changes.
+    _dock: Option<Subscription>,
 }
 
 impl Transcript {
@@ -234,6 +236,7 @@ impl Transcript {
             sent_ver: 0,
             _events: events,
             _status: status,
+            _dock: crate::app::dock::watch(cx),
         }
     }
 

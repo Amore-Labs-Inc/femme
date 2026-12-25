@@ -32,9 +32,10 @@ pub(super) struct Split {
 }
 
 /// The chats beside the selected one after `add` is asked for: unchanged when it is the selected
-/// chat, already there, or there is no room. `extra` tiles beside the chats (a picture) take room too.
-fn may_add(current: Option<Sid>, have: &[Sid], add: Sid, extra: usize) -> bool {
-    current != Some(add) && !have.contains(&add) && have.len() + extra < MAX_SPLITS
+/// chat, already there, or there is no room. A picture beside the chats takes none: it steps aside
+/// for the sixth chat (`dock.rs`).
+fn may_add(current: Option<Sid>, have: &[Sid], add: Sid) -> bool {
+    current != Some(add) && !have.contains(&add) && have.len() < MAX_SPLITS
 }
 
 /// How many tiles each row holds for `n` tiles: rows of [`PER_ROW`], the last one what is left.
@@ -49,9 +50,7 @@ fn rows_of(n: usize) -> Vec<usize> {
 impl FemmeApp {
     /// A chat was dropped on the centre: it opens beside what is shown.
     pub(super) fn add_split(&mut self, sid: Sid, cx: &mut Context<Self>) {
-        let have = self.split_sids();
-        let extra = self.dock.read(cx).on_screen(self.shown.sid, &have) as usize;
-        if !may_add(self.shown.sid, &have, sid, extra) {
+        if !may_add(self.shown.sid, &self.split_sids(), sid) {
             return;
         }
         crate::usage::used("split view", cx);
@@ -198,28 +197,11 @@ mod tests {
     #[test]
     fn a_chat_opens_beside_once_and_never_beside_itself() {
         let have = [Id(2), Id(3)];
-        assert!(may_add(Some(Id(1)), &have, Id(4), 0));
-        assert!(
-            !may_add(Some(Id(1)), &have, Id(1), 0),
-            "it is the first tile"
-        );
-        assert!(!may_add(Some(Id(1)), &have, Id(3), 0), "it is open already");
+        assert!(may_add(Some(Id(1)), &have, Id(4)));
+        assert!(!may_add(Some(Id(1)), &have, Id(1)), "it is the first tile");
+        assert!(!may_add(Some(Id(1)), &have, Id(3)), "it is open already");
         let full: Vec<Sid> = (2..2 + MAX_SPLITS as u128).map(Id).collect();
-        assert!(!may_add(Some(Id(1)), &full, Id(99), 0), "no room");
-    }
-
-    #[test]
-    fn a_picture_on_screen_takes_a_tile_from_the_chats() {
-        let four: Vec<Sid> = (2..6).map(Id).collect();
-        assert!(
-            may_add(Some(Id(1)), &four[..3], Id(9), 1),
-            "three chats and the picture: six"
-        );
-        assert!(
-            !may_add(Some(Id(1)), &four, Id(9), 1),
-            "four chats and the picture: seven"
-        );
-        assert_eq!(MAX_TILES, 6);
+        assert!(!may_add(Some(Id(1)), &full, Id(99)), "no room");
     }
 
     #[test]

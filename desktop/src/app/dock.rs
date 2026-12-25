@@ -4,6 +4,11 @@
 //! more [`Content`] variant. Its state lives as long as the app: a restart clears it, as it clears
 //! the chats beside the selected one.
 //!
+//! The chats come first. When the centre gets too narrow for both, when all six tiles are chats, or
+//! when its own chat leaves the screen, the picture steps aside: it stays chosen and comes back by
+//! itself once there is room. [`visible`] decides that once a frame, and the drawing, the picture's
+//! "close" label and the keyboard all follow it.
+//!
 //! The rules are plain functions, tested below. This file draws the tile, owns its width drag and
 //! its Esc, and answers the "open beside" button of a picture ([`open`], from `transcript/thumb.rs`
 //! and the lightbox).
@@ -13,25 +18,29 @@ use std::sync::Arc;
 use femme_proto::Sid;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, App, AppContext as _, Axis, Context, DragMoveEvent, Empty, Entity, EventEmitter,
-    FocusHandle, Global, Image, InteractiveElement as _, IntoElement, KeyDownEvent,
+    div, px, App, AppContext as _, Axis, Context, Div, DragMoveEvent, ElementId, Empty, Entity,
+    FocusHandle, Global, Image, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
     ParentElement as _, Render, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window,
+    Styled as _, Subscription, Window,
 };
-use gpui::{Div, ElementId};
 use gpui_component::resizable::HandleEdge;
 use gpui_component::resize_handle;
+use gpui_component::tooltip::Tooltip;
 
 use super::split::MAX_TILES;
-use crate::theme::{muted, panel, BODY_SIZE, GUTTER, STRIP_W};
+use crate::frame::Centre;
+use crate::theme::{panel, GUTTER, STRIP_W};
 use crate::transcript::thumb::picture;
-use crate::ui::{button_box, icon_button, ruled, Glyph};
+use crate::ui::{button_box, button_held, icon, name_bar, win, Glyph};
 
 /// The least each half of the centre keeps, the chat's composer and the picture alike.
 pub const MIN_HALF: f32 = 480.;
 
 /// The height of the "open beside" button, under a picture and in the lightbox's bar.
 pub(crate) const BESIDE_H: f32 = 20.;
+
+/// The height of the tile's close button: easier to hit than a title bar's usual 22 px.
+const CLOSE: f32 = 28.;
 
 fn gutter() -> f32 {
     f32::from(GUTTER)
@@ -71,20 +80,53 @@ pub fn has_slot(splits: usize) -> bool {
     splits + 2 <= MAX_TILES
 }
 
-/// What a request for a picture does to the tile: the same picture there closes it, a free room
-/// shows it (replacing the one there), and without room the caller opens the lightbox instead.
+/// Where a picture came from: the chat it is in and its file there. It names the picture for as long
+/// as the chat lives, while the decoded image is thrown away and read again on every chat change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Origin {
+    pub sid: Sid,
+    pub path: String,
+}
+
+/// The centre as this frame lays it out.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Room {
+    pub centre: f32,
+    /// The centre's right edge in the window: a drag of the tile's edge is measured from it.
+    pub right: f32,
+    /// How many chats are beside the one shown.
+    pub splits: usize,
+}
+
+impl Room {
+    /// Whether the centre holds a picture beside its chats: wide enough, and a tile is left for it.
+    fn holds(self) -> bool {
+        fits(self.centre) && has_slot(self.splits)
+    }
+}
+
+/// Whether the picture of the chat `owner` is drawn: its chat is on screen and there is room. The
+/// one place that decides it.
+pub fn visible(owner: Option<Sid>, room: Room, shown: Option<Sid>, splits: &[Sid]) -> bool {
+    owner.is_some_and(|sid| on_screen(sid, shown, splits)) && room.holds()
+}
+
+/// What a request for a picture does to the tile: the same picture on screen there closes it, a
+/// room that holds one shows it (replacing the one chosen before), and without room the caller opens
+/// the lightbox instead.
 #[derive(Debug, PartialEq, Eq)]
 enum Step {
     Close,
-    Replace,
+    Show,
     NoRoom,
 }
 
-fn step(same_on_tile: bool, room: Room) -> Step {
-    if same_on_tile {
+/// `same`: the picture asked for is the tile's; `visible`: the tile is on screen.
+fn step(same: bool, visible: bool, room: Room) -> Step {
+    if same && visible {
         Step::Close
-    } else if room.free && fits(room.centre) {
-        Step::Replace
+    } else if room.holds() {
+        Step::Show
     } else {
         Step::NoRoom
     }
@@ -103,92 +145,80 @@ enum Content {
     },
 }
 
-/// The tile: the chat it belongs to and what it shows. At most one.
+/// The tile: where its content came from, and the content. At most one.
 struct Tile {
-    sid: Sid,
+    origin: Origin,
     content: Content,
-}
-
-/// The centre as the last frame laid it out, and whether a picture may take a slot now.
-#[derive(Clone, Copy, Default)]
-pub struct Room {
-    pub centre: f32,
-    /// The centre's right edge in the window: a drag of the tile's edge is measured from it.
-    pub right: f32,
-    /// A new picture may open: a tile is free, or the one on screen is replaced.
-    pub free: bool,
-}
-
-/// Sent when the tile closes. The app gives the keyboard back to the centre: the tile may have had it.
-pub enum DockEvent {
-    Closed,
 }
 
 /// The docked tile, and the picture it holds.
 pub struct Dock {
     tile: Option<Tile>,
+    /// The tile is on screen, by [`visible`], since the last frame's layout.
+    visible: bool,
     /// The width the user dragged to, kept while the app runs; `None` is half the centre.
     width: Option<f32>,
     room: Room,
     focus: FocusHandle,
 }
 
-impl EventEmitter<DockEvent> for Dock {}
-
 impl Dock {
     fn new(cx: &mut Context<Self>) -> Self {
         Self {
             tile: None,
+            visible: false,
             width: None,
             room: Room::default(),
             focus: cx.focus_handle(),
         }
     }
 
-    /// The app measured the centre for this frame. No notify: the tile is drawn after it.
-    pub fn set_room(&mut self, room: Room) {
+    /// The app laid out the centre for this frame: `room` for the chat `shown` and the `splits`
+    /// beside it. No notify: the tile and the transcripts are drawn after it, in the same frame.
+    fn lay_out(&mut self, room: Room, shown: Option<Sid>, splits: &[Sid]) {
         self.room = room;
-    }
-
-    /// Whether the tile is on screen now: its chat is shown or is a tile beside it.
-    pub fn on_screen(&self, shown: Option<Sid>, splits: &[Sid]) -> bool {
-        self.tile
-            .as_ref()
-            .is_some_and(|t| on_screen(t.sid, shown, splits))
+        let owner = self.tile.as_ref().map(|t| t.origin.sid);
+        self.visible = visible(owner, room, shown, splits);
     }
 
     /// Drops the tile when its chat is no longer live.
     pub fn keep_live(&mut self, live: &[Sid], cx: &mut Context<Self>) {
-        if self.tile.as_ref().is_some_and(|t| !live.contains(&t.sid)) {
-            self.tile = None;
-            cx.notify();
+        if self
+            .tile
+            .as_ref()
+            .is_some_and(|t| !live.contains(&t.origin.sid))
+        {
+            self.close(cx);
         }
     }
 
-    /// The picture `image`, called `name`, of the chat `sid`, beside the chat. The same picture
-    /// there already closes it. False when there is no room.
+    /// Whether the picture of `origin` is the one on screen here.
+    fn shows(&self, origin: &Origin) -> bool {
+        self.visible && self.tile.as_ref().is_some_and(|t| t.origin == *origin)
+    }
+
+    /// The picture `image`, called `name`, of `origin`, beside the chat. With `toggle`, the picture
+    /// on screen there already is closed; without, it stays. False when there is no room.
     fn offer(
         &mut self,
-        sid: Sid,
+        origin: Origin,
         name: &str,
         image: Arc<Image>,
         toggle: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        let same = self.tile.as_ref().is_some_and(|t| match &t.content {
-            Content::Picture { image: shown, .. } => Arc::ptr_eq(shown, &image),
-        });
-        match step(same, self.room) {
-            Step::Close if toggle => {
-                self.close(cx);
+        let same = self.tile.as_ref().is_some_and(|t| t.origin == origin);
+        match step(same, self.visible, self.room) {
+            Step::Close => {
+                if toggle {
+                    self.close(cx);
+                }
                 true
             }
-            // Already beside the chat, and asked to show it there: it stays.
-            Step::Close => true,
             Step::NoRoom => false,
-            Step::Replace => {
+            Step::Show => {
                 self.tile = Some(Tile {
-                    sid,
+                    origin,
                     content: Content::Picture {
                         name: name.to_owned().into(),
                         image,
@@ -202,7 +232,7 @@ impl Dock {
 
     fn close(&mut self, cx: &mut Context<Self>) {
         self.tile = None;
-        cx.emit(DockEvent::Closed);
+        self.visible = false;
         cx.notify();
     }
 }
@@ -235,36 +265,27 @@ impl Render for Dock {
                 d.width = Some(clamp(d.room.right - x, d.room.centre));
                 cx.notify();
             }));
-        let head = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(6.))
-            .h(px(24.))
-            .child(
-                icon_button("dock-close", Glyph::Close)
-                    .size(px(18.))
-                    .on_click(cx.listener(|d, _, _, cx| d.close(cx))),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(BODY_SIZE)
-                    .text_color(muted())
-                    .child(name.clone()),
-            );
-        let shown = ruled(
-            div()
-                .relative()
-                .flex_1()
-                .min_h(px(0.))
-                .w_full()
-                .bg(panel())
-                .overflow_hidden(),
-        )
-        .child(picture(image));
+        // A paper button on the dark bar, so it is seen as one before the pointer is on it.
+        let head = name_bar(name.clone()).pr(px(4.)).child(
+            button_box("dock-close")
+                .h(px(CLOSE))
+                .px(px(6.))
+                .gap(px(2.))
+                .child(icon(Glyph::Close))
+                .child("close")
+                // The press leaves the keyboard where it is: in a message box, or on this tile.
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .tooltip(|window, cx| Tooltip::new("close the picture").build(window, cx))
+                .on_click(cx.listener(|d, _, _, cx| d.close(cx))),
+        );
+        let body = div()
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
+            .bg(panel())
+            .overflow_hidden()
+            .child(picture(image));
         // Esc closes it while the tile has the keyboard. Focus is taken by a click on it, and an
         // open floating panel, which intercepts Esc before the keyboard, still gets the key first.
         div()
@@ -273,9 +294,6 @@ impl Render for Dock {
             .flex_none()
             .h_full()
             .w(px(width))
-            .flex()
-            .flex_col()
-            .gap(px(4.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|d, ev: &KeyDownEvent, _, cx| {
                 if closes_on(&ev.keystroke.key) {
@@ -283,8 +301,7 @@ impl Render for Dock {
                     cx.stop_propagation();
                 }
             }))
-            .child(head)
-            .child(shown)
+            .child(win().size_full().overflow_hidden().child(head).child(body))
             .child(grip)
             .into_any_element()
     }
@@ -306,49 +323,102 @@ pub fn install(cx: &mut App) -> Entity<Dock> {
     dock
 }
 
-/// Opens the picture `image`, called `name`, of the chat `sid` beside the chat. False when there is
-/// no room: the caller then opens the lightbox. The same picture pressed again closes the tile.
-pub(crate) fn open(sid: Sid, name: &str, image: Arc<Image>, cx: &mut App) -> bool {
-    let Some(dock) = docked(cx) else {
-        return false;
-    };
-    dock.update(cx, |d, cx| d.offer(sid, name, image, true, cx))
+/// Redraws the entity of `cx` whenever the tile opens, closes or changes its picture: a transcript
+/// labels its pictures' buttons after it.
+pub(crate) fn watch<T: 'static>(cx: &mut Context<T>) -> Option<Subscription> {
+    let dock = docked(cx)?;
+    Some(cx.observe(&dock, |_, _, cx| cx.notify()))
 }
 
-/// Shows the picture `image`, called `name`, of the chat `sid` beside the chat, and leaves it there
-/// when it is there already (the lightbox's button). False when there is no room.
-pub(crate) fn show_beside(sid: Sid, name: &str, image: Arc<Image>, cx: &mut App) -> bool {
+/// Opens the picture `image`, called `name`, of `origin` beside its chat. False when there is no
+/// room: the caller then opens the lightbox. The picture on screen there, pressed again, closes.
+pub(crate) fn open(origin: Origin, name: &str, image: Arc<Image>, cx: &mut App) -> bool {
     let Some(dock) = docked(cx) else {
         return false;
     };
-    dock.update(cx, |d, cx| d.offer(sid, name, image, false, cx))
+    dock.update(cx, |d, cx| d.offer(origin, name, image, true, cx))
+}
+
+/// Shows the picture `image`, called `name`, of `origin` beside its chat, and leaves it there when
+/// it is there already (the lightbox's button). False when there is no room.
+pub(crate) fn show_beside(origin: Origin, name: &str, image: Arc<Image>, cx: &mut App) -> bool {
+    let Some(dock) = docked(cx) else {
+        return false;
+    };
+    dock.update(cx, |d, cx| d.offer(origin, name, image, false, cx))
+}
+
+/// Whether the picture of `origin` is on screen beside its chat: its button then closes it.
+pub(crate) fn is_beside(origin: &Origin, cx: &App) -> bool {
+    docked(cx).is_some_and(|d| d.read(cx).shows(origin))
 }
 
 /// Whether a picture would open beside the chat now. The lightbox's button shows only then.
 pub(crate) fn can_open(cx: &App) -> bool {
-    docked(cx).is_some_and(|d| {
-        let room = d.read(cx).room;
-        room.free && fits(room.centre)
-    })
+    docked(cx).is_some_and(|d| d.read(cx).room.holds())
 }
 
-/// The "open beside" button of a picture: an ordinary paper button with an ink label, so it reads on
-/// the chat's white and on the lightbox's bar alike. `label` is "open beside", or "beside" where a
-/// small thumbnail cannot hold the whole word. Its click is its own: it never reaches the picture it
-/// sits under.
-pub(crate) fn beside_button(id: impl Into<ElementId>, label: &'static str) -> Stateful<Div> {
-    button_box(id).h(px(BESIDE_H)).child(label)
+/// The words on a picture's button: what a press does now. `small`: a thumbnail that cannot hold
+/// "open beside".
+pub(crate) fn beside_label(is_beside: bool, small: bool) -> &'static str {
+    match (is_beside, small) {
+        (true, _) => "close",
+        (false, true) => "beside",
+        (false, false) => "open beside",
+    }
+}
+
+/// The "open beside" button of a picture: an ordinary paper button with an ink label, as wide as its
+/// words, so it reads on the chat's white and on the lightbox's bar alike. `held` while its picture
+/// is on screen beside the chat: it looks pressed, and a press closes the picture. Its click is its
+/// own: it never reaches the picture it sits under.
+pub(crate) fn beside_button(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    held: bool,
+) -> Stateful<Div> {
+    let button = if held {
+        button_held(id)
+    } else {
+        button_box(id)
+    };
+    button.h(px(BESIDE_H)).child(label)
 }
 
 impl super::FemmeApp {
-    /// The centre's content with the docked picture beside it, when the picture's chat is on screen:
+    /// Called from `render`, before anything of the centre is drawn: measures the centre and decides
+    /// whether the picture is on screen in this frame. A tile that left the screen with the keyboard
+    /// gives it back to the centre.
+    pub(super) fn lay_out_dock(
+        &mut self,
+        viewport: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The org covers every chat; an app's screen, a terminal or a card covers the one shown.
+        let (shown, splits) = match self.centre_now(cx) {
+            Centre::Org => (None, Vec::new()),
+            Centre::Transcript(sid) => (Some(sid), self.split_sids()),
+            _ => (None, self.split_sids()),
+        };
+        let (left, right) = span(viewport, f32::from(self.sidebar.read(cx).width()));
+        let room = Room {
+            centre: right - left,
+            right,
+            splits: splits.len(),
+        };
+        self.dock.update(cx, |d, _| d.lay_out(room, shown, &splits));
+        let dock = self.dock.read(cx);
+        if !dock.visible && dock.focus.is_focused(window) {
+            self.land_focus(window, cx);
+        }
+    }
+
+    /// The centre's content with the docked picture beside it, while the picture is on screen:
     /// `grid` (the chat and its tiles) keeps the left, the picture's tile the right. The grid stays
     /// the first child either way, so opening and closing the picture never moves it.
     pub(super) fn beside(&self, grid: gpui::AnyElement, cx: &App) -> gpui::AnyElement {
-        let docked = self
-            .dock
-            .read(cx)
-            .on_screen(self.shown.sid, &self.split_sids());
+        let docked = self.dock.read(cx).visible;
         div()
             .id("centre-beside")
             .size_full()
@@ -407,52 +477,83 @@ mod tests {
         assert!(!on_screen(a, None, &[]), "no chat shown");
     }
 
+    /// A centre `centre` wide with `splits` chats beside the one shown.
+    fn room(centre: f32, splits: usize) -> Room {
+        Room {
+            centre,
+            right: centre,
+            splits,
+        }
+    }
+
+    const WIDE: f32 = 2000.;
+    const NARROW: f32 = 950.;
+
     #[test]
-    fn a_request_replaces_closes_or_finds_no_room() {
-        let free = Room {
-            centre: 2000.,
-            right: 2000.,
-            free: true,
-        };
+    fn a_request_shows_closes_or_finds_no_room() {
+        let wide = room(WIDE, 0);
+        assert_eq!(step(false, false, wide), Step::Show, "nothing there yet");
+        assert_eq!(step(false, true, wide), Step::Show, "another one: replaced");
+        assert_eq!(step(true, true, wide), Step::Close, "the same one again");
         assert_eq!(
-            step(false, free),
-            Step::Replace,
-            "a free room shows the picture"
-        );
-        assert_eq!(
-            step(true, free),
-            Step::Close,
-            "the same picture again closes the tile"
-        );
-        assert_eq!(
-            step(
-                true,
-                Room {
-                    free: false,
-                    ..free
-                }
-            ),
-            Step::Close,
-            "closing needs no room"
-        );
-        let full = Room {
-            free: false,
-            ..free
-        };
-        assert_eq!(
-            step(false, full),
+            step(false, false, room(WIDE, 5)),
             Step::NoRoom,
-            "all tiles taken: the lightbox"
+            "six chats: the lightbox"
         );
-        let narrow = Room {
-            centre: 950.,
-            ..free
-        };
         assert_eq!(
-            step(false, narrow),
+            step(false, false, room(NARROW, 0)),
             Step::NoRoom,
             "too narrow for both: the lightbox"
         );
+    }
+
+    #[test]
+    fn the_button_of_a_picture_that_stepped_aside_opens_the_lightbox() {
+        assert_eq!(step(true, false, room(NARROW, 0)), Step::NoRoom);
+        assert_eq!(step(true, false, room(WIDE, 5)), Step::NoRoom);
+        assert_eq!(step(true, false, room(WIDE, 0)), Step::Show, "room again");
+    }
+
+    #[test]
+    fn a_narrow_window_hides_the_picture_and_a_wide_one_brings_it_back() {
+        let a = Id(1);
+        let seen = |centre| visible(Some(a), room(centre, 0), Some(a), &[]);
+        assert!(seen(WIDE));
+        assert!(!seen(NARROW), "the chat keeps the whole centre");
+        assert!(!seen(2. * MIN_HALF + 5.), "one pixel short");
+        assert!(seen(2. * MIN_HALF + 6.), "the narrowest that holds both");
+        assert!(seen(WIDE), "wide again: back by itself");
+    }
+
+    #[test]
+    fn a_picture_never_makes_a_seventh_tile() {
+        let (a, b) = (Id(1), Id(2));
+        let others: Vec<Sid> = (3..8).map(Id).collect();
+        // Its chat A left the screen for B, and five chats were opened beside B: six tiles.
+        assert!(!visible(Some(a), room(WIDE, 5), Some(b), &others));
+        // Back to A with the five still there, or A added as the last of them.
+        assert!(!visible(Some(a), room(WIDE, 5), Some(a), &others));
+        let with_a = [&others[..4], &[a]].concat();
+        assert!(!visible(Some(a), room(WIDE, 5), Some(b), &with_a));
+        // One of them closed: the picture is the sixth.
+        assert!(visible(Some(a), room(WIDE, 4), Some(a), &others[..4]));
+    }
+
+    #[test]
+    fn a_picture_is_hidden_without_its_chat_or_any_chosen() {
+        let (a, b) = (Id(1), Id(2));
+        assert!(!visible(Some(a), room(WIDE, 0), Some(b), &[]));
+        assert!(!visible(Some(a), room(WIDE, 0), None, &[]), "the org view");
+        assert!(visible(Some(a), room(WIDE, 1), Some(b), &[a]));
+        assert!(!visible(None, room(WIDE, 0), Some(a), &[]), "none chosen");
+    }
+
+    #[test]
+    fn a_button_says_what_its_press_does() {
+        assert_eq!(beside_label(false, false), "open beside");
+        assert_eq!(beside_label(false, true), "beside");
+        assert_eq!(beside_label(true, false), "close");
+        assert_eq!(beside_label(true, true), "close");
     }
 
     #[test]

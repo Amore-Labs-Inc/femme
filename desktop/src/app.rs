@@ -440,6 +440,8 @@ impl FemmeApp {
         });
         let menu = cx.new(|cx| FemmeMenu::new(net.clone(), cx));
         let sidebar = cx.new(|cx| Sidebar::new(net.clone(), cx));
+        // Before the first transcript: it watches the tile.
+        let dock = dock::install(cx);
         let transcript = cx.new(|cx| Transcript::new(net.clone(), cx));
         let composer = cx.new(|cx| Composer::new(net.clone(), cx));
         let terminal = cx.new(|cx| TerminalPanel::new(net.clone(), cx));
@@ -464,7 +466,6 @@ impl FemmeApp {
         let (org, org_view) = org::install(net.clone(), &sidebar, cx);
         let board = cx.new(Board::new);
         let lightbox = crate::lightbox::Lightbox::install(cx);
-        let dock = dock::install(cx);
         // Synthetic terminals exist for the benchmark only; the app itself has no mock.
         let panes: Vec<Entity<TerminalPane>> = (0..cfg.panes)
             .filter(|_| cfg.bench.is_some())
@@ -528,11 +529,6 @@ impl FemmeApp {
             }),
             cx.observe(&screen, |_, _, cx| cx.notify()),
             cx.observe(&dock, |_, _, cx| cx.notify()),
-            // The picture's tile gave up the keyboard (it closed): the centre takes it back.
-            cx.subscribe(&dock, |t, _, _: &dock::DockEvent, cx| {
-                t.want_focus = true;
-                cx.notify();
-            }),
             cx.observe_in(&terminal, window, |t, _, window, cx| {
                 t.terminal_changed(window, cx)
             }),
@@ -1185,24 +1181,7 @@ impl Render for FemmeApp {
         self.org_tick(cx);
         let viewport = f32::from(window.viewport_size().width);
         self.right.fit(viewport);
-        // The picture beside the chat measures the centre, and whether a picture may open now.
-        let (centre_left, centre_right) =
-            dock::span(viewport, f32::from(self.sidebar.read(cx).width()));
-        let free = self
-            .dock
-            .read(cx)
-            .on_screen(self.shown.sid, &self.split_sids())
-            || dock::has_slot(self.splits.len());
-        self.dock.update(cx, |d, _| {
-            d.set_room(dock::Room {
-                centre: centre_right - centre_left,
-                right: centre_right,
-                free,
-            })
-        });
-        if self.want_focus {
-            self.focus_centre(window, cx);
-        }
+        self.lay_out_dock(viewport, window, cx);
         let right = motion::appear("right-panel", self.right.open().is_some(), window, cx);
         // The benchmark's `--full-height`: the synthetic terminals alone, no frame.
         if self.cfg.full_height && !self.panes.is_empty() {

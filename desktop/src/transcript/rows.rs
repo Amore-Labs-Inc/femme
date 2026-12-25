@@ -389,6 +389,7 @@ impl Transcript {
                                 thumb,
                                 menu,
                                 self.items.sid(),
+                                cx,
                             )
                         }),
                     ))
@@ -608,6 +609,7 @@ impl Transcript {
                                 thumb,
                                 menu,
                                 self.items.sid(),
+                                cx,
                             )
                         }),
                     ))

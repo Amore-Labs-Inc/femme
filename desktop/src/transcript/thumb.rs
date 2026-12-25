@@ -28,7 +28,7 @@ use femme_proto::Sid;
 
 use super::attach::{self, Attached};
 use super::live::Transcript;
-use crate::app::dock;
+use crate::app::dock::{self, Origin};
 use crate::lightbox::Lightbox;
 use crate::theme::{self, bad, muted, panel, paper, FONT_MONO};
 use crate::ui::ctx::Item;
@@ -158,8 +158,9 @@ pub fn attachment(
     thumb: Option<&Thumb>,
     on_menu: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     sid: Option<Sid>,
+    cx: &App,
 ) -> AnyElement {
-    framed(id, file, thumb, on_menu, sid, THUMB, THUMB)
+    framed(id, file, thumb, on_menu, sid, (THUMB, THUMB), cx)
 }
 
 /// A file the agent shows the user: a picture as a readable-sized box, any other file as a chip.
@@ -169,8 +170,9 @@ pub fn shown(
     thumb: Option<&Thumb>,
     on_menu: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     sid: Option<Sid>,
+    cx: &App,
 ) -> AnyElement {
-    framed(id, file, thumb, on_menu, sid, SHOWN.0, SHOWN.1)
+    framed(id, file, thumb, on_menu, sid, SHOWN, cx)
 }
 
 fn framed(
@@ -179,8 +181,8 @@ fn framed(
     thumb: Option<&Thumb>,
     on_menu: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     sid: Option<Sid>,
-    w: f32,
-    h: f32,
+    (w, h): (f32, f32),
+    cx: &App,
 ) -> AnyElement {
     if !file.image {
         return chip(&file.name).into_any_element();
@@ -200,12 +202,17 @@ fn framed(
             let (image, name) = (image.clone(), SharedString::from(name.clone()));
             let thumb = picture(&image);
             let opened = (name.clone(), image.clone(), clip.clone());
+            let origin = sid.map(|sid| Origin {
+                sid,
+                path: file.path.clone(),
+            });
+            let from = origin.clone();
             let frame = frame
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Right, on_menu)
                 .on_click(move |_, _, cx| match &opened.2 {
                     Some(clip) => Lightbox::play(&opened.0, clip.clone(), cx),
-                    None => Lightbox::picture_from(sid, &opened.0, opened.1.clone(), cx),
+                    None => Lightbox::picture_from(from.clone(), &opened.0, opened.1.clone(), cx),
                 })
                 .tooltip_show_delay(PREVIEW_DELAY)
                 .tooltip({
@@ -221,21 +228,23 @@ fn framed(
             // rather than on it, so the picture stays whole. A video's still does not open beside.
             let beside = clip.is_none().then(|| {
                 let (name, image) = (name.clone(), image.clone());
-                // A thumbnail of 88 px cannot hold "open beside" in its label: "beside" only.
-                let label = if w < 200. { "beside" } else { "open beside" };
-                dock::beside_button(format!("{id}-beside"), label)
-                    .w(px(w))
-                    .on_click(move |_, _, cx| {
-                        let docked =
-                            sid.is_some_and(|sid| dock::open(sid, &name, image.clone(), cx));
+                let held = origin.as_ref().is_some_and(|o| dock::is_beside(o, cx));
+                let label = dock::beside_label(held, w < 200.);
+                dock::beside_button(format!("{id}-beside"), label, held).on_click(
+                    move |_, _, cx| {
+                        let docked = origin
+                            .clone()
+                            .is_some_and(|o| dock::open(o, &name, image.clone(), cx));
                         if !docked {
-                            Lightbox::picture_from(sid, &name, image.clone(), cx);
+                            Lightbox::picture_from(origin.clone(), &name, image.clone(), cx);
                         }
-                    })
+                    },
+                )
             });
             div()
                 .flex()
                 .flex_col()
+                .items_start()
                 .gap(px(4.))
                 .flex_none()
                 .w(px(w))

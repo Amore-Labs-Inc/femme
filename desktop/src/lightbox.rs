@@ -15,8 +15,6 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use femme_proto::Sid;
-
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     canvas, div, img, px, relative, AnyElement, App, AppContext as _, Bounds, Context, Div, Entity,
@@ -25,7 +23,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window,
 };
 
-use crate::app::dock;
+use crate::app::dock::{self, Origin};
 use crate::files::transfer::{downloads_dir, save_new, tilde};
 use crate::theme::{
     self, bad, bar, bar_text, ink, muted, neon, panel, paper, BODY_SIZE, FONT_MONO, FONT_PIXEL,
@@ -65,9 +63,9 @@ struct Open {
     body: Body,
     /// Where `↓` put it on this machine, or why it could not.
     saved: Option<Result<String, String>>,
-    /// The chat the picture came from: its "open beside" button needs it. `None` for a picture from
-    /// the files panel or the board.
-    from: Option<Sid>,
+    /// The chat and file the picture came from: its "open beside" button needs it. `None` for a
+    /// picture from the files panel or the board.
+    from: Option<Origin>,
 }
 
 /// The layer over the window: empty while nothing is open.
@@ -119,8 +117,8 @@ impl Lightbox {
         }
     }
 
-    /// [`Lightbox::show`] for a picture of the chat `from`, which gets the "open beside" button.
-    pub fn picture_from(from: Option<Sid>, name: &str, image: Arc<Image>, cx: &mut App) {
+    /// [`Lightbox::show`] for a picture of a chat, `from`, which gets the "open beside" button.
+    pub(crate) fn picture_from(from: Option<Origin>, name: &str, image: Arc<Image>, cx: &mut App) {
         if let Some(this) = installed(cx) {
             crate::usage::used("lightbox: picture", cx);
             this.update(cx, |t, cx| {
@@ -451,9 +449,9 @@ impl Render for Lightbox {
         let name = open.name.clone();
         let saved = open.saved.clone();
         // A picture of a chat opens beside it when there is room; the button is there only then.
-        let beside = match (open.from, &open.body) {
-            (Some(sid), Body::Picture(image)) if dock::can_open(cx) => {
-                Some((sid, image.clone(), name.clone()))
+        let beside = match (&open.from, &open.body) {
+            (Some(from), Body::Picture(image)) if dock::can_open(cx) => {
+                Some((from.clone(), image.clone(), name.clone()))
             }
             _ => None,
         };
@@ -521,15 +519,14 @@ impl Render for Lightbox {
                     .on_click(cx.listener(|t, _, window, cx| t.close(window, cx))),
             )
             .child(div().flex_1().truncate().child(name))
-            .when_some(beside, |d, (sid, image, name)| {
+            .when_some(beside, |d, (from, image, name)| {
                 d.child(
-                    dock::beside_button("lightbox-beside", "open beside").on_click(cx.listener(
-                        move |t, _, window, cx| {
-                            if dock::show_beside(sid, &name, image.clone(), cx) {
+                    dock::beside_button("lightbox-beside", dock::beside_label(false, false), false)
+                        .on_click(cx.listener(move |t, _, window, cx| {
+                            if dock::show_beside(from.clone(), &name, image.clone(), cx) {
                                 t.close(window, cx);
                             }
-                        },
-                    )),
+                        })),
                 )
             })
             .when_some(saved, |d, s| match s {
