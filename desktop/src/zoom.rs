@@ -387,10 +387,12 @@ pub fn act_of_key(key: &str, plain: bool) -> Option<Act> {
         "=" | "+" => Act::In,
         "-" => Act::Out,
         "0" => Act::Fit,
-        "left" => Act::Move(-NUDGE, 0.),
-        "right" => Act::Move(NUDGE, 0.),
-        "up" => Act::Move(0., -NUDGE),
-        "down" => Act::Move(0., NUDGE),
+        // The arrow looks that way, as a scroll does: right shows more of the right side, so the
+        // picture moves left under it.
+        "left" => Act::Move(NUDGE, 0.),
+        "right" => Act::Move(-NUDGE, 0.),
+        "up" => Act::Move(0., NUDGE),
+        "down" => Act::Move(0., -NUDGE),
         _ => return None,
     })
 }
@@ -666,8 +668,10 @@ mod tests {
         assert_eq!(act_of_key("=", true), Some(Act::In));
         assert_eq!(act_of_key("-", true), Some(Act::Out));
         assert_eq!(act_of_key("0", true), Some(Act::Fit));
-        assert_eq!(act_of_key("left", true), Some(Act::Move(-NUDGE, 0.)));
-        assert_eq!(act_of_key("down", true), Some(Act::Move(0., NUDGE)));
+        assert_eq!(act_of_key("left", true), Some(Act::Move(NUDGE, 0.)));
+        assert_eq!(act_of_key("right", true), Some(Act::Move(-NUDGE, 0.)));
+        assert_eq!(act_of_key("up", true), Some(Act::Move(0., NUDGE)));
+        assert_eq!(act_of_key("down", true), Some(Act::Move(0., -NUDGE)));
         assert_eq!(
             act_of_key("+", false),
             None,
