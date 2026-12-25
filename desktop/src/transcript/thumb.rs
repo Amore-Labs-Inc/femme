@@ -14,9 +14,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    div, px, relative, AnyElement, App, AppContext as _, Context, ElementId, Image, ImageFormat,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
-    Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
+    div, px, relative, AnyElement, App, AppContext as _, Context, ElementId, Entity, Image,
+    ImageFormat, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement as _, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, Window,
 };
 
 use gpui::prelude::FluentBuilder as _;
@@ -30,7 +31,7 @@ use super::attach::{self, Attached};
 use super::live::Transcript;
 use crate::app::dock::{self, Origin};
 use crate::lightbox::Lightbox;
-use crate::picture::{centred, make_copies, retire, Copies, Fit, Small};
+use crate::picture::{centred, make_copies, retire, Copies, Fit, Shrunk, Small};
 use crate::theme::{self, bad, muted, panel, paper, FONT_MONO};
 use crate::ui::ctx::Item;
 use crate::ui::{chip as chip_of, clip, meta, ruled, tb};
@@ -57,7 +58,7 @@ pub(crate) enum Thumb {
     Ready {
         /// The file as it came: the lightbox and the panel beside the chat read it whole.
         image: Arc<Image>,
-        /// Its small copies, one per box of [`boxes`]: the thumbnail and the preview.
+        /// Its small copy, for [`thumb_box`].
         copies: Arc<Copies>,
         /// The file's name.
         name: String,
@@ -72,15 +73,17 @@ pub(crate) enum Thumb {
 pub(super) const UNAVAILABLE: &str = "unavailable";
 const CANNOT_DRAW: &str = "cannot draw";
 
-/// The boxes a picture of a chat is drawn in, inside their rule: the thumbnail's own, `side` wide
-/// and high, and the preview's under its title.
-fn boxes((w, h): (f32, f32)) -> Vec<Fit> {
+/// The box a thumbnail of the size `side` is drawn in: inside its rule.
+fn thumb_box((w, h): (f32, f32)) -> Fit {
     let rule = 2. * f32::from(theme::RULE);
-    let (pw, ph) = PREVIEW;
-    vec![
-        Fit::Whole(w - rule, h - rule),
-        Fit::Whole(pw - rule, ph - rule - PREVIEW_TITLE),
-    ]
+    Fit::Whole(w - rule, h - rule)
+}
+
+/// The box the preview's picture is drawn in: inside its rule and under its title.
+fn preview_box() -> Fit {
+    let rule = 2. * f32::from(theme::RULE);
+    let (w, h) = PREVIEW;
+    Fit::Whole(w - rule, h - rule - PREVIEW_TITLE)
 }
 
 /// The height of the preview's title: its line and the space above and below it.
@@ -123,24 +126,36 @@ fn play_mark() -> Div {
         )
 }
 
-/// The preview that opens over a thumbnail: the picture, fitted whole into a titled box.
+/// The preview that opens over a thumbnail: the picture, fitted whole into a titled box. Its copy is
+/// made when it opens and goes with it; the thumbnail's, enlarged, stands in until it is there.
 struct Preview {
     name: SharedString,
-    small: Option<Small>,
+    stand_in: Option<Small>,
+    sharp: Entity<Shrunk>,
+    _watch: Subscription,
 }
 
 impl Preview {
-    fn new(name: &str, copies: &Copies) -> Self {
-        Preview {
+    fn open(name: &str, image: &Arc<Image>, copies: &Copies, cx: &mut App) -> Entity<Self> {
+        let sharp = Shrunk::of(image.clone(), copies.sf, vec![preview_box()], cx);
+        cx.new(|cx| Preview {
             name: name.to_owned().into(),
-            small: copies.largest().cloned(),
-        }
+            stand_in: copies.in_box(preview_box()),
+            _watch: cx.observe(&sharp, |_, _, cx| cx.notify()),
+            sharp,
+        })
     }
 }
 
 impl Render for Preview {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A quick click opens the lightbox before the preview's delay is over: it stays under it.
+        if crate::lightbox::is_showing(cx) {
+            return div();
+        }
         let (w, h) = PREVIEW;
+        let sharp = self.sharp.read(cx).in_box(preview_box());
+        let small = sharp.or_else(|| self.stand_in.clone());
         let mut shell = ruled(
             div()
                 .w(px(w))
@@ -159,7 +174,7 @@ impl Render for Preview {
                 .w_full()
                 .bg(panel())
                 .overflow_hidden()
-                .children(self.small.as_ref().map(centred)),
+                .children(small.as_ref().map(centred)),
         )
     }
 }
@@ -221,7 +236,7 @@ fn framed(
             clip,
         }) => {
             let name = SharedString::from(name.clone());
-            let small = copies.in_box(boxes((w, h))[0]);
+            let small = copies.in_box(thumb_box((w, h)));
             let opened = (name.clone(), image.clone(), copies.clone(), clip.clone());
             let origin = sid.map(|sid| Origin {
                 sid,
@@ -242,8 +257,8 @@ fn framed(
                 })
                 .tooltip_show_delay(PREVIEW_DELAY)
                 .tooltip({
-                    let (name, copies) = (name.clone(), copies.clone());
-                    move |_, cx: &mut App| cx.new(|_| Preview::new(&name, &copies)).into()
+                    let (name, image, copies) = (name.clone(), image.clone(), copies.clone());
+                    move |_, cx: &mut App| Preview::open(&name, &image, &copies, cx).into()
                 })
                 .children(small.as_ref().map(centred))
                 .when(clip.is_some(), |d| d.child(play_mark()))
@@ -277,9 +292,24 @@ fn framed(
                 .children(beside)
                 .into_any_element()
         }
-        Some(Thumb::Failed(why)) => frame.child(note(*why, bad())).into_any_element(),
-        Some(Thumb::Loading) | None => frame.child(note("loading", muted())).into_any_element(),
+        // The room of the button that comes with the picture is kept, so that nothing under it moves
+        // when it arrives.
+        Some(Thumb::Failed(why)) => with_room(file, frame.child(note(*why, bad()))),
+        Some(Thumb::Loading) | None => with_room(file, frame.child(note("loading", muted()))),
     }
+}
+
+/// `frame` in a column as tall as the one of a picture with its button; a video has none.
+fn with_room(file: &Attached, frame: impl IntoElement) -> AnyElement {
+    let button = !crate::video::is_video(&file.name);
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .flex_none()
+        .child(frame)
+        .when(button, |d| d.child(div().h(px(dock::BESIDE_H))))
+        .into_any_element()
 }
 
 /// One row of a thumbnail's menu.
@@ -378,7 +408,7 @@ impl Transcript {
                     return;
                 }
             };
-            let made = cx.update(|cx| make_copies(image.clone(), sf, boxes(side), cx));
+            let made = cx.update(|cx| make_copies(image.clone(), sf, vec![thumb_box(side)], cx));
             let made = made.await;
             this.update(cx, |this, cx| {
                 let Ok(copies) = made else {
@@ -496,7 +526,6 @@ impl Transcript {
         if window.has_focused_input(cx) {
             window.prevent_default();
         }
-        let preview = cx.new(|_| Preview::new(name, copies));
         let items = entries(image)
             .iter()
             .map(|entry| match entry {
@@ -508,11 +537,11 @@ impl Transcript {
                     )
                 }
                 Entry::Open => {
-                    let preview = preview.clone();
+                    let (name, image, copies) = (name.clone(), image.clone(), copies.clone());
                     Item::new(
                         entry.label(),
                         cx.listener(move |this, _, _, cx| {
-                            let preview = preview.clone();
+                            let preview = Preview::open(&name, &image, &copies, cx);
                             this.ctx.update(cx, |menu, cx| {
                                 menu.pin(at, move |_, _| preview.clone().into_any_element(), cx)
                             });

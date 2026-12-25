@@ -1,6 +1,6 @@
 use femme_proto::state::{Item as Entry_, ItemKind, ItemStatus, Row};
 use femme_proto::Id;
-use gpui::{size, Entity, RenderImage, TestAppContext, VisualTestContext};
+use gpui::{size, RenderImage, TestAppContext, VisualTestContext};
 
 use super::*;
 use crate::picture::tests::{pass, png, textures, trace, RED};
@@ -107,6 +107,28 @@ fn the_pictures_of_a_chat_that_is_left_are_freed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_previews_copy_is_made_when_it_opens_and_goes_with_it(cx: &mut TestAppContext) {
+    let (chat, cx) = chat(1, cx);
+    arrive(&chat, cx);
+    let preview = chat.update(cx, |t, cx| match t.thumbs.values().next() {
+        Some(Thumb::Ready { image, copies, .. }) => Preview::open("a.png", image, copies, cx),
+        _ => panic!("no picture"),
+    });
+    assert!(preview.read_with(cx, |p, cx| {
+        p.stand_in.is_some() && p.sharp.read(cx).in_box(preview_box()).is_none()
+    }));
+    cx.run_until_parked();
+    let sharp = preview.read_with(cx, |p, cx| {
+        p.sharp.read(cx).in_box(preview_box()).expect("it is made")
+    });
+    let image = Arc::downgrade(&sharp.image);
+    drop((sharp, preview));
+    cx.update(|_, _| {});
+    pass(1000, cx);
+    assert_eq!(image.strong_count(), 0);
+}
+
+#[gpui::test]
 fn a_picture_that_is_ready_after_its_chat_was_left_is_not_kept(cx: &mut TestAppContext) {
     let (chat, cx) = chat(1, cx);
     chat.update(cx, |t, cx| {
@@ -137,7 +159,7 @@ fn another_screen_gets_copies_of_its_own_and_the_old_ones_go(cx: &mut TestAppCon
 #[test]
 fn a_thumbnail_and_its_preview_fit_inside_their_rules() {
     for side in [(THUMB, THUMB), SHOWN] {
-        let [Fit::Whole(w, h), Fit::Whole(pw, ph)] = boxes(side)[..] else {
+        let (Fit::Whole(w, h), Fit::Whole(pw, ph)) = (thumb_box(side), preview_box()) else {
             panic!("two whole boxes");
         };
         assert!(w < side.0 && h < side.1);
