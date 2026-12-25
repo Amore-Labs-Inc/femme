@@ -19,13 +19,20 @@ const ASKS: f64 = 0.4;
 /// Below this one it does not, for sure.
 const REPORTS: f64 = 0.2;
 
+/// How many of the last lines are looked at when the router does not answer.
+const LAST: usize = 10;
+/// What opens a list to pick from, English and Turkish.
+const PICKS: [&str; 9] = [
+    "option", "ways", "pick", "choose", "choice", "which", "yol", "hangi", "seç",
+];
+
 /// How a turn ended.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Ending {
     /// With a report: its push can be missed.
     #[default]
     Finished,
-    /// It may ask the user something: pushed as `finished`, and always sent.
+    /// It may ask the user something: pushed as `finished`, and held back less.
     Unsure,
     /// It waits for the user's answer.
     Asks,
@@ -63,28 +70,49 @@ pub(crate) async fn ending(cfg: &Config, said: &str) -> Ending {
     if said.trim().is_empty() {
         return Ending::Finished;
     }
-    if !s.asks || jev::key(&cfg.home).is_none() {
-        return unread(said);
-    }
-    read(probability(cfg, &s, said).await)
+    let p = match s.asks {
+        true => probability(cfg, &s, said).await,
+        false => None,
+    };
+    read(p, said)
 }
 
-/// The router was asked: no answer leaves it open.
-fn read(p: Option<f64>) -> Ending {
+/// How `said` ended, by the router's `p`. Without one (no key, no answer in time) only a sign of a
+/// question leaves it open: every turn would else be sent while the router is down.
+fn read(p: Option<f64>, said: &str) -> Ending {
     match p {
         Some(p) if p >= ASKS => Ending::Asks,
         Some(p) if p < REPORTS => Ending::Finished,
+        None if !may_ask(said) => Ending::Finished,
         _ => Ending::Unsure,
     }
 }
 
-/// There is no router to ask: a question mark leaves it open.
-fn unread(said: &str) -> Ending {
-    if tail(said).contains('?') {
-        Ending::Unsure
-    } else {
-        Ending::Finished
-    }
+/// A question mark outside code, or a list opened as one to pick from, in the last lines.
+fn may_ask(said: &str) -> bool {
+    // what stands between backticks, one or three, is at the odd places
+    let text: Vec<&str> = said.split('`').step_by(2).collect();
+    let text = text.join(" ");
+    let mut last: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    last.drain(..last.len().saturating_sub(LAST));
+    let picks = |l: &str| {
+        let l = l.to_lowercase();
+        PICKS.iter().any(|w| l.contains(w))
+    };
+    last.iter().any(|l| l.contains('?'))
+        || last
+            .windows(2)
+            .any(|w| !item(w[0]) && item(w[1]) && picks(w[0]))
+}
+
+/// A line of a list: `- a`, `2. b`, `A) c`.
+fn item(line: &str) -> bool {
+    let first = line.split_whitespace().next().unwrap_or_default();
+    let mark = first.strip_suffix(['.', ')']);
+    matches!(first, "-" | "*" | "•")
+        || mark.is_some_and(|m| {
+            (1..=2).contains(&m.chars().count()) && m.chars().all(char::is_alphanumeric)
+        })
 }
 
 /// `femmed route asks`: `{"text": ...}` in, the probability out.
@@ -108,30 +136,57 @@ mod tests {
 
     #[test]
     fn in_doubt_it_may_ask() {
-        assert_eq!(read(Some(0.4)), Ending::Asks);
-        assert_eq!(read(Some(0.39)), Ending::Unsure);
-        assert_eq!(read(Some(0.2)), Ending::Unsure);
-        assert_eq!(read(Some(0.19)), Ending::Finished);
-        assert_eq!(read(None), Ending::Unsure, "no answer");
-        assert_eq!(unread("Shall I push? All is green."), Ending::Unsure);
-        assert_eq!(unread("All is green."), Ending::Finished);
+        assert_eq!(read(Some(0.4), ""), Ending::Asks);
+        assert_eq!(read(Some(0.39), ""), Ending::Unsure);
+        assert_eq!(read(Some(0.2), ""), Ending::Unsure);
+        assert_eq!(read(Some(0.19), "Why? It was full."), Ending::Finished);
+    }
+
+    #[test]
+    fn without_an_answer_only_a_sign_of_a_question_may_ask() {
+        for asks in [
+            "Shall I push? All is green.",
+            "Three ways:\n\n1. keep\n2. drop\n\nI would take 2.",
+            "Seçenekler:\nA) iade\nB) yenisi",
+        ] {
+            assert_eq!(read(None, asks), Ending::Unsure, "{asks}");
+        }
+        let long_ago = format!("Why did it fail?\n{}", "It was full.\n".repeat(12));
+        for reports in [
+            "All is green.",
+            "Three changes:\n1. faster\n2. blue",
+            "It reads `is_ok()?` now.",
+            &long_ago,
+        ] {
+            assert_eq!(read(None, reports), Ending::Finished, "{reports}");
+        }
     }
 
     /// Made-up endings, each with what it is and what the router answered to these instructions on
     /// 2026-12-25. Ask it again when the instructions change (`femmed route asks`).
     #[test]
     fn no_question_is_lost_and_few_reports_ask() {
-        let endings: Vec<(&str, Ending)> = include_str!("asks_endings.tsv")
+        let endings: Vec<(&str, Option<f64>, String)> = include_str!("asks_endings.tsv")
             .lines()
             .map(|l| {
                 let mut f = l.splitn(3, '\t');
-                let kind = f.next().unwrap();
-                (kind, read(f.next().unwrap().parse().ok()))
+                let (kind, p) = (f.next().unwrap(), f.next().unwrap().parse().ok());
+                (kind, p, f.next().unwrap().replace("\\n", "\n"))
             })
             .collect();
-        let count = |kind, ending| endings.iter().filter(|e| **e == (kind, ending)).count();
-        let of = |kind| [Ending::Asks, Ending::Unsure, Ending::Finished].map(|e| count(kind, e));
+        let count = |kind, ending, router: bool| {
+            endings
+                .iter()
+                .filter(|(k, p, said)| *k == kind && read(p.filter(|_| router), said) == ending)
+                .count()
+        };
+        let all = [Ending::Asks, Ending::Unsure, Ending::Finished];
+        let of = |kind| all.map(|e| count(kind, e, true));
         assert_eq!(of("asks"), [32, 0, 0]);
         assert_eq!(of("reports"), [3, 3, 20]);
+        // the router is off: the signs alone
+        let of = |kind| all.map(|e| count(kind, e, false));
+        assert_eq!(of("asks"), [0, 18, 14]);
+        assert_eq!(of("reports"), [0, 5, 21]);
     }
 }
