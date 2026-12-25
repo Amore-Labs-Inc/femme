@@ -309,6 +309,17 @@ fn a_click_opens_whom_it_hits(cx: &mut TestAppContext) {
     assert_eq!(pair.as_deref(), Some("femme"));
 }
 
+#[test]
+fn the_seats_of_a_pair_are_named_without_the_pairs_name() {
+    use super::over::pair_seat;
+    assert_eq!(pair_seat("Inference", "Inference · Neon"), "Neon");
+    assert_eq!(pair_seat("Inference", "Inference · DeepSeek"), "DeepSeek");
+    // Named some other way, or with nothing after the pair's name: the name stays as it is.
+    assert_eq!(pair_seat("Inference", "Neon"), "Neon");
+    assert_eq!(pair_seat("Inference", "Inference · "), "Inference · ");
+    assert_eq!(pair_seat("Inference", "Inference"), "Inference");
+}
+
 #[gpui::test]
 fn down_with_nobody_below_goes_into_the_persons_chats(cx: &mut TestAppContext) {
     let mut s = stage(cx, "crowd", ROOM);

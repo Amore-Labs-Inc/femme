@@ -144,10 +144,14 @@ impl OrgView {
             };
             let mut heads: Vec<Spot> = Vec::new();
             for (lead, s) in art.scene.seated(p) {
-                let name = if p.is_pair() { s.title() } else { &p.title };
+                let name = if p.is_pair() {
+                    pair_seat(&p.title, s.title())
+                } else {
+                    p.title.clone()
+                };
                 let name = match s.state {
                     SeatState::None => format!("{name} (not started)"),
-                    _ => name.to_owned(),
+                    _ => name,
                 };
                 let here = here && !p.is_pair();
                 let spot = over_mark(&lead.seat);
@@ -312,6 +316,16 @@ impl OrgView {
                     cx.notify();
                 }))
         })
+    }
+}
+
+/// The name of one seat of a pair, under the pair's own name: `Inference · Neon` is `Neon`, so the two
+/// seats' names do not run into each other. A seat named some other way keeps its name.
+pub(super) fn pair_seat(pair: &str, title: &str) -> String {
+    let own = format!("{} · ", pair.trim());
+    match title.strip_prefix(&own).map(str::trim) {
+        Some(short) if !short.is_empty() => short.to_owned(),
+        _ => title.to_owned(),
     }
 }
 
