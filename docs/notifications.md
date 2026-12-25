@@ -11,7 +11,7 @@ ntfy.sh takes 250 messages a day from one server address without an account, and
 
 "finished" is not sent for a chat that belongs to a manager in the org chart when that manager gave it the work (or started it): the manager tells you what came of it, and the manager's own "finished" is sent. It is sent when you wrote to the chat yourself, when the manager has no chat, and when the turn failed. A question, "needs you" and "asks you", is always sent.
 
-"asks you" is a turn that ended with a question in plain text. It goes to every phone that takes "needs you" or "finished". The [router](router.md) reads the end of the answer. When it is not sure, or does not answer, the push says "finished" but is always sent, on a day nearly used up and for a manager's worker too.
+"asks you" is a turn that ended with a question in plain text. It goes to every phone that takes "needs you" or "finished". The [router](router.md) reads the end of the answer. When it is not sure, or does not answer, the push says "finished" and goes to the phones that take "finished", on a day nearly used up and for a manager's worker too.
 
 When a question cannot be delivered (no network, ntfy is slow or down), FEMME tries four more times over about eight minutes, and stops as soon as you answer, mute the session or remove the phone. It first looks whether ntfy has the push after all, so you do not get it twice. When ntfy says the day is used up it does not try again. A failed "finished" is not repeated.
 
@@ -20,6 +20,7 @@ Known limits:
 - A restart of the daemon forgets the tries that are left.
 - Now and then a report is taken for a question ("let me know if anything looks off") and comes as "asks you", at the higher priority.
 - When ntfy gives no clear answer and does not show its messages either, the push is not repeated: rather lost than sent twice.
+- An ntfy server of your own that keeps no messages (its cache is off) can send one twice.
 
 ## Claude's own pushes
 
