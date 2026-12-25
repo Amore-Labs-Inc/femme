@@ -103,6 +103,14 @@ impl State {
     }
 }
 
+impl State {
+    /// The messages of a round that is gone are not sent any more.
+    pub(super) fn not_owed(&mut self, round: &str) {
+        let of_it = |o: &Owed| matches!(&o.what, What::Side { round: r, .. } if r == round);
+        self.owed.retain(|o| !of_it(o));
+    }
+}
+
 /// Who waits to hear how handing a message over went.
 pub(super) type Outcomes = Mutex<HashMap<String, oneshot::Sender<Result<(), String>>>>;
 
@@ -155,10 +163,16 @@ async fn hand_over(d: &Daemon, o: &Owed) -> Result<(), String> {
             return Err(UNSURE.to_owned());
         }
     }
+    let mut owed = false;
     d.org.change_if(|st| {
-        let mine = st.owed.iter_mut().find(|x| x.op == o.op && !x.begun);
-        mine.map(|x| x.begun = true).is_some()
+        let mine = st.owed.iter_mut().find(|x| x.op == o.op);
+        owed = mine.is_some();
+        mine.is_some_and(|x| !std::mem::replace(&mut x.begun, true))
     });
+    if !owed {
+        // the user went elsewhere with it while the chat was looked at
+        return Err(NEVER_SENT.to_owned());
+    }
     deliver(d, o.sid, &o.text, &o.blobs, op)
         .await
         .map_err(|e| plain(d, o.sid, &e))

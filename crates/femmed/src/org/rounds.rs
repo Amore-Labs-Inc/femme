@@ -392,6 +392,11 @@ pub(super) async fn send(
         no: MAIN,
     };
     let until = tokio::time::Instant::now() + START_WAIT;
+    let is_owed = || {
+        let op = op.map(|op| op.to_string());
+        d.org.read(|st| outbox::is_owed(st, op.as_deref()))
+    };
+    let owed = is_owed();
     loop {
         let how = PromptHow::Queue;
         match d
@@ -400,6 +405,10 @@ pub(super) async fn send(
         {
             Err(CoreError::Busy) if tokio::time::Instant::now() < until => {
                 tokio::time::sleep(Duration::from_secs(1)).await;
+                // the user went elsewhere with it meanwhile
+                if owed && !is_owed() {
+                    return Err(CoreError::NotFound);
+                }
             }
             other => return other,
         }

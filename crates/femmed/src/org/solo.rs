@@ -26,6 +26,8 @@ use crate::headless::handoff::{RECORD, RECORD_END};
 pub(super) const FIGHT: &str = "fight";
 /// Talks kept per person.
 const TALKS_KEPT: usize = 60;
+/// How many ids of messages the user went elsewhere with are kept.
+const LEFT_KEPT: usize = 200;
 /// How many of a chat's newest turns are looked at for something new.
 pub(super) const NEWEST: usize = 8;
 /// The longest one answer is kept here; the whole one is in its chat.
@@ -78,6 +80,11 @@ pub(crate) struct Talk {
 }
 
 impl Talk {
+    /// The user said it; else the lead spoke by itself.
+    pub(super) fn asked(&self) -> bool {
+        !self.text.is_empty() || !self.files.is_empty()
+    }
+
     pub(super) fn shown(&self) -> Value {
         json!({
             "id": self.id, "seat": self.seat, "text": self.text, "files": self.files,
@@ -185,27 +192,31 @@ impl State {
         }
     }
 
-    /// Takes the newest message out when it went to the lead `sid` alone. False when it was a round.
-    pub(super) fn leave_talk(&mut self, sid: Sid) -> bool {
-        let Some((person, seat)) = self
+    /// Takes the newest message out when it went to the lead `sid` alone, and gives it back. `None`
+    /// when it was a round. Its row stays in the chat and is no talk again ([`State::left`]).
+    pub(super) fn leave_talk(&mut self, sid: Sid) -> Option<Talk> {
+        let (person, seat) = self
             .seat_of(sid)
-            .map(|(p, s)| (p.id.clone(), s.key.clone()))
-        else {
-            return false;
-        };
+            .map(|(p, s)| (p.id.clone(), s.key.clone()))?;
         let round = self.rounds.get(&person).and_then(|all| all.last());
         let round = round.map_or(0, |r| r.at);
-        let Some(all) = self.talks.get_mut(&person) else {
-            return false;
-        };
-        let newest = all.iter().rposition(|t| !t.text.is_empty());
-        match newest {
-            Some(i) if all[i].at > round && all[i].seat == seat => {
-                all.remove(i);
-                true
-            }
-            _ => false,
+        let all = self.talks.get_mut(&person)?;
+        let i = all.iter().rposition(|t| t.asked())?;
+        if all[i].at <= round || all[i].seat != seat {
+            return None;
         }
+        let t = all.remove(i);
+        self.owed.retain(|o| Some(&o.op) != t.op.as_ref());
+        self.left.extend(t.op.iter().chain(&t.items).cloned());
+        let over = self.left.len().saturating_sub(LEFT_KEPT);
+        self.left.drain(..over);
+        Some(t)
+    }
+
+    /// Whether the user went elsewhere with the message `t` was asked.
+    fn has_left(&self, t: &Turn) -> bool {
+        let gone = |id: &String| *id == t.item || Some(id) == t.op.as_ref();
+        self.left.iter().any(gone)
     }
 
     /// Whether what a lead says after a worker's report belongs under the round it runs. Once the
@@ -404,6 +415,10 @@ pub(super) fn missed(d: &Daemon, sid: Sid) -> Option<Missed> {
     let (mut out, mut seq, mut held) = (Vec::<Entry>::new(), from, false);
     for t in turns(d, handle_of, 1, from) {
         let Some(read) = t.read else { continue };
+        if d.org.read(|st| st.has_left(&t)) {
+            seq = seq.max(t.last_seq());
+            continue;
+        }
         let new = |seq: u64| seq > from;
         let round = |tag: &str| d.org.read(|st| st.round_by(tag).cloned());
         let mut tell = |who: Option<&str>, text: String| {
@@ -620,6 +635,9 @@ fn take(st: &mut State, person: &str, seat: &str, t: &Turn) {
         _ if said.is_empty() => (Doing::Done, Some(t.why())),
         _ => (Doing::Done, None),
     };
+    if st.has_left(t) {
+        return;
+    }
     let all = st.talks.entry(person.to_owned()).or_default();
     let mine = all.iter_mut().find(|x| {
         x.seat == seat && (x.items.contains(&t.item) || (t.op.is_some() && x.op == t.op))

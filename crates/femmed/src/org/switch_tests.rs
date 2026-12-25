@@ -660,6 +660,42 @@ async fn a_round_taken_back_in_one_chat_opens_with_the_other_answer() {
 }
 
 #[tokio::test]
+async fn a_message_the_user_moved_elsewhere_does_not_come_back() {
+    let p = Pair::new();
+    p.turn_to("opus").await;
+    p.say("the lease of the flat").await;
+    p.opus.nth(1).await;
+    solo::hear(&p.d, p.opus.sid);
+    let offer = json!({ "from": p.opus.sid.to_string(), "to": "desk", "why": "it is theirs" });
+    let offer = p.does("move", offer).await["id"].clone();
+    // nobody can start at the desk here: what matters is what stays behind
+    p.post("offer", json!({ "id": offer, "go": true })).await;
+    assert!(p.talks().is_empty());
+
+    p.opus.ends(json!("Interrupted"));
+    solo::hear(&p.d, p.opus.sid);
+    assert!(p.talks().is_empty(), "{:#?}", p.talks());
+    p.turn_to("astra").await;
+    p.say("hello").await;
+    assert!(p.astra.nth(1).await.before.is_none());
+}
+
+#[tokio::test]
+async fn a_message_moved_before_it_was_sent_is_not_sent() {
+    let p = Pair::new();
+    p.turn_to("opus").await;
+    p.opus.is_busy();
+    p.say("the lease of the flat").await;
+    p.opus.was_asked().await;
+    let offer = json!({ "from": p.opus.sid.to_string(), "to": "desk", "why": "it is theirs" });
+    let offer = p.does("move", offer).await["id"].clone();
+    p.post("offer", json!({ "id": offer, "go": true })).await;
+    *p.opus.busy.lock().unwrap() = None;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(p.opus.got().is_empty() && p.talks().is_empty());
+}
+
+#[tokio::test]
 async fn an_answer_to_a_blind_round_is_held_back_until_the_other_has_answered() {
     let p = Pair::new();
     let id = p.say("an idea").await["round"].clone();

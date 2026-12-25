@@ -8,6 +8,7 @@ use femme_proto::Sid;
 use serde_json::{json, Value};
 
 use super::rounds::{oops, say, send};
+use super::solo::Talk;
 use super::turns::text_of;
 use super::{at, bad, new_id, Offer, Round, Said, State};
 use crate::core::Core;
@@ -357,9 +358,12 @@ pub(super) async fn answer(d: &Daemon, id: &str, go: bool) -> Said {
         }
         return Ok(json!({}));
     }
-    let said = last_words(d, o.from);
     let from = d.session(o.from).map_err(oops)?;
-    leave(d, o.from).await;
+    // before it is stopped: a message still on its way is not in the chat
+    let (said, blobs) = match leave(d, o.from).await {
+        Some(t) => (t.text, t.blobs),
+        None => (last_words(d, o.from), Vec::new()),
+    };
     let note = format!(
         "{MOVED} from chat {} \"{}\": {}. `femmed read {}` shows what was said there.)",
         from.handle,
@@ -367,28 +371,30 @@ pub(super) async fn answer(d: &Daemon, id: &str, go: bool) -> Said {
         o.why,
         from.handle,
     );
-    say(d, (&o.to, None), &said, Vec::new(), &[], &note).await
+    say(d, (&o.to, None), &said, blobs, &[], &note).await
 }
 
 /// The user goes elsewhere with their message: whoever works on it here stops, both leads if it
-/// was a round, and the round goes, or the message to one lead alone.
-async fn leave(d: &Daemon, from: Sid) {
-    let sids: Vec<Sid> = d.org.change(|st| {
-        if st.leave_talk(from) {
-            return vec![from];
+/// was a round, and the round goes, or the message to one lead alone, which is given back.
+async fn leave(d: &Daemon, from: Sid) -> Option<Talk> {
+    let (talk, sids) = d.org.change(|st| {
+        if let Some(t) = st.leave_talk(from) {
+            return (Some(t), vec![from]);
         }
         let Some((id, sids)) = st.seat_of(from).map(|(p, _)| {
             let all = p.seats.iter().filter_map(|s| s.sid).collect();
             (p.id.clone(), all)
         }) else {
-            return vec![from];
+            return (None, vec![from]);
         };
         if let Some(rounds) = st.rounds.get_mut(&id) {
             if rounds.last().is_some_and(Round::untouched) {
-                rounds.pop();
+                if let Some(r) = rounds.pop() {
+                    st.not_owed(&r.id);
+                }
             }
         }
-        sids
+        (None, sids)
     });
     for sid in sids {
         let works = d
@@ -400,6 +406,7 @@ async fn leave(d: &Daemon, from: Sid) {
             }
         }
     }
+    talk
 }
 
 /// The last thing the user wrote in a chat, without a round's mark.

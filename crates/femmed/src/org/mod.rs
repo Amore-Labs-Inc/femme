@@ -94,6 +94,9 @@ pub(crate) struct State {
     pub heard: BTreeMap<Sid, i64>,
     /// What is still to be handed to a co-lead's chat, oldest first.
     pub owed: Vec<Owed>,
+    /// Messages the user went elsewhere with (Go on an offer), by what they were sent under and
+    /// their row: they stay in the chat and are not shown again.
+    pub left: Vec<String>,
 }
 
 impl State {
