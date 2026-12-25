@@ -220,9 +220,14 @@ impl Lightbox {
             ..
         }) = self.open.take()
         {
-            for image in p.images() {
-                cx.drop_image(image, None);
-            }
+            // The window that shows these frames may be out of the app during this event: they are
+            // let go once the event is over, when every window is back.
+            let images = p.images();
+            cx.defer(move |cx| {
+                for image in images {
+                    cx.drop_image(image, None);
+                }
+            });
         }
     }
 
