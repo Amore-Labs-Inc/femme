@@ -11,7 +11,8 @@ an ordinary chat on one model) and a notebook of what the user wants. Every othe
   checks what comes back against the request before the user sees it. It may read and look things up.
 - A person with two seats is a pair of **co-leads**: every message goes to both, neither sees the
   other's answer, and each answers with its counterpoint, if it has a real one, and a pitch of its
-  own (a **round**, below). Small things belong in a one-off chat, not here.
+  own (a **round**, below). Small things belong in a one-off chat, not here. The **switch** (below)
+  can send the messages to one of them alone instead.
 - Nobody disagrees for the sake of it. A counterpoint names what would go wrong and why; with
   none, the honest answer is that the idea holds. The same goes for the fight, where giving the
   other side a point is a good answer, and for whoever checks the work.
@@ -53,6 +54,39 @@ an ordinary chat on one model) and a notebook of what the user wants. Every othe
   everyone at the next deploy.
 - `~/org/<person>/NOTEBOOK.md`: the requirements, shared by co-leads. Private; never in a repo.
 - `~/org/<person>/<seat>/`: the seat's folder. `CLAUDE.md` and `AGENTS.md` in it say who it is.
+
+## The switch: one lead alone
+
+Above the message box of a pair is the switch: Astra | Fight | Opus, with both leads' heads. It always
+shows who gets the next message. Its value is kept per person on the daemon (`to` in `GET /api/org`: a
+seat's `key`, or `fight`, the default), so it survives a restart and stays until the user moves it.
+
+- `run with X` moves the switch to X by itself. From then on every message goes to X only, in the
+  same view and history. X answers like an ordinary chat: no round mark, no counterpoint and pitch.
+- Moving the switch wakes nobody and stops nothing. A turn that is already running is left to finish;
+  the switch counts from the next message.
+- Each message to one lead is kept as a **talk** (`talks` in `GET /api/org`), read back from that
+  lead's own chat, so its answer is there after a restart. A message the user types straight into a
+  lead's own chat counts as missed by the other lead (see the catch-up).
+- A lead that cannot answer (its limit is reached, or the turn failed) says so in the view with the
+  reason and a `say it again` button, and the switch stays where it is. The message is never passed to
+  the other lead and never lost.
+- While in solo, the check after a run still happens, but what it finds goes to the lead who ran it,
+  who tells the user. The other lead does not speak up in the view.
+
+### The catch-up
+
+A lead the user talks to alone does not hear the round, so the other one is caught up when it is next
+spoken to. FEMME copies over what it has not seen, once: the user's messages and the other lead's
+answers, as they were, under the heading that they are a record of what was said, not requests to act
+on. No lead summarises itself, and tool calls are left out.
+
+- The record keeps the newest part, up to about 24,000 characters. What was left out is named, with
+  `femmed read <chat>` to read it.
+- Nothing blind is given: while a round is blind, no lead gets the other's answer to it; a fight shot
+  still on is held back as well. A lead in a round never sees the other's answer before its own.
+- The position is kept per lead (`caught` in the state). A message that never reached the lead gives
+  nothing, so the record is given again with the next one.
 
 ## The API (over `Req::BoardApi`, so an older daemon answers 404 and the app hides the org)
 
@@ -96,7 +130,9 @@ A round:
 
 | Call | Body | Does |
 |---|---|---|
-| `POST /api/org/say` | `{person, text, files: [{name, blob}]}` | co-leads: starts a round; one seat: prompts it. Answers `{round}` or `{sid}` |
+| `POST /api/org/say` | `{person, text, files: [{name, blob}]}` | co-leads: starts a round, or with the switch on one of them, a talk to that one; one seat: prompts it. Answers `{round}`, `{talk}` or `{sid}` |
+| `POST /api/org/talk` | `{person, to}` | moves the switch: a seat's `key`, or `fight`. Wakes nobody |
+| `POST /api/org/again` | `{talk}` | says a failed or stopped talk again, to the same lead |
 | `POST /api/org/keep` | `{round, line, on}` | puts a line in the plan, or takes it out |
 | `POST /api/org/peek` | `{round}` | opens a blind round early |
 | `POST /api/org/fight` | `{round}` | shows each side the other's answer; each takes one shot |
@@ -107,6 +143,10 @@ A round:
 
 A file is `{name, blob}` with the blob's hash in hex, uploaded first (`Req::BlobPut`), or a path on
 the box as a string. An offer's `from` may be either seat of a pair of co-leads.
+
+A talk, in `talks` per person: `{ "id", "seat", "text", "files", "at", "state":
+"waiting|working|done|stopped|failed", "said": [{ "text", "at" }], "why" }`. A person's `to` is the
+switch (`fight` or a seat's `key`).
 
 An error is `{ "error": "words for the user" }` with a 4xx status.
 

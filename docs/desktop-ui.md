@@ -839,7 +839,7 @@ teal for the hourly rest, yellow for the blinking exercise (`heart::colour`).
 With an org on the daemon (`docs/org.md`: a few people the user talks with, each owning an area) the
 app gets its own screens for it, in the look of a fighting game's character select. A daemon without
 one answers 404 and the app is as it was. Pictures only: `FEMME_ORG_FIXTURE=<scene>` (`start`, `blind`,
-`open`, `fight`, `run`) puts an invented org in the app that thinks, answers and moves by itself and
+`open`, `fight`, `run`, `astra`, `solo`, `limit`) puts an invented org in the app that thinks, answers and moves by itself and
 sends nothing anywhere.
 
 - **Heads** (`org/head.rs`): each seat is a pixel head kept as a text grid (`desktop/assets/org/`, its
@@ -855,6 +855,11 @@ sends nothing anywhere.
   a box with a `vs`. Arrows move the `1P` cursor (Down goes into the branches), Enter or a click opens,
   the pointer resting on somebody moves the cursor there, Esc goes back to the chat. A chat dragged
   from the sidebar or from the branches onto a person is filed there.
+- **The switch** (`org/view/switch.rs`): above the message box of a pair, Astra | Fight | Opus with the
+  leads' heads. The lit part is who gets the next message; a hint under it says so. A click moves it
+  (`POST /api/org/talk`); `run with X` moves it too. On one lead, the header reads SOLO and the other
+  lead steps back. The messages to one lead alone are drawn in `org/view/talk.rs`, in one window with
+  its answers, a `its own chat` link, and `say it again` on a failed one.
 - **The versus screen** (`org/view/versus.rs`, `round.rs`): what opens for a person with two seats. The
   leads stand left and right with their score (lines kept), the idea is in the middle, and one composer
   below speaks to both (`say it to both`; pictures, files, dictation and the draft work as in a chat).
