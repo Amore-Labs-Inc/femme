@@ -489,7 +489,7 @@ async fn spawn_hook(cfg: &Config, s: &Settings, hook: &Value) -> Option<String> 
             return None;
         }
         Err(e) => {
-            row["error"] = json!(e);
+            row["error"] = json!(e.to_string());
             append(cfg, LOG, row);
             return None;
         }

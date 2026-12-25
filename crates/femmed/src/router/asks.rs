@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+use femme_proto::Sid;
 use serde_json::{json, Value};
 
 use super::{jev, Settings};
@@ -22,8 +23,23 @@ const REPORTS: f64 = 0.2;
 /// How many of the last lines are looked at when the router does not answer.
 const LAST: usize = 10;
 /// What opens a list to pick from, English and Turkish.
-const PICKS: [&str; 9] = [
-    "option", "ways", "pick", "choose", "choice", "which", "yol", "hangi", "seç",
+const PICKS: [&str; 16] = [
+    "option",
+    "options",
+    "ways",
+    "pick",
+    "choose",
+    "choice",
+    "choices",
+    "which",
+    "yol",
+    "hangi",
+    "hangisi",
+    "hangisini",
+    "seç",
+    "seçin",
+    "seçenek",
+    "seçenekler",
 ];
 
 /// How a turn ended.
@@ -43,9 +59,8 @@ pub(crate) fn tail(said: &str) -> String {
     said.chars().skip(skip).collect()
 }
 
-/// The probability that `said` ends by asking the user; `None` without a key or an answer.
-pub(crate) async fn probability(cfg: &Config, s: &Settings, said: &str) -> Option<f64> {
-    let key = jev::key(&cfg.home)?;
+/// The probability that `said` ends by asking the user, or why there is none.
+async fn probability(key: &str, s: &Settings, said: &str) -> Result<f64, String> {
     let question = json!({"asks": {
         "type": "noul",
         "instructions": "The message leaves something for the user to answer, choose, allow or do: a question to the user anywhere in it (also 'want me to ...?', 'may I ...?'), a list of choices to pick from, or a request such as 'tell me when ...'. A question the message answers itself, a quoted question, or a plain report of finished work is not that.",
@@ -54,25 +69,32 @@ pub(crate) async fn probability(cfg: &Config, s: &Settings, said: &str) -> Optio
     let answers = jev::ask(
         &s.endpoint,
         &s.model,
-        &key,
+        key,
         &state,
         question,
         Duration::from_millis(s.timeout_ms),
     )
     .await
-    .ok()?;
-    answers["asks"]["noul"].as_f64()
+    .map_err(|e| e.why)?;
+    answers["asks"]["noul"]
+        .as_f64()
+        .ok_or_else(|| "no probability in it".to_owned())
 }
 
-/// How the turn that said `said` last ended.
-pub(crate) async fn ending(cfg: &Config, said: &str) -> Ending {
+/// How the turn of `sid` that said `said` last ended.
+pub(crate) async fn ending(cfg: &Config, sid: Sid, said: &str) -> Ending {
     let s = Settings::load(cfg);
     if said.trim().is_empty() {
         return Ending::Finished;
     }
-    let p = match s.asks {
-        true => probability(cfg, &s, said).await,
-        false => None,
+    let p = match jev::key(&cfg.home).filter(|_| s.asks) {
+        Some(key) => probability(&key, &s, said)
+            .await
+            .inspect_err(
+                |why| tracing::warn!(%sid, %why, "the router did not say how a turn ended"),
+            )
+            .ok(),
+        None => None,
     };
     read(p, said)
 }
@@ -97,7 +119,8 @@ fn may_ask(said: &str) -> bool {
     last.drain(..last.len().saturating_sub(LAST));
     let picks = |l: &str| {
         let l = l.to_lowercase();
-        PICKS.iter().any(|w| l.contains(w))
+        l.split(|c: char| !c.is_alphanumeric())
+            .any(|w| PICKS.contains(&w))
     };
     last.iter().any(|l| l.contains('?'))
         || last
@@ -117,7 +140,8 @@ fn item(line: &str) -> bool {
 
 /// `femmed route asks`: `{"text": ...}` in, the probability out.
 pub(crate) async fn cli(cfg: &Config, s: &Settings, asked: &Value) -> Option<String> {
-    let p = probability(cfg, s, asked["text"].as_str()?).await?;
+    let key = jev::key(&cfg.home)?;
+    let p = probability(&key, s, asked["text"].as_str()?).await.ok()?;
     Some(json!({"asks": p}).to_string())
 }
 
@@ -155,11 +179,44 @@ mod tests {
         for reports in [
             "All is green.",
             "Three changes:\n1. faster\n2. blue",
+            "Always on, the optional part too:\n1. faster\n2. blue",
             "It reads `is_ok()?` now.",
             &long_ago,
         ] {
             assert_eq!(read(None, reports), Ending::Finished, "{reports}");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_answer_says_why_and_never_the_text() {
+        const ASKED: &str = "Shall I tell the reviewer?";
+        let mut script = [
+            (200, r#"{"answers":{"asks":{"noul":0.9}}}"#),
+            (429, "you sent: Shall I tell the reviewer?"),
+            (200, "the reviewer"),
+        ]
+        .into_iter();
+        let s = Settings {
+            endpoint: crate::notify::tests::stub_by(move |_, _| {
+                script
+                    .next()
+                    .map(|(status, text)| (status, text.to_owned()))
+            }),
+            ..Settings::default()
+        };
+        assert_eq!(probability("k", &s, ASKED).await, Ok(0.9));
+        for why in ["status 429 Too Many Requests", "not JSON"] {
+            assert_eq!(probability("k", &s, ASKED).await, Err(why.to_owned()));
+        }
+
+        // a listener that never answers
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let s = Settings {
+            endpoint: format!("http://{}/", l.local_addr().unwrap()),
+            timeout_ms: 100,
+            ..Settings::default()
+        };
+        assert_eq!(probability("k", &s, ASKED).await, Err("timeout".to_owned()));
     }
 
     /// Made-up endings, each with what it is and what the router answered to these instructions on

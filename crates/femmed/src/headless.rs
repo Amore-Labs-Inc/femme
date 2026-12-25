@@ -2086,7 +2086,7 @@ impl Actor {
             self.ending = match self.said.take() {
                 Some(said) => {
                     crate::router::hint::said(&self.sid.to_string(), &said);
-                    crate::router::asks::ending(&d.cfg, &said).await
+                    crate::router::asks::ending(&d.cfg, self.sid, &said).await
                 }
                 None => Ending::Finished,
             };

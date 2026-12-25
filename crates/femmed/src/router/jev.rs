@@ -28,6 +28,45 @@ pub(crate) fn key(home: &Path) -> Option<String> {
         .filter(|k| !k.is_empty())
 }
 
+/// Why the model gave no answer.
+#[derive(Debug)]
+pub(crate) struct NoAnswer {
+    /// In words, fit for a log: never what was asked or answered.
+    pub why: String,
+    /// The start of what it said: it may echo the state.
+    said: String,
+}
+
+impl NoAnswer {
+    fn new(why: impl Into<String>) -> NoAnswer {
+        NoAnswer {
+            why: why.into(),
+            said: String::new(),
+        }
+    }
+}
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the decision model gave no answer: {}", self.why)?;
+        if !self.said.is_empty() {
+            write!(f, ": {}", self.said)?;
+        }
+        Ok(())
+    }
+}
+
+/// A failed request in words.
+fn why(e: &reqwest::Error) -> &'static str {
+    if e.is_timeout() {
+        "timeout"
+    } else if e.is_connect() {
+        "no connection"
+    } else {
+        "the connection broke"
+    }
+}
+
 /// The model's answers to `questions` about `state`, under the questions' names.
 pub(crate) async fn ask(
     endpoint: &str,
@@ -36,11 +75,11 @@ pub(crate) async fn ask(
     state: &Value,
     questions: Value,
     timeout: Duration,
-) -> Result<Value, String> {
+) -> Result<Value, NoAnswer> {
     let http = reqwest::Client::builder()
         .timeout(timeout)
         .build()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| NoAnswer::new(e.to_string()))?;
     let body = json!({"model": model, "state": state.to_string(), "questions": questions});
     let res = http
         .post(endpoint)
@@ -48,18 +87,19 @@ pub(crate) async fn ask(
         .json(&body)
         .send()
         .await
-        .map_err(|e| format!("cannot reach the decision model: {e}"))?;
+        .map_err(|e| NoAnswer::new(why(&e)))?;
     let status = res.status();
-    let text = res.text().await.map_err(|e| e.to_string())?;
+    let text = res.text().await.map_err(|e| NoAnswer::new(why(&e)))?;
     if !status.is_success() {
-        // Only the start: an error may echo the state.
-        let head: String = text.chars().take(120).collect();
-        return Err(format!("the decision model refused ({status}): {head}"));
+        return Err(NoAnswer {
+            why: format!("status {status}"),
+            said: text.chars().take(120).collect(),
+        });
     }
-    let mut v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let mut v: Value = serde_json::from_str(&text).map_err(|_| NoAnswer::new("not JSON"))?;
     match v["answers"].take() {
         a @ Value::Object(_) => Ok(a),
-        _ => Err("the decision model gave no answers".to_owned()),
+        _ => Err(NoAnswer::new("no answers in it")),
     }
 }
 

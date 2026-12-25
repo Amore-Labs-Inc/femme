@@ -757,7 +757,7 @@ pub(crate) mod tests {
 
     /// An HTTP server on loopback: `answer` gets each request's first line and JSON body (null
     /// without one) and gives the status and text, or nothing to hang up without a word.
-    fn stub_by(
+    pub(crate) fn stub_by(
         mut answer: impl FnMut(&str, &serde_json::Value) -> Option<(u16, String)> + Send + 'static,
     ) -> String {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
