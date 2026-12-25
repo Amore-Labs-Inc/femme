@@ -208,6 +208,12 @@ scenes share nothing, not the seats, the number of places at a table or the way 
   the scene does not know. When the screen opens those who wait for the user get the first places, then
   those who work, then the newest; whoever sits keeps the place until the screen is closed, and an empty
   one goes to somebody who stands. The rest are counted at `more`: no branch is left out without a word.
+  A seat the scene has no name for (a manager moved to another model) takes that person's free place,
+  drawn as that place is; the places stay put while the screen is open, also when a chat's state changes.
+- **Keys.** Arrows go to the nearest person in that direction; Tab and Shift+Tab go round that person's
+  chats and `+N`. Enter opens what has the cursor. Down with nobody below goes into that person's chats,
+  and the arrows then walk the open list. A line under the picture (name, area, model and effort, state,
+  number of chats, "waits for you") is one row, and two rows under 1200 px wide.
 - **Loops and eggs.** At most ten loops. An egg plays once for its trigger (`plays` for another number) and
   is not there otherwise: `rare` (one at a time, after `everyMs`, by default two to six minutes), `hover`
   or `click` on its `hit`. A person is always in front of an egg for the mouse.
@@ -215,8 +221,8 @@ scenes share nothing, not the seats, the number of places at a table or the way 
   `coffee`; one that is not drawn yet is passed over. With two or more, a word in the title bar switches
   between them and back to `auto` (kept in `~/.local/state/femme/org-scene`). It never changes by itself
   while the screen is open.
-- **When it is not shown.** A scene that does not read whole (the log says why), a person or a seat it has
-  no place for, or a window with less than 960x660 device pixels for it: the tree. The pictures and their
+- **When it is not shown.** A scene that does not read whole (the log says why), a person it has no table
+  for (the log says why too), or a window with less than 960x660 device pixels for it: the tree. The pictures and their
   textures are given back when the screen closes, and no timer runs. Under the drawing board, with
   "reduce motion" and in low power nothing moves; the states still show.
 
