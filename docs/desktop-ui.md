@@ -536,6 +536,9 @@ Keep it current: when your module's public API changes, edit your section in the
   in the accent colour, the text as markdown; a reply follows under it like any turn. It arrives
   mid-turn when the session was busy (a `queued_command` in a TUI transcript) and sits where it
   came. (`transcript/rows.rs` `peer_row`.)
+- **A message a restart cut off**: one the daemon had saved and not handed to the agent when it
+  stopped (a deploy) no longer stays `queued` for good. Once the chat is back, in any chat and for
+  old ones too, it stands as not received, with `didn't get this · resend` under it.
 - **The agent shows a picture**: `femmed show <file> [caption]`, run inside a session (the holder
   sets `FEMME_SID`), uploads the file (`BlobPut`) and sends `Show`; the daemon keeps a copy in
   `<state>/uploads/<sid>/` and appends an assistant item whose text is the caption plus an
