@@ -55,7 +55,7 @@ impl OrgView {
                 px(0.),
             )
         });
-        let mine = (!t.text.is_empty()).then(|| {
+        let mine = t.asked().then(|| {
             let files = t.files.iter().map(|f| meta(format!("+ {f}")));
             div()
                 .flex()
@@ -196,7 +196,7 @@ impl OrgView {
             }
             _ => format!("{name} could not answer."),
         };
-        if t.text.is_empty() {
+        if !t.asked() {
             return told(line, None).into_any_element();
         }
         let kept = match (t.state, other) {

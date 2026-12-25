@@ -251,7 +251,7 @@ impl OrgView {
                 body["to"] = json!(p.to);
             }
             org.update(cx, |o, cx| {
-                let sent = o.post("say", body, cx);
+                let sent = o.say(body, cx);
                 cx.spawn(async move |_, _| sent.await.map(|_| ()))
             })
         });

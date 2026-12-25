@@ -15,6 +15,7 @@ mod reset;
 pub mod scene;
 pub mod source;
 mod turned;
+mod unsure;
 pub mod view;
 
 use std::time::Duration;
@@ -45,6 +46,7 @@ pub struct Org {
     failed: String,
     /// The switches the user has moved and the answers do not show yet.
     turned: turned::Turned,
+    unsure: unsure::Unsure,
     _poll: Task<()>,
 }
 
@@ -74,6 +76,7 @@ impl Org {
             trouble: None,
             failed: String::new(),
             turned: Default::default(),
+            unsure: Default::default(),
             _poll: poll,
         }
     }
@@ -148,6 +151,21 @@ impl Org {
                 }
             })
             .ok();
+            answer
+        })
+    }
+
+    /// Sends a message, under an id the daemon takes it once by ([`unsure`]).
+    pub fn say(&mut self, body: Value, cx: &mut Context<Self>) -> Task<Result<Value, String>> {
+        let id = self.unsure.id_for(&body);
+        let mut whole = body.clone();
+        whole["id"] = json!(id);
+        let sent = self.post("say", whole, cx);
+        cx.spawn(async move |this, cx| {
+            let answer = sent.await;
+            if answer.is_err() {
+                this.update(cx, |t, _| t.unsure.keep(body, id)).ok();
+            }
             answer
         })
     }

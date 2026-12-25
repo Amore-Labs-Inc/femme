@@ -437,6 +437,11 @@ pub struct Talk {
 }
 
 impl Talk {
+    /// The user said it; else the lead spoke by itself.
+    pub fn asked(&self) -> bool {
+        !self.text.is_empty() || !self.files.is_empty()
+    }
+
     /// Something may still come.
     pub fn is_on(&self) -> bool {
         matches!(self.state, TalkState::Waiting | TalkState::Working)
