@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::remote::Failure;
-use super::store::Account;
+use super::store::{Account, HoldEnded};
 use super::usage::Cached;
 use super::{
     effective_cap, lock, now, pretty, store, AccountTokens, CodexAccounts, State, PAST_EVERY_CAP,
@@ -35,12 +35,34 @@ fn over_cap(c: &Cached, a: &Account) -> bool {
     !has_room(c, a)
 }
 
-/// Whether the box must leave `a`: disabled, signed out, limited, or past a cap.
+/// Whether the box must leave `a`: it is out, or past a cap while the user does not hold it.
 fn must_leave(st: &State, a: &Account, now: i64) -> bool {
-    a.disabled
-        || st.revoked.contains(&a.number)
-        || limited(a, now)
-        || st.usage.get(&a.number).is_some_and(|c| over_cap(c, a))
+    out(st, a, now).is_some()
+        || (!st.book.held(a.number, now) && st.usage.get(&a.number).is_some_and(|c| over_cap(c, a)))
+}
+
+/// Why `a` cannot be run on at all, held by the user or not: disabled, signed out, or a window used
+/// up (a refused turn, or a reading of 100%).
+fn out(st: &State, a: &Account, now: i64) -> Option<&'static str> {
+    let full = |label: &str| {
+        st.usage
+            .get(&a.number)
+            .and_then(|c| c.used(label))
+            .is_some_and(|u| u >= 100.0)
+    };
+    if a.disabled {
+        Some("the account was disabled")
+    } else if st.revoked.contains(&a.number) {
+        Some("its sign-in ended")
+    } else if full("5h") {
+        Some("its 5-hour limit is reached")
+    } else if full("7d") {
+        Some("its weekly limit is reached")
+    } else if limited(a, now) {
+        Some("its usage limit is reached")
+    } else {
+        None
+    }
 }
 
 /// The moment account `a` has room again: its soonest reset among the windows holding it out (all
@@ -154,6 +176,31 @@ impl CodexAccounts {
         }
     }
 
+    /// Ends the user's hold when its account is out, and keeps why for its card.
+    fn end_user_hold(&self) {
+        let mut st = self.load();
+        let at = now();
+        let Some(h) = st.book.hold.clone().filter(|h| h.until > at) else {
+            return;
+        };
+        let Some(why) = st.book.find(h.account).and_then(|a| out(&st, a, at)) else {
+            return;
+        };
+        st.book.hold = None;
+        st.book.hold_ended = Some(HoldEnded {
+            account: h.account,
+            at,
+            why: why.to_owned(),
+        });
+        tracing::info!(
+            "codex accounts: account {}: the user's hold ended early: {why}",
+            h.account
+        );
+        if let Err(e) = self.persist(&st) {
+            tracing::warn!("codex accounts: ending a hold failed: {e}");
+        }
+    }
+
     /// The rotation rule, applied now (the caller holds `ops`): when the box is on an account it
     /// must leave, switch to the best other one. With none, the active account keeps the box and
     /// the problem `past every cap` when it is over a cap.
@@ -171,6 +218,7 @@ impl CodexAccounts {
             lock(&self.state).problem = None;
             return Ok(());
         }
+        self.end_user_hold();
         let skip: Vec<u32> = active.into_iter().collect();
         let moved = self.switch_to_best(&skip).await?;
         if moved.is_none() {
@@ -270,6 +318,7 @@ impl CodexAccounts {
             }
             n
         };
+        self.end_user_hold();
         let skip: Vec<u32> = held.into_iter().collect();
         let active = self.load().book.active;
         if let Some(m) = active.filter(|m| !skip.contains(m)) {

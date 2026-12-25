@@ -141,6 +141,9 @@ pub struct CodexAccounts {
     generation: watch::Sender<u64>,
 }
 
+/// How long the user's own switch holds an account, and how long the line about an early end shows.
+const HOLD_SECS: i64 = 2 * 3600;
+
 impl CodexAccounts {
     /// The daemon's accounts over the box's `home` and the daemon's `state_dir`. Nothing is read
     /// until the first call that needs the book.
@@ -303,6 +306,8 @@ impl CodexAccounts {
             "accounts": rows,
             "active": st.book.active,
             "rotate": st.book.rotate,
+            "hold": st.book.hold.as_ref().filter(|h| h.until > now),
+            "hold_ended": st.book.hold_ended.as_ref().filter(|h| h.at + HOLD_SECS > now),
             "login": login::view(&st),
         })
     }
@@ -310,7 +315,8 @@ impl CodexAccounts {
 
 impl CodexAccounts {
     /// Makes account `n` the one the box runs on. An account that is signed out cannot be made
-    /// active; one that is already active is a no-op.
+    /// active. This is the user's own switch: it holds the account for [`HOLD_SECS`], from now when
+    /// it was active already.
     pub async fn switch(&self, n: u32) -> Result<(), CodexError> {
         let _op = self.ops.lock().await;
         let (known, active, refused) = {
@@ -324,18 +330,33 @@ impl CodexAccounts {
         if !known {
             return Err(CodexError::BadRequest(format!("no account {n}")));
         }
-        if active == Some(n) {
-            return Ok(());
-        }
         if refused {
             return Err(CodexError::Conflict(format!(
                 "account {n} must sign in again first"
             )));
         }
-        self.switch_to(n)
-            .await
-            .map(drop)
-            .map_err(CodexError::Upstream)
+        if active != Some(n) {
+            self.switch_to(n).await.map_err(CodexError::Upstream)?;
+        }
+        let mut st = self.load();
+        st.book.hold = Some(store::Hold {
+            account: n,
+            until: now() + HOLD_SECS,
+        });
+        st.book.hold_ended = None;
+        self.persist(&st).map_err(CodexError::Upstream)
+    }
+
+    /// Gives the account the user holds back to the rotation, whose rule applies at once.
+    pub async fn release(&self) -> Result<(), CodexError> {
+        let _op = self.ops.lock().await;
+        {
+            let mut st = self.load();
+            st.book.hold = None;
+            self.persist(&st).map_err(CodexError::Upstream)?;
+        }
+        self.settle_if_rotating().await;
+        Ok(())
     }
 
     /// Sets account `n`'s caps: `None` leaves a cap as it is, `Some(None)` is the default. The rule

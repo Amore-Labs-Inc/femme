@@ -43,6 +43,27 @@ pub struct Book {
     pub active: Option<u32>,
     #[serde(default = "yes")]
     pub rotate: bool,
+    /// The account the user switched to by hand, kept whatever the caps say.
+    #[serde(default)]
+    pub hold: Option<Hold>,
+    /// How the last hold ended, when that was before its time.
+    #[serde(default)]
+    pub hold_ended: Option<HoldEnded>,
+}
+
+/// The user's hold on an account, until a unix time.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Hold {
+    pub account: u32,
+    pub until: i64,
+}
+
+/// A hold that ended early: when, and why in words.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct HoldEnded {
+    pub account: u32,
+    pub at: i64,
+    pub why: String,
 }
 
 fn yes() -> bool {
@@ -55,6 +76,8 @@ impl Default for Book {
             accounts: Vec::new(),
             active: None,
             rotate: true,
+            hold: None,
+            hold_ended: None,
         }
     }
 }
@@ -62,6 +85,13 @@ impl Default for Book {
 impl Book {
     pub fn find(&self, n: u32) -> Option<&Account> {
         self.accounts.iter().find(|a| a.number == n)
+    }
+
+    /// Whether the user holds account `n` now.
+    pub fn held(&self, n: u32, now: i64) -> bool {
+        self.hold
+            .as_ref()
+            .is_some_and(|h| h.account == n && h.until > now)
     }
 
     pub fn find_mut(&mut self, n: u32) -> Option<&mut Account> {
@@ -227,6 +257,8 @@ mod tests {
             }],
             active: Some(1),
             rotate: false,
+            hold: None,
+            hold_ended: None,
         };
         write_book(&root, &book).unwrap();
         assert_eq!(read_book(&root).unwrap(), Some(book));

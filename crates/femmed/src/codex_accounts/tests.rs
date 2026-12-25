@@ -625,3 +625,76 @@ async fn no_sign_in_means_no_login_in_the_view() {
     f.ca.login_cancel();
     assert_eq!(f.ca.view()["login"], json!(null));
 }
+
+#[tokio::test]
+async fn a_switch_by_hand_holds_past_the_caps_until_released() {
+    let f = three_accounts();
+    let (five, week) = (now() + 3600, now() + 3 * DAY);
+    let set = |acc: &str, used: f64| {
+        let answer = usage_answer(used, five, 20.0, week);
+        f.remote.usage.lock().unwrap().insert(acc.into(), answer);
+    };
+    set("acc-1", 10.0);
+    set("acc-2", 97.0); // past the default cap of 95, not used up
+    set("acc-3", 10.0);
+    f.ca.switch(2).await.unwrap();
+    f.ca.tick().await;
+    assert_eq!(f.active(), Some(2), "the cap does not move the box");
+    let v = f.ca.view();
+    assert_eq!(v["hold"]["account"], 2);
+    assert!((7190..=7200).contains(&(v["hold"]["until"].as_i64().unwrap() - now())));
+    // A chat still on account 1 that hits its limit goes on with the held account.
+    let t = f.ca.on_usage_limit("acc-1").await.unwrap();
+    assert_eq!((t.account_id.as_str(), f.active()), ("acc-2", Some(2)));
+
+    f.ca.release().await.unwrap();
+    assert_eq!(f.active(), Some(3), "the caps count again at once");
+    assert!(
+        f.ca.view()["hold"].is_null(),
+        "an automatic switch holds nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_hold_ends_when_its_account_is_out() {
+    let f = three_accounts();
+    for acc in ["acc-1", "acc-2", "acc-3"] {
+        let answer = usage_answer(10.0, now() + 3600, 20.0, now() + 3 * DAY);
+        f.remote.usage.lock().unwrap().insert(acc.into(), answer);
+    }
+    f.ca.tick().await;
+    // A refused turn: the chat gets another account's tokens at once.
+    f.ca.switch(2).await.unwrap();
+    let t = f.ca.on_usage_limit("acc-2").await.unwrap();
+    assert_ne!(t.account_id, "acc-2");
+    let v = f.ca.view();
+    assert!(v["hold"].is_null());
+    assert_eq!(v["hold_ended"]["account"], 2);
+    assert_eq!(v["hold_ended"]["why"], "its usage limit is reached");
+    // Disabled by the user.
+    f.ca.switch(3).await.unwrap();
+    assert!(
+        f.ca.view()["hold_ended"].is_null(),
+        "a new hold, no old line"
+    );
+    f.ca.set_disabled(3, true).await.unwrap();
+    assert_eq!(f.active(), Some(1));
+    assert_eq!(f.ca.view()["hold_ended"]["why"], "the account was disabled");
+    // Its time is over: the caps move the box again, and nothing is said.
+    f.ca.set_caps(1, Some(Some(50)), None).await.unwrap();
+    f.ca.set_disabled(3, false).await.unwrap();
+    f.ca.switch(1).await.unwrap();
+    {
+        let mut st = f.ca.load();
+        st.usage.get_mut(&1).unwrap().windows =
+            super::usage::windows_of(&usage_answer(60.0, now() + 3600, 20.0, now() + 3 * DAY))
+                .unwrap();
+    }
+    f.ca.set_rotate(true).await.unwrap();
+    assert_eq!(f.active(), Some(1), "held past its cap of 50");
+    f.ca.load().book.hold.as_mut().unwrap().until = now() - 1;
+    f.ca.set_rotate(true).await.unwrap();
+    assert_eq!(f.active(), Some(3), "account 2 is limited");
+    let v = f.ca.view();
+    assert!(v["hold"].is_null() && v["hold_ended"].is_null());
+}

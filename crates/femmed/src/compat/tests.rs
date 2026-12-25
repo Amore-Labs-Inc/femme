@@ -2933,13 +2933,21 @@ async fn the_codex_accounts_answer_in_the_window_and_refuse_bad_requests() {
         (r.status, r.json()["error"].as_str()),
         (400, Some("no account 9"))
     );
-    // The active one is a no-op.
+    // The active one stays, and is held from now; release gives it back.
     let r = h
         .post("/api/accounts/codex/switch", r#"{"account":1}"#)
         .cookie(&cookie)
         .send()
         .await;
     assert_eq!(r.status, 200);
+    assert_eq!(r.json()["codex"]["hold"]["account"], 1);
+    let r = h
+        .post("/api/accounts/codex/release", "{}")
+        .cookie(&cookie)
+        .send()
+        .await;
+    assert_eq!(r.status, 200);
+    assert!(r.json()["codex"]["hold"].is_null());
 
     // Caps: 50 to 99 or null; a key left out keeps its cap.
     for body in [
@@ -3053,7 +3061,7 @@ async fn the_accounts_window_shows_cswap_and_aws() {
         (r.status, r.json()),
         (
             200,
-            json!({"login": {}, "codex": {"accounts": [], "active": null, "rotate": true, "login": null}})
+            json!({"login": {}, "codex": {"accounts": [], "active": null, "hold": null, "hold_ended": null, "rotate": true, "login": null}})
         )
     );
     assert!(h.tool_log().is_empty());

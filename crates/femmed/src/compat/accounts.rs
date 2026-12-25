@@ -265,6 +265,10 @@ pub(super) async fn codex_switch(app: &Arc<App>, req: &mut Req) -> Response {
     codex_answer(app, app.codex_accounts.switch(n).await)
 }
 
+pub(super) async fn codex_release(app: &Arc<App>) -> Response {
+    codex_answer(app, app.codex_accounts.release().await)
+}
+
 /// `five_hour` and `weekly` are each a cap (50 to 99) or `null` for the default; a key left out keeps its cap.
 pub(super) async fn codex_caps(app: &Arc<App>, req: &mut Req) -> Response {
     let input = match req.json_or_400().await {

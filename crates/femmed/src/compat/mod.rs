@@ -356,6 +356,7 @@ async fn route(app: &Arc<App>, req: &mut Req, parts: &[&str]) -> Response {
         ("GET", ["api", "accounts"]) => accounts::list(app).await,
         // Codex's accounts: the same window's `codex` key; the DELETE of the sign-in is before the generic one below.
         ("POST", ["api", "accounts", "codex", "switch"]) => accounts::codex_switch(app, req).await,
+        ("POST", ["api", "accounts", "codex", "release"]) => accounts::codex_release(app).await,
         ("POST", ["api", "accounts", "codex", "caps"]) => accounts::codex_caps(app, req).await,
         ("POST", ["api", "accounts", "codex", "disable"]) => {
             accounts::codex_disable(app, req).await
