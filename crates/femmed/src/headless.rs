@@ -6144,7 +6144,10 @@ mod tests {
         assert_eq!(told(&mut rig, &rx, report).await, None);
         let note = "<task-notification>done</task-notification>";
         assert_eq!(told(&mut rig, &rx, note).await, None);
-        // the user's own turn is not, nor is one that may ask
+        // the user's own turn is not, nor one that answers them after they chose to stay, nor one
+        // that may ask
+        let stays = "(FEMME: the user stays here. Answer their last message yourself.)";
+        assert_eq!(told(&mut rig, &rx, stays).await, finished);
         assert_eq!(told(&mut rig, &rx, "and the docs?").await, finished);
         assert_eq!(told(&mut rig, &rx, report).await, None);
         rig.a

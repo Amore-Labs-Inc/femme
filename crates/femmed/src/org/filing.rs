@@ -14,6 +14,8 @@ use crate::core::Core;
 use crate::daemon::Daemon;
 use crate::session::{find_on_path, gateway_env};
 
+/// What a manager reads when the user does not take its offer to move, and has yet to be answered.
+pub(crate) const STAYS: &str = "(FEMME: the user stays here";
 /// How long the small model may take.
 const SMALL_WAIT: Duration = Duration::from_secs(60);
 /// The person whose chats no Claude reads.
@@ -345,7 +347,7 @@ pub(super) async fn answer(d: &Daemon, id: &str, go: bool) -> Said {
     if !go {
         if o.asked {
             let text = format!(
-                "(FEMME: the user stays here. Answer their last message yourself, and do not \
+                "{STAYS}. Answer their last message yourself, and do not \
                  offer `{}` for this topic again.)",
                 o.to
             );

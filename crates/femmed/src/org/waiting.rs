@@ -5,6 +5,7 @@
 
 use femme_proto::Sid;
 
+use super::filing::STAYS;
 use super::State;
 use crate::daemon::Daemon;
 
@@ -70,6 +71,10 @@ impl Waiting {
 /// Whose the message `text` is that chat `sid` reads, `first` since the daemon started. Only a
 /// worker's messages can be its manager's: a seat's chat is where the user gets the news.
 fn whose(d: &Daemon, sid: Sid, text: &str, peer: bool, first: bool) -> Whose {
+    // the user pressed a button, and the turn answers what they had said
+    if text.starts_with(STAYS) {
+        return Whose::User;
+    }
     // a compaction's summary is no message
     let notes = [
         "<task-notification>",
