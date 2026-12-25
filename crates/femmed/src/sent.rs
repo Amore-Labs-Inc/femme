@@ -48,7 +48,7 @@ fn echo_for(s: &Session) -> Option<String> {
 
 /// Whether a prompt is saved first: a headless session's message. A `/` command is the agent's
 /// business (its echo, if any, is an event), and an empty text has nothing to show.
-fn saves(s: &Session, text: &str) -> bool {
+pub(crate) fn saves(s: &Session, text: &str) -> bool {
     let t = text.trim_start();
     s.mode == Mode::Headless && !t.is_empty() && !t.starts_with('/')
 }

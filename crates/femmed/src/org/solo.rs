@@ -14,6 +14,7 @@ use femme_proto::{OpId, Sid};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::outbox::{self, What};
 use super::rounds::{plan_of, send};
 use super::turns::{turns, Asked, End, Turn};
 use super::{at, bad, new_id, Said, Stage, State};
@@ -120,7 +121,7 @@ impl State {
         *self.heard.entry(sid).or_insert_with(newest)
     }
 
-    fn talk_mut(&mut self, id: &str) -> Option<&mut Talk> {
+    pub(super) fn talk_mut(&mut self, id: &str) -> Option<&mut Talk> {
         self.talks.values_mut().flatten().find(|t| t.id == id)
     }
 
@@ -186,6 +187,7 @@ pub(super) fn say(
     blobs: Vec<Attachment>,
     note: &str,
 ) -> Said {
+    let words = format!("{text}{note}");
     let talk = Talk {
         id: new_id(),
         seat: seat.to_owned(),
@@ -194,76 +196,50 @@ pub(super) fn say(
         state: Doing::Waiting,
         said: Vec::new(),
         why: None,
-        op: Some(OpId::new().to_string()),
+        op: None,
         items: Vec::new(),
-        blobs,
+        blobs: blobs.clone(),
         note: note.to_owned(),
         text,
     };
-    let answer = json!({ "talk": talk.id });
-    d.org.change(|st| st.add_talk(person, talk.clone()));
-    give(d, sid, talk);
+    let id = talk.id.clone();
+    let answer = json!({ "talk": id });
+    d.org.change(|st| {
+        st.add_talk(person, talk);
+        st.owe(sid, words, blobs, What::Talk { id });
+    });
+    outbox::post(d, sid);
     Ok(answer)
 }
 
 /// Says a message again that got no answer, to the same lead.
 pub(super) fn again(d: &Daemon, id: &str) -> Said {
-    let (sid, talk) = d.org.change(|st| {
-        let person = st
-            .talks
-            .iter()
-            .find(|(_, all)| all.iter().any(|t| t.id == id));
-        let Some(person) = person.map(|(p, _)| p.clone()) else {
-            return Err((404, "that message is gone".to_owned()));
-        };
-        let all = st.talks.entry(person.clone()).or_default();
-        let Some(i) = all.iter().position(|t| t.id == id) else {
-            return Err((404, "that message is gone".to_owned()));
-        };
-        if !matches!(all[i].state, Doing::Failed | Doing::Stopped) || all[i].text.is_empty() {
+    let sid = d.org.change(|st| {
+        let gone = || (404, "that message is gone".to_owned());
+        let mut all = st.talks.iter();
+        let found = all.find_map(|(p, all)| Some((p, all.iter().find(|t| t.id == id)?)));
+        let (person, t) = found.ok_or_else(gone)?;
+        if !matches!(t.state, Doing::Failed | Doing::Stopped) || t.text.is_empty() {
             return bad("it is not waiting to be sent again");
         }
-        let mut t = all.remove(i);
+        let seat = st.person(person);
+        let seat = seat.and_then(|p| p.seats.iter().find(|s| s.key == t.seat));
+        let Some(sid) = seat.and_then(|s| s.sid) else {
+            return bad("they have no chat any more");
+        };
+        let (person, mut t) = (person.clone(), t.clone());
         (t.state, t.why, t.at) = (Doing::Waiting, None, at());
         t.said.clear();
-        t.op = Some(OpId::new().to_string());
-        st.add_talk(&person, t.clone());
-        let seat = st.person(&person);
-        let seat = seat.and_then(|p| p.seats.iter().find(|s| s.key == t.seat));
-        match seat.and_then(|s| s.sid) {
-            Some(sid) => Ok((sid, t)),
-            None => bad("they have no chat any more"),
-        }
+        let (words, blobs) = (format!("{}{}", t.text, t.note), t.blobs.clone());
+        // it stands where it is said again
+        let old = st.talks.entry(person.clone()).or_default();
+        old.retain(|t| t.id != id);
+        st.add_talk(&person, t);
+        st.owe(sid, words, blobs, What::Talk { id: id.to_owned() });
+        Ok(sid)
     })?;
-    give(d, sid, talk);
+    outbox::post(d, sid);
     Ok(json!({}))
-}
-
-/// Hands a talk's message over on a task of its own: a chat that is just starting takes a while.
-fn give(d: &Daemon, sid: Sid, talk: Talk) {
-    let me = d.me.clone();
-    tokio::spawn(async move {
-        let Some(d) = me.upgrade() else { return };
-        let text = format!("{}{}", talk.text, talk.note);
-        let op = talk.op.as_deref().and_then(|o| o.parse().ok());
-        // `Default` is the nil id: each send needs a fresh one, so this is not `unwrap_or_default`
-        #[allow(clippy::unwrap_or_default)]
-        let sent = deliver(&d, sid, &text, &talk.blobs, op.unwrap_or_else(OpId::new)).await;
-        let sent = sent.map_err(|e| plain(&d, sid, &e));
-        // a `/` command is the agent's own business: nothing in the chat answers it
-        let command = text.starts_with('/');
-        d.org.change(|st| {
-            let Some(t) = st.talk_mut(&talk.id).filter(|t| t.op == talk.op) else {
-                return;
-            };
-            match &sent {
-                Err(why) => (t.state, t.why) = (Doing::Failed, Some(why.clone())),
-                Ok(()) if command => t.state = Doing::Done,
-                Ok(()) => {}
-            }
-        });
-        hear(&d, sid);
-    });
 }
 
 /// Why a lead did not take a message, in words for the user.
@@ -280,8 +256,8 @@ pub(super) fn plain(d: &Daemon, sid: Sid, e: &CoreError) -> String {
     }
 }
 
-/// Sends a co-lead a message, with what it missed in front of it. One at a time per chat: the
-/// second of two quick messages must not bring the same record again.
+/// Sends a co-lead a message, with what it missed in front of it. Whoever calls it has the chat's
+/// lane: the second of two quick messages must not bring the same record again.
 pub(super) async fn deliver(
     d: &Daemon,
     sid: Sid,
@@ -289,8 +265,6 @@ pub(super) async fn deliver(
     blobs: &[Attachment],
     op: OpId,
 ) -> Result<(), CoreError> {
-    let lane = d.org.lane(sid);
-    let _alone = lane.lock().await;
     let missed = match text.starts_with('/') {
         true => None,
         false => missed(d, sid),

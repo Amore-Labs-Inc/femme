@@ -15,24 +15,26 @@ use crate::headless::Head;
 use crate::session::MAIN;
 
 /// The pair of the tests.
-const WHO: &str = "femme";
+pub(super) const WHO: &str = "femme";
 
 /// What an agent was handed: the message, and what stood in front of it for the agent alone.
 #[derive(Clone, Debug)]
-struct Got {
-    text: String,
-    before: Option<String>,
+pub(super) struct Got {
+    pub text: String,
+    pub before: Option<String>,
 }
 
-struct Lead {
-    d: Arc<Daemon>,
-    sid: Sid,
+pub(super) struct Lead {
+    pub d: Arc<Daemon>,
+    pub sid: Sid,
     got: Arc<Mutex<Vec<Got>>>,
     /// Set: the agent takes no message, for this reason.
-    down: Arc<Mutex<Option<String>>>,
+    pub down: Arc<Mutex<Option<String>>>,
+    /// Set: the agent is not ready for a message yet; how often it was asked.
+    pub busy: Arc<Mutex<Option<usize>>>,
 }
 
-fn row(d: &Daemon, sid: Sid, id: &str, kind: ItemKind, body: Value) {
+pub(super) fn row(d: &Daemon, sid: Sid, id: &str, kind: ItemKind, body: Value) {
     let item = item(sid, id, kind, &body, 0);
     d.write_items(|tx, now, out| {
         out.push(tx.put_item(&Item { ts: now, ..item })?);
@@ -102,14 +104,25 @@ impl Lead {
             let p = st.people.iter_mut().find(|p| p.id == WHO).unwrap();
             p.seats.iter_mut().find(|s| s.key == key).unwrap().sid = Some(sid);
         });
+        Lead::attend(d, sid)
+    }
+
+    /// An agent behind the chat `sid`.
+    fn attend(d: &Arc<Daemon>, sid: Sid) -> Lead {
         let lead = Lead {
             d: d.clone(),
             sid,
             got: Arc::default(),
             down: Arc::default(),
+            busy: Arc::default(),
         };
         let (me, got, down) = (d.me.clone(), lead.got.clone(), lead.down.clone());
+        let busy = lead.busy.clone();
         let head = Head::stand_in(move |text, echo, before| {
+            if let Some(asked) = busy.lock().unwrap().as_mut() {
+                *asked += 1;
+                return Err(CoreError::Busy);
+            }
             if let Some(why) = down.lock().unwrap().clone() {
                 return Err(CoreError::Internal(why));
             }
@@ -133,31 +146,41 @@ impl Lead {
         lead
     }
 
-    fn got(&self) -> Vec<Got> {
+    /// Not ready from now on: a message is tried again every second.
+    pub fn is_busy(&self) {
+        *self.busy.lock().unwrap() = Some(0);
+    }
+
+    /// Waits until it was asked to take a message and was not ready.
+    pub async fn was_asked(&self) {
+        until(|| self.busy.lock().unwrap().is_some_and(|n| n > 0)).await;
+    }
+
+    pub fn got(&self) -> Vec<Got> {
         self.got.lock().unwrap().clone()
     }
 
     /// Waits until the agent was handed `n` messages, and gives back the last one.
-    async fn nth(&self, n: usize) -> Got {
+    pub async fn nth(&self, n: usize) -> Got {
         until(|| self.got().len() >= n).await;
         let got = self.got();
         assert_eq!(got.len(), n, "{got:#?}");
         got[n - 1].clone()
     }
 
-    fn says(&self, text: &str) {
+    pub fn says(&self, text: &str) {
         let body = json!({ "text": text });
         let kind = ItemKind::AssistantMessage;
         row(&self.d, self.sid, &new_id(), kind, body);
     }
 
     /// Says `text` and ends its turn on it.
-    fn answers(&self, text: &str) {
+    pub fn answers(&self, text: &str) {
         self.says(text);
         self.ends(json!("EndTurn"));
     }
 
-    fn ends(&self, stop: Value) {
+    pub fn ends(&self, stop: Value) {
         let body = json!({ "stop": stop });
         row(&self.d, self.sid, &new_id(), ItemKind::TurnEnd, body);
         let idle = |s: &mut Session| s.status = SessionStatus::Idle;
@@ -166,31 +189,37 @@ impl Lead {
     }
 
     /// A message that comes into its chat from outside this view.
-    fn hears(&self, text: &str) {
+    pub fn hears(&self, text: &str) {
         let body = json!({ "text": text });
         row(&self.d, self.sid, &new_id(), ItemKind::UserMessage, body);
     }
 }
 
-struct Pair {
-    d: Arc<Daemon>,
-    opus: Lead,
-    astra: Lead,
-    dir: tempfile::TempDir,
+pub(super) struct Pair {
+    pub d: Arc<Daemon>,
+    pub opus: Lead,
+    pub astra: Lead,
+    pub dir: tempfile::TempDir,
+}
+
+fn folder() -> tempfile::TempDir {
+    let mut dir = tempfile::Builder::new();
+    dir.prefix("femmed-o-").tempdir_in("/tmp").unwrap()
+}
+
+fn daemon(home: &Path) -> Arc<Daemon> {
+    let mut cfg = Config::from_vars([("HOME".to_string(), home.display().to_string())]);
+    cfg.state_dir = home.join("state");
+    cfg.runtime_dir = home.join("rt");
+    // no `claude` on it: nobody is asked whose a message is
+    cfg.tool_path = Some(home.join("bin").display().to_string());
+    Daemon::open(cfg).unwrap()
 }
 
 impl Pair {
-    fn new() -> Pair {
-        let dir = tempfile::Builder::new()
-            .prefix("femmed-o-")
-            .tempdir_in("/tmp")
-            .unwrap();
-        let mut cfg = Config::from_vars([("HOME".to_string(), dir.path().display().to_string())]);
-        cfg.state_dir = dir.path().join("state");
-        cfg.runtime_dir = dir.path().join("rt");
-        // no `claude` on it: nobody is asked whose a message is
-        cfg.tool_path = Some(dir.path().join("bin").display().to_string());
-        let d = Daemon::open(cfg).unwrap();
+    pub fn new() -> Pair {
+        let dir = folder();
+        let d = daemon(dir.path());
         let opus = Lead::sit(&d, "opus", Agent::Claude);
         let astra = Lead::sit(&d, "astra", Agent::Codex);
         Pair {
@@ -201,49 +230,75 @@ impl Pair {
         }
     }
 
-    async fn post(&self, what: &str, body: Value) -> (u16, Value) {
+    /// The daemon dies as it stands, whatever it was in the middle of, and another one starts on
+    /// what it left on the disk. `edit` may change `org.json` before that.
+    pub fn killed(&self, edit: impl FnOnce(&mut Value)) -> Pair {
+        let dir = folder();
+        let (from, to) = (self.dir.path().join("state"), dir.path().join("state"));
+        std::fs::create_dir_all(&to).unwrap();
+        for f in std::fs::read_dir(&from).unwrap().map(Result::unwrap) {
+            if f.file_type().unwrap().is_file() {
+                std::fs::copy(f.path(), to.join(f.file_name())).unwrap();
+            }
+        }
+        let org = to.join("org.json");
+        let mut v = serde_json::from_slice(&std::fs::read(&org).unwrap()).unwrap();
+        edit(&mut v);
+        std::fs::write(&org, v.to_string()).unwrap();
+        let d = daemon(dir.path());
+        let opus = Lead::attend(&d, self.opus.sid);
+        let astra = Lead::attend(&d, self.astra.sid);
+        Pair {
+            d,
+            opus,
+            astra,
+            dir,
+        }
+    }
+
+    pub async fn post(&self, what: &str, body: Value) -> (u16, Value) {
         let path = format!("{PREFIX}/{what}");
         let (status, said) = call(&self.d, "POST", &path, &body.to_string()).await;
         (status, serde_json::from_str(&said).unwrap())
     }
 
-    async fn does(&self, what: &str, body: Value) -> Value {
+    pub async fn does(&self, what: &str, body: Value) -> Value {
         let (status, said) = self.post(what, body).await;
         assert_eq!(status, 200, "{what}: {said}");
         said
     }
 
-    async fn turn_to(&self, to: &str) {
+    pub async fn turn_to(&self, to: &str) {
         self.does("talk", json!({ "person": WHO, "to": to })).await;
     }
 
     /// The user's message, to whom the switch stands on.
-    async fn say(&self, text: &str) -> Value {
+    pub async fn say(&self, text: &str) -> Value {
         self.does("say", json!({ "person": WHO, "text": text }))
             .await
     }
 
     /// Where the switch stands, as the apps read it.
-    fn to(&self) -> String {
+    pub fn to(&self) -> String {
         let v = view(&self.d);
         let all = v["people"].as_array().unwrap();
         let p = all.iter().find(|p| p["id"] == WHO).unwrap();
         p["to"].as_str().unwrap().to_owned()
     }
 
-    fn talks(&self) -> Vec<Value> {
+    pub fn talks(&self) -> Vec<Value> {
         let v = view(&self.d);
         v["talks"][WHO].as_array().cloned().unwrap_or_default()
     }
 
-    fn round(&self, id: &Value) -> Value {
+    pub fn round(&self, id: &Value) -> Value {
         let v = view(&self.d);
         let all = v["rounds"][WHO].as_array().unwrap();
         all.iter().find(|r| r["id"] == *id).unwrap().clone()
     }
 
     /// A round both have answered.
-    async fn round_answered(&self, text: &str) -> Value {
+    pub async fn round_answered(&self, text: &str) -> Value {
         self.turn_to(solo::FIGHT).await;
         let (o, a) = (self.opus.got().len(), self.astra.got().len());
         let id = self.say(text).await["round"].clone();
@@ -257,11 +312,11 @@ impl Pair {
 }
 
 /// An answer to a round.
-fn form(pitch: &str) -> String {
+pub(super) fn form(pitch: &str) -> String {
     format!("## Counterpoint\n- none\n\n## Pitch\n- {pitch}")
 }
 
-async fn until(done: impl Fn() -> bool) {
+pub(super) async fn until(done: impl Fn() -> bool) {
     for _ in 0..500 {
         if done() {
             return;
@@ -273,7 +328,7 @@ async fn until(done: impl Fn() -> bool) {
 
 /// Where `parts` stand in `text`: every one of them once, in this order.
 #[track_caller]
-fn once_in_order(text: &str, parts: &[&str]) {
+pub(super) fn once_in_order(text: &str, parts: &[&str]) {
     let mut last = 0;
     for p in parts {
         assert_eq!(text.matches(p).count(), 1, "{p:?} once in:\n{text}");

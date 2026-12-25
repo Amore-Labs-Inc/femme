@@ -7,13 +7,17 @@
 //! | `people.rs` | who there is, and the folder and instructions of a seat |
 //! | `rounds.rs` | what co-leads answer blind, the fight, and who runs it |
 //! | `solo.rs` | talking to one of them alone, and what catches the other one up |
+//! | `outbox.rs` | what is still to be handed to a co-lead's chat, over a restart too |
 //! | `turns.rs` | a chat read as turns: what it was asked, what it said, how that ended |
 //! | `filing.rs` | which person a chat belongs to, and the offers to move there |
 //! | `cli.rs` | `femmed org` |
 
 pub(crate) mod cli;
 mod filing;
+mod outbox;
 mod people;
+#[cfg(test)]
+mod restart_tests;
 mod rounds;
 mod solo;
 #[cfg(test)]
@@ -36,6 +40,7 @@ use serde_json::{json, Value};
 
 use crate::core::CoreError;
 use crate::daemon::{now_ms, Daemon};
+use outbox::Owed;
 pub(crate) use people::{Person, Seat};
 pub(crate) use rounds::{Round, Stage};
 use solo::{Caught, Talk};
@@ -86,6 +91,8 @@ pub(crate) struct State {
     pub caught: BTreeMap<Sid, Caught>,
     /// From when on a lead's chat is listened to for the talks.
     pub heard: BTreeMap<Sid, i64>,
+    /// What is still to be handed to a co-lead's chat, oldest first.
+    pub owed: Vec<Owed>,
 }
 
 impl State {
@@ -507,9 +514,11 @@ pub(crate) fn spoke(d: &Daemon, sid: Sid) {
     });
 }
 
-/// The daemon has started: what co-leads said while there was none is taken in. The second look is
+/// The daemon has started: what was still to be sent is sent, and what co-leads said while there was
+/// none is taken in. The second look is
 /// for chats that take a while to come back.
 pub(crate) fn started(d: &Daemon) {
+    outbox::resume(d);
     let me = d.me.clone();
     tokio::spawn(async move {
         for wait in [5, 25] {

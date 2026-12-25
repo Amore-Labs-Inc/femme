@@ -1,0 +1,183 @@
+//! What is still to be handed to a co-lead's chat.
+//!
+//! A message is owed from the change that made it until the chat has it, or will not take it. The
+//! list is part of the state: a daemon that stops in between (every deploy stops one) leaves it on
+//! the disk, and the next one goes on where it was. One message at a time per chat, oldest first.
+//!
+//! Sent exactly once: a message leaves a row in its chat, under the id it was sent with, before
+//! the agent gets it. Where the old daemon had begun to hand one over, that row says how far it
+//! came. A `/` command leaves none, and neither does a chat shown as a terminal: there nobody can
+//! tell, so it is not sent again and the user is asked to.
+
+use femme_proto::rpc::Attachment;
+use femme_proto::state::{ItemKind, ItemStatus};
+use femme_proto::{OpId, Sid};
+use serde::{Deserialize, Serialize};
+
+use super::solo::{self, deliver, plain, Doing, Talk};
+use super::turns::op_of;
+use super::State;
+use crate::daemon::Daemon;
+
+/// Why a message stands as not sent, for the user.
+const UNSURE: &str = "FEMME restarted while it was being sent: it may have arrived";
+const NEVER_SENT: &str = "FEMME restarted before it was sent";
+
+/// What a message is, for what comes of it once it is handed over or not.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum What {
+    /// The user's words to one lead alone.
+    Talk { id: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Owed {
+    /// What it is sent under: its row in the chat has it too.
+    pub op: String,
+    pub sid: Sid,
+    pub text: String,
+    #[serde(default)]
+    pub blobs: Vec<Attachment>,
+    pub what: What,
+    /// Handing it over has begun.
+    #[serde(default)]
+    pub begun: bool,
+}
+
+impl State {
+    /// Puts a message on the list; [`post`] sends it once this change is made.
+    pub(super) fn owe(&mut self, sid: Sid, text: String, blobs: Vec<Attachment>, what: What) {
+        let op = OpId::new().to_string();
+        if let What::Talk { id } = &what {
+            if let Some(t) = self.talk_mut(id) {
+                t.op = Some(op.clone());
+            }
+        }
+        self.owed.push(Owed {
+            op,
+            sid,
+            text,
+            blobs,
+            what,
+            begun: false,
+        });
+    }
+}
+
+/// Hands over what is owed to a chat, on a task of its own: a chat that is just starting takes a
+/// while.
+pub(super) fn post(d: &Daemon, sid: Sid) {
+    let me = d.me.clone();
+    tokio::spawn(async move {
+        let Some(d) = me.upgrade() else { return };
+        let lane = d.org.lane(sid);
+        let _alone = lane.lock().await;
+        let next = || {
+            d.org
+                .read(|st| st.owed.iter().find(|o| o.sid == sid).cloned())
+        };
+        while let Some(o) = next() {
+            let sent = hand_over(&d, &o).await;
+            settle(&d, &o, sent);
+        }
+    });
+}
+
+async fn hand_over(d: &Daemon, o: &Owed) -> Result<(), String> {
+    let op = o.op.parse::<OpId>().map_err(|e| e.to_string())?;
+    // begun by a daemon that is gone: this one hands over one at a time
+    if o.begun {
+        if came(d, o.sid, &o.op) {
+            return Ok(());
+        }
+        let row = d.session(o.sid);
+        if !row.is_ok_and(|s| crate::sent::saves(&s, &o.text)) {
+            return Err(UNSURE.to_owned());
+        }
+    }
+    d.org.change_if(|st| {
+        let mine = st.owed.iter_mut().find(|x| x.op == o.op && !x.begun);
+        mine.map(|x| x.begun = true).is_some()
+    });
+    deliver(d, o.sid, &o.text, &o.blobs, op)
+        .await
+        .map_err(|e| plain(d, o.sid, &e))
+}
+
+/// Whether the chat has the message sent under `op`, read or not.
+fn came(d: &Daemon, sid: Sid, op: &str) -> bool {
+    let all = [
+        ItemStatus::Pending,
+        ItemStatus::Failed,
+        ItemStatus::Completed,
+    ];
+    let rows = d
+        .store
+        .read(|c| femme_store::items::items_with_status(c, sid, ItemKind::UserMessage, &all));
+    let mut rows = rows.unwrap_or_default().into_iter().rev();
+    rows.any(|i| op_of(d, &i).as_deref() == Some(op))
+}
+
+/// It is off the list, and what it was for knows how it went: one change, so that no restart falls
+/// in between.
+fn settle(d: &Daemon, o: &Owed, sent: Result<(), String>) {
+    d.org.change(|st| {
+        st.owed.retain(|x| x.op != o.op);
+        match &o.what {
+            What::Talk { id } => {
+                let mine = |t: &&mut Talk| t.op.as_ref() == Some(&o.op);
+                let Some(t) = st.talk_mut(id).filter(mine) else {
+                    return;
+                };
+                match sent {
+                    Err(why) => (t.state, t.why) = (Doing::Failed, Some(why)),
+                    // the agent's own business: nothing in the chat answers it
+                    Ok(()) if o.text.starts_with('/') => t.state = Doing::Done,
+                    Ok(()) => {}
+                }
+            }
+        }
+    });
+    solo::hear(d, o.sid);
+}
+
+/// The daemon has started: what the one before it left is handed over.
+pub(super) fn resume(d: &Daemon) {
+    forsaken(d);
+    let mut sids: Vec<Sid> = d.org.read(|st| st.owed.iter().map(|o| o.sid).collect());
+    sids.sort_unstable();
+    sids.dedup();
+    for sid in sids {
+        post(d, sid);
+    }
+}
+
+/// Messages that wait while nobody has them on a list: an older daemon kept none. They may be days
+/// old, so they are not sent by themselves; the user has the button.
+fn forsaken(d: &Daemon) {
+    let waiting: Vec<(String, String, Option<Sid>)> = d.org.read(|st| {
+        let all = st
+            .talks
+            .iter()
+            .flat_map(|(p, all)| all.iter().map(move |t| (p, t)));
+        all.filter(|(_, t)| t.state == Doing::Waiting && !t.text.is_empty())
+            .filter_map(|(p, t)| {
+                let op = t.op.clone()?;
+                let seat = st.person(p)?.seats.iter().find(|s| s.key == t.seat)?;
+                let listed = st.owed.iter().any(|o| o.op == op);
+                (!listed).then(|| (t.id.clone(), op, seat.sid))
+            })
+            .collect()
+    });
+    for (id, op, sid) in waiting {
+        if sid.is_some_and(|sid| came(d, sid, &op)) {
+            continue;
+        }
+        d.org.change(|st| {
+            if let Some(t) = st.talk_mut(&id) {
+                (t.state, t.why) = (Doing::Failed, Some(NEVER_SENT.to_owned()));
+            }
+        });
+    }
+}

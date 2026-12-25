@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::people::open;
-use super::solo::{self, deliver, plain, FIGHT, NEWEST};
+use super::solo::{self, plain, FIGHT, NEWEST};
 use super::turns::{turns, Asked, Turn};
 use super::{at, bad, new_id, Said, State, ROUNDS_KEPT};
 use crate::core::{CoreError, PaneRef};
@@ -308,6 +308,19 @@ fn fail(d: &Daemon, round: &str, seat: &str, why: &str) {
         }
     });
     settle(d, round);
+}
+
+/// [`solo::deliver`] in its turn.
+async fn deliver(
+    d: &Daemon,
+    sid: Sid,
+    text: &str,
+    blobs: &[Attachment],
+    op: OpId,
+) -> Result<(), CoreError> {
+    let lane = d.org.lane(sid);
+    let _alone = lane.lock().await;
+    solo::deliver(d, sid, text, blobs, op).await
 }
 
 /// Hands a chat a message as the user's, `before` in front of it for the agent alone.
