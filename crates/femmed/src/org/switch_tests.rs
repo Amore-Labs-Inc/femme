@@ -696,6 +696,22 @@ async fn a_message_moved_before_it_was_sent_is_not_sent() {
 }
 
 #[tokio::test]
+async fn a_lead_that_cannot_start_does_not_stop_a_message_for_the_other() {
+    let p = Pair::new();
+    p.turn_to("opus").await;
+    // no chat, and no program here to start one with
+    p.d.org.change(|st| {
+        let who = st.people.iter_mut().find(|p| p.id == WHO).unwrap();
+        who.seats.iter_mut().find(|s| s.key == "astra").unwrap().sid = None;
+    });
+    p.say("paint it green").await;
+    assert_eq!(p.opus.nth(1).await.text, "paint it green");
+    p.turn_to(solo::FIGHT).await;
+    let both = json!({ "person": WHO, "text": "an idea" });
+    assert_eq!(p.post("say", both).await.0, 502);
+}
+
+#[tokio::test]
 async fn an_answer_to_a_blind_round_is_held_back_until_the_other_has_answered() {
     let p = Pair::new();
     let id = p.say("an idea").await["round"].clone();

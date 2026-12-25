@@ -204,15 +204,20 @@ pub(super) fn seat_everyone(have: &mut Vec<Person>) {
     *have = now;
 }
 
-/// Makes sure every seat of `person` has a chat, and says which.
-pub(super) async fn open(d: &Daemon, person: &str) -> Result<Vec<Sid>, (u16, String)> {
+/// Makes sure every seat of `person` has a chat, or the seat `only` when one is named, and says
+/// which.
+pub(super) async fn open(
+    d: &Daemon,
+    person: &str,
+    only: Option<&str>,
+) -> Result<Vec<Sid>, (u16, String)> {
     let _one = d.org.opening.lock().await;
     let Some(p) = d.org.read(|st| st.person(person).cloned()) else {
         return bad(format!("{person}: nobody by that name"));
     };
     let others = d.org.read(|st| st.people.clone());
     let mut sids = Vec::new();
-    for s in &p.seats {
+    for s in p.seats.iter().filter(|s| only.is_none_or(|k| k == s.key)) {
         // every time: a chat reads them when its process starts, and they may have changed since
         furnish(&d.org, &p, s, &others).map_err(|e| (502, format!("{}: {e}", s.name)))?;
         let lives = s

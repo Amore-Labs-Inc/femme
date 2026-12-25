@@ -376,7 +376,7 @@ async fn post(d: &Daemon, what: &str, v: &Value) -> Said {
         "move" => filing::offer(d, sid_in(v, "from")?, field(v, "to")?, field(v, "why")?),
         "file" => filing::file(d, sid_in(v, "sid")?, v["person"].as_str()),
         "open" => {
-            let sids = people::open(d, field(v, "person")?).await?;
+            let sids = people::open(d, field(v, "person")?, None).await?;
             Ok(json!({ "sids": sids }))
         }
         _ => Err((404, "not an org route".to_owned())),

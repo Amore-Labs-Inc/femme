@@ -313,30 +313,31 @@ pub(super) async fn say(
     paths: &[String],
     note: &str,
 ) -> Said {
-    let sids = open(d, person).await?;
-    let mut text = text.to_owned();
-    for p in paths {
-        text.push_str(&format!("\n\nAttached: {p}"));
-    }
-    if let [sid] = sids[..] {
-        send(d, sid, &format!("{text}{note}"), &blobs, None, None)
-            .await
-            .map_err(oops)?;
-        return Ok(json!({ "sid": sid.to_string() }));
-    }
     let (keys, stands) = d.org.read(|st| {
         let p = st.person(person).into_iter();
         let keys = p.flat_map(|p| p.seats.iter().map(|s| s.key.clone()));
         let stands = st.alone(person).unwrap_or(FIGHT).to_owned();
         (keys.collect::<Vec<_>>(), stands)
     });
-    let to = to.unwrap_or(&stands);
-    if to != FIGHT {
-        let Some(i) = keys.iter().position(|k| k == to) else {
-            return bad(format!("{to}: nobody on that side"));
-        };
-        look_over(d, sids[i], &text);
-        return solo::say(d, person, (to, sids[i]), text, blobs, note);
+    let to = Some(to.unwrap_or(&stands)).filter(|to| keys.len() > 1 && *to != FIGHT);
+    if let Some(to) = to.filter(|to| !keys.iter().any(|k| k == to)) {
+        return bad(format!("{to}: nobody on that side"));
+    }
+    // the other lead is not needed for a message to one alone, and may not be able to start
+    let sids = open(d, person, to).await?;
+    let mut text = text.to_owned();
+    for p in paths {
+        text.push_str(&format!("\n\nAttached: {p}"));
+    }
+    if let (Some(to), [sid]) = (to, &sids[..]) {
+        look_over(d, *sid, &text);
+        return solo::say(d, person, (to, *sid), text, blobs, note);
+    }
+    if let [sid] = sids[..] {
+        send(d, sid, &format!("{text}{note}"), &blobs, None, None)
+            .await
+            .map_err(oops)?;
+        return Ok(json!({ "sid": sid.to_string() }));
     }
     let round = Round::new(person, &text, &keys);
     let (id, mark) = (round.id.clone(), round.mark("round"));
