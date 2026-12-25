@@ -48,6 +48,10 @@ pub struct Org {
 impl Org {
     /// Starts asking `net`'s daemon (or the fixture) and goes on for as long as it lives.
     pub fn new(net: Option<Entity<Net>>, cx: &mut Context<Self>) -> Self {
+        Self::over(Source::pick(net), cx)
+    }
+
+    fn over(source: Source, cx: &mut Context<Self>) -> Self {
         let poll = cx.spawn(async move |this, cx| loop {
             let Ok(asked) = this.update(cx, |t, cx| {
                 let since = t.data.as_ref().map(|d| d.rev);
@@ -62,7 +66,7 @@ impl Org {
             cx.background_executor().timer(wait).await;
         });
         Org {
-            source: Source::pick(net),
+            source,
             data: None,
             trouble: None,
             failed: String::new(),

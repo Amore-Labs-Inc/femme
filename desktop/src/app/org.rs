@@ -242,6 +242,15 @@ impl FemmeApp {
         }));
     }
 
+    /// Called as the window is drawn: the org's picture gives its textures back once it is not on show,
+    /// and stands still under the board.
+    pub(super) fn org_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.centre_now(cx) == Centre::Org;
+        let covered = self.board.read(cx).is_open();
+        self.org_view
+            .update(cx, |v, cx| v.put_away(shown, covered, window, cx));
+    }
+
     /// The card over the message box when the chat on show offers to move the user.
     pub(super) fn org_offer(&self, sid: Sid, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (o, to) = self.org.read(cx).data()?.offer_from(&[sid])?;

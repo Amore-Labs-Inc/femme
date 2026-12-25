@@ -124,6 +124,7 @@ macro_rules! modkey {
 pub fn bind_keys(cx: &mut App) {
     // The terminal panel's own chords (ctrl-tab, ctrl-shift-tab), in the keymap before the panel exists.
     crate::terminal::panel::bind_keys(cx);
+    crate::org::view::scene::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new(modkey!("b"), BackgroundAll, Some("Femme")),
         KeyBinding::new(modkey!("shift-b"), ToggleSidebar, Some("Femme")),
@@ -1179,6 +1180,7 @@ impl Render for FemmeApp {
         crate::bench::probe::frame();
         self.verify_focus(window);
         self.org_tick(cx);
+        self.org_away(window, cx);
         let viewport = f32::from(window.viewport_size().width);
         self.right.fit(viewport);
         self.lay_out_dock(viewport, window, cx);

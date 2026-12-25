@@ -79,6 +79,9 @@ impl OrgView {
         if org.person(&self.cursor.person).is_none() {
             self.point_at(self.cursor.step(&org, tree::Dir::Down, 1));
         }
+        if let Some(page) = self.scene_page(&org, window, cx) {
+            return page;
+        }
         let (wide, high) = self.page_size(window);
         let (top, row) = org.ranks();
         let seats = |people: &[&Person]| people.iter().map(|p| p.seats.len()).collect::<Vec<_>>();

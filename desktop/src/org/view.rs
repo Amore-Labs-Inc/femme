@@ -1,8 +1,10 @@
-//! The org in the centre of the window: the select screen (`view/select.rs`), where the user picks
-//! who to talk to, and the versus screen (`view/versus.rs`), where a pair of co-leads answers side
+//! The org in the centre of the window: the select screen (`view/scene.rs`, a picture of everybody at
+//! their tables; `view/select.rs`, the tree where there is no room for it), where the user picks who to
+//! talk to, and the versus screen (`view/versus.rs`), where a pair of co-leads answers side
 //! by side. One view with a page; closed, it leaves the centre to the chat on show.
 
 mod round;
+pub(crate) mod scene;
 mod select;
 mod switch;
 mod talk;
@@ -78,6 +80,8 @@ pub struct OrgView {
     dictation: Option<Entity<crate::dictation::Dictation>>,
     /// The size the page was last laid out in.
     size: Rc<Cell<Size<gpui::Pixels>>>,
+    /// The picture of the select screen.
+    house: scene::House,
     branches: ScrollHandle,
     rounds: ScrollHandle,
     seen: Option<Seen>,
@@ -118,6 +122,7 @@ impl OrgView {
             composer: None,
             dictation: None,
             size: Rc::default(),
+            house: scene::House::new(),
             branches: ScrollHandle::new(),
             rounds: ScrollHandle::new(),
             seen: None,
@@ -278,8 +283,11 @@ impl OrgView {
         true
     }
 
-    /// Esc: from the versus screen back to the select screen, from there back to the chat.
+    /// Esc: closes the list over the picture, else from the versus screen back to the select screen, from there back to the chat.
     pub(crate) fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::Select && self.shut_list() {
+            return cx.notify();
+        }
         match std::mem::replace(&mut self.page, Page::Select) {
             Page::Versus(id) => {
                 self.point_at(Cursor::on(&id));
@@ -434,6 +442,12 @@ impl OrgView {
             }
             _ => return,
         };
+        // While the picture is on its way there is nobody to go to.
+        if self.house.is_coming() || self.house.is_up() && self.arrow(dir, cx) {
+            self.resting = None;
+            cx.stop_propagation();
+            return cx.notify();
+        }
         let per_row = self.branches_per_row();
         if let Some(org) = self.org.read(cx).data() {
             let to = self.cursor.step(org, dir, per_row);
@@ -449,6 +463,9 @@ impl OrgView {
 
     /// Enter: the branch under the cursor, else the person.
     fn enter(&mut self, cx: &mut Context<Self>) {
+        if self.enter_more(cx) {
+            return;
+        }
         let Cursor { person, branch } = self.cursor.clone();
         let sid = branch.and_then(|b| {
             let org = self.org.read(cx).data()?;
@@ -466,8 +483,10 @@ impl OrgView {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(REST).await;
                 this.update(cx, |t, cx| {
-                    if t.cursor.person != person {
+                    // The list that is open stays that person's.
+                    if t.cursor.person != person && !t.house.listed {
                         t.point_at(Cursor::on(&person));
+                        t.leave_more();
                         cx.notify();
                     }
                 })

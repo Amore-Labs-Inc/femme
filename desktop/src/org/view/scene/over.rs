@@ -1,0 +1,368 @@
+//! What lies over the picture of the select screen: the layers the mouse finds, the names, the counts
+//! of those without a place and their list, and the line below that says whom the cursor is on.
+
+use femme_proto::Sid;
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, px, App, AppContext as _, Context, Div, FontWeight, InteractiveElement as _,
+    ParentElement as _, Rgba, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+};
+
+use super::super::select::{counts, state_color};
+use super::super::{still_motion, OrgView};
+use crate::org::model::{self, Org, Person, SeatState};
+use crate::org::portrait;
+use crate::org::scene::lay::Lay;
+use crate::org::scene::places::{self, Target};
+use crate::org::scene::walk::At;
+use crate::org::scene::{key, pick, Cut, Seat, Spot, When};
+use crate::sidebar::DraggedChat;
+use crate::theme::{
+    accent, bar_dim, ink, muted, neon, panel, pause, rgb8, text_on, BODY_SIZE, FONT_PIXEL,
+};
+use crate::ui::{self, dot, meta, ruled};
+
+/// A name's height in art pixels, and the least side of what can be clicked.
+pub(super) const NAME: i32 = 8;
+const HIT: i32 = 14;
+/// The widest a worker's name gets.
+const NAME_W: f32 = 260.;
+
+impl OrgView {
+    /// A layer over everybody and every egg, from the back to the front; whoever is in front takes
+    /// the mouse alone.
+    pub(super) fn hits(&self, org: &Org, lay: Lay, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        let Some(art) = &self.house.art else {
+            return Vec::new();
+        };
+        let all = places::targets(&art.scene, &org.people, &self.house.table);
+        let hits = all.into_iter().enumerate().map(|(n, (target, cut))| {
+            let id = SharedString::from(format!("org-s-{n}-{target:?}"));
+            let el = lay.over(div(), cut).id(id).occlude();
+            match target {
+                Target::Egg(i) => {
+                    let click = art.scene.eggs[i].when == When::Click;
+                    el.when(click, |d| {
+                        d.cursor_pointer()
+                            .on_click(cx.listener(move |t, _, _, cx| t.play(i, cx)))
+                    })
+                    .when(!click, |d| {
+                        d.on_hover(cx.listener(move |t, on: &bool, _, cx| {
+                            if *on {
+                                t.play(i, cx);
+                            }
+                        }))
+                    })
+                }
+                Target::Lead(p) => {
+                    let open = p.clone();
+                    self.table_of(el, p, None, cx)
+                        .on_click(cx.listener(move |t, _, _, cx| t.go_to(&open, cx)))
+                }
+                Target::Worker(p, sid) => {
+                    let title = self.branch_name(sid, cx);
+                    self.table_of(el, p, Some(sid), cx)
+                        .on_click(cx.listener(move |t, _, _, cx| t.leave_for(sid, cx)))
+                        .on_drag(DraggedChat { sid, title }, |chat, _, _, cx| {
+                            cx.new(|_| chat.clone())
+                        })
+                }
+            }
+        });
+        hits.collect()
+    }
+
+    /// What everybody at the table of `person` does for the mouse: the cursor follows a pointer that
+    /// rests there, and a chat dropped there is filed there.
+    fn table_of(
+        &self,
+        el: Stateful<Div>,
+        person: String,
+        worker: Option<Sid>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let to = person.clone();
+        el.cursor_pointer()
+            .on_hover(cx.listener(move |t, on: &bool, _, cx| {
+                if worker.is_some() {
+                    let now = worker.filter(|_| *on);
+                    if *on || t.house.hover == worker {
+                        t.house.hover = now;
+                        cx.notify();
+                    }
+                }
+                t.rest_on(person.clone(), *on, cx);
+            }))
+            .drag_over::<DraggedChat>(|d, _, _, _| {
+                d.bg(gpui::Rgba { a: 0.35, ..neon() })
+                    .border_2()
+                    .border_color(neon())
+            })
+            .on_drop(cx.listener(move |t, chat: &DraggedChat, _, cx| {
+                t.org.update(cx, |o, cx| o.file(chat.sid, Some(&to), cx));
+            }))
+    }
+
+    /// Something set egg `i` off.
+    fn play(&mut self, i: usize, cx: &mut Context<Self>) {
+        let now = self.house.now();
+        if let Some(eggs) = self.house.eggs.as_mut() {
+            if still_motion(cx).is_none() {
+                eggs.trigger(i, now);
+                cx.notify();
+            }
+        }
+    }
+
+    /// The names: every manager's, and that of the worker under the pointer or the cursor.
+    pub(super) fn names(&self, org: &Org, lay: Lay, wide: f32, cx: &App) -> Vec<Div> {
+        let h = &self.house;
+        let Some(art) = &h.art else {
+            return Vec::new();
+        };
+        let at = self.at(org);
+        let mut all = Vec::new();
+        for p in &org.people {
+            let here = matches!(&at, At::Person(on) if *on == p.id);
+            let mut heads: Vec<Spot> = Vec::new();
+            for s in &p.seats {
+                let Some(seat) = art.scene.lead(&key(&p.id, &s.key)) else {
+                    continue;
+                };
+                let name = if p.is_pair() { s.title() } else { &p.title };
+                let name = match s.state {
+                    SeatState::None => format!("{name} (not started)"),
+                    _ => name.to_owned(),
+                };
+                let here = here && !p.is_pair();
+                let spot = over_mark(seat);
+                heads.push(spot);
+                all.push(name_at(name, spot, here, art.ground, lay, wide));
+            }
+            // A pair's table has a name of its own over those of the two.
+            if let ([a, b], true) = (heads.as_slice(), p.is_pair()) {
+                let over = [(a[0] + b[0]) / 2, a[1].min(b[1]) - NAME - 1];
+                all.push(name_at(p.title.clone(), over, here, art.ground, lay, wide));
+            }
+            let slots = art.scene.groups.get(&p.id).map_or(0, |g| g.slots.len());
+            for n in 0..slots {
+                let (Some(seat), Some(sid)) = (art.scene.slot(&p.id, n), h.table.at(&p.id, n))
+                else {
+                    continue;
+                };
+                let here = matches!(&at, At::Worker(_, on) if *on == sid);
+                if here || h.hover == Some(sid) {
+                    let name = self.branch_name(sid, cx);
+                    all.push(name_at(name, over_mark(seat), here, art.ground, lay, wide));
+                }
+            }
+        }
+        all
+    }
+
+    /// `+3` at each table with more branches than places: opens their list. It says so when one of
+    /// those waits for the user.
+    pub(super) fn counts_left(
+        &self,
+        org: &Org,
+        lay: Lay,
+        cx: &mut Context<Self>,
+    ) -> Vec<Stateful<Div>> {
+        let h = &self.house;
+        let Some(art) = &h.art else {
+            return Vec::new();
+        };
+        let at = self.at(org);
+        let mut all = Vec::new();
+        for p in &org.people {
+            let left: Vec<Sid> = h.table.standing(p).collect();
+            let (Some(g), false) = (art.scene.groups.get(&p.id), left.is_empty()) else {
+                continue;
+            };
+            let waits = |sid: &Sid| self.worker(*sid, cx).1 == SeatState::Waiting;
+            let waits = left.iter().any(waits);
+            let here = matches!(&at, At::More(on) if *on == p.id);
+            let text = match waits {
+                true => format!("+{} !", left.len()),
+                false => format!("+{}", left.len()),
+            };
+            let cut = Cut {
+                x: g.more[0] - HIT / 2,
+                y: g.more[1] - HIT / 2,
+                w: HIT,
+                h: HIT,
+            };
+            let person = p.id.clone();
+            let el = lay
+                .over(div(), cut)
+                .id(SharedString::from(format!("org-more-{}", p.id)))
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center();
+            all.push(
+                self.table_of(el, p.id.clone(), None, cx)
+                    .on_click(cx.listener(move |t, _, _, cx| t.open_list(&person, cx)))
+                    .child(plate(text, here, waits, art.ground, lay)),
+            );
+        }
+        all
+    }
+
+    /// The list of the branches of the person under the cursor, over the half of the picture their
+    /// own table is not in.
+    pub(super) fn list(&self, org: &Org, high: f32, cx: &mut Context<Self>) -> Option<Div> {
+        let art = self.house.art.as_ref().filter(|_| self.house.listed)?;
+        let p = org.person(&self.cursor.person)?;
+        let table = art.scene.groups.get(&p.id)?;
+        let low = table.more[1] > art.scene.size[1] as i32 / 2;
+        let over = div().absolute().left_0().right_0().occlude();
+        let over = if low { over.top_0() } else { over.bottom_0() };
+        let shut = ui::title_button("org-list-close", ui::Glyph::Close).on_click(cx.listener(
+            |t, _, _, cx| {
+                t.shut_list();
+                cx.notify();
+            },
+        ));
+        Some(over.child(self.branches(p, high * 0.45, Some(shut), cx)))
+    }
+
+    /// The line under the picture: whom the cursor is on, how many branches they have, and who sits
+    /// there and does what.
+    pub(super) fn line(&self, p: &Person, wide: f32, cx: &mut Context<Self>) -> Div {
+        let person = p.id.clone();
+        ruled(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(12.))
+                .px(px(10.))
+                .h(px(super::LINE))
+                .overflow_hidden()
+                .bg(panel()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .font_family(FONT_PIXEL)
+                .text_size(px(26.))
+                .line_height(px(24.))
+                .child(p.title.clone()),
+        )
+        .child(meta(counts(p)).flex_none().id("org-branch-count").when(
+            !p.branches.is_empty(),
+            |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.text_color(neon()))
+                    .on_click(cx.listener(move |t, _, _, cx| t.open_list(&person, cx)))
+            },
+        ))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(BODY_SIZE)
+                .text_color(muted())
+                .when(wide >= 900., |d| d.child(p.area.clone())),
+        )
+        .children(p.seats.iter().map(seat_words))
+    }
+
+    /// The switch between the scenes, once there are two: the clock's choice, then each of them.
+    pub(super) fn scene_switch(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let have = pick::have();
+        let on = self.house.name?;
+        (have.len() > 1).then(|| {
+            let word = match &self.house.picked {
+                Some(_) => format!("scene: {on}"),
+                None => format!("scene: {on} (auto)"),
+            };
+            div()
+                .id("org-scene-switch")
+                .flex_none()
+                .mx(px(12.))
+                .cursor_pointer()
+                .text_size(px(18.))
+                .text_color(bar_dim())
+                .hover(|s| s.text_color(neon()))
+                .child(word)
+                .on_click(cx.listener(|t, _, _, cx| {
+                    let h = &mut t.house;
+                    h.picked = pick::next(h.picked.as_deref(), &pick::have());
+                    pick::save(h.picked.as_deref());
+                    h.leave();
+                    cx.notify();
+                }))
+        })
+    }
+}
+
+/// Where a name goes: at its place, and never over the mark under it.
+pub(super) fn over_mark(seat: &Seat) -> Spot {
+    let [x, y] = seat.label;
+    [x, y.min(seat.mark[1] - 6 - NAME / 2)]
+}
+
+/// The size of the letters of a name.
+fn letters(lay: Lay) -> f32 {
+    (lay.len(NAME) * 1.05).clamp(16., 30.)
+}
+
+fn plate(text: String, here: bool, waits: bool, ground: Rgba, lay: Lay) -> Div {
+    let (back, front) = match (here, waits) {
+        (true, _) => (accent(), ink()),
+        (_, true) => (pause(), text_on(pause())),
+        _ => (Rgba { a: 0.82, ..ground }, rgb8(0xF2E9D8)),
+    };
+    let size = letters(lay);
+    div()
+        .flex_none()
+        .px(px(4.))
+        .bg(back)
+        .text_color(front)
+        .font_family(FONT_PIXEL)
+        .text_size(px(size))
+        .line_height(px((size * 0.95).round()))
+        .font_weight(FontWeight::NORMAL)
+        .child(div().max_w(px(NAME_W)).truncate().child(text))
+}
+
+/// A name with its middle at `at`, kept inside a stage `wide` px across.
+fn name_at(name: String, at: Spot, here: bool, ground: Rgba, lay: Lay, wide: f32) -> Div {
+    let (x, y) = lay.spot(at);
+    let high = lay.len(NAME).max(16.);
+    let half = NAME_W / 2. + 8.;
+    let x = x.clamp(half, (wide - half).max(half));
+    div()
+        .absolute()
+        .left(px(x - half))
+        .top(px(y - high / 2.))
+        .w(px(2. * half))
+        .h(px(high))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(plate(name, here, false, ground, lay))
+}
+
+/// A seat on the line under the picture: what it does, its name, its effort and its model.
+fn seat_words(seat: &model::Seat) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .child(dot(state_color(seat.state)))
+        .child(
+            div()
+                .font_family(FONT_PIXEL)
+                .text_size(px(20.))
+                .line_height(px(18.))
+                .child(seat.title().to_owned()),
+        )
+        .child(meta(seat.state.word()))
+        .children((seat.power() > 0).then(|| portrait::pips(seat.power(), seat.tint())))
+        .child(meta(seat.engine()))
+}
