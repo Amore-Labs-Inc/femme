@@ -103,6 +103,13 @@ pub(crate) fn features(req: &Req) -> Vec<String> {
                 .into_iter()
                 .collect()
         }
+        // A meeting is a use; the pieces of its audio are the recorder's.
+        Req::BoardApi { method, path, .. } if crate::meetings::is_ours(path) => {
+            crate::meetings::feature(method, path)
+                .map(str::to_owned)
+                .into_iter()
+                .collect()
+        }
         // The router's paths: a rating is the person's act, a suggestion is asked while they type.
         Req::BoardApi { method, path, .. } if crate::router::api::is_ours(path) => {
             crate::router::api::feature(method, path)

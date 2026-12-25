@@ -2807,6 +2807,100 @@ async fn a_board_api_call_is_made_with_the_owner_token_and_answered_as_the_board
     assert_eq!(kept(op), None, "a GET's answer was kept");
 }
 
+/// A meeting over the wire: a piece Groq is slow with holds up no other request, a big transcript
+/// fits, the chat opens in the meeting's folder, and nothing of either is in the `ops` table.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_meeting_is_transcribed_and_given_a_chat_while_other_requests_go_on() {
+    use femme_proto::rpc::KeyOp;
+
+    let release = Arc::new(tokio::sync::Notify::new());
+    let held = release.clone();
+    let app = axum::Router::new()
+        .fallback(move || {
+            let held = held.clone();
+            async move {
+                held.notified().await;
+                r#"{"language":"english","text":"hi","segments":[]}"#
+            }
+        })
+        .layer(axum::extract::DefaultBodyLimit::disable());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let rig = Rig::with_config(false, Waits::default(), |c| c.groq_url = url).await;
+    let state = rig.b.dir.path().join("state");
+    let key = KeyOp::Put {
+        name: "GROQ_API_KEY".into(),
+        about: String::new(),
+        value: "not-a-key".into(),
+    };
+    femmed::keys::apply(&state, key).unwrap();
+    let dev = rig.enroll("laptop");
+    let mut c = rig.desktop(&dev, Cursors::default()).await;
+    let call = |path: &str, body: serde_json::Value| Req::BoardApi {
+        method: "POST".into(),
+        path: path.into(),
+        body: body.to_string(),
+    };
+
+    // 3 MB of base64, over what any other request may weigh.
+    let piece = serde_json::json!({"audio": "AAAA".repeat(750_000), "ext": "wav", "prompt": ""});
+    let stt = OpId::new();
+    c.send(stt, call("/api/meetings/stt", piece)).await;
+    assert!(matches!(
+        c.call(Req::ServerInfo).await,
+        Ok(Resp::ServerInfo { .. })
+    ));
+    let line = "[00:01] unknown: so it goes\n";
+    let meeting = serde_json::json!({
+        "id": "m-1", "title": "Sync", "started": 1, "ended": 2, "people": [],
+        "audio": "/laptop/m-1", "transcript": line.repeat(60_000), "notes": "",
+    });
+    let kept = OpId::new();
+    let first = c
+        .call_op(kept, call("/api/meetings", meeting.clone()))
+        .await;
+    let Ok(Resp::BoardApi { status: 200, body }) = &first else {
+        panic!("{first:?}")
+    };
+    let sid = serde_json::from_str::<serde_json::Value>(body).unwrap()["sid"]
+        .as_str()
+        .unwrap()
+        .parse::<Sid>()
+        .unwrap();
+    // A retry, under the same op or another, is the same chat.
+    assert_eq!(
+        c.call_op(kept, call("/api/meetings", meeting.clone()))
+            .await,
+        first
+    );
+    assert_eq!(c.call(call("/api/meetings", meeting)).await, first);
+    let open = rig.d.terminals().await.unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].sid, sid);
+    let dir = state.join("meetings/m-1");
+    assert_eq!(open[0].cwd, dir.display().to_string());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("transcript.md")).unwrap(),
+        line.repeat(60_000)
+    );
+
+    release.notify_one();
+    let (op, answer) = c.next_answer().await;
+    assert_eq!(op, stt);
+    let Ok(Resp::BoardApi { status: 200, body }) = answer else {
+        panic!("{answer:?}")
+    };
+    assert!(body.contains(r#""text":"hi""#), "{body}");
+
+    let device = rig.d.store.read(auth::list_devices).unwrap()[0].id;
+    for op in [stt, kept] {
+        let row = rig.d.store.read(|c| auth::op_lookup(c, device, op));
+        assert_eq!(row.unwrap(), None);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn account_caps_are_set_listed_cleared_and_kept_in_caps_json() {
     use femme_proto::rpc::AccountCap;

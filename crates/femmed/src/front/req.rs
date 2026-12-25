@@ -54,11 +54,14 @@ pub(crate) fn wire(e: CoreError) -> WireErr {
 /// DELETE is, so a retry gets what the first try got (a new key's secret is shown once, and a
 /// second `POST /api/keys` would only say the name is taken). A `TaskOutput` reads too, every two
 /// seconds while its panel is open: its 8 KiB answers are not kept. The MCP requests answer with what
-/// is so now (a list, a fresh sign-in link): a retry asks again.
+/// is so now (a list, a fresh sign-in link): a retry asks again. Nor is anything of a meeting
+/// ([`crate::meetings`]): what people said stays out of the table, and a meeting has its own id.
 pub(crate) fn mutates(req: &Req) -> bool {
     if let Req::BoardApi { method, path, .. } = req {
         // The answer to a reveal is a secret's value: it is never kept, so a retry asks again.
-        return !method.eq_ignore_ascii_case("GET") && !crate::apps::shows_a_value(path);
+        return !method.eq_ignore_ascii_case("GET")
+            && !crate::apps::shows_a_value(path)
+            && !crate::meetings::is_ours(path);
     }
     !matches!(
         req,
@@ -97,11 +100,13 @@ pub(crate) fn mutates(req: &Req) -> bool {
 }
 
 /// The most a request may weigh on the wire: [`BODY_MAX`], and for a `BlobPut` the blob's own cap
-/// besides (its name and framing take the `BODY_MAX` part).
+/// besides (its name and framing take the `BODY_MAX` part). A meeting's audio and transcript have
+/// caps of their own too.
 pub(crate) fn body_max(req: &Req) -> usize {
     match req {
         Req::BlobPut { .. } => MAX_BLOB_PUT + BODY_MAX,
         Req::FsWrite { .. } => MAX_FS_WRITE + BODY_MAX,
+        Req::BoardApi { path, .. } => crate::meetings::body_max(path).unwrap_or(0) + BODY_MAX,
         _ => BODY_MAX,
     }
 }
@@ -352,6 +357,12 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
         // Exposure's team board, asked with the key this machine keeps.
         Req::BoardApi { method, path, body } if crate::team::is_ours(&path) => {
             let (status, body) = crate::team::call(&d.cfg.home, &method, &path, &body).await;
+            Ok(Resp::BoardApi { status, body })
+        }
+        // The recorded meetings: a piece transcribed, a whole one kept and given a chat.
+        Req::BoardApi { method, path, body } if crate::meetings::is_ours(&path) => {
+            let (status, body) =
+                crate::meetings::call(&**d, owner(ctx), &method, &path, body).await;
             Ok(Resp::BoardApi { status, body })
         }
         // The org chart (`org/`).
@@ -759,6 +770,21 @@ mod tests {
         // Every other change is: a retry gets what the first try got.
         assert!(kept("/api/apps/shop/action") && kept("/api/apps/shop/env/TOKEN/flag"));
         assert!(kept("/api/tasks/reveal"));
+    }
+
+    #[test]
+    fn a_meeting_may_be_big_and_nothing_of_it_is_kept_for_a_retry() {
+        let post = |path: &str| Req::BoardApi {
+            method: "POST".to_owned(),
+            path: path.to_owned(),
+            body: String::new(),
+        };
+        for path in ["/api/meetings", "/api/meetings/stt"] {
+            assert!(!mutates(&post(path)), "{path}");
+            assert!(body_max(&post(path)) > BODY_MAX, "{path}");
+        }
+        assert!(mutates(&post("/api/meetingsx")));
+        assert_eq!(body_max(&post("/api/keys")), BODY_MAX);
     }
 
     #[test]
