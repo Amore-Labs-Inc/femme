@@ -112,6 +112,7 @@ impl Turn {
     /// Why there is no answer, in words for the user.
     pub(super) fn why(&self) -> String {
         match &self.end {
+            _ if self.failed => "it did not get the message".to_owned(),
             Some(End::Error(e)) => e.clone(),
             Some(End::Stopped) => "it was stopped".to_owned(),
             _ => "it ended its turn without a word".to_owned(),

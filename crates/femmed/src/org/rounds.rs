@@ -13,8 +13,9 @@ use femme_proto::{OpId, Sid};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::outbox::{self, What};
 use super::people::open;
-use super::solo::{self, plain, FIGHT, NEWEST};
+use super::solo::{self, FIGHT, NEWEST};
 use super::turns::{turns, Asked, Turn};
 use super::{at, bad, new_id, Said, State, ROUNDS_KEPT};
 use crate::core::{CoreError, PaneRef};
@@ -178,6 +179,27 @@ impl Round {
         true
     }
 
+    /// `seat` gives no answer: why stands where it would be.
+    pub(super) fn no_answer(&mut self, seat: &str, why: &str) {
+        if let Some(s) = self.sides.get_mut(seat) {
+            s.state = Doing::Failed;
+            if s.pitch.is_empty() {
+                s.pitch = vec![format!("No answer: {why}")];
+            }
+        }
+    }
+
+    /// The seats it still waits for, and the mark of the message they are to answer.
+    pub(super) fn waits_for(&self) -> (Vec<String>, String) {
+        let waits = |s: &&String| self.sides[*s].state == Doing::Thinking;
+        let seats = self.sides.keys().filter(waits).cloned().collect();
+        let what = match self.stage {
+            Stage::Fight => "fight",
+            _ => "round",
+        };
+        (seats, self.mark(what))
+    }
+
     /// Whether the user has done nothing with it yet.
     pub(super) fn untouched(&self) -> bool {
         self.kept.is_empty() && matches!(self.stage, Stage::Blind | Stage::Open)
@@ -216,6 +238,67 @@ impl Round {
 impl State {
     pub(super) fn round_by(&self, tag: &str) -> Option<&Round> {
         self.rounds.values().flatten().find(|r| r.tag() == tag)
+    }
+
+    /// The chat of each seat of a person: its key, its name and the chat.
+    fn chats(&self, person: &str) -> Vec<(String, String, Sid)> {
+        let seats = self.person(person).into_iter().flat_map(|p| &p.seats);
+        seats
+            .filter_map(|s| Some((s.key.clone(), s.name.clone(), s.sid?)))
+            .collect()
+    }
+
+    /// What `checker` found goes to the one who ran the round, who tells the user.
+    pub(super) fn tell_runner(&mut self, r: &Round, checker: &str, found: String) -> Option<Sid> {
+        let all = self.chats(&r.person);
+        let name = all.iter().find(|(k, ..)| k == checker);
+        let name = name.map_or(checker, |(_, n, _)| n);
+        let sid = all
+            .iter()
+            .find(|(k, ..)| r.winner.as_ref() == Some(k))
+            .map(|(.., sid)| *sid)?;
+        let text = format!(
+            "{}\n{name}, the other lead, looked at what you ran. The user does not see this; what \
+             {name} found:\n\n{found}\n\nIf something is wrong, have a worker put it right. Then \
+             tell the user in a sentence or two what of it matters to them.",
+            r.mark("checked"),
+        );
+        let (round, checker) = (r.id.clone(), checker.to_owned());
+        let what = What::Found {
+            round,
+            checker,
+            found,
+        };
+        self.owe(sid, text, Vec::new(), what);
+        Some(sid)
+    }
+
+    /// What was found stands under the round: the one who ran it cannot be told.
+    pub(super) fn note_found(&mut self, round: &str, checker: &str, found: &str) {
+        if let Some(r) = self.round_mut(round) {
+            r.notes.push(Note {
+                seat: checker.to_owned(),
+                text: found.to_owned(),
+                at: at(),
+            });
+        }
+    }
+
+    /// The run did not start: back to where the user can press it again.
+    pub(super) fn not_run(&mut self, round: &str) {
+        if let Some(r) = self.round_mut(round) {
+            r.stage = Stage::Open;
+            r.winner = None;
+        }
+    }
+
+    /// The run has started: whoever runs it is who the user goes on with, until they move the
+    /// switch.
+    pub(super) fn runs(&mut self, round: &str) {
+        let r = self.round_mut(round);
+        if let Some((person, who)) = r.and_then(|r| Some((r.person.clone(), r.winner.clone()?))) {
+            self.to.insert(person, who);
+        }
     }
 }
 
@@ -262,17 +345,15 @@ pub(super) async fn say(
         all.push(round);
         let over = all.len().saturating_sub(ROUNDS_KEPT);
         all.drain(..over);
+        for (seat, sid) in keys.into_iter().zip(&sids) {
+            let text = format!("{mark} {QUICK}\n{text}{note}");
+            let round = id.clone();
+            st.owe(*sid, text, blobs.clone(), What::Side { round, seat });
+        }
     });
     look_over(d, sids[0], &text);
-    for (key, sid) in keys.into_iter().zip(sids) {
-        post(
-            d,
-            &id,
-            key,
-            sid,
-            format!("{mark} {QUICK}\n{text}{note}"),
-            blobs.clone(),
-        );
+    for sid in sids {
+        outbox::post(d, sid);
     }
     Ok(json!({ "round": id }))
 }
@@ -286,41 +367,13 @@ fn look_over(d: &Daemon, from: Sid, text: &str) {
     });
 }
 
-/// Sends one side its message on a task of its own, so neither waits for the other; a side that
-/// cannot be reached says why where its answer would be.
-fn post(d: &Daemon, round: &str, seat: String, sid: Sid, text: String, blobs: Vec<Attachment>) {
-    let (me, round) = (d.me.clone(), round.to_owned());
-    tokio::spawn(async move {
-        let Some(d) = me.upgrade() else { return };
-        if let Err(e) = deliver(&d, sid, &text, &blobs, OpId::new()).await {
-            fail(&d, &round, &seat, &plain(&d, sid, &e));
-        }
-    });
-}
-
 fn fail(d: &Daemon, round: &str, seat: &str, why: &str) {
     d.org.change(|st| {
-        if let Some(s) = st.round_mut(round).and_then(|r| r.sides.get_mut(seat)) {
-            s.state = Doing::Failed;
-            if s.pitch.is_empty() {
-                s.pitch = vec![format!("No answer: {why}")];
-            }
+        if let Some(r) = st.round_mut(round) {
+            r.no_answer(seat, why);
         }
     });
     settle(d, round);
-}
-
-/// [`solo::deliver`] in its turn.
-async fn deliver(
-    d: &Daemon,
-    sid: Sid,
-    text: &str,
-    blobs: &[Attachment],
-    op: OpId,
-) -> Result<(), CoreError> {
-    let lane = d.org.lane(sid);
-    let _alone = lane.lock().await;
-    solo::deliver(d, sid, text, blobs, op).await
 }
 
 /// Hands a chat a message as the user's, `before` in front of it for the agent alone.
@@ -359,7 +412,7 @@ pub(super) fn oops(e: CoreError) -> (u16, String) {
 
 /// Once nobody is thinking: a blind round opens, and the two are looked over for counterpoints
 /// that say the same.
-fn settle(d: &Daemon, round: &str) {
+pub(super) fn settle(d: &Daemon, round: &str) {
     let opened = d.org.change(|st| {
         let r = st.round_mut(round)?;
         r.all_in().then(|| r.clone())
@@ -386,7 +439,7 @@ fn with<T>(
 ) -> Result<T, (u16, String)> {
     d.org.change(|st| match st.round_mut(round) {
         Some(r) => f(r),
-        None => Err((404, "that round is gone".to_owned())),
+        None => Err(gone()),
     })
 }
 
@@ -421,18 +474,13 @@ fn bullets<'a>(lines: impl IntoIterator<Item = &'a String>) -> String {
     }
 }
 
-/// The chat of each seat of the round's person.
-fn chats(d: &Daemon, person: &str) -> Vec<(String, String, Sid)> {
-    d.org.read(|st| {
-        let p = st.person(person).into_iter();
-        p.flat_map(|p| &p.seats)
-            .filter_map(|s| Some((s.key.clone(), s.name.clone(), s.sid?)))
-            .collect()
-    })
+fn gone() -> (u16, String) {
+    (404, "that round is gone".to_owned())
 }
 
 pub(super) async fn fight(d: &Daemon, round: &str) -> Said {
-    let r = with(d, round, |r| {
+    let sids = d.org.change(|st| {
+        let r = st.round_mut(round).ok_or_else(gone)?;
         if r.stage != Stage::Open || r.anyone_thinking() {
             return bad("both have to have answered first");
         }
@@ -444,30 +492,38 @@ pub(super) async fn fight(d: &Daemon, round: &str) -> Said {
             s.state = Doing::Thinking;
             s.shot.clear();
         }
-        Ok(r.clone())
+        let r = r.clone();
+        let seats = st.chats(&r.person);
+        let mut sids = Vec::new();
+        for (key, _, sid) in &seats {
+            let Some((other, name, _)) = seats.iter().find(|(k, ..)| k != key) else {
+                continue;
+            };
+            let Some(o) = r.sides.get(other) else {
+                continue;
+            };
+            let text = format!(
+                "{}\nThe other lead ({name}) answered the same message without seeing yours:\n\n\
+                 ## Counterpoint\n{}\n\n## Pitch\n{}",
+                r.mark("fight"),
+                bullets(&o.roast),
+                bullets(&o.pitch),
+            );
+            let (round, seat) = (r.id.clone(), key.clone());
+            st.owe(*sid, text, Vec::new(), What::Side { round, seat });
+            sids.push(*sid);
+        }
+        Ok(sids)
     })?;
-    let seats = chats(d, &r.person);
-    for (key, _, sid) in &seats {
-        let Some((other, name, _)) = seats.iter().find(|(k, ..)| k != key) else {
-            continue;
-        };
-        let Some(o) = r.sides.get(other) else {
-            continue;
-        };
-        let text = format!(
-            "{}\nThe other lead ({name}) answered the same message without seeing yours:\n\n\
-             ## Counterpoint\n{}\n\n## Pitch\n{}",
-            r.mark("fight"),
-            bullets(&o.roast),
-            bullets(&o.pitch),
-        );
-        post(d, &r.id, key.clone(), *sid, text, Vec::new());
+    for sid in sids {
+        outbox::post(d, sid);
     }
     Ok(json!({}))
 }
 
 pub(super) async fn run(d: &Daemon, round: &str, winner: Option<&str>) -> Said {
-    let r = with(d, round, |r| {
+    let (who, sid, sent) = d.org.change(|st| {
+        let r = st.round_mut(round).ok_or_else(gone)?;
         if r.stage == Stage::Blind || r.anyone_thinking() {
             return bad("wait until both have answered");
         }
@@ -482,37 +538,34 @@ pub(super) async fn run(d: &Daemon, round: &str, winner: Option<&str>) -> Said {
                 None => return Err((409, "it is a tie: pick who runs it".to_owned())),
             },
         };
-        r.stage = Stage::Running;
-        r.winner = Some(who);
-        Ok(r.clone())
+        let r = r.clone();
+        let Some((.., sid)) = st.chats(&r.person).into_iter().find(|(k, ..)| *k == who) else {
+            return bad("the one who won has no chat");
+        };
+        let text = format!(
+            "{}\nThe user picked you to run this. What they said:\n\n{}\n\nThe lines they kept, as \
+             the plan:\n{}\n\nBrief a worker (`femmed send` to a chat that \
+             knows the subject, or `femmed spawn`; not a subagent) and end your turn: its report wakes \
+             you. Check what it made yourself. Once it is right, start your message with `DONE:` and \
+             say what came out and where to see it.",
+            r.mark("run"),
+            r.text,
+            plan_of(&r, &who),
+        );
+        if let Some(r) = st.round_mut(round) {
+            r.stage = Stage::Running;
+            r.winner = Some(who.clone());
+        }
+        let op = st.owe(sid, text, Vec::new(), What::Run { round: r.id });
+        // from here on: a message for that chat may be going out already, and this one after it
+        Ok((who, sid, outbox::outcome(d, &op)))
     })?;
-    let who = r.winner.clone().unwrap_or_default();
-    let Some((.., sid)) = chats(d, &r.person).into_iter().find(|(k, ..)| *k == who) else {
-        return bad("the one who won has no chat");
-    };
-    let text = format!(
-        "{}\nThe user picked you to run this. What they said:\n\n{}\n\nThe lines they kept, as \
-         the plan:\n{}\n\nBrief a worker (`femmed send` to a chat that \
-         knows the subject, or `femmed spawn`; not a subagent) and end your turn: its report wakes \
-         you. Check what it made yourself. Once it is right, start your message with `DONE:` and \
-         say what came out and where to see it.",
-        r.mark("run"),
-        r.text,
-        plan_of(&r, &who),
-    );
-    if let Err(e) = deliver(d, sid, &text, &[], OpId::new()).await {
-        // back to where the user can press it again
-        let _ = with(d, round, |r| {
-            r.stage = Stage::Open;
-            r.winner = None;
-            Ok(())
-        });
-        return Err(oops(e));
+    outbox::post(d, sid);
+    match sent.await {
+        Ok(Ok(())) => Ok(json!({ "winner": who })),
+        Ok(Err(why)) => Err((502, why)),
+        Err(_) => Err((502, "FEMME is stopping".to_owned())),
     }
-    // whoever runs it is who the user goes on with, until they move the switch
-    d.org
-        .change(|st| st.to.insert(r.person.clone(), who.clone()));
-    Ok(json!({ "winner": who }))
 }
 
 /// The lines the user kept, as `reader` reads them.
@@ -703,13 +756,16 @@ fn reported(d: &Daemon, person: &str, seat: &str, t: &Turn) {
                 return note(&r.id, &item, &found);
             }
             // the user talks with the one who ran it: that one hears it, and tells them
-            d.org.change(|st| {
+            let sid = d.org.change(|st| {
                 if let Some(x) = st.round_mut(&r.id) {
                     x.seen.push(item.clone());
                     x.told.push(item.clone());
                 }
+                st.tell_runner(&r, seat, found)
             });
-            tell_runner(d, &r, seat, found);
+            if let Some(sid) = sid {
+                outbox::post(d, sid);
+            }
             return;
         }
         _ => {}
@@ -730,7 +786,7 @@ fn done(d: &Daemon, person: &str, seat: &str, t: &Turn) {
         return;
     };
     let key = format!("done:{}", l.item);
-    let mut of = None;
+    let mut checker = None;
     d.org.change_if(|st| {
         let all = st.rounds.get_mut(person);
         let r = all.and_then(|all| all.iter_mut().rfind(|r| r.stage == Stage::Running));
@@ -739,69 +795,28 @@ fn done(d: &Daemon, person: &str, seat: &str, t: &Turn) {
             return false;
         };
         r.seen.push(key);
-        of = Some(r.clone());
+        let r = r.clone();
+        let other = st.chats(person).into_iter().find(|(k, ..)| k != seat);
+        let Some((key, _, sid)) = other else {
+            return true;
+        };
+        let text = format!(
+            "{}\nThe other lead ran this and says it is done. What the user asked:\n\n{}\n\nThe \
+             result as reported:\n\n{}",
+            r.mark("check"),
+            r.text,
+            l.text,
+        );
+        let (round, checker_key) = (r.id, key);
+        let what = What::Check {
+            round,
+            checker: checker_key,
+        };
+        st.owe(sid, text, Vec::new(), what);
+        checker = Some(sid);
         true
     });
-    if let Some(r) = of {
-        check(d, &r, seat, &l.text);
+    if let Some(sid) = checker {
+        outbox::post(d, sid);
     }
-}
-
-/// The other lead looks at what the one who ran it calls done.
-fn check(d: &Daemon, r: &Round, winner: &str, result: &str) {
-    let other = chats(d, &r.person).into_iter().find(|(k, ..)| k != winner);
-    let Some((key, _, sid)) = other else { return };
-    let text = format!(
-        "{}\nThe other lead ran this and says it is done. What the user asked:\n\n{}\n\nThe \
-         result as reported:\n\n{result}",
-        r.mark("check"),
-        r.text,
-    );
-    let me = d.me.clone();
-    let r = r.clone();
-    let winner = winner.to_owned();
-    tokio::spawn(async move {
-        let Some(d) = me.upgrade() else { return };
-        if let Err(e) = deliver(&d, sid, &text, &[], OpId::new()).await {
-            tracing::warn!(%e, round = r.id, seat = key, "nobody checks this round");
-            let why = format!("It was not checked: {}.", plain(&d, sid, &e));
-            if d.org.read(|st| st.alone(&r.person) == Some(&*winner)) {
-                tell_runner(&d, &r, &key, why);
-            }
-        }
-    });
-}
-
-/// What `checker` found goes to the one who ran the round, who tells the user. When that one
-/// cannot be reached it stands under the round: it is not lost.
-fn tell_runner(d: &Daemon, r: &Round, checker: &str, found: String) {
-    let all = chats(d, &r.person);
-    let name = all.iter().find(|(k, ..)| k == checker);
-    let name = name.map_or(checker, |(_, n, _)| n).to_owned();
-    let runner = all.iter().find(|(k, ..)| r.winner.as_ref() == Some(k));
-    let Some((_, _, sid)) = runner.cloned() else {
-        return;
-    };
-    let text = format!(
-        "{}\n{name}, the other lead, looked at what you ran. The user does not see this; what \
-         {name} found:\n\n{found}\n\nIf something is wrong, have a worker put it right. Then tell \
-         the user in a sentence or two what of it matters to them.",
-        r.mark("checked"),
-    );
-    let (me, r, checker) = (d.me.clone(), r.clone(), checker.to_owned());
-    tokio::spawn(async move {
-        let Some(d) = me.upgrade() else { return };
-        if let Err(e) = deliver(&d, sid, &text, &[], OpId::new()).await {
-            tracing::warn!(%e, round = r.id, "the finding stands under the round");
-            d.org.change(|st| {
-                if let Some(x) = st.round_mut(&r.id) {
-                    x.notes.push(Note {
-                        seat: checker,
-                        text: found,
-                        at: at(),
-                    });
-                }
-            });
-        }
-    });
 }

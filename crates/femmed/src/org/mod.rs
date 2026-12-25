@@ -148,6 +148,7 @@ pub(crate) struct Org {
     /// One at a time: two calls must not start two chats for one seat.
     opening: tokio::sync::Mutex<()>,
     lanes: solo::Lanes,
+    outcomes: outbox::Outcomes,
 }
 
 impl Org {
@@ -173,6 +174,7 @@ impl Org {
             rev,
             opening: Default::default(),
             lanes: Default::default(),
+            outcomes: Default::default(),
         }
     }
 

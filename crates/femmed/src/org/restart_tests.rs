@@ -1,7 +1,7 @@
 //! The daemon dies in the middle of things, as at every deploy, and another one starts on what it
 //! left.
 
-use super::switch_tests::{until, Pair};
+use super::switch_tests::{form, until, Pair};
 use super::*;
 
 /// What the last talk stands at.
@@ -117,4 +117,136 @@ async fn what_an_older_daemon_left_hanging_has_its_button() {
     assert!(p.opus.got().is_empty(), "not after who knows how long");
     p.does("again", json!({ "talk": talk })).await;
     assert_eq!(p.opus.nth(1).await.text, "first");
+}
+
+/// What came first in a round, a fight or a run: its mark and the word in it.
+fn marked(l: &super::switch_tests::Lead, what: &str) -> usize {
+    let mark = format!("[{what} ");
+    l.got().iter().filter(|g| g.text.starts_with(&mark)).count()
+}
+
+#[tokio::test]
+async fn a_round_goes_on_after_a_restart_where_it_was() {
+    let old = Pair::new();
+    old.astra.is_busy();
+    let id = old.say("an idea").await["round"].clone();
+    old.opus.nth(1).await;
+    old.astra.was_asked().await;
+    old.opus.answers(&form("opus would cache it"));
+    until(|| old.round(&id)["sides"]["opus"]["state"] == "ready").await;
+
+    let p = old.killed(|_| ());
+    started(&p.d);
+    let got = p.astra.nth(1).await;
+    assert!(got.text.starts_with("[round ") && got.text.ends_with("an idea"));
+    assert_eq!(p.round(&id)["stage"], "blind");
+    p.astra.answers(&form("astra would delete it"));
+    until(|| p.round(&id)["stage"] == "open").await;
+    a_while().await;
+    assert!(p.opus.got().is_empty(), "the one who had it is left alone");
+    p.does("fight", json!({ "round": id })).await;
+    p.opus.nth(1).await;
+    p.astra.nth(2).await;
+}
+
+#[tokio::test]
+async fn a_fight_and_a_run_go_on_after_a_restart() {
+    let old = Pair::new();
+    let id = old.round_answered("an idea").await;
+    old.opus.is_busy();
+    old.astra.is_busy();
+    old.does("fight", json!({ "round": id })).await;
+    old.opus.was_asked().await;
+    old.astra.was_asked().await;
+
+    let p = old.killed(|_| ());
+    started(&p.d);
+    p.opus.nth(1).await;
+    p.astra.nth(1).await;
+    assert_eq!(
+        (marked(&p.opus, "fight"), marked(&p.astra, "fight")),
+        (1, 1)
+    );
+    p.opus.answers("- a shot of opus");
+    p.astra.answers("- a shot of astra");
+    let ready = |v: &Value| {
+        v["sides"]["opus"]["state"] == "ready" && v["sides"]["astra"]["state"] == "ready"
+    };
+    until(|| ready(&p.round(&id))).await;
+
+    p.astra.is_busy();
+    let run = json!({ "round": id, "winner": "astra" });
+    let asked = p.post("run", run);
+    // the one who asked is gone with the daemon
+    tokio::select! {
+        r = asked => panic!("{r:?}"),
+        () = p.astra.was_asked() => {}
+    }
+    let p = p.killed(|_| ());
+    started(&p.d);
+    p.astra.nth(1).await;
+    assert_eq!(marked(&p.astra, "run"), 1);
+    until(|| p.to() == "astra").await;
+    let r = p.round(&id);
+    assert_eq!(
+        (&r["stage"], &r["winner"]),
+        (&json!("running"), &json!("astra"))
+    );
+
+    // and so does the check of what came out
+    p.opus.is_busy();
+    p.astra.answers("DONE: it is built");
+    p.opus.was_asked().await;
+    let p = p.killed(|_| ());
+    started(&p.d);
+    p.opus.nth(1).await;
+    assert_eq!(marked(&p.opus, "check"), 1);
+    p.astra.is_busy();
+    p.opus.answers("a hole in it");
+    p.astra.was_asked().await;
+    let p = p.killed(|_| ());
+    started(&p.d);
+    let told = p.astra.nth(1).await;
+    assert!(told.text.starts_with("[checked ") && told.text.contains("a hole in it"));
+}
+
+#[tokio::test]
+async fn a_run_that_cannot_start_can_be_pressed_again() {
+    let p = Pair::new();
+    let id = p.round_answered("an idea").await;
+    *p.opus.down.lock().unwrap() = Some("its process is gone".into());
+    let run = json!({ "round": id, "winner": "opus" });
+    let (status, said) = p.post("run", run.clone()).await;
+    assert_eq!(status, 502, "{said}");
+    assert!(said["error"]
+        .as_str()
+        .unwrap()
+        .contains("its process is gone"));
+    let r = p.round(&id);
+    assert_eq!((&r["stage"], &r["winner"]), (&json!("open"), &Value::Null));
+    *p.opus.down.lock().unwrap() = None;
+    p.does("run", run).await;
+    assert_eq!(p.to(), "opus");
+}
+
+#[tokio::test]
+async fn a_round_an_older_daemon_left_hanging_can_be_used() {
+    let old = Pair::new();
+    old.astra.is_busy();
+    let id = old.say("an idea").await["round"].clone();
+    old.opus.nth(1).await;
+    old.astra.was_asked().await;
+    old.opus.answers(&form("opus would cache it"));
+    until(|| old.round(&id)["sides"]["opus"]["state"] == "ready").await;
+
+    let p = old.killed(|v| {
+        v.as_object_mut().unwrap().remove("owed");
+    });
+    started(&p.d);
+    until(|| p.round(&id)["stage"] == "open").await;
+    let r = p.round(&id);
+    assert_eq!(r["sides"]["astra"]["state"], "failed");
+    assert_eq!(r["sides"]["opus"]["pitch"], json!(["opus would cache it"]));
+    p.does("run", json!({ "round": id, "winner": "opus" }))
+        .await;
 }

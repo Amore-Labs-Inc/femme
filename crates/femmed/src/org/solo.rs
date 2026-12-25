@@ -522,7 +522,7 @@ fn take(st: &mut State, person: &str, seat: &str, t: &Turn) {
         })
         .collect();
     let (state, why) = match (&t.end, t.over) {
-        _ if t.failed => (Doing::Failed, Some("it did not get the message".to_owned())),
+        _ if t.failed => (Doing::Failed, Some(t.why())),
         _ if t.read.is_none() => (Doing::Waiting, None),
         (_, false) => (Doing::Working, None),
         (Some(End::Stopped), _) => (Doing::Stopped, None),

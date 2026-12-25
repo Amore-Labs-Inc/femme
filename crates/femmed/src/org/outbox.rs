@@ -9,11 +9,16 @@
 //! came. A `/` command leaves none, and neither does a chat shown as a terminal: there nobody can
 //! tell, so it is not sent again and the user is asked to.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
+
 use femme_proto::rpc::Attachment;
-use femme_proto::state::{ItemKind, ItemStatus};
+use femme_proto::state::{Item, ItemKind, ItemStatus};
 use femme_proto::{OpId, Sid};
 use serde::{Deserialize, Serialize};
+use tokio::sync::oneshot;
 
+use super::rounds;
 use super::solo::{self, deliver, plain, Doing, Talk};
 use super::turns::op_of;
 use super::State;
@@ -29,6 +34,18 @@ const NEVER_SENT: &str = "FEMME restarted before it was sent";
 pub(crate) enum What {
     /// The user's words to one lead alone.
     Talk { id: String },
+    /// A round's message, or a fight's, to one side.
+    Side { round: String, seat: String },
+    /// To the one who runs a round.
+    Run { round: String },
+    /// To the one who looks at what came out.
+    Check { round: String, checker: String },
+    /// What that one found, to the one who ran it.
+    Found {
+        round: String,
+        checker: String,
+        found: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,7 +64,13 @@ pub(crate) struct Owed {
 
 impl State {
     /// Puts a message on the list; [`post`] sends it once this change is made.
-    pub(super) fn owe(&mut self, sid: Sid, text: String, blobs: Vec<Attachment>, what: What) {
+    pub(super) fn owe(
+        &mut self,
+        sid: Sid,
+        text: String,
+        blobs: Vec<Attachment>,
+        what: What,
+    ) -> String {
         let op = OpId::new().to_string();
         if let What::Talk { id } = &what {
             if let Some(t) = self.talk_mut(id) {
@@ -55,14 +78,26 @@ impl State {
             }
         }
         self.owed.push(Owed {
-            op,
+            op: op.clone(),
             sid,
             text,
             blobs,
             what,
             begun: false,
         });
+        op
     }
+}
+
+/// Who waits to hear how handing a message over went.
+pub(super) type Outcomes = Mutex<HashMap<String, oneshot::Sender<Result<(), String>>>>;
+
+/// How handing over the message `op` goes; asked before it is posted.
+pub(super) fn outcome(d: &Daemon, op: &str) -> oneshot::Receiver<Result<(), String>> {
+    let (tell, told) = oneshot::channel();
+    let mut all = d.org.outcomes.lock().unwrap_or_else(|e| e.into_inner());
+    all.insert(op.to_owned(), tell);
+    told
 }
 
 /// Hands over what is owed to a chat, on a task of its own: a chat that is just starting takes a
@@ -107,6 +142,11 @@ async fn hand_over(d: &Daemon, o: &Owed) -> Result<(), String> {
 
 /// Whether the chat has the message sent under `op`, read or not.
 fn came(d: &Daemon, sid: Sid, op: &str) -> bool {
+    rows(d, sid).any(|i| op_of(d, &i).as_deref() == Some(op))
+}
+
+/// The messages a chat was sent, newest first.
+fn rows(d: &Daemon, sid: Sid) -> impl Iterator<Item = Item> {
     let all = [
         ItemStatus::Pending,
         ItemStatus::Failed,
@@ -115,36 +155,73 @@ fn came(d: &Daemon, sid: Sid, op: &str) -> bool {
     let rows = d
         .store
         .read(|c| femme_store::items::items_with_status(c, sid, ItemKind::UserMessage, &all));
-    let mut rows = rows.unwrap_or_default().into_iter().rev();
-    rows.any(|i| op_of(d, &i).as_deref() == Some(op))
+    rows.unwrap_or_default().into_iter().rev()
 }
 
 /// It is off the list, and what it was for knows how it went: one change, so that no restart falls
 /// in between.
 fn settle(d: &Daemon, o: &Owed, sent: Result<(), String>) {
-    d.org.change(|st| {
+    let next = d.org.change(|st| {
         st.owed.retain(|x| x.op != o.op);
-        match &o.what {
-            What::Talk { id } => {
-                let mine = |t: &&mut Talk| t.op.as_ref() == Some(&o.op);
-                let Some(t) = st.talk_mut(id).filter(mine) else {
-                    return;
-                };
-                match sent {
-                    Err(why) => (t.state, t.why) = (Doing::Failed, Some(why)),
-                    // the agent's own business: nothing in the chat answers it
-                    Ok(()) if o.text.starts_with('/') => t.state = Doing::Done,
-                    Ok(()) => {}
-                }
+        went(st, o, &sent)
+    });
+    if let Some(sid) = next {
+        post(d, sid);
+    }
+    if let What::Side { round, .. } = &o.what {
+        rounds::settle(d, round);
+    }
+    let mut waits = d.org.outcomes.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(tell) = waits.remove(&o.op) {
+        let _ = tell.send(sent);
+    }
+    drop(waits);
+    solo::hear(d, o.sid);
+}
+
+/// What comes of a message that was handed over, or was not; the chat that is owed one for it.
+fn went(st: &mut State, o: &Owed, sent: &Result<(), String>) -> Option<Sid> {
+    match (&o.what, sent) {
+        (What::Talk { id }, sent) => {
+            let mine = |t: &&mut Talk| t.op.as_ref() == Some(&o.op);
+            let t = st.talk_mut(id).filter(mine)?;
+            match sent {
+                Err(why) => (t.state, t.why) = (Doing::Failed, Some(why.clone())),
+                // the agent's own business: nothing in the chat answers it
+                Ok(()) if o.text.starts_with('/') => t.state = Doing::Done,
+                Ok(()) => {}
             }
         }
-    });
-    solo::hear(d, o.sid);
+        (What::Side { round, seat }, Err(why)) => st.round_mut(round)?.no_answer(seat, why),
+        (What::Run { round }, Ok(())) => st.runs(round),
+        (What::Run { round }, Err(_)) => st.not_run(round),
+        (What::Check { round, checker }, Err(why)) => {
+            tracing::warn!(why, round, checker, "nobody checks this round");
+            let r = st.round_mut(round)?.clone();
+            if st.alone(&r.person) == r.winner.as_deref() {
+                return st.tell_runner(&r, checker, format!("It was not checked: {why}."));
+            }
+        }
+        (
+            What::Found {
+                round,
+                checker,
+                found,
+            },
+            Err(why),
+        ) => {
+            tracing::warn!(why, round, "the finding stands under the round");
+            st.note_found(round, checker, found);
+        }
+        (What::Side { .. } | What::Check { .. } | What::Found { .. }, Ok(())) => {}
+    }
+    None
 }
 
 /// The daemon has started: what the one before it left is handed over.
 pub(super) fn resume(d: &Daemon) {
     forsaken(d);
+    forsaken_rounds(d);
     let mut sids: Vec<Sid> = d.org.read(|st| st.owed.iter().map(|o| o.sid).collect());
     sids.sort_unstable();
     sids.dedup();
@@ -179,5 +256,40 @@ fn forsaken(d: &Daemon) {
                 (t.state, t.why) = (Doing::Failed, Some(NEVER_SENT.to_owned()));
             }
         });
+    }
+}
+
+/// The same for the rounds: a side that still thinks about a message its chat never got.
+fn forsaken_rounds(d: &Daemon) {
+    let waiting: Vec<(String, String, String, Option<Sid>)> = d.org.read(|st| {
+        let mut out = Vec::new();
+        for r in st.rounds.values().flatten() {
+            let (seats, mark) = r.waits_for();
+            for seat in seats {
+                let what = What::Side {
+                    round: r.id.clone(),
+                    seat: seat.clone(),
+                };
+                if st.owed.iter().any(|o| o.what == what) {
+                    continue;
+                }
+                let p = st.person(&r.person);
+                let s = p.and_then(|p| p.seats.iter().find(|s| s.key == seat));
+                let sid = s.and_then(|s| s.sid);
+                out.push((r.id.clone(), seat, mark.clone(), sid));
+            }
+        }
+        out
+    });
+    for (round, seat, mark, sid) in waiting {
+        if sid.is_some_and(|sid| rows(d, sid).any(|i| i.preview.starts_with(&mark))) {
+            continue;
+        }
+        d.org.change(|st| {
+            if let Some(r) = st.round_mut(&round) {
+                r.no_answer(&seat, NEVER_SENT);
+            }
+        });
+        rounds::settle(d, &round);
     }
 }
