@@ -3880,6 +3880,28 @@ fn items_inserted_before_others_take_their_place_in_order() {
 }
 
 #[test]
+fn the_newest_items_of_some_kinds_pass_over_the_rest() {
+    let s = store();
+    let sid = insert_session(&s, None).id;
+    let put = |id: &str, kind: ItemKind| {
+        let mut i = item(sid, id, r#"{"text":"hi"}"#);
+        i.kind = kind;
+        s.write(|tx| tx.put_item(&i)).unwrap();
+    };
+    put("a", ItemKind::UserMessage);
+    put("b", ItemKind::TurnEnd);
+    put("c", ItemKind::UserMessage);
+    put("d", ItemKind::ToolCall);
+    let ids = |limit| -> Vec<String> {
+        let kinds = [ItemKind::UserMessage, ItemKind::TurnEnd];
+        let got = s.read(|c| items::newest_of(c, sid, &kinds, limit));
+        got.unwrap().into_iter().map(|i| i.item_id).collect()
+    };
+    assert_eq!(ids(9), ["c", "b", "a"]);
+    assert_eq!(ids(2), ["c", "b"]);
+}
+
+#[test]
 fn items_with_a_status_are_listed_oldest_first() {
     let s = store();
     let sid = insert_session(&s, None).id;

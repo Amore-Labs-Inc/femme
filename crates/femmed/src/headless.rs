@@ -753,7 +753,7 @@ impl Actor {
             ending: Ending::Finished,
             said_done: false,
             done: false,
-            waiting: Default::default(),
+            waiting: crate::org::waiting::Waiting::recall(d, s.id),
         }
     }
 
@@ -6152,6 +6152,57 @@ mod tests {
         rig.a
             .update(&rig.d, None, |s| s.attention = Attention::Done);
         assert_eq!(pushed(&rx), finished);
+    }
+
+    /// What the next daemon knows of the chat: only what is saved.
+    async fn restarted(rig: &mut Rig) {
+        let holder = Holder::connect(&rig.d.sessions.dirs, SID).await.unwrap();
+        let row = rig.d.session(SID).unwrap();
+        rig.a.waiting = Actor::new(&rig.d, &row, holder, 0, 0, Saved::default()).waiting;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_restart_does_not_make_a_worker_the_users() {
+        let peer =
+            "[from FEMME chat peer01; answer with: femmed send peer01 \"<text>\"]\nthe answer";
+        let boss = "[from FEMME chat boss01; answer with: femmed send boss01 \"<text>\"]\nfix it";
+        let finished = Some("finished (fix-ci)".to_owned());
+        let worker = |st: &mut crate::org::State| {
+            seat(st, BOSS);
+            st.filed.insert(SID, "femme".into());
+        };
+        let (mut rig, rx) = org_rig(None, worker).await;
+        assert_eq!(told(&mut rig, &rx, boss).await, None);
+        restarted(&mut rig).await;
+        assert_eq!(told(&mut rig, &rx, peer).await, None, "the manager's work");
+
+        // its question still comes through, and so does a turn that fails
+        restarted(&mut rig).await;
+        let asks = answers(&mut rig, &rx, peer, "Shall I push it?").await;
+        assert_eq!(asks, finished, "it may ask");
+        restarted(&mut rig).await;
+        let failed = json!({"type": "result", "subtype": "error_during_execution",
+            "is_error": true, "result": "it broke", "duration_ms": 5});
+        let read = json!({"type": "user", "isReplay": true, "uuid": "u-failed",
+            "message": {"role": "user", "content": peer}});
+        let at = rig.a.recv_end;
+        let lines = Bytes::from(format!("{read}\n{failed}\n"));
+        rig.a.ingest(&rig.d, at, lines).await;
+        assert!(pushed(&rx).is_some(), "a failed turn");
+        restarted(&mut rig).await;
+        assert_eq!(told(&mut rig, &rx, peer).await, finished, "it had failed");
+
+        // what the user asked for stays the user's
+        assert_eq!(told(&mut rig, &rx, boss).await, None);
+        assert_eq!(told(&mut rig, &rx, "and the docs?").await, finished);
+        restarted(&mut rig).await;
+        assert_eq!(told(&mut rig, &rx, peer).await, finished);
+
+        // the task a chat was started with has no sender in it
+        let (mut rig, rx) = org_rig(Some(BOSS), |st| seat(st, BOSS)).await;
+        assert_eq!(told(&mut rig, &rx, "Build the thing.").await, None);
+        restarted(&mut rig).await;
+        assert_eq!(told(&mut rig, &rx, peer).await, None);
     }
 
     #[tokio::test(flavor = "multi_thread")]

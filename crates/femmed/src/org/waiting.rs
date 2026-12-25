@@ -3,7 +3,9 @@
 //! user's phone. Its questions still are, and so is a turn that failed: a chat that hit a limit
 //! cannot tell its manager.
 
+use femme_proto::state::{ItemKind, ItemStatus};
 use femme_proto::Sid;
+use serde_json::Value;
 
 use super::filing::STAYS;
 use super::State;
@@ -20,8 +22,11 @@ enum Whose {
     Other,
 }
 
-/// Who waits for a chat's work, by the messages it read. After a restart of the daemon that is the
-/// user, until the manager's next message: one push too many rather than one too few.
+/// How many of a chat's newest messages and turn ends tell who gave it the work it is at.
+const BACK: usize = 200;
+
+/// Who waits for a chat's work, by the messages it read. When they do not say, it is the user: one
+/// push too many rather than one too few.
 #[derive(Debug, Default)]
 pub(crate) struct Waiting {
     manager: bool,
@@ -35,9 +40,44 @@ pub(crate) struct Waiting {
 }
 
 impl Waiting {
+    /// Who waits for the work of chat `sid`, by its saved messages: a restart of the daemon does not
+    /// make a worker the user's.
+    pub(crate) fn recall(d: &Daemon, sid: Sid) -> Waiting {
+        let kinds = [
+            ItemKind::UserMessage,
+            ItemKind::PeerMessage,
+            ItemKind::TurnEnd,
+        ];
+        let newest = |c: &_| femme_store::items::newest_of(c, sid, &kinds, BACK);
+        let items = d.store.read(newest).unwrap_or_default();
+        // from its very first message on, or from somewhere in between
+        let mut task = items.len() < BACK && d.session(sid).is_ok_and(|s| s.parent.is_some());
+        let mut w = Waiting::default();
+        for i in items.iter().rev() {
+            // one that still waits is read later
+            if i.parent.is_some() || i.status != ItemStatus::Completed {
+                continue;
+            }
+            if i.kind == ItemKind::TurnEnd {
+                let body = i.body.as_deref().unwrap_or_default();
+                let body: Value = serde_json::from_str(body).unwrap_or_default();
+                w.turn_ended(body["stop"]["Error"].is_null());
+                task = false;
+            } else {
+                let peer = i.kind == ItemKind::PeerMessage;
+                w.read(whose(d, sid, &i.preview, peer, || task && !w.begun));
+            }
+        }
+        // who began the turn that runs now, if one does, is not sure
+        (w.begun, w.woken) = (false, false);
+        w
+    }
+
     /// Chat `sid` read `text`. `peer`: another Claude session sent it itself.
     pub(crate) fn heard(&mut self, d: &Daemon, sid: Sid, text: &str, peer: bool) {
-        self.read(whose(d, sid, text, peer, !self.begun));
+        self.read(whose(d, sid, text, peer, || {
+            !self.begun && first_task(d, sid)
+        }));
     }
 
     fn read(&mut self, whose: Whose) {
@@ -73,9 +113,10 @@ pub(crate) fn closes(text: &str) -> bool {
     text.trim_start().starts_with("DONE:")
 }
 
-/// Whose the message `text` is that chat `sid` reads, `first` since the daemon started. Only a
-/// worker's messages can be its manager's: a seat's chat is where the user gets the news.
-fn whose(d: &Daemon, sid: Sid, text: &str, peer: bool, first: bool) -> Whose {
+/// Whose the message `text` is that chat `sid` reads; `task`: it may be the task another chat
+/// started it with. Only a worker's messages can be its manager's: a seat's chat is where the user
+/// gets the news.
+fn whose(d: &Daemon, sid: Sid, text: &str, peer: bool, task: impl FnOnce() -> bool) -> Whose {
     // the user pressed a button, and the turn answers what they had said
     if text.starts_with(STAYS) {
         return Whose::User;
@@ -92,7 +133,7 @@ fn whose(d: &Daemon, sid: Sid, text: &str, peer: bool, first: bool) -> Whose {
     let sender = text
         .strip_prefix("[from FEMME chat ")
         .and_then(|t| t.split([' ', ';', ']']).next());
-    if sender.is_none() && !(first && first_task(d, sid)) {
+    if sender.is_none() && !task() {
         return Whose::User;
     }
     let managers = managers(d, sid);
@@ -108,7 +149,6 @@ fn whose(d: &Daemon, sid: Sid, text: &str, peer: bool, first: bool) -> Whose {
 /// Whether the message chat `sid` reads now is the task it was started with by another chat: no
 /// turn of it has ended yet.
 fn first_task(d: &Daemon, sid: Sid) -> bool {
-    use femme_proto::state::ItemKind;
     let started = d.session(sid).is_ok_and(|s| s.parent.is_some());
     let page = |c: &_| femme_store::items::page_items(c, sid, None, 200);
     started

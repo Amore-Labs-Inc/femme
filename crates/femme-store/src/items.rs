@@ -170,6 +170,30 @@ pub fn page_items(
     )
 }
 
+/// A session's newest `limit` items of the given `kinds`, newest first. For the few kinds a turn has
+/// one or two of: the rest of a long turn, its tool calls, is passed over.
+pub fn newest_of(
+    conn: &Connection,
+    sid: Sid,
+    kinds: &[ItemKind],
+    limit: usize,
+) -> Result<Vec<Item>> {
+    let kinds: Vec<String> = kinds
+        .iter()
+        .map(|k| format!("'{}'", item_kind_str(*k)))
+        .collect();
+    let sql = format!(
+        concat!(
+            "SELECT ",
+            item_cols!(),
+            " FROM items WHERE session_id = ?1 AND kind IN ({}) ORDER BY seq DESC LIMIT ?2"
+        ),
+        kinds.join(", ")
+    );
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    all(conn, &sql, params![id_blob(sid), limit], item_from_row)
+}
+
 /// The id of a session's oldest item. It stays while the transcript grows; another one means that
 /// the transcript was cleared ([`Tx::delete_items`]) and its `seq`s began again.
 pub fn oldest_item(conn: &Connection, sid: Sid) -> Result<Option<String>> {
