@@ -193,20 +193,23 @@ Keep it current: when your module's public API changes, edit your section in the
   makes it the first tile, and a chat that closes takes its tile with it. Tiles are not kept
   across a restart of the app.
 - **A picture beside the chat**: every picture in a chat (a `femmed show` picture, or one attached
-  to a message) has an `open beside` button under it, always shown (on an 88 px attachment it reads
-  `beside`; a click on the picture still opens the lightbox). The button opens the picture in a tile
-  on the centre's right half (`app/dock.rs`): the chat and its tiles keep the left half, the message
-  box narrows with the chat, and the picture is fitted whole with its name on top. The edge between
-  them drags; the width is kept while the app runs, and is not capped at the right panels' 480 px. A
-  `×` at the tile's top left closes it, and so does pressing the picture's own button again. Esc
-  closes it only while the tile has the keyboard (a click on it gives it the keyboard): Esc in the
-  message box still stops a turn, and an open right panel still takes Esc first. A second picture
-  replaces the one there, so there is never more than one. The picture belongs to its chat: when
-  that chat is not on screen the tile is hidden, and it comes back with the chat. A restart of the
-  app clears it. Opening and closing keep the draft, its attachments and the place in the transcript;
-  the floating right panels open over it. A picture needs room: both halves keep 480 px, so a centre
-  narrower than 966 px, or six tiles on screen already, sends the button to the lightbox instead.
-  Videos and documents do not open beside. The co-leads' view draws no pictures, so it has none.
+  to a message) has a small `open beside` button under its lower edge, always shown (on an 88 px
+  attachment it reads `beside`; a click on the picture still opens the lightbox). The button opens
+  the picture in a tile on the centre's right half (`app/dock.rs`): the chat and its tiles keep the
+  left half, the message box narrows with the chat, and the picture is fitted whole under a dark
+  title bar with its name. The edge between them drags; the width is kept while the app runs, and is
+  not capped at the right panels' 480 px. The `×` at the right of the title bar closes it, and so
+  does the picture's own button, which reads `close` and stays pressed while its picture is on
+  screen. Esc closes it only while the tile has the keyboard (a click on the picture gives it the
+  keyboard): Esc in the message box still stops a turn, and an open right panel still takes Esc
+  first. A second picture replaces the one there, so there is never more than one. A restart of the
+  app clears it. Opening and closing keep the draft, its attachments and the place in the
+  transcript; the floating right panels open over it.
+  The chats come first: both halves keep 480 px, so in a centre narrower than 966 px (a smaller
+  window, a wider sidebar), or with six chats on screen, the picture steps aside and comes back by
+  itself when there is room. It also leaves the screen with its chat and returns with it. While it is
+  away, or when there is no room to begin with, the button opens the lightbox. Videos and documents
+  do not open beside. The co-leads' view draws no pictures, so it has none.
 - **Chats talk to each other**: from a shell in any chat, whatever harness runs it (Claude Code,
   opencode, pi, Antigravity, Codex), `femmed chats` lists the open chats, `femmed read <chat>`
   prints one's latest messages, `femmed send <chat> "<text>"` sends it a message (after its
