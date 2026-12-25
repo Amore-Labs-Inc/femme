@@ -314,6 +314,20 @@ impl AccountsOverlay {
                     .on_click(cx.listener(move |t, _, _, cx| t.switch(n, cx))),
             )
         });
+        let hold = match &self.accounts {
+            Load::Ready(doc) => doc.hold.as_ref(),
+            _ => None,
+        }
+        .and_then(|h| h.line(a.number, now, offset))
+        .map(|(line, stands)| {
+            let row = div().flex().items_center().gap(px(8.)).child(meta(line));
+            row.when(stands, |r| {
+                r.child(
+                    small(("release", a.number), "release", self.busy)
+                        .on_click(cx.listener(|t, _, _, cx| t.release(cx))),
+                )
+            })
+        });
         let head = div()
             .flex()
             .flex_wrap()
@@ -336,6 +350,7 @@ impl AccountsOverlay {
             .text_size(px(16.))
             .when(a.active, |d| d.pl(px(16.)).child(active_bar()))
             .child(head)
+            .children(hold)
             .children(bars)
             .children(a.note(now).map(meta))
             .children(sign_in)

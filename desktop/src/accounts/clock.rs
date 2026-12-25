@@ -149,6 +149,12 @@ pub(crate) fn short_when(secs: i64, offset: i64) -> String {
     )
 }
 
+/// Only the time, in the zone `offset` seconds east of UTC: `20:10`.
+pub fn hour_minute(secs: i64, offset: i64) -> String {
+    let in_day = (secs + offset).rem_euclid(86_400);
+    format!("{:02}:{:02}", in_day / 3600, in_day % 3600 / 60)
+}
+
 /// cswap's countdown for `left` seconds: `2d 5h`, `2h 10m`, `34m`; a time that has passed is `0m`.
 pub fn countdown(left: i64) -> String {
     let left = left.max(0);

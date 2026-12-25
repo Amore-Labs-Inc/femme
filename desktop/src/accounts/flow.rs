@@ -276,6 +276,13 @@ impl AccountsOverlay {
         }
     }
 
+    /// "release": the account held by hand goes back to the rotation.
+    pub(super) fn release(&mut self, cx: &mut Context<Self>) {
+        if self.begin(cx) {
+            self.board(api::release(), cx, |t, body, cx| t.acted(body, cx));
+        }
+    }
+
     /// "+ add": starts a Claude sign-in on the box and opens its link (a daemon's, not a fixture's).
     pub(super) fn login_start(&mut self, cx: &mut Context<Self>) {
         if !self.begin(cx) {

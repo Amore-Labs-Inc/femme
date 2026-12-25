@@ -311,11 +311,69 @@ impl Aws {
     }
 }
 
+/// The user's hold on the Claude account they switched to by hand, or how the last one ended early.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Hold {
+    /// It stands.
+    Until {
+        /// The held account's number.
+        account: u32,
+        /// When it ends by itself, unix seconds.
+        until: i64,
+    },
+    /// It ended before its time.
+    Ended {
+        /// The account that was held.
+        account: u32,
+        /// When it ended, unix seconds.
+        at: i64,
+        /// Why, as the box says it.
+        why: String,
+    },
+}
+
+impl Hold {
+    fn from_json(v: &Value) -> Option<Hold> {
+        let num = |h: &Value, k: &str| h.get(k).and_then(Value::as_i64);
+        let account = |h: &Value| num(h, "account").and_then(|n| u32::try_from(n).ok());
+        if let Some(h) = v.get("hold") {
+            return Some(Hold::Until {
+                account: account(h)?,
+                until: num(h, "until")?,
+            });
+        }
+        let h = v.get("hold_ended")?;
+        Some(Hold::Ended {
+            account: account(h)?,
+            at: num(h, "at")?,
+            why: text(h, "why")?.to_owned(),
+        })
+    }
+
+    /// The line on account `n`'s card, and whether the hold still stands.
+    pub fn line(&self, n: u32, now: i64, offset: i64) -> Option<(String, bool)> {
+        let at = |t: i64| super::clock::hour_minute(t, offset);
+        match self {
+            Hold::Until { account, until } if *account == n && *until > now => {
+                Some((format!("held until {}", at(*until)), true))
+            }
+            Hold::Ended {
+                account,
+                at: when,
+                why,
+            } if *account == n => Some((format!("hold ended {}: {why}", at(*when)), false)),
+            _ => None,
+        }
+    }
+}
+
 /// `GET /api/accounts`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AccountsDoc {
     /// cswap's accounts.
     pub list: AccountList,
+    /// The account the user holds; `None` too for a daemon without holds.
+    pub hold: Option<Hold>,
     /// The AWS identity.
     pub aws: Aws,
     /// The link of the Claude sign-in in progress, if one was started.
@@ -351,6 +409,7 @@ pub fn parse_accounts(body: &str) -> Result<AccountsDoc, String> {
     };
     Ok(AccountsDoc {
         list,
+        hold: Hold::from_json(&v),
         aws: Aws::from_json(v.get("aws")),
         login: v
             .get("login")
@@ -578,6 +637,26 @@ mod tests {
             AccountList::Rows(r) => r,
             other => panic!("not rows: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_hold_says_until_when_and_an_early_end_says_why() {
+        let doc = |v: Value| parse_accounts(&v.to_string()).unwrap().hold;
+        let until = 17 * 3600 + 600;
+        let hold = doc(serde_json::json!({"hold": {"account": 1, "until": until}})).unwrap();
+        assert_eq!(
+            hold.line(1, 0, 3 * 3600),
+            Some(("held until 20:10".to_owned(), true))
+        );
+        assert_eq!(hold.line(2, 0, 0), None, "only the held account's card");
+        assert_eq!(hold.line(1, until, 0), None, "over");
+        let why = "its 5-hour limit is reached";
+        let ended = doc(serde_json::json!({"hold_ended": {"account": 1, "at": until, "why": why}}));
+        assert_eq!(
+            ended.unwrap().line(1, until, 0),
+            Some((format!("hold ended 17:10: {why}"), false))
+        );
+        assert_eq!(doc(serde_json::json!({})), None);
     }
 
     #[test]

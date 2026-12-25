@@ -54,6 +54,11 @@ pub fn switch(number: u32) -> Req {
     )
 }
 
+/// `POST /api/accounts/release`: the account held by hand goes back to the rotation.
+pub fn release() -> Req {
+    board("POST", "/api/accounts/release", Some(json!({})))
+}
+
 /// `POST /api/accounts/claude/login`: starts a sign-in; the answer carries its link.
 pub fn login_start() -> Req {
     board("POST", "/api/accounts/claude/login", Some(json!({})))
