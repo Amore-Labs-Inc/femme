@@ -568,6 +568,18 @@ impl FemmeApp {
         dictation_row(&dictation, cx);
         subs.push(cx.observe(&dictation, move |_, d, cx| dictation_row(&d, cx)));
         let meeting = cx.new(|cx| crate::meeting::Meeting::new(net.clone(), cx));
+        let meetings_row = {
+            let menu = menu.clone();
+            move |m: &Entity<crate::meeting::Meeting>, cx: &mut App| {
+                let row = crate::menu::Toggle {
+                    on: m.read(cx).always(),
+                    trouble: None,
+                };
+                menu.update(cx, |m, cx| m.set_meetings(row, cx));
+            }
+        };
+        meetings_row(&meeting, cx);
+        subs.push(cx.observe(&meeting, move |_, m, cx| meetings_row(&m, cx)));
         subs.push(cx.subscribe_in(
             &meeting,
             window,
@@ -821,6 +833,10 @@ impl FemmeApp {
                 let on = !self.dictation.read(cx).is_on();
                 self.dictation.update(cx, |d, cx| d.set_on(on, cx));
                 crate::usage::switched(on, "dictation: on", "dictation: off", cx);
+            }
+            MenuEvent::ToggleMeetings => {
+                let on = !self.meeting.read(cx).always();
+                self.meeting.update(cx, |m, cx| m.set_always(on, cx));
             }
             MenuEvent::ToggleLocalModels => {
                 let on = !self.local_models.read(cx).is_on();

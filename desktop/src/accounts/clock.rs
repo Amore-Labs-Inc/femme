@@ -136,6 +136,19 @@ pub fn long_when(secs: i64, offset: i64) -> String {
     )
 }
 
+/// The same, short: `25 Dec 11:57`.
+pub(crate) fn short_when(secs: i64, offset: i64) -> String {
+    let local = secs + offset;
+    let (_, month, day) = civil_from_days(local.div_euclid(86_400));
+    let in_day = local.rem_euclid(86_400);
+    format!(
+        "{day} {} {:02}:{:02}",
+        &MONTHS[month as usize - 1][..3],
+        in_day / 3600,
+        in_day % 3600 / 60
+    )
+}
+
 /// cswap's countdown for `left` seconds: `2d 5h`, `2h 10m`, `34m`; a time that has passed is `0m`.
 pub fn countdown(left: i64) -> String {
     let left = left.max(0);
@@ -280,6 +293,8 @@ mod tests {
         let new_year = parse_iso("2026-12-31T23:30:00Z").unwrap();
         assert_eq!(long_when(new_year, 3600), "January 1 at 00:30");
         assert_eq!(long_when(0, 0), "January 1 at 00:00");
+        assert_eq!(short_when(secs, 3 * 3600), "5 Nov 05:59");
+        assert_eq!(short_when(new_year, 3600), "1 Jan 00:30");
     }
 
     #[test]

@@ -28,6 +28,8 @@ pub struct Meta {
     pub zone: i64,
     /// When the user stopped it; `None` while it records, or when FEMME ended before that.
     pub ended: Option<i64>,
+    /// The user's word on sending this one's sound to be transcribed; `None` until they say.
+    pub send: Option<bool>,
     /// The chat that has the report.
     pub sid: Option<String>,
 }
@@ -153,14 +155,14 @@ pub fn meta(dir: &Path) -> Option<Meta> {
     serde_json::from_slice(&std::fs::read(dir.join("meeting.json")).ok()?).ok()
 }
 
-/// The meetings without a chat yet, oldest first.
+/// The meetings without a chat yet, oldest first; not those the user keeps to this computer.
 pub fn unfinished(root: &Path) -> Vec<(PathBuf, Meta)> {
     let mut out: Vec<_> = std::fs::read_dir(root)
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| Some((e.path(), meta(&e.path())?)))
-        .filter(|(_, m)| m.sid.is_none())
+        .filter(|(_, m)| m.sid.is_none() && m.send != Some(false))
         .collect();
     out.sort_by_key(|(_, m)| m.started);
     out

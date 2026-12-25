@@ -1,12 +1,15 @@
 //! The meeting recorder (`docs/meetings.md`). One click in the top bar records the microphone and
 //! the computer's sound as two tracks on this computer, one click ends it; the speech is transcribed
 //! in pieces through the daemon (which has the OpenAI key) while the meeting goes on, and at the end
-//! the daemon opens a chat about it, with a report. Nothing records without the click.
+//! the daemon opens a chat about it, with a report. Nothing records without the click, and nothing
+//! leaves this computer before the user agreed: to every meeting ([`consent`]), or to this one when
+//! it is asked at its end.
 //!
 //! Everything that matters is in the meeting's folder ([`store`]), so FEMME may end at any moment:
 //! at the next start a stopped meeting goes on being transcribed, and one that was cut off asks
 //! whether to go on recording or to finish.
 
+mod consent;
 mod cut;
 mod names;
 mod rec;
@@ -34,6 +37,8 @@ use store::Meta;
 
 /// How often the recording is looked at for finished speech.
 const LOOK: Duration = Duration::from_secs(3);
+/// How often a meeting that needs the user's word looks for it.
+const ASKED: Duration = Duration::from_millis(500);
 /// How long one answer may take: a piece is at most half a minute of speech.
 const ANSWER: Duration = Duration::from_secs(100);
 /// The wait after a failure that may pass: no connection, OpenAI in trouble.
@@ -66,10 +71,13 @@ enum Now {
 /// A meeting being transcribed.
 struct Job {
     id: String,
+    dir: PathBuf,
     done: usize,
     total: usize,
     /// Why it stands still.
     wait: Option<String>,
+    /// Its title, while it waits for the user's word on sending its sound.
+    asks: Option<String>,
     _run: Task<()>,
 }
 
@@ -83,6 +91,8 @@ pub struct Meeting {
     /// What the recording will miss if it goes on like this ([`notice`]).
     notice: Option<&'static str>,
     tick: Option<Task<()>>,
+    /// The sound of every meeting may be sent ([`consent`]).
+    always: bool,
 }
 
 impl EventEmitter<Opened> for Meeting {}
@@ -180,6 +190,7 @@ impl Meeting {
             trouble: None,
             notice: None,
             tick: None,
+            always: consent::load(),
         };
         let mut left = store::root().map_or_else(Vec::new, |r| store::unfinished(&r));
         // the newest one without an end was cut off: the user says what becomes of it
@@ -208,7 +219,7 @@ impl Meeting {
                 let zone = clock::local_offset(secs);
                 let meta = Meta {
                     id: format!("m{started}"),
-                    title: format!("Meeting {}", clock::long_when(secs, zone)),
+                    title: clock::short_when(secs, zone),
                     started,
                     zone,
                     ..Meta::default()
@@ -289,8 +300,50 @@ impl Meeting {
         self.tick = None;
         tell(
             "Recording stopped",
-            "Writing the report: its chat opens in FEMME when it is ready.",
+            if self.always {
+                "Writing the report: its chat opens in FEMME when it is ready."
+            } else {
+                "FEMME asks whether to send it to OpenAI for the transcript. Nothing is sent before you answer."
+            },
         );
+        cx.notify();
+    }
+
+    /// Whether the sound of every meeting is sent without asking.
+    pub fn always(&self) -> bool {
+        self.always
+    }
+
+    pub fn set_always(&mut self, always: bool, cx: &mut Context<Self>) {
+        match consent::save(always) {
+            Ok(()) => self.always = always,
+            // what is not kept is not a yes, and a no holds for this run at least
+            Err(e) => {
+                self.always = false;
+                self.trouble = Some(format!("Your answer could not be kept: {e}"));
+            }
+        }
+        cx.notify();
+    }
+
+    /// The user's word on sending one meeting's sound.
+    fn send(&mut self, id: &str, yes: bool, cx: &mut Context<Self>) {
+        let Some(j) = self.jobs.iter_mut().find(|j| j.id == id) else {
+            return;
+        };
+        let kept = store::meta(&j.dir)
+            .ok_or_else(|| "its folder cannot be read".to_owned())
+            .and_then(|m| {
+                let m = Meta {
+                    send: Some(yes),
+                    ..m
+                };
+                store::save(&j.dir, &m).map_err(|e| e.to_string())
+            });
+        match kept {
+            Ok(()) => j.asks = None,
+            Err(e) => self.trouble = Some(format!("Your answer could not be kept: {e}")),
+        }
         cx.notify();
     }
 
@@ -325,6 +378,7 @@ impl Meeting {
     /// Transcribes a meeting, from wherever it stands, until its chat is there.
     fn work(&mut self, dir: PathBuf, meta: Meta, cx: &mut Context<Self>) {
         let id = meta.id.clone();
+        let kept = dir.clone();
         let run = cx.spawn({
             let id = id.clone();
             async move |this, cx| {
@@ -352,11 +406,37 @@ impl Meeting {
                         let id = id.clone();
                         move |t: &mut Meeting, cx: &mut Context<Meeting>| {
                             if let Some(j) = t.jobs.iter_mut().find(|j| j.id == id) {
-                                (j.done, j.total, j.wait) = (done, total, wait);
+                                (j.done, j.total, j.wait, j.asks) = (done, total, wait, None);
                                 cx.notify();
                             }
                         }
                     };
+                    let Ok(always) = this.update(cx, |t, _| t.always) else {
+                        return;
+                    };
+                    if err.is_none() && total > 0 && !(always || meta.send == Some(true)) {
+                        // nothing leaves this computer without the user's word
+                        let on = this.update(cx, |t, cx| {
+                            if meta.send == Some(false) {
+                                t.jobs.retain(|j| j.id != id);
+                                cx.notify();
+                                return false;
+                            }
+                            if let Some(j) = t.jobs.iter_mut().find(|j| j.id == id) {
+                                let asks = meta.ended.is_some().then(|| meta.title.clone());
+                                if j.asks != asks {
+                                    j.asks = asks;
+                                    cx.notify();
+                                }
+                            }
+                            true
+                        });
+                        if !matches!(on, Ok(true)) {
+                            return;
+                        }
+                        cx.background_executor().timer(ASKED).await;
+                        continue;
+                    }
                     let mut pause = Duration::ZERO;
                     let mut wait = None;
                     if let Some(e) = err {
@@ -415,9 +495,11 @@ impl Meeting {
         });
         self.jobs.push(Job {
             id,
+            dir: kept,
             done: 0,
             total: 0,
             wait: None,
+            asks: None,
             _run: run,
         });
     }
@@ -430,7 +512,7 @@ impl Meeting {
         let j = self
             .jobs
             .iter()
-            .find(|j| Some(j.id.as_str()) != recording)?;
+            .find(|j| Some(j.id.as_str()) != recording && j.asks.is_none())?;
         let short = format!("meeting report: {}/{} heard", j.done, j.total);
         Some(match &j.wait {
             Some(w) => (
@@ -525,6 +607,44 @@ impl Render for Meeting {
         });
         let bar = bar.when_some(self.notice, |b, what| {
             b.child(small(format!("! {what}")).text_color(bad()))
+        });
+        let asks = self
+            .jobs
+            .iter()
+            .find_map(|j| Some((j.id.clone(), j.asks.clone()?)));
+        let bar = bar.when_some(asks, |b, (id, title)| {
+            let answer = |button: &'static str, words: &'static str, tip: &'static str| {
+                ui::button(button, words)
+                    .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+            };
+            let (once, never) = (id.clone(), id);
+            b.child(small(format!(
+                "{title}: send the audio to OpenAI for the transcript?"
+            )))
+            .child(
+                answer(
+                    "meeting-always",
+                    "Always",
+                    "This meeting and every later one. The femme menu turns it off again.",
+                )
+                .on_click(cx.listener(|t, _, _, cx| t.set_always(true, cx))),
+            )
+            .child(
+                answer(
+                    "meeting-once",
+                    "Only this one",
+                    "Transcribes this meeting and writes its report; the next one asks again.",
+                )
+                .on_click(cx.listener(move |t, _, _, cx| t.send(&once, true, cx))),
+            )
+            .child(
+                answer(
+                    "meeting-never",
+                    "Not this one",
+                    "The recording stays on this computer: no transcript and no report.",
+                )
+                .on_click(cx.listener(move |t, _, _, cx| t.send(&never, false, cx))),
+            )
         });
         match &self.now {
             Now::Idle => bar.child(
