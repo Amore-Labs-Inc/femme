@@ -456,3 +456,6 @@ fn area(l: &Loop) -> Cut {
         h: side(|c| c.h),
     }
 }
+
+#[cfg(test)]
+mod tests;

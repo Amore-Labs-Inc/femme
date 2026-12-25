@@ -18,10 +18,13 @@ use crate::org::Org as Chart;
 struct Shell {
     view: Entity<OrgView>,
     covered: bool,
+    /// How often it was drawn.
+    drawn: usize,
 }
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.drawn += 1;
         let shown = self.view.read(cx).is_open();
         let covered = self.covered;
         self.view
@@ -54,6 +57,7 @@ fn stage<'a>(cx: &'a mut TestAppContext, scene: &str, (wide, high): (f32, f32)) 
         Shell {
             view: inner,
             covered: false,
+            drawn: 0,
         }
     });
     cx.simulate_resize(size(px(wide), px(high)));
@@ -99,6 +103,39 @@ impl Stage<'_> {
 
     fn images(&mut self) -> Vec<Arc<RenderImage>> {
         self.house(|h| h.art.iter().flat_map(|a| a.images().cloned()).collect())
+    }
+
+    fn ticks(&mut self) -> bool {
+        self.house(|h| h.beat.is_some())
+    }
+
+    fn drawn(&mut self) -> usize {
+        self.cx.update(|_, cx| self.shell.read(cx).drawn)
+    }
+
+    /// Who moves now.
+    fn moving(&mut self) -> Vec<Who> {
+        self.house(|h| h.conductor.iter().flat_map(Conductor::moving).collect())
+    }
+
+    /// Lets `ms` go by in small steps; how often it was drawn meanwhile.
+    fn pass(&mut self, ms: u64) -> usize {
+        let before = self.drawn();
+        for _ in 0..ms / 50 {
+            self.cx.executor().advance_clock(Duration::from_millis(50));
+            self.cx.run_until_parked();
+        }
+        self.drawn() - before
+    }
+
+    fn cover(&mut self, on: bool) {
+        self.cx.update(|_, cx| {
+            self.shell.update(cx, |t, cx| {
+                t.covered = on;
+                cx.notify();
+            })
+        });
+        self.cx.run_until_parked();
     }
 
     /// How many of `images` the window has a texture of.
@@ -338,31 +375,154 @@ fn the_heads_keep_their_own_frames_after_the_picture_has_had_its_timer(cx: &mut 
 fn it_stands_still_under_the_board_and_with_less_motion(cx: &mut TestAppContext) {
     let mut s = stage(cx, "busy", ROOM);
     s.open();
-    let moves = |s: &mut Stage| s.house(|h| h.beat.is_some());
-    let cover = |s: &mut Stage, on| {
-        s.cx.update(|_, cx| {
-            s.shell.update(cx, |t, cx| {
-                t.covered = on;
-                cx.notify();
-            })
-        });
-        s.cx.run_until_parked();
-    };
-    assert!(moves(&mut s));
-    cover(&mut s, true);
-    assert!(!moves(&mut s));
-    cover(&mut s, false);
-    assert!(moves(&mut s));
+    assert!(s.ticks());
+    s.cover(true);
+    assert!(!s.ticks());
+    s.cover(false);
+    assert!(s.ticks());
     s.cx.update(|window, cx| {
         cx.set_reduce_motion(true);
         window.refresh();
     });
     s.cx.run_until_parked();
-    assert!(!moves(&mut s));
+    assert!(!s.ticks());
     assert!(
         s.house(|h| h.art.is_some()),
         "the picture is there all the same"
     );
+}
+
+/// The redraws are what the picture costs: it is drawn for a change and not in between.
+#[gpui::test]
+fn it_wakes_only_for_a_change_and_not_at_all_when_nobody_can_see_one(cx: &mut TestAppContext) {
+    let mut s = stage(cx, "crowd", ROOM);
+    s.open();
+    assert_eq!(s.pass(clock::QUIET - 50), 0, "the first two seconds");
+    // A minute: about nine turns of at most five changes and eight loops of a dozen.
+    let drawn = s.pass(60_000);
+    assert!((10..=150).contains(&drawn), "{drawn} redraws in a minute");
+    // Somebody begins to move with one redraw, not with several.
+    while !s.moving().is_empty() {
+        s.pass(50);
+    }
+    let mut drawn = 0;
+    while s.moving().is_empty() {
+        drawn = s.pass(50);
+    }
+    assert_eq!(drawn, 1);
+
+    let hide = |s: &mut Stage, how| {
+        s.cx.simulate_visibility_change(how);
+        s.cx.run_until_parked();
+    };
+    hide(&mut s, gpui::WindowVisibility::Hidden);
+    assert!(!s.ticks(), "hidden or minimised");
+    assert_eq!(s.pass(20_000), 0);
+    hide(&mut s, gpui::WindowVisibility::Visible);
+    assert!(s.ticks() && s.moving().is_empty());
+    assert_eq!(
+        s.pass(clock::QUIET - 50),
+        0,
+        "quiet again, and no catching up"
+    );
+    assert!(s.pass(10_000) > 0);
+
+    s.cover(true);
+    assert_eq!((s.ticks(), s.pass(20_000)), (false, 0), "under the board");
+    s.cover(false);
+    assert!(s.pass(10_000) > 0);
+
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.open_list("desk", cx)));
+    s.cx.run_until_parked();
+    assert_eq!((s.ticks(), s.pass(20_000)), (false, 0), "under a list");
+    assert!(s.moving().is_empty());
+    s.cx.simulate_keystrokes("escape");
+    assert_eq!(s.pass(clock::QUIET - 50), 0);
+    assert!(s.pass(10_000) > 0);
+
+    // Another window has the keyboard: this one is still seen.
+    s.cx.deactivate_window();
+    assert!(s.pass(10_000) > 0, "unfocused it goes on");
+
+    s.close();
+    assert_eq!((s.ticks(), s.pass(20_000)), (false, 0), "closed");
+}
+
+/// Going to a pair, to the tree or to another scene takes the timer along, whoever draws next.
+#[gpui::test]
+fn every_way_out_of_the_picture_stops_its_timer(cx: &mut TestAppContext) {
+    let mut s = stage(cx, "crowd", ROOM);
+    s.open();
+    assert!(s.ticks());
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.go_to("femme", cx)));
+    s.cx.run_until_parked();
+    assert!(!s.ticks(), "the versus screen");
+    s.open();
+    assert!(s.ticks());
+    s.resize(460., 700.);
+    assert!(!s.ticks(), "the tree");
+    s.resize(1300., 900.);
+    assert!(s.ticks());
+    s.cx.update(|_, cx| s.view.update(cx, |v, _| v.house.leave()));
+    assert!(!s.ticks(), "the switch to another scene");
+}
+
+#[gpui::test]
+fn the_pointer_and_the_cursor_move_nobody(cx: &mut TestAppContext) {
+    let mut s = stage(cx, "crowd", ROOM);
+    s.open();
+    let lead = s.point(|h| h.art.as_ref().unwrap().scene.lead("cola/opus").unwrap().hit);
+    let worker = s.point(|h| h.art.as_ref().unwrap().scene.slot("cola", 0).unwrap().hit);
+    for at in [lead, worker, lead] {
+        s.cx.simulate_mouse_move(at, None, Modifiers::default());
+        s.pass(200);
+        assert!(s.moving().is_empty());
+    }
+    s.cx.simulate_keystrokes("left tab tab right");
+    assert!(s.moving().is_empty());
+}
+
+/// One of a pair moved to a model the picture has no face for.
+#[gpui::test]
+fn a_manager_on_another_model_is_painted_as_that_models_worker(cx: &mut TestAppContext) {
+    let mut s = stage(cx, "crowd", ROOM);
+    s.open();
+    s.cx.update(|_, cx| {
+        let org = s.view.read(cx).org.clone();
+        org.update(cx, |o, cx| {
+            let femme = o.data.as_mut().unwrap().person_mut("femme").unwrap();
+            let seat = &mut femme.seats[1];
+            (seat.key, seat.name) = ("neon".into(), "Neon".into());
+            (seat.model, seat.state) = ("gemini-4-neon".into(), SeatState::Working);
+            cx.notify();
+        });
+    });
+    s.cx.run_until_parked();
+    assert!(s.house(House::is_up), "it is not the tree");
+    let image = |s: &mut Stage, who: &str| {
+        s.house(|h| {
+            let art = h.art.as_ref().unwrap();
+            let (_, frames) = art.scene.pose(who, SeatState::Working).unwrap();
+            let p = art.picture(&art.scene.atlas, frames[0].src).unwrap();
+            p.image.id
+        })
+    };
+    let (new, old) = (image(&mut s, "antigravity"), image(&mut s, "femme/astra"));
+    let (foot, anchor) = s.house(|h| {
+        let scene = &h.art.as_ref().unwrap().scene;
+        let anchor = scene.pose("antigravity", SeatState::Working).unwrap().0;
+        (scene.lead("femme/astra").unwrap().foot, anchor)
+    });
+    let puts = s.cx.update(|_, cx| {
+        s.view.update(cx, |v, cx| {
+            let org = v.org.read(cx).data().cloned().unwrap();
+            v.pictures(&org, true, cx).0
+        })
+    });
+    let at = |p: &Put| p.at.x >= foot[0] - anchor[0] && p.at.y >= foot[1] - anchor[1];
+    let near = |p: &&Put| at(p) && p.at.x <= foot[0] && p.at.y <= foot[1];
+    assert!(puts.iter().filter(near).any(|p| p.image.id == new));
+    assert!(puts.iter().all(|p| p.image.id != old), "nor the old face");
 }
 
 #[gpui::test]
