@@ -97,6 +97,24 @@ pub(super) fn small(
     button(id, label).h(px(26.)).when(off, |b| b.opacity(0.5))
 }
 
+/// The hold's row on an account's card: its line, and the button for whether it stands (`true`:
+/// release; `false`: hold, on the active account only). Nothing to say and not active: no row.
+pub(super) fn hold_row(
+    line: Option<(String, bool)>,
+    active: bool,
+    button: impl FnOnce(bool) -> Stateful<Div>,
+) -> Option<Div> {
+    let stands = line.as_ref().is_some_and(|(_, stands)| *stands);
+    (line.is_some() || active).then(|| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .children(line.map(|(text, _)| meta(text)))
+            .children((stands || active).then(|| button(stands)))
+    })
+}
+
 /// A button of the title bar: paper outline on the black, as the board's `.tb button`.
 fn title_button(id: &'static str, label: &'static str) -> Stateful<Div> {
     ruled(
@@ -318,15 +336,20 @@ impl AccountsOverlay {
             Load::Ready(doc) => doc.hold.as_ref(),
             _ => None,
         }
-        .and_then(|h| h.line(a.number, now, offset))
-        .map(|(line, stands)| {
-            let row = div().flex().items_center().gap(px(8.)).child(meta(line));
-            row.when(stands, |r| {
-                r.child(
-                    small(("release", a.number), "release", self.busy)
-                        .on_click(cx.listener(|t, _, _, cx| t.release(cx))),
-                )
-            })
+        .and_then(|h| h.line(a.number, now, offset));
+        let fable_out = hold.as_ref().is_some_and(|(_, stands)| *stands)
+            && a.scoped
+                .iter()
+                .any(|s| s.name == "Fable" && s.usage.pct >= 100.0);
+        let hold = hold_row(hold, a.active, |stands| {
+            let n = a.number;
+            if stands {
+                small(("release", n), "release", self.busy)
+                    .on_click(cx.listener(|t, _, _, cx| t.release(cx)))
+            } else {
+                small(("hold", n), "hold 2 h", self.busy)
+                    .on_click(cx.listener(move |t, _, _, cx| t.switch(n, cx)))
+            }
         });
         let head = div()
             .flex()
@@ -351,6 +374,7 @@ impl AccountsOverlay {
             .when(a.active, |d| d.pl(px(16.)).child(active_bar()))
             .child(head)
             .children(hold)
+            .when(fable_out, |d| d.child(meta("Fable is used up here")))
             .children(bars)
             .children(a.note(now).map(meta))
             .children(sign_in)

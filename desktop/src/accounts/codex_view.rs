@@ -10,7 +10,7 @@ use gpui::{
 };
 
 use super::codex_model::{CodexAccount, CodexLogin, LoginState};
-use super::view::{active_bar, bar_row, cap_boxes, small};
+use super::view::{active_bar, bar_row, cap_boxes, hold_row, small};
 use super::{AccountsOverlay, Load};
 use crate::theme::{bad, ink, muted, pause, work, FONT_MONO};
 use crate::ui::{card, dot, meta, ruled, st};
@@ -94,15 +94,15 @@ impl AccountsOverlay {
             Load::Ready(doc) => doc.codex.as_ref().and_then(|c| c.hold.as_ref()),
             _ => None,
         }
-        .and_then(|h| h.line(n, now, super::clock::local_offset(now)))
-        .map(|(line, stands)| {
-            let row = div().flex().items_center().gap(px(8.)).child(meta(line));
-            row.when(stands, |r| {
-                r.child(
-                    small(("codex-release", n), "release", self.busy)
-                        .on_click(cx.listener(|t, _, _, cx| t.codex_release(cx))),
-                )
-            })
+        .and_then(|h| h.line(n, now, super::clock::local_offset(now)));
+        let hold = hold_row(hold, a.active, |stands| {
+            if stands {
+                small(("codex-release", n), "release", self.busy)
+                    .on_click(cx.listener(|t, _, _, cx| t.codex_release(cx)))
+            } else {
+                small(("codex-hold", n), "hold 2 h", self.busy)
+                    .on_click(cx.listener(move |t, _, _, cx| t.codex_switch(n, cx)))
+            }
         });
         let switch = a.can_switch().then(|| {
             small(("codex-switch", n), "switch", self.busy)
