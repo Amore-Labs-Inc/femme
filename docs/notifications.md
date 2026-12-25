@@ -13,7 +13,13 @@ ntfy.sh takes 250 messages a day from one server address without an account, and
 
 "asks you" is a turn that ended with a question in plain text. It goes to every phone that takes "needs you" or "finished". The [router](router.md) reads the end of the answer. When it is not sure, or does not answer, the push says "finished" but is always sent, on a day nearly used up and for a manager's worker too.
 
-When a question cannot be delivered (no network, ntfy is slow or down), FEMME tries four more times over about eight minutes, and stops as soon as you answer, mute the session or remove the phone. It first looks whether ntfy has the push after all, so you do not get it twice. When ntfy says the day is used up it does not try again. A failed "finished" is not repeated, and a restart of the daemon forgets the tries that are left.
+When a question cannot be delivered (no network, ntfy is slow or down), FEMME tries four more times over about eight minutes, and stops as soon as you answer, mute the session or remove the phone. It first looks whether ntfy has the push after all, so you do not get it twice. When ntfy says the day is used up it does not try again. A failed "finished" is not repeated.
+
+Known limits:
+
+- A restart of the daemon forgets the tries that are left.
+- Now and then a report is taken for a question ("let me know if anything looks off") and comes as "asks you", at the higher priority.
+- When ntfy gives no clear answer and does not show its messages either, the push is not repeated: rather lost than sent twice.
 
 ## Claude's own pushes
 
