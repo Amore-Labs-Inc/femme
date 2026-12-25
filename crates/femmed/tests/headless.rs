@@ -939,6 +939,22 @@ async fn a_chat_that_slept_unspoken_wakes_as_a_new_one() {
     d.close_session(sid).await.unwrap();
 }
 
+/// Lets go of a daemon and waits until nothing else holds it. On the box its process is over before
+/// the next one starts; here a leftover one would act on the same chats beside its successor.
+async fn gone(d: std::sync::Arc<Daemon>) {
+    let left = std::sync::Arc::downgrade(&d);
+    drop(d);
+    let t0 = Instant::now();
+    while left.strong_count() > 0 {
+        let held = left.strong_count();
+        assert!(
+            t0.elapsed() < Duration::from_secs(15),
+            "the old daemon is still held by {held}: a task keeps it for good"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// The daemon comes back to a headless session whose agent died while it was away: the restart
 /// policy applies from `reconcile`, with `--resume`, and the session goes on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -955,8 +971,7 @@ async fn a_dead_agent_found_at_reconcile_is_restarted_with_resume() {
     let pid1 = b.claude_pid();
 
     drop(stop);
-    drop(d);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    gone(d).await;
     assert!(std::process::Command::new("kill")
         .args(["-9", &pid1])
         .status()

@@ -63,15 +63,18 @@ pub(super) async fn refresh(app: &Arc<App>) -> Response {
     }
 }
 
-/// Reads the sources every [`EVERY`] and sends the pushes that are due.
+/// Reads the sources every [`EVERY`] and sends the pushes that are due, until the router is dropped.
 pub(super) fn spawn(app: &Arc<App>) {
-    let app = app.clone();
+    let weak = Arc::downgrade(app);
     tokio::spawn(async move {
         loop {
+            // held for the read only: the app holds the daemon, which must be able to go
+            let Some(app) = weak.upgrade() else { return };
             match read(&app).await {
                 Ok(_) => notify(&app),
                 Err(e) => tracing::warn!("subscriptions: {e}"),
             }
+            drop(app);
             tokio::time::sleep(EVERY).await;
         }
     });
