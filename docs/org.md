@@ -75,6 +75,14 @@ seat's `key`, or `fight`, the default), so it survives a restart and stays until
 - A lead that cannot answer (its limit is reached, or the turn failed) says so in the view with the
   reason and a `say it again` button, and the switch stays where it is. The message is never passed to
   the other lead and never lost.
+- A restart of the daemon (every deploy is one) loses no message. What is still to be handed to a
+  lead's chat is on a list in the state (`owed`: talks, a round's and a fight's messages, a run, a
+  check and what it found) from the moment it is taken until the chat has it, and the next daemon
+  goes on there: once each, in order. A message leaves a row in the chat under the id it was sent
+  with, which tells whether it had arrived. A row the agent never got (the daemon stopped between
+  the two) is replaced and sent, once the chat is back and the agent has not read it for 3 seconds.
+  A `/` command leaves no row: one that was on its way is not sent again by itself but stands as
+  failed, with the button.
 - While in solo, the check after a run still happens, but what it finds goes to the lead who ran it,
   who tells the user. The other lead does not speak up in the view.
 
@@ -90,6 +98,8 @@ mentioning it, unless the user asks where it knows something from.
   `femmed read <chat>` to read it.
 - Nothing blind is given: while a round is blind, no lead gets the other's answer to it; a fight shot
   still on is held back as well. A lead in a round never sees the other's answer before its own.
+- After a `/clear` the other lead's chat is read from its new beginning. The position is a number in
+  that chat and the numbers begin again, so the chat's oldest item is kept with it (`first`).
 - The position is kept per lead (`caught` in the state). A message that never reached the lead gives
   nothing, so the record is given again with the next one.
 
