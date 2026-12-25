@@ -85,6 +85,13 @@ seat's `key`, or `fight`, the default), so it survives a restart and stays until
   the message is not sent again by itself: it stands as failed, with the button.
   A `/` command leaves no row: one that was on its way is not sent again by itself but stands as
   failed, with the button.
+- A message taken back in the lead's own chat (Esc right after sending) ends as stopped in the talk,
+  with the button; one that was typed there goes. In a round that side has no answer.
+- A message the user moves to another person (Go on an offer) leaves the talk for good. Its row stays
+  in the chat (`left` in the state keeps it from coming back), and one not sent yet is not sent.
+- Only a `/` command is a command. A message that begins with a path (`/usr/lib is full`) is saved,
+  shown and answered like any other.
+- A message to one lead does not need the other one: it goes though the other cannot start.
 - While in solo, the check after a run still happens, but what it finds goes to the lead who ran it,
   who tells the user. The other lead does not speak up in the view.
 
@@ -102,8 +109,10 @@ mentioning it, unless the user asks where it knows something from.
   still on is held back as well. A lead in a round never sees the other's answer before its own.
 - After a `/clear` the other lead's chat is read from its new beginning. The position is a number in
   that chat and the numbers begin again, so the chat's oldest item is kept with it (`first`).
-- The position is kept per lead (`caught` in the state). A message that never reached the lead gives
-  nothing, so the record is given again with the next one.
+- The position is kept per lead (`caught` in the state), with the messages the last parts went with.
+  A part counts once its message was read. One that was refused, taken back or sent again from the
+  lead's own chat (which sends the message alone) gave nothing, and its record goes with the next
+  message.
 
 ## The API (over `Req::BoardApi`, so an older daemon answers 404 and the app hides the org)
 
@@ -147,8 +156,8 @@ A round:
 
 | Call | Body | Does |
 |---|---|---|
-| `POST /api/org/say` | `{person, text, files: [{name, blob}]}` | co-leads: starts a round, or with the switch on one of them, a talk to that one; one seat: prompts it. Answers `{round}`, `{talk}` or `{sid}` |
-| `POST /api/org/talk` | `{person, to}` | moves the switch: a seat's `key`, or `fight`. Wakes nobody |
+| `POST /api/org/say` | `{person, text, files: [{name, blob}], to?, id?}` | co-leads: starts a round, or with the switch on one of them, a talk to that one; one seat: prompts it. `to` is what the switch showed. A message sent twice under one `id` is taken once. Text or a file is enough. Answers `{round}`, `{talk}` or `{sid}` |
+| `POST /api/org/talk` | `{person, to}` | moves the switch: a seat's `key`, or `fight`. Wakes nobody. Answers `{to, rev}`: the switch stands there from that `rev` on |
 | `POST /api/org/again` | `{talk}` | says a failed or stopped talk again, to the same lead |
 | `POST /api/org/keep` | `{round, line, on}` | puts a line in the plan, or takes it out |
 | `POST /api/org/peek` | `{round}` | opens a blind round early |
