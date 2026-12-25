@@ -11,6 +11,10 @@ ntfy.sh takes 250 messages a day from one server address without an account, and
 
 "finished" is not sent for a chat that belongs to a manager in the org chart when that manager gave it the work (or started it): the manager tells you what came of it, and the manager's own "finished" is sent. It is sent when you wrote to the chat yourself, when the manager has no chat, and when the turn failed. A question, "needs you" and "asks you", is always sent.
 
+"asks you" is a turn that ended with a question in plain text. It goes to every phone that takes "needs you" or "finished". The [router](router.md) reads the end of the answer. When it is not sure, or does not answer, the push says "finished" but is always sent, on a day nearly used up and for a manager's worker too.
+
+When a question cannot be delivered (no network, ntfy is slow or down), FEMME tries four more times over about eight minutes, and stops as soon as you answer, mute the session or remove the phone. It first looks whether ntfy has the push after all, so you do not get it twice. When ntfy says the day is used up it does not try again. A failed "finished" is not repeated, and a restart of the daemon forgets the tries that are left.
+
 ## Claude's own pushes
 
 Claude Code has a `PushNotification` tool ("Push when Claude decides" in `/config`): Claude tells your phone in its own words that a long task is done or that it needs a decision. Claude Code itself only delivers it through Remote Control to the Claude app, so FEMME sends it through ntfy instead: to `NTFY_TOPIC` and to every phone paired with the FEMME app that gets "needs you" pushes for that session (a muted session and quiet hours stay silent). The title is the session's label or its folder, and a tap opens the session.
