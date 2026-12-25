@@ -2,6 +2,9 @@
 //! `blocked` → "needs you" priority 5, `done` → "finished" priority 3, nothing otherwise.
 //! One push per session per 10 s at most; pushes are fire-and-forget with a 10 s timeout.
 //!
+//! ntfy.sh takes 250 messages a day from one address and refuses the rest (429) until the next day.
+//! The last [`KEPT`] of them are not spent on `finished` ([`spare`]): a question still gets through.
+//!
 //! A transition goes to the box's own `NTFY_TOPIC` and to every phone that registered an ntfy
 //! topic (`Req::PushRegister`) whose rules let it through ([`wants`]). The registrations are read
 //! from the store again before each fan-out: `femmed devices revoke` runs in another process, and
@@ -22,6 +25,20 @@ use femme_store::{push, Push, Store};
 
 pub const DEBOUNCE: Duration = Duration::from_secs(10);
 const NTFY: &str = "https://ntfy.sh/";
+
+/// ntfy refuses a push whose title is over 1,024 bytes and stops showing a message as text over
+/// 4,096. A character is at most 4 bytes, so these many characters always pass. A question's title
+/// carries its text, which may be any length.
+const TITLE_MAX: usize = 120;
+const MESSAGE_MAX: usize = 1000;
+
+/// The day's last messages, kept for every push that says more than `finished`.
+const KEPT: u64 = 50;
+/// How long ntfy's count of the messages left is used before it is asked again.
+const LEFT_FOR: Duration = Duration::from_secs(60);
+
+/// ntfy's last count of the messages left today, and when it was asked. `None` in it: it did not say.
+type Left = Arc<tokio::sync::Mutex<Option<(Instant, Option<u64>)>>>;
 
 /// What to say for a transition, if anything. Pure.
 pub fn decide(prev: Attention, next: Attention) -> Option<(&'static str, u8)> {
@@ -89,6 +106,7 @@ pub struct Notifier {
     /// The ntfy server, ending in `/`.
     base: String,
     client: reqwest::Client,
+    left: Left,
     last: Mutex<HashMap<Sid, (Attention, Instant)>>,
     /// The phones' registrations, as last read from `store`.
     regs: Mutex<Vec<Push>>,
@@ -106,6 +124,7 @@ impl Notifier {
             topic: topic.filter(|t| !t.is_empty()),
             base: NTFY.into(),
             client,
+            left: Left::default(),
             last: Mutex::new(HashMap::new()),
             regs: Mutex::new(Vec::new()),
             store: None,
@@ -182,7 +201,9 @@ impl Notifier {
         };
         let Some((text, prio)) = msg else { return };
         let (title, message) = (label.to_string(), format!("{text} ({label})"));
-        self.push(title.clone(), message.clone(), prio);
+        // Only `finished` can be missed: the chat shows it, and nothing waits for the user.
+        let can_wait = text == "finished";
+        self.push_own(title.clone(), message.clone(), prio, can_wait);
         self.reload();
         let topics: Vec<String> = self
             .regs
@@ -201,6 +222,7 @@ impl Notifier {
                 message.clone(),
                 prio,
                 Some(click.clone()),
+                can_wait,
             );
         }
     }
@@ -252,22 +274,26 @@ impl Notifier {
         for topic in topics {
             let body = serde_json::json!({ "topic": topic, "title": title, "message": message,
                 "priority": 4, "click": session_link(sid) });
-            sent |= post(&self.client, &self.base, &body).await;
+            sent |= post(&self.client, &self.base, body).await;
         }
         sent.then_some(()).ok_or("ntfy refused it")
     }
 
     /// A push to the box's own topic only (the owner's alerts).
     pub fn push(&self, title: String, message: String, priority: u8) {
+        self.push_own(title, message, priority, false);
+    }
+
+    fn push_own(&self, title: String, message: String, priority: u8, can_wait: bool) {
         let Some(topic) = self.topic.clone() else {
             tracing::info!(%title, %message, "ntfy (no topic): not sent");
             return;
         };
-        self.post_to(topic, title, message, priority, None);
+        self.post_to(topic, title, message, priority, None, can_wait);
     }
 
     /// Posts one push in its own task: a failure is logged and touches no other push. `click`
-    /// is ntfy's tap target.
+    /// is ntfy's tap target. `can_wait`: not sent when ntfy has no message to [`spare`] today.
     fn post_to(
         &self,
         topic: String,
@@ -275,25 +301,70 @@ impl Notifier {
         message: String,
         priority: u8,
         click: Option<String>,
+        can_wait: bool,
     ) {
-        let (client, base) = (self.client.clone(), self.base.clone());
+        let (client, base, left) = (self.client.clone(), self.base.clone(), self.left.clone());
         tokio::spawn(async move {
+            if can_wait && !spare(&client, &base, &left).await {
+                return;
+            }
             let mut body = serde_json::json!({ "topic": topic, "title": title, "message": message, "priority": priority });
             if let Some(click) = click {
                 body["click"] = serde_json::Value::String(click);
             }
-            post(&client, &base, &body).await;
+            post(&client, &base, body).await;
         });
     }
 }
 
-/// Posts one push; a failure is logged. Whether ntfy took it.
-async fn post(client: &reqwest::Client, base: &str, body: &serde_json::Value) -> bool {
-    let r = client.post(base).json(body).send().await;
+/// Whether ntfy has a message to spare today for a push that can be missed. A server that does not
+/// say how many are left (a user's own) has them.
+async fn spare(client: &reqwest::Client, base: &str, left: &Left) -> bool {
+    let mut known = left.lock().await;
+    let n = match *known {
+        Some((at, n)) if at.elapsed() < LEFT_FOR => n,
+        _ => {
+            let n = messages_left(client, base).await;
+            *known = Some((Instant::now(), n));
+            if let Some(n) = n.filter(|n| *n <= KEPT) {
+                tracing::info!(
+                    left = n,
+                    "ntfy's day is nearly used up: `finished` is not sent"
+                );
+            }
+            n
+        }
+    };
+    n.is_none_or(|n| n > KEPT)
+}
+
+/// How many messages ntfy still takes from this address today.
+async fn messages_left(client: &reqwest::Client, base: &str) -> Option<u64> {
+    let answer = client.get(format!("{base}v1/account")).send().await.ok()?;
+    let account: serde_json::Value = answer.json().await.ok()?;
+    account["stats"]["messages_remaining"].as_u64()
+}
+
+/// `text` in at most `max` characters, the last one an ellipsis when something was cut.
+fn cut(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(max - 1).collect();
+    format!("{}…", kept.trim_end())
+}
+
+/// Posts one push, its title and message cut to what ntfy takes; a failure is logged, without the
+/// topic: whoever knows it can read the pushes. Whether ntfy took it.
+async fn post(client: &reqwest::Client, base: &str, mut body: serde_json::Value) -> bool {
+    for (field, max) in [("title", TITLE_MAX), ("message", MESSAGE_MAX)] {
+        body[field] = cut(body[field].as_str().unwrap_or_default(), max).into();
+    }
+    let r = client.post(base).json(&body).send().await;
     match r.and_then(|r| r.error_for_status()) {
         Ok(_) => true,
         Err(e) => {
-            tracing::warn!(%e, topic = %body["topic"], "ntfy push failed");
+            tracing::warn!(%e, priority = %body["priority"], "ntfy push failed");
             false
         }
     }
@@ -433,8 +504,13 @@ pub(crate) mod tests {
     }
 
     /// An ntfy stand-in on loopback: every posted body comes out of the channel; a post to the
-    /// topic `broken` is answered 500.
+    /// topic `broken` is answered 500. It does not say how many messages are left.
     pub(crate) fn stub() -> (String, mpsc::Receiver<serde_json::Value>) {
+        stub_with(None)
+    }
+
+    /// [`stub`] with `left` messages for today on its account page.
+    fn stub_with(left: Option<u64>) -> (String, mpsc::Receiver<serde_json::Value>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}/", l.local_addr().unwrap());
         let (tx, rx) = mpsc::channel();
@@ -443,6 +519,8 @@ pub(crate) mod tests {
                 let Ok(mut conn) = conn else { return };
                 let mut r = BufReader::new(conn.try_clone().unwrap());
                 let mut len = 0;
+                let mut first = String::new();
+                r.read_line(&mut first).unwrap();
                 loop {
                     let mut line = String::new();
                     if r.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
@@ -452,6 +530,22 @@ pub(crate) mod tests {
                     if let Some(v) = lower.strip_prefix("content-length:") {
                         len = v.trim().parse().unwrap();
                     }
+                }
+                if first.starts_with("GET /v1/account ") {
+                    let page = left.map_or(String::new(), |n| {
+                        serde_json::json!({"stats": {"messages_remaining": n}}).to_string()
+                    });
+                    let status = if left.is_some() {
+                        "200 OK"
+                    } else {
+                        "404 Not Found"
+                    };
+                    let _ = write!(
+                        conn,
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                        page.len()
+                    );
+                    continue;
                 }
                 let mut body = vec![0; len];
                 r.read_exact(&mut body).unwrap();
@@ -554,6 +648,61 @@ pub(crate) mod tests {
         );
         assert_eq!(got["done-only"]["message"], "finished (docs)");
         assert_eq!(got["done-only"]["priority"], 3);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_long_question_is_cut_to_what_ntfy_takes() {
+        let (base, rx) = stub();
+        let n = Notifier::new(Some("owner".into())).with_base(base);
+        // the title of a question carries its text; the widest characters are 4 bytes
+        let who = format!("fix-ci: {}", "🟪".repeat(2000));
+        n.attention_at(femme_proto::Id(1), &who, Attention::Blocked, 12, false);
+        let got = drain(&rx);
+        let of = |field: &str| got["owner"][field].as_str().unwrap().to_owned();
+        let (title, message) = (of("title"), of("message"));
+        assert!(title.starts_with("fix-ci: 🟪") && title.ends_with('…'));
+        assert!(title.len() <= 1024, "{} bytes", title.len());
+        assert!(message.starts_with("needs you (fix-ci: 🟪") && message.ends_with('…'));
+        assert!(message.len() <= 4096, "{} bytes", message.len());
+        assert_eq!(cut("short", 120), "short");
+        assert_eq!(cut("abcdef", 6), "abcdef");
+        assert_eq!(cut("abcdefg", 6), "abcde…");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_days_last_messages_are_not_spent_on_finished() {
+        let told = |left| async move {
+            let (base, rx) = stub_with(left);
+            let n = Notifier::new(Some("owner".into())).with_base(base);
+            let id = femme_proto::Id;
+            n.attention_at(id(1), "a", Attention::Done, 12, false);
+            n.attention_at(id(2), "b", Attention::Done, 12, true);
+            n.attention_at(id(3), "c", Attention::Blocked, 12, false);
+            n.push("rent".into(), "due tomorrow".into(), 3);
+            let said = tokio::task::spawn_blocking(move || {
+                let next = || rx.recv_timeout(Duration::from_secs(2)).ok();
+                std::iter::from_fn(next).collect::<Vec<_>>()
+            });
+            let mut said: Vec<String> = said
+                .await
+                .unwrap()
+                .iter()
+                .map(|v| v["message"].as_str().unwrap().to_owned())
+                .collect();
+            said.sort();
+            said
+        };
+        let all = [
+            "asks you (b)",
+            "due tomorrow",
+            "finished (a)",
+            "needs you (c)",
+        ];
+        let needed = ["asks you (b)", "due tomorrow", "needs you (c)"];
+        let (low, spare, silent) = tokio::join!(told(Some(KEPT)), told(Some(KEPT + 1)), told(None));
+        assert_eq!(low, needed, "nearly used up");
+        assert_eq!(spare, all, "one to spare");
+        assert_eq!(silent, all, "a server that does not say");
     }
 
     #[tokio::test(flavor = "multi_thread")]

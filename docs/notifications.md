@@ -7,6 +7,8 @@ FEMME pushes a notification to your phone when an agent needs you (it is waiting
 
 Anyone who knows the topic can read your notifications, so keep it secret. To use your own ntfy server instead, set `NTFY_URL` in `.env` (and change the URL in `server/notify.sh`).
 
+ntfy.sh takes 250 messages a day from one server address without an account, and refuses the rest until the next day. FEMME asks it how many are left and does not spend the last 50 on "finished", so a chat that needs you still gets through. Each push goes to `NTFY_TOPIC` and to every phone that turned on "Push through ntfy" in the FEMME app, and each of those counts. A long question is cut to what ntfy takes; the chat has it whole.
+
 ## Claude's own pushes
 
 Claude Code has a `PushNotification` tool ("Push when Claude decides" in `/config`): Claude tells your phone in its own words that a long task is done or that it needs a decision. Claude Code itself only delivers it through Remote Control to the Claude app, so FEMME sends it through ntfy instead: to `NTFY_TOPIC` and to every phone paired with the FEMME app that gets "needs you" pushes for that session (a muted session and quiet hours stay silent). The title is the session's label or its folder, and a tap opens the session.
