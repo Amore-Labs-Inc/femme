@@ -59,6 +59,10 @@ fn item(sid: Sid, id: &str, kind: ItemKind, body: &Value, ts: i64) -> Item {
     }
 }
 
+fn item_of(sid: Sid, id: &str, body: &Value) -> Item {
+    item(sid, id, ItemKind::UserMessage, body, now_ms())
+}
+
 impl Lead {
     /// Gives the seat `key` a chat, and the chat an agent that reads whatever it is handed.
     fn sit(d: &Arc<Daemon>, key: &str, agent: Agent) -> Lead {
@@ -154,6 +158,37 @@ impl Lead {
     /// Waits until it was asked to take a message and was not ready.
     pub async fn was_asked(&self) {
         until(|| self.busy.lock().unwrap().is_some_and(|n| n > 0)).await;
+    }
+
+    /// The agent drops the waiting message `text`; its row.
+    pub fn refuses(&self, text: &str) -> String {
+        let read = |c: &rusqlite::Connection| {
+            let kind = ItemKind::UserMessage;
+            femme_store::items::items_with_status(c, self.sid, kind, &[ItemStatus::Pending])
+        };
+        let rows = self.d.store.read(read).unwrap();
+        let row = rows.into_iter().find(|i| i.preview == text).unwrap();
+        let body: Value = serde_json::from_str(row.body.as_deref().unwrap()).unwrap();
+        let echo = body["echo"].as_str().map(str::to_owned);
+        let gone = crate::sent::Gone::Prompts(vec![(echo, text.to_owned())]);
+        let settle = |tx: &mut femme_store::Tx<'_>, _, out: &mut Vec<Item>| {
+            crate::sent::settle(tx, self.sid, &gone, out)
+        };
+        self.d.write_items(settle).unwrap();
+        row.item_id
+    }
+
+    /// The echo of its message `row` comes after all.
+    pub fn reads_late(&self, row: &str) {
+        let item = |c: &rusqlite::Connection| femme_store::items::get_item(c, self.sid, row);
+        let old = self.d.store.read(item).unwrap().unwrap();
+        let b: Value = serde_json::from_str(old.body.as_deref().unwrap()).unwrap();
+        let echo = b["echo"].as_str().unwrap();
+        let echo = item_of(self.sid, echo, &json!({ "text": b["text"] }));
+        let pair = |tx: &mut femme_store::Tx<'_>, _, out: &mut Vec<Item>| {
+            crate::sent::reconcile(tx, self.sid, &echo, out)
+        };
+        assert!(self.d.write_items(pair).unwrap());
     }
 
     pub fn got(&self) -> Vec<Got> {

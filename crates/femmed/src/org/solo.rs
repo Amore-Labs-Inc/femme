@@ -542,6 +542,9 @@ pub(super) fn hear(d: &Daemon, sid: Sid) {
 
 /// One turn into the talks: into the one it belongs to, or a new one.
 fn take(st: &mut State, person: &str, seat: &str, t: &Turn) {
+    if t.failed && outbox::is_owed(st, t.op.as_deref()) {
+        return;
+    }
     let said: Vec<Words> = t
         .said
         .iter()

@@ -82,6 +82,49 @@ async fn a_message_that_had_arrived_is_not_sent_again() {
     assert!(p.opus.got().is_empty());
 }
 
+/// A daemon that died after it had saved the message and before the agent had it, and the next one
+/// with the chat back: the row is not received.
+async fn saved_and_not_handed_over() -> (Pair, String) {
+    let old = Pair::new();
+    old.turn_to("opus").await;
+    old.opus.is_busy();
+    old.say("first").await;
+    old.opus.was_asked().await;
+    old.say("second").await;
+    let p = old.killed(|_| ());
+    let op = p.d.org.read(|st| st.owed[0].op.parse().unwrap());
+    let s = p.d.session(p.opus.sid).unwrap();
+    let row = p.d.save_prompt(&s, "first", Some(op)).unwrap().unwrap();
+    (p, row.item_id)
+}
+
+#[tokio::test]
+async fn a_message_saved_but_never_handed_over_is_sent_once() {
+    let (p, _) = saved_and_not_handed_over().await;
+    p.opus.refuses("first");
+    started(&p.d);
+    rounds::turn_ended(&p.d, p.opus.sid);
+    assert_eq!(p.talks()[0]["state"], "waiting", "nothing is lost yet");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    until(|| p.opus.got().len() >= 2).await;
+    a_while().await;
+    assert_eq!(texts(&p.opus), ["first", "second"]);
+    p.opus.answers("both");
+    assert!(p.talks().iter().all(|t| t["state"] == "done"));
+}
+
+#[tokio::test]
+async fn a_message_the_agent_reads_after_all_is_not_sent_again() {
+    let (p, row) = saved_and_not_handed_over().await;
+    p.opus.refuses("first");
+    started(&p.d);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    p.opus.reads_late(&row);
+    until(|| !p.opus.got().is_empty()).await;
+    a_while().await;
+    assert_eq!(texts(&p.opus), ["second"]);
+}
+
 #[tokio::test]
 async fn a_command_that_may_have_arrived_is_not_sent_again_by_itself() {
     let old = Pair::new();

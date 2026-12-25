@@ -412,10 +412,15 @@ pub(crate) fn settle(
     Ok(())
 }
 
-/// Deletes the saved row `item_id` if it still waits; whether it did.
-fn take_back(tx: &mut Tx<'_>, sid: Sid, item_id: &str) -> femme_store::Result<bool> {
+/// Deletes the saved row `item_id` if it still stands at `status`; whether it did.
+fn take_back(
+    tx: &mut Tx<'_>,
+    sid: Sid,
+    item_id: &str,
+    status: ItemStatus,
+) -> femme_store::Result<bool> {
     match store_items::get_item(tx, sid, item_id)? {
-        Some(i) if i.kind == ItemKind::UserMessage && i.status == ItemStatus::Pending => {
+        Some(i) if i.kind == ItemKind::UserMessage && i.status == status => {
             tx.delete_item(sid, item_id)?;
             Ok(true)
         }
@@ -450,20 +455,31 @@ impl Daemon {
     /// client keeps the text to send again), unless it is waiting no longer: an echo that paired
     /// with it meanwhile means the agent has it after all.
     pub(crate) fn unsave(&self, sid: Sid, item_id: &str) {
-        let r = (|| -> femme_store::Result<()> {
+        self.drop_row(sid, item_id, ItemStatus::Pending);
+    }
+
+    /// Takes away the row of a message the agent did not get, for it to be sent anew; false when an
+    /// echo has paired with it meanwhile.
+    pub(crate) fn forget_missed(&self, sid: Sid, item_id: &str) -> bool {
+        self.drop_row(sid, item_id, ItemStatus::Failed)
+    }
+
+    fn drop_row(&self, sid: Sid, item_id: &str, status: ItemStatus) -> bool {
+        let r = (|| -> femme_store::Result<bool> {
             let before = self.store.rev()?;
-            if !self.store.write(|tx| take_back(tx, sid, item_id))? {
-                return Ok(());
+            if !self.store.write(|tx| take_back(tx, sid, item_id, status))? {
+                return Ok(false);
             }
             let ch = self
                 .store
                 .changes_since(Scope::Session(sid), Some(before), usize::MAX)?;
             self.hub.publish(ch.rows);
-            Ok(())
+            Ok(true)
         })();
-        if let Err(e) = r {
+        r.unwrap_or_else(|e| {
             tracing::warn!(%sid, item_id, %e, "unsent message not taken back");
-        }
+            false
+        })
     }
 
     /// `Req::Resend`: the message `item_id` the agent did not get waits again and goes to it
@@ -871,9 +887,13 @@ mod tests {
         put(&store, &a);
         put(&store, &b);
         assert!(pair(&store, sid, &echo(sid, "d7", "typed too", 2_000)));
-        assert!(!store.write(|tx| take_back(tx, sid, &b.item_id)).unwrap());
+        assert!(!store
+            .write(|tx| take_back(tx, sid, &b.item_id, ItemStatus::Pending))
+            .unwrap());
         assert_eq!(get(&store, sid, &b.item_id).status, ItemStatus::Completed);
-        assert!(store.write(|tx| take_back(tx, sid, &a.item_id)).unwrap());
+        assert!(store
+            .write(|tx| take_back(tx, sid, &a.item_id, ItemStatus::Pending))
+            .unwrap());
         assert!(store
             .read(|c| store_items::get_item(c, sid, &a.item_id))
             .unwrap()

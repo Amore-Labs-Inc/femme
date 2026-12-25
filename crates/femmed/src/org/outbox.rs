@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use femme_proto::rpc::Attachment;
 use femme_proto::state::{Item, ItemKind, ItemStatus};
@@ -24,6 +25,13 @@ use super::turns::op_of;
 use super::State;
 use crate::daemon::Daemon;
 
+/// How often a chat is looked at after a restart for a message that was on its way.
+const LOOK: Duration = Duration::from_millis(250);
+/// So many looks until a chat that is back has said what it did not get: 10 s. One that still
+/// waits then is in the chat's own queue.
+const SETTLED: u32 = 40;
+/// So many looks at one it did not get until that is sure: 3 s.
+const ECHOED: u32 = 12;
 /// Why a message stands as not sent, for the user.
 const UNSURE: &str = "FEMME restarted while it was being sent: it may have arrived";
 const NEVER_SENT: &str = "FEMME restarted before it was sent";
@@ -92,7 +100,7 @@ impl State {
 /// Who waits to hear how handing a message over went.
 pub(super) type Outcomes = Mutex<HashMap<String, oneshot::Sender<Result<(), String>>>>;
 
-/// How handing over the message `op` goes; asked before it is posted.
+/// How handing over the message `op` goes; asked in the change that puts it on the list.
 pub(super) fn outcome(d: &Daemon, op: &str) -> oneshot::Receiver<Result<(), String>> {
     let (tell, told) = oneshot::channel();
     let mut all = d.org.outcomes.lock().unwrap_or_else(|e| e.into_inner());
@@ -119,15 +127,23 @@ pub(super) fn post(d: &Daemon, sid: Sid) {
     });
 }
 
+/// Whether the message under `op` is still on the list: then nothing is lost yet.
+pub(super) fn is_owed(st: &State, op: Option<&str>) -> bool {
+    op.is_some_and(|op| st.owed.iter().any(|o| o.op == op))
+}
+
 async fn hand_over(d: &Daemon, o: &Owed) -> Result<(), String> {
     let op = o.op.parse::<OpId>().map_err(|e| e.to_string())?;
     // begun by a daemon that is gone: this one hands over one at a time
     if o.begun {
         if came(d, o.sid, &o.op) {
-            return Ok(());
-        }
-        let row = d.session(o.sid);
-        if !row.is_ok_and(|s| crate::sent::saves(&s, &o.text)) {
+            if !never_got(d, o).await {
+                return Ok(());
+            }
+        } else if !d
+            .session(o.sid)
+            .is_ok_and(|s| crate::sent::saves(&s, &o.text))
+        {
             return Err(UNSURE.to_owned());
         }
     }
@@ -138,6 +154,24 @@ async fn hand_over(d: &Daemon, o: &Owed) -> Result<(), String> {
     deliver(d, o.sid, &o.text, &o.blobs, op)
         .await
         .map_err(|e| plain(d, o.sid, &e))
+}
+
+/// The chat has a row of the message: whether the agent never got it, in which case the row goes
+/// and the message can be sent anew. The chat says so once it is back ([`crate::sent::settle`]); an
+/// agent that did get it reads it within a moment, and then it was got after all.
+async fn never_got(d: &Daemon, o: &Owed) -> bool {
+    let (mut waits, mut missed) = (0, 0);
+    while waits < SETTLED && missed < ECHOED {
+        let row = rows(d, o.sid).find(|i| op_of(d, i).as_deref() == Some(&*o.op));
+        match row.map(|i| (i.status, i.item_id)) {
+            Some((ItemStatus::Pending, _)) => waits += 1,
+            Some((ItemStatus::Failed, _)) => missed += 1,
+            _ => return false,
+        }
+        tokio::time::sleep(LOOK).await;
+    }
+    let row = rows(d, o.sid).find(|i| op_of(d, i).as_deref() == Some(&*o.op));
+    row.is_some_and(|i| d.forget_missed(o.sid, &i.item_id))
 }
 
 /// Whether the chat has the message sent under `op`, read or not.

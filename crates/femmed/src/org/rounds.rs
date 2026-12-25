@@ -668,6 +668,9 @@ fn answered(d: &Daemon, seat: &str, t: &Turn) {
         Asked::Fight(tag) => (tag, true),
         _ => return,
     };
+    if t.failed && d.org.read(|st| outbox::is_owed(st, t.op.as_deref())) {
+        return;
+    }
     let waits = |r: &&Round| {
         let on = match r.stage {
             Stage::Fight => shot,
