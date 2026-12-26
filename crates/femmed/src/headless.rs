@@ -5340,6 +5340,18 @@ mod tests {
         fn asked(&self) -> Vec<HolderReq> {
             self.asked.lock().unwrap().clone()
         }
+
+        /// The lines the agent was written since the last look.
+        fn take_stdin(&self) -> Vec<Value> {
+            let mut written = Vec::new();
+            for req in std::mem::take(&mut *self.asked.lock().unwrap()) {
+                if let HolderReq::AgentWrite(data) = req {
+                    written.extend_from_slice(&data);
+                }
+            }
+            let lines = written.split(|b| *b == b'\n').filter(|l| !l.is_empty());
+            lines.map(|l| serde_json::from_slice(l).unwrap()).collect()
+        }
     }
 
     fn agent(alive: bool, exit: Option<i32>) -> HolderAgent {
@@ -5474,6 +5486,384 @@ mod tests {
             let got = self.d.store.read(|c| store_items::get_item(c, SID, id));
             got.unwrap().unwrap()
         }
+    }
+
+    /// The driver of a daemon that finds a codex running: the chat's `epoch`th.
+    fn attached(epoch: u32) -> Box<dyn Driver> {
+        let mut driver = driver_for(Agent::Codex);
+        let attach = femme_agents::Attach {
+            agent_sid: Some("t1".into()),
+            epoch,
+            ..Default::default()
+        };
+        driver.attach(&Launch::default(), &attach, &mut Out::default());
+        driver
+    }
+
+    /// An idle Codex chat whose process runs on account 1, on a box that has moved to account 2.
+    async fn codex_rig() -> Rig {
+        use crate::codex_accounts::tests::login;
+        let mut rig = Rig::new(Mode::Headless).await;
+        rig.row();
+        let exp = chrono::Utc::now().timestamp() + 5 * 86_400;
+        let auth = |n: u32| {
+            let (acc, rt, mail) = (
+                format!("acc-{n}"),
+                format!("rt-{n}"),
+                format!("{n}@example.test"),
+            );
+            login(&acc, &rt, exp, &mail, "2026-12-01T00:00:00Z")
+        };
+        {
+            let ca = &rig.d.codex_accounts;
+            let mut st = ca.load();
+            ca.adopt_new(&mut st, &auth(1)).unwrap();
+            ca.adopt_new(&mut st, &auth(2)).unwrap();
+            st.book.active = Some(2);
+        }
+        rig.a.agent = Agent::Codex;
+        rig.a.driver = attached(1);
+        rig.a.live = true;
+        rig.a.saved.account = Some("1#acc-1".into());
+        rig.a.saved.codex = codex_account::Logins::kept();
+        rig
+    }
+
+    /// Codex prints `v`.
+    async fn says(rig: &mut Rig, v: Value) {
+        let line = v.to_string();
+        let events = rig.a.driver.on_line(0, line.as_bytes(), &mut rig.a.out);
+        rig.a.flush().await;
+        rig.a.apply(&rig.d, Src::Line(0), events).await;
+    }
+
+    /// What codex says of its turn, as the chat's loop takes it.
+    async fn codex_turn(rig: &mut Rig, method: &str, status: &str) {
+        let turn = json!({"id": "u1", "status": status});
+        let v = json!({"method": method, "params": {"threadId": "t1", "turn": turn}});
+        says(rig, v).await;
+    }
+
+    /// The turn that runs ends at a usage limit.
+    async fn limit(rig: &mut Rig) {
+        let e = json!({"message": "usage limit", "codexErrorInfo": "usageLimitExceeded"});
+        let p = json!({"threadId": "t1", "turnId": "u1", "willRetry": false, "error": e});
+        says(rig, json!({"method": "error", "params": p})).await;
+        codex_turn(rig, "turn/completed", "failed").await;
+    }
+
+    async fn codex_answers(rig: &mut Rig, request: u64, yes: bool) {
+        let v = if yes {
+            json!({"id": request, "result": {}})
+        } else {
+            json!({"id": request, "error": {"code": -32600, "message": "no"}})
+        };
+        says(rig, v).await;
+    }
+
+    async fn send(rig: &mut Rig, text: &str) {
+        let how = PromptHow::Queue;
+        rig.a.driver.prompt(text, how, &mut rig.a.out).unwrap();
+        rig.a.flush().await;
+    }
+
+    /// The requests codex was sent since the last look: the text of a message, `login` for a login.
+    fn asked(rig: &Rig) -> Vec<String> {
+        let sent = rig.fake.take_stdin();
+        let name = |v: &Value| match v["method"].as_str()? {
+            "turn/start" => Some(v["params"]["input"][0]["text"].as_str()?.to_owned()),
+            "account/login/start" => Some("login".to_owned()),
+            _ => None,
+        };
+        sent.iter().filter_map(name).collect()
+    }
+
+    /// The login the process has not answered.
+    fn open(rig: &Rig) -> Option<u64> {
+        rig.a.saved.codex.request()
+    }
+
+    /// The chat's lines of the daemon's own.
+    fn lines(rig: &Rig) -> String {
+        let kinds = [ItemKind::Event];
+        let all = rig
+            .d
+            .store
+            .read(|c| store_items::newest_of(c, SID, &kinds, 50));
+        let all = all.unwrap().into_iter().map(|i| i.preview);
+        all.collect::<Vec<_>>().join("\n")
+    }
+
+    fn limited(rig: &Rig, n: u32) -> bool {
+        let st = rig.d.codex_accounts.load();
+        st.book.find(n).unwrap().limited_until.is_some()
+    }
+
+    /// A turn that began on account 1 used it up after the box had moved to account 2, with two more
+    /// messages waiting: account 1 is the one that is out, and once codex has said yes to account 2 the
+    /// message that failed goes out again, once, then the others in their order.
+    #[tokio::test]
+    async fn a_usage_limit_sends_that_message_again_then_the_waiting_ones() {
+        let mut rig = codex_rig().await;
+        for text in ["A", "B"] {
+            send(&mut rig, text).await;
+        }
+        codex_turn(&mut rig, "turn/started", "inProgress").await;
+        limit(&mut rig).await;
+        assert_eq!((limited(&rig, 1), limited(&rig, 2)), (true, false));
+        send(&mut rig, "C").await;
+        assert_eq!(asked(&rig), ["A", "login"]);
+        // on neither before codex says so, and nothing is said of a switch
+        assert_eq!(rig.a.saved.account, None);
+        assert!(!lines(&rig).contains("switched"), "{}", lines(&rig));
+        let request = open(&rig).unwrap();
+        codex_answers(&mut rig, request, true).await;
+        assert_eq!(rig.a.saved.account.as_deref(), Some("2#acc-2"));
+        assert!(lines(&rig).contains("switched to account 2; retrying"));
+        assert_eq!(asked(&rig), ["A"]);
+        // out as well: A does not go a third time
+        codex_turn(&mut rig, "turn/started", "inProgress").await;
+        limit(&mut rig).await;
+        assert!(limited(&rig, 2));
+        assert!(lines(&rig).contains("every account is out of usage"));
+        assert_eq!(asked(&rig), ["B"]);
+        codex_turn(&mut rig, "turn/started", "inProgress").await;
+        codex_turn(&mut rig, "turn/completed", "completed").await;
+        assert_eq!(asked(&rig), ["C"]);
+    }
+
+    /// Codex says no to the switch, or nothing: the chat says so, the message is not sent again, and what
+    /// waited goes on once. A yes that comes later sends nothing.
+    #[tokio::test]
+    async fn a_usage_limit_without_a_switch_lets_the_waiting_messages_go() {
+        for silent in [false, true] {
+            let mut rig = codex_rig().await;
+            for text in ["A", "B"] {
+                send(&mut rig, text).await;
+            }
+            codex_turn(&mut rig, "turn/started", "inProgress").await;
+            limit(&mut rig).await;
+            let request = open(&rig).unwrap();
+            assert_eq!(asked(&rig), ["A", "login"]);
+            if silent {
+                rig.a.account_overdue(&rig.d).await;
+            } else {
+                codex_answers(&mut rig, request, false).await;
+            }
+            assert!(
+                lines(&rig).contains("was not sent again"),
+                "{}",
+                lines(&rig)
+            );
+            assert_eq!(asked(&rig), ["B"]);
+            codex_turn(&mut rig, "turn/started", "inProgress").await;
+            if silent {
+                // in the middle of B's turn: B's limit is not account 2's
+                codex_answers(&mut rig, request, true).await;
+                assert_eq!(rig.a.saved.account.as_deref(), Some("2#acc-2"));
+                assert_eq!(asked(&rig), [] as [&str; 0], "A does not go after B");
+                limit(&mut rig).await;
+                assert!(!limited(&rig, 2));
+            } else {
+                assert_eq!(rig.a.saved.account.as_deref(), Some("1#acc-1"));
+                codex_turn(&mut rig, "turn/completed", "completed").await;
+                assert_eq!(asked(&rig), [] as [&str; 0]);
+            }
+        }
+    }
+
+    /// Not answered in time: the chat goes on, its account is not known, and no second login goes out
+    /// until the answer comes, also after a daemon restart. Then the box's account is looked at again.
+    #[tokio::test]
+    async fn a_login_without_an_answer_is_the_only_one() {
+        let mut rig = codex_rig().await;
+        rig.a.account_sync(&rig.d).await;
+        let request = open(&rig).unwrap();
+        rig.a.account_overdue(&rig.d).await;
+        assert!(rig.a.account_late.is_none());
+        assert_eq!(rig.a.saved.account, None);
+        assert_eq!(asked(&rig), ["login"]);
+        // the box moves on
+        rig.d.codex_accounts.switch(1).await.unwrap();
+        rig.a.account_sync(&rig.d).await;
+        assert_eq!(open(&rig), Some(request));
+        // the next daemon, on the same process
+        let saved: Saved = serde_json::from_str(&rig.a.saved.json()).unwrap();
+        rig.a.saved = saved;
+        rig.a.driver = attached(2);
+        rig.a.account_gen = None;
+        rig.a.account_begin(&rig.d);
+        assert!(rig.a.account_late.is_none(), "it was given up before");
+        rig.a.account_sync(&rig.d).await;
+        assert_eq!(asked(&rig), [] as [&str; 0]);
+        codex_answers(&mut rig, request + 7, true).await;
+        assert_eq!(rig.a.saved.account, None, "another request's answer");
+        codex_answers(&mut rig, request, true).await;
+        let next = open(&rig).expect("the box is on another account by now");
+        assert_ne!(next, request);
+        assert_eq!(asked(&rig), ["login"]);
+        codex_answers(&mut rig, next, true).await;
+        assert_eq!(rig.a.saved.account.as_deref(), Some("1#acc-1"));
+        assert_eq!(asked(&rig), [] as [&str; 0]);
+    }
+
+    /// The box moves from account 2 to 1 between the reading of 2's tokens and their going out: they count
+    /// as 2's, and 1's go out next.
+    #[tokio::test]
+    async fn a_login_overtaken_by_the_box_is_followed_by_the_next() {
+        let mut rig = codex_rig().await;
+        let two = rig.d.codex_accounts.active_tokens().await.unwrap();
+        rig.d.codex_accounts.switch(1).await.unwrap();
+        rig.a.account_give(&rig.d, &two).await.unwrap();
+        let first = open(&rig).unwrap();
+        codex_answers(&mut rig, first, true).await;
+        let next = open(&rig).expect("the box is on account 1");
+        assert_ne!(next, first);
+        // that one refused: it is on 2
+        codex_answers(&mut rig, next, false).await;
+        assert_eq!(rig.a.saved.account.as_deref(), Some("2#acc-2"));
+        assert_eq!(asked(&rig), ["login", "login"]);
+    }
+
+    /// The daemon ends while a login is unanswered: the next one knows of it, and the answer codex gave
+    /// meanwhile counts.
+    #[tokio::test]
+    async fn an_answer_given_while_no_daemon_was_there_counts() {
+        let mut rig = codex_rig().await;
+        rig.a.account_sync(&rig.d).await;
+        let request = open(&rig).unwrap();
+        rig.a.driver = attached(2);
+        rig.a.account_begin(&rig.d);
+        assert!(rig.a.account_late.is_some(), "it does not wait for ever");
+        rig.a.replay_until = Some(1);
+        rig.a.account_overdue(&rig.d).await;
+        assert!(
+            rig.a.account_late.is_some(),
+            "not before the replay is through"
+        );
+        codex_answers(&mut rig, request, true).await;
+        assert_eq!(rig.a.saved.account.as_deref(), Some("2#acc-2"));
+        assert_eq!(open(&rig), None);
+    }
+
+    /// A process of a daemon from before the record: it may have a login unanswered that nobody knows of.
+    /// It is given none, no account is blamed for its limit, and it gets no tokens of a guessed one.
+    #[tokio::test]
+    async fn a_process_from_before_the_record_gets_no_login() {
+        let mut rig = codex_rig().await;
+        rig.a.saved.codex = Default::default();
+        rig.a.account_begin(&rig.d);
+        assert_eq!(rig.a.saved.account, None);
+        rig.a.account_access = Some("refused".into());
+        rig.a.account_tokens_wanted(&rig.d, "7").await;
+        assert_eq!(rig.a.account_access.as_deref(), Some("refused"));
+        for text in ["A", "B"] {
+            send(&mut rig, text).await;
+        }
+        codex_turn(&mut rig, "turn/started", "inProgress").await;
+        limit(&mut rig).await;
+        assert!(!limited(&rig, 1) && !limited(&rig, 2));
+        assert!(lines(&rig).contains("starts anew"), "{}", lines(&rig));
+        assert_eq!(asked(&rig), ["A", "B"]);
+    }
+
+    /// Codex says idle between two turns: with the next message on its way no switch goes out. A message
+    /// codex starts no turn for does not hold it up.
+    #[tokio::test]
+    async fn a_switch_waits_for_a_message_on_its_way_and_not_for_a_refused_one() {
+        let mut rig = codex_rig().await;
+        send(&mut rig, "A").await;
+        codex_turn(&mut rig, "turn/started", "inProgress").await;
+        send(&mut rig, "B").await;
+        codex_turn(&mut rig, "turn/completed", "completed").await;
+        assert_eq!(rig.a.driver.status(), AgentStatus::Idle);
+        assert_eq!(asked(&rig), ["A", "B"]);
+        // the attached driver's second request
+        let b = (1 << 32) + 2;
+        codex_answers(&mut rig, b, false).await;
+        assert_eq!(asked(&rig), ["login"]);
+    }
+
+    /// Asked for tokens in the middle of a turn, while no daemon was there: the next one answers.
+    #[tokio::test]
+    async fn a_token_request_from_a_restart_is_answered() {
+        for working in [true, false] {
+            let mut rig = codex_rig().await;
+            // known, so the stored one is given and ChatGPT is not asked
+            rig.a.account_access = Some("refused".into());
+            rig.a.replay_until = Some(1);
+            if working {
+                codex_turn(&mut rig, "turn/started", "inProgress").await;
+            }
+            let asked = AgentEvent::TokensWanted {
+                request: "7".into(),
+            };
+            rig.a.apply(&rig.d, Src::Line(0), vec![asked]).await;
+            assert_eq!(rig.a.account_asked.as_deref(), Some("7"));
+            rig.a.end_replay(&rig.d).await;
+            assert_eq!(rig.a.account_asked, None);
+            // the answer's token is what the process has now
+            let given = rig.a.account_access.as_deref() != Some("refused");
+            assert!(given, "in the turn, or with the switch of an idle one");
+            assert_eq!(open(&rig).is_none(), working);
+        }
+    }
+
+    /// A refresh that takes long holds the accounts: the chat's message goes out in time on the account
+    /// it has, a token request gets a no, a limit says so, and the switch comes when it can.
+    #[tokio::test]
+    async fn a_slow_refresh_holds_no_chat_up() {
+        let mut rig = codex_rig().await;
+        send(&mut rig, "A").await;
+        send(&mut rig, "B").await;
+        codex_turn(&mut rig, "turn/started", "inProgress").await;
+        let ca = rig.d.codex_accounts.clone();
+        let op = ca.ops.lock().await;
+        tokio::time::pause();
+        let began = Instant::now();
+        limit(&mut rig).await;
+        rig.a.account_access = Some("refused".into());
+        rig.a.account_tokens_wanted(&rig.d, "7").await;
+        assert_eq!(rig.a.account_access.as_deref(), Some("refused"));
+        assert!(began.elapsed() < Duration::from_secs(20), "8 s each");
+        assert_eq!(rig.a.saved.account.as_deref(), Some("1#acc-1"));
+        assert_eq!(open(&rig), None, "no switch yet");
+        tokio::time::resume();
+        drop(op);
+        assert!(lines(&rig).contains("send the message again in a moment"));
+        assert_eq!(asked(&rig), ["A", "B"]);
+        codex_turn(&mut rig, "turn/started", "inProgress").await;
+        codex_turn(&mut rig, "turn/completed", "completed").await;
+        assert_eq!(asked(&rig), ["login"]);
+    }
+
+    /// A process starts on the box's login; whose that is, is known only when it stayed the same until
+    /// the thread was there.
+    #[tokio::test]
+    async fn a_started_process_is_on_the_box_login_that_did_not_move() {
+        let mut rig = codex_rig().await;
+        let file = rig.d.cfg.home.join(".codex/auth.json");
+        let box_on = |rig: &Rig, n: u32| {
+            let of = format!("codex-accounts/{n}/auth.json");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::copy(rig.d.cfg.state_dir.join(of), &file).unwrap();
+        };
+        box_on(&rig, 2);
+        drop(rig.a.account_start(&rig.d).await);
+        assert_eq!(rig.a.saved.account, None);
+        rig.a.account_started(&rig.d).await;
+        assert_eq!(rig.a.saved.account.as_deref(), Some("2#acc-2"));
+        // moved meanwhile, as by a login in a terminal
+        drop(rig.a.account_start(&rig.d).await);
+        box_on(&rig, 1);
+        rig.a.account_started(&rig.d).await;
+        assert_eq!(rig.a.saved.account, None);
+        // no login at first, account 1's when the thread is there
+        std::fs::remove_file(&file).unwrap();
+        drop(rig.a.account_start(&rig.d).await);
+        box_on(&rig, 1);
+        rig.a.account_started(&rig.d).await;
+        assert_eq!(rig.a.saved.account, None);
     }
 
     /// What the CLI prints for a turn that is one assistant message: its lines, newline ended.
