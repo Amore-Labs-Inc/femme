@@ -56,8 +56,13 @@ pub fn identity(id_token: &str) -> (Option<String>, Option<String>) {
     (email, plan)
 }
 
+/// Whether two logins are of one ChatGPT user. No when either does not say whose it is.
+pub(super) fn same_person(a: &store::Tokens, b: &store::Tokens) -> bool {
+    matches!((user_of(a), user_of(b)), (Some(a), Some(b)) if a == b)
+}
+
 /// `last_refresh` of a codex auth.json as a time, when it parses.
-fn refreshed_at(auth: &Value) -> Option<DateTime<Utc>> {
+pub(super) fn refreshed_at(auth: &Value) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(auth["last_refresh"].as_str()?)
         .ok()
         .map(|t| t.with_timezone(&Utc))
@@ -91,11 +96,7 @@ impl CodexAccounts {
         };
         let path = store::auth_path(&self.root, n);
         let ours = store::read_auth(&path).ok();
-        let same_account = self
-            .load()
-            .book
-            .find(n)
-            .is_some_and(|a| a.account_id == theirs.account_id);
+        let same_account = self.is_login_of(n, &theirs);
         let ours_tokens = ours.as_ref().and_then(store::tokens_of);
         let differs = ours_tokens
             .as_ref()
@@ -114,6 +115,23 @@ impl CodexAccounts {
         Ok(true)
     }
 
+    /// Whether `t` is a login of account `n`: the same workspace and the same person.
+    pub(super) fn is_login_of(&self, n: u32, t: &store::Tokens) -> bool {
+        let same = |a: &store::Account| a.account_id == t.account_id;
+        if !self.load().book.find(n).is_some_and(same) {
+            return false;
+        }
+        let ours = store::read_auth(&store::auth_path(&self.root, n)).ok();
+        let ours = ours.as_ref().and_then(store::tokens_of);
+        ours.is_some_and(|ours| same_person(&ours, t))
+    }
+
+    /// The account `t` is a login of.
+    pub(super) fn account_of(&self, t: &store::Tokens) -> Option<u32> {
+        let numbers: Vec<u32> = self.load().book.accounts.iter().map(|a| a.number).collect();
+        numbers.into_iter().find(|n| self.is_login_of(*n, t))
+    }
+
     /// Refreshes account `n` now. A refused refresh token is tried once more after adopting codex's
     /// copy (codex may have rotated it first); if it is still refused, the account is signed out.
     pub(super) async fn refresh_now(&self, n: u32) -> Result<(), String> {
@@ -122,7 +140,7 @@ impl CodexAccounts {
             let token = store::tokens_of(&auth).ok_or(SIGN_IN_AGAIN)?.refresh_token;
             match self.remote.refresh(&token).await {
                 Ok(r) => {
-                    self.store_refreshed(n, auth, r)?;
+                    self.store_refreshed(n, auth, r).await?;
                     lock(&self.state).revoked.remove(&n);
                     return Ok(());
                 }
@@ -141,7 +159,8 @@ impl CodexAccounts {
 
     /// Writes refreshed tokens into account `n`'s auth file, the book's identity when the answer
     /// carries an id token, and the home auth.json too when `n` is active.
-    fn store_refreshed(&self, n: u32, mut auth: Value, r: Refreshed) -> Result<(), String> {
+    /// The box not taking them does not lose them: they are stored, and its chats are given them.
+    async fn store_refreshed(&self, n: u32, mut auth: Value, r: Refreshed) -> Result<(), String> {
         let at = Utc::now().to_rfc3339();
         store::put_tokens(
             &mut auth,
@@ -163,12 +182,17 @@ impl CodexAccounts {
                         a.plan = plan;
                     }
                 }
-                self.persist(&st)?;
+                // the email and plan alone: the box's login must not wait for them
+                if let Err(e) = self.persist(&st) {
+                    tracing::warn!("codex accounts: account {n}: {e}");
+                }
             }
             st.book.active == Some(n)
         };
         if active {
-            store::write_private(&store::home_auth(&self.home), &pretty(&auth))?;
+            if let Err(e) = self.put_on_box(&auth).await {
+                tracing::warn!("codex accounts: account {n}: new tokens not on the box: {e}");
+            }
             self.bump();
         }
         Ok(())

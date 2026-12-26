@@ -5,6 +5,7 @@
 //! Every write goes to a temp file made with mode 600 and is renamed over the old one, so a crash
 //! leaves the old file whole. Directories the daemon creates are mode 700. Nothing here logs.
 
+use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{ErrorKind, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
@@ -39,8 +40,16 @@ pub struct Account {
 pub struct Book {
     #[serde(default)]
     pub accounts: Vec<Account>,
+    /// The highest number ever given, also when that account is gone: a chat names its account by
+    /// number, so one is never given twice.
+    #[serde(default)]
+    pub last_number: u32,
     #[serde(default)]
     pub active: Option<u32>,
+    /// For each ChatGPT workspace the person whose login the box's `auth.json` held last, also when
+    /// that account is gone; `None` where that is not certain. No map: a book from before it.
+    #[serde(default)]
+    pub people: Option<BTreeMap<String, Option<String>>>,
     #[serde(default = "yes")]
     pub rotate: bool,
     /// The account the user switched to by hand, kept whatever the caps say.
@@ -74,7 +83,9 @@ impl Default for Book {
     fn default() -> Book {
         Book {
             accounts: Vec::new(),
+            last_number: 0,
             active: None,
+            people: None,
             rotate: true,
             hold: None,
             hold_ended: None,
@@ -98,23 +109,38 @@ impl Book {
         self.accounts.iter_mut().find(|a| a.number == n)
     }
 
-    pub fn by_account_id(&self, id: &str) -> Option<&Account> {
-        self.accounts.iter().find(|a| a.account_id == id)
+    /// The account a [`key`] names.
+    pub fn by_key(&self, k: &str) -> Option<&Account> {
+        self.accounts
+            .iter()
+            .find(|a| key(a.number, &a.account_id) == k)
     }
 
-    /// The number a new account takes: one past the highest ever stored.
+    /// The number a new account takes: one past the highest ever given.
     pub fn next_number(&self) -> u32 {
-        self.accounts.iter().map(|a| a.number).max().unwrap_or(0) + 1
+        let stored = self.accounts.iter().map(|a| a.number).max().unwrap_or(0);
+        stored.max(self.last_number) + 1
     }
 }
 
-/// The token fields of a codex auth.json (`tokens`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Account `n` with ChatGPT account id `account_id`, as one word.
+pub fn key(n: u32, account_id: &str) -> String {
+    format!("{n}#{account_id}")
+}
+
+/// The token fields of a codex auth.json (`tokens`). Debug shows no token.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Tokens {
     pub access_token: String,
     pub refresh_token: String,
     pub id_token: Option<String>,
     pub account_id: String,
+}
+
+impl std::fmt::Debug for Tokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tokens").finish_non_exhaustive()
+    }
 }
 
 /// The tokens in a codex-format auth.json, or `None` when one of the required fields is missing.
@@ -209,7 +235,13 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
         f.write_all(bytes).map_err(fail)?;
         f.sync_all().map_err(fail)?;
     }
-    fs::rename(&tmp, path).map_err(fail)
+    fs::rename(&tmp, path).map_err(fail)?;
+    // the rename too: after a power cut the old file would be back, its refresh token used
+    if let Err(e) = fs::File::open(dir).and_then(|d| d.sync_all()) {
+        // the file is there, and is what everybody reads now
+        tracing::warn!("{}: its folder was not synced: {e}", path.display());
+    }
+    Ok(())
 }
 
 /// Creates `dir` (and its parents) with mode 700 when it is missing; an existing one is left alone.
@@ -255,7 +287,9 @@ mod tests {
                 disabled: true,
                 limited_until: Some(1_797_500_000),
             }],
+            last_number: 3,
             active: Some(1),
+            people: Some([("acc-1".into(), Some("a".into())), ("acc-2".into(), None)].into()),
             rotate: false,
             hold: None,
             hold_ended: None,

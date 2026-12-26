@@ -26,12 +26,18 @@ pub enum Failure {
     Other(String),
 }
 
-/// What a refresh sent back. A `None` field keeps the stored value.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What a refresh sent back. A `None` field keeps the stored value. Debug shows no token.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Refreshed {
     pub access_token: String,
     pub refresh_token: Option<String>,
     pub id_token: Option<String>,
+}
+
+impl std::fmt::Debug for Refreshed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Refreshed").finish_non_exhaustive()
+    }
 }
 
 /// The network, behind a trait so the tests never reach ChatGPT.

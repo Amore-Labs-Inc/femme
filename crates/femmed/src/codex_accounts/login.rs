@@ -58,7 +58,7 @@ impl CodexAccounts {
             .root
             .join(format!("pending-{}", ulid::Ulid::generate()));
         store::make_dir(&dir).map_err(CodexError::Upstream)?;
-        let mut child = match Command::new("codex")
+        let mut child = match Command::new(&self.codex)
             .args(["login", "--device-auth"])
             .env("CODEX_HOME", &dir)
             .env("NO_COLOR", "1")
@@ -171,16 +171,11 @@ impl CodexAccounts {
     /// Takes the login a sign-in left in `dir` as an account: a new one, or the account of the same
     /// ChatGPT account with its login replaced. Then its usage is read, so the page has it at once.
     pub(super) async fn capture(&self, dir: &Path) -> Result<(), String> {
-        let _op = self.ops.lock().await;
+        let op = self.ops.lock().await;
         let auth = store::read_auth(&dir.join("auth.json"))
             .map_err(|_| "the sign-in left no login".to_string())?;
         let t = store::tokens_of(&auth).ok_or("the sign-in gave no tokens")?;
-        let existing = self
-            .load()
-            .book
-            .by_account_id(&t.account_id)
-            .map(|a| a.number);
-        let n = match existing {
+        let n = match self.account_of(&t) {
             Some(n) => {
                 self.replace_login(n, &auth, t.id_token.as_deref())?;
                 n
@@ -192,9 +187,10 @@ impl CodexAccounts {
         };
         let active = self.load().book.active == Some(n);
         if active {
-            store::write_private(&store::home_auth(&self.home), &pretty(&auth))?;
+            self.put_on_box(&auth).await?;
             self.bump();
         }
+        drop(op);
         let _ = self.usage_of(n).await;
         Ok(())
     }

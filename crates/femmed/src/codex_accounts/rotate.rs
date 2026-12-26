@@ -7,11 +7,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde_json::Value;
+
 use super::remote::Failure;
 use super::store::{Account, HoldEnded};
 use super::usage::Cached;
 use super::{
-    effective_cap, lock, now, pretty, store, AccountTokens, CodexAccounts, State, PAST_EVERY_CAP,
+    effective_cap, lock, now, store, AccountTokens, CodexAccounts, State, PAST_EVERY_CAP,
     SIGN_IN_AGAIN,
 };
 
@@ -91,6 +93,9 @@ fn free_at(st: &State, a: &Account, now: i64) -> Option<i64> {
         .min()
 }
 
+/// How long after a usage reading that failed the next one is tried.
+const RETRY_SECS: i64 = 5 * 60;
+
 impl CodexAccounts {
     /// Starts the rotation task: a tick every minute, until the accounts are dropped. Needs a runtime.
     pub fn spawn_rotation(self: &Arc<Self>) {
@@ -111,67 +116,88 @@ impl CodexAccounts {
 
     /// One pass: read the usage of every signed-in account, then apply the rotation rule when it is on.
     pub async fn tick(&self) {
-        let _op = self.ops.lock().await;
-        let (numbers, rotate) = {
-            let st = self.load();
-            let numbers: Vec<u32> = st.book.accounts.iter().map(|a| a.number).collect();
-            (numbers, st.book.rotate)
+        let numbers: Vec<u32> = {
+            let mut st = self.load();
+            // a login the user put there by hand is seen too
+            self.note_box(&mut st);
+            st.book.accounts.iter().map(|a| a.number).collect()
         };
         for n in numbers {
             if let Err(e) = self.usage_of(n).await {
                 tracing::warn!("codex accounts: account {n}: usage: {e}");
             }
         }
-        if rotate {
-            if let Err(e) = self.settle().await {
-                tracing::warn!("codex accounts: rotation: {e}");
-            }
-        }
+        let _op = self.ops.lock().await;
+        self.settle_if_rotating().await;
     }
 
-    /// Reads account `n`'s usage unless its reading is fresh. Its token is refreshed first when due,
-    /// and a 401 earns one refresh and one more ask.
+    /// Reads account `n`'s usage unless its reading is fresh or one failed within [`RETRY_SECS`]. Its
+    /// token is refreshed first when due, and a 401 earns one refresh and one more ask. Takes `ops`
+    /// for the tokens alone: a chat that needs it does not wait for ChatGPT's answer.
     pub(super) async fn usage_of(&self, n: u32) -> Result<(), String> {
         let skip = {
             let st = self.load();
-            st.revoked.contains(&n) || st.usage.get(&n).is_some_and(|c| c.fresh(now()))
+            let failed = st.usage_failed.get(&n);
+            st.revoked.contains(&n)
+                || st.usage.get(&n).is_some_and(|c| c.fresh(now()))
+                || failed.is_some_and(|at| now() - at < RETRY_SECS)
         };
         if skip {
             return Ok(());
         }
-        let t = self.fresh(n).await?;
-        let answer = match self.remote.usage(&t.access_token, &t.account_id).await {
-            Ok(v) => v,
-            Err(Failure::Unauthorized) => {
-                self.refresh_now(n).await?;
-                let t = self.tokens(n)?;
-                self.remote
-                    .usage(&t.access_token, &t.account_id)
-                    .await
-                    .map_err(failure_text)?
-            }
-            Err(other) => return Err(failure_text(other)),
+        // what must be as it was when the answer comes: the account, its sign-in and its limit
+        let asked = |st: &State| {
+            let a = st.book.find(n)?;
+            Some((st.signed.get(&n).copied(), a.limited_until))
         };
+        let before = asked(&self.load());
+        let read = self.ask_usage(n).await;
+        let mut st = lock(&self.state);
+        let after = asked(&st);
+        if after.map(|a| a.0) != before.map(|b| b.0) {
+            return Ok(()); // removed or signed in again meanwhile
+        }
+        let answer = match read {
+            Ok(got) => got,
+            Err(e) => {
+                st.usage_failed.insert(n, now());
+                return Err(e);
+            }
+        };
+        st.usage_failed.remove(&n);
         let windows =
             super::usage::windows_of(&answer).ok_or("usage: no rate limits in the answer")?;
-        lock(&self.state)
-            .usage
-            .insert(n, Cached { at: now(), windows });
-        if super::usage::may_run(&answer) {
-            self.end_hold(n);
+        st.usage.insert(n, Cached { at: now(), windows });
+        // a limit reached while the answer was on its way is newer than the answer
+        if after == before && super::usage::may_run(&answer) {
+            self.end_hold(&mut st, n);
         }
         Ok(())
     }
 
+    /// Asks ChatGPT for account `n`'s usage.
+    async fn ask_usage(&self, n: u32) -> Result<Value, String> {
+        let t = {
+            let _op = self.ops.lock().await;
+            self.fresh(n).await?
+        };
+        match self.remote.usage(&t.access_token, &t.account_id).await {
+            Err(Failure::Unauthorized) => {}
+            other => return other.map_err(failure_text),
+        }
+        let t = self.tokens_after(&t.key(), Some(&t.access_token)).await?;
+        let got = self.remote.usage(&t.access_token, &t.account_id).await;
+        got.map_err(failure_text)
+    }
+
     /// Ends account `n`'s usage-limit hold, if it has one: its reading says it may run again (a
     /// plan bought again, a reset given early), so it need not wait for the window to end.
-    fn end_hold(&self, n: u32) {
-        let mut st = self.load();
+    fn end_hold(&self, st: &mut State, n: u32) {
         let Some(a) = st.book.find_mut(n).filter(|a| a.limited_until.is_some()) else {
             return;
         };
         a.limited_until = None;
-        match self.persist(&st) {
+        match self.persist(st) {
             Ok(()) => tracing::info!("codex accounts: account {n} may run again: its hold ends"),
             Err(e) => tracing::warn!("codex accounts: account {n}: {e}"),
         }
@@ -256,13 +282,18 @@ impl CodexAccounts {
 
     /// Switches to the best account not in `skip`, trying the next when one cannot be used.
     /// `Ok(None)` when no account has room.
-    async fn switch_to_best(&self, skip: &[u32]) -> Result<Option<AccountTokens>, String> {
+    pub(super) async fn switch_to_best(
+        &self,
+        skip: &[u32],
+    ) -> Result<Option<AccountTokens>, String> {
         let mut skip = skip.to_vec();
         while let Some(n) = self.best(&skip) {
             match self.switch_to(n).await {
                 Ok(t) => return Ok(Some(t)),
                 Err(e) => {
-                    tracing::warn!("codex accounts: account {n} cannot be used: {e}");
+                    if !super::home::waits_for_chats(&e) {
+                        tracing::warn!("codex accounts: account {n} cannot be used: {e}");
+                    }
                     skip.push(n);
                 }
             }
@@ -279,35 +310,43 @@ impl CodexAccounts {
             // Codex may have rotated the old account's login on the box: keep its newer tokens.
             self.adopt_home(old)?;
         }
-        let t = self.fresh(n).await?;
+        let mut t = self.fresh(n).await?;
         let auth = store::read_auth(&store::auth_path(&self.root, n))?;
-        store::write_private(&store::home_auth(&self.home), &pretty(&auth))?;
-        {
-            let mut st = self.load();
-            st.book.active = Some(n);
-            st.problem = None;
-            self.persist(&st)?;
+        // the book first: a login on the box that the book does not know would be written over
+        self.set_active(Some(n))?;
+        if let Err(e) = self.put_on_box(&auth).await {
+            if let Err(e) = self.set_active(old) {
+                tracing::warn!("codex accounts: back to the last account: {e}");
+            }
+            return Err(e);
         }
         self.bump();
+        t.generation = *self.generation.borrow();
         tracing::info!("codex accounts: the box runs on account {n}");
         Ok(t)
     }
 
-    /// A chat hit a usage limit on the account with `account_id`. That account is held out until its
+    pub(super) fn set_active(&self, n: Option<u32>) -> Result<(), String> {
+        let mut st = self.load();
+        let was = std::mem::replace(&mut st.book.active, n);
+        if let Err(e) = self.persist(&st) {
+            st.book.active = was;
+            return Err(e);
+        }
+        st.problem = None;
+        Ok(())
+    }
+
+    /// A chat hit a usage limit on the account `key` ([`AccountTokens::key`]). That account is held out until its
     /// window that is full resets (see [`hold_until`]). The chat then goes on with the box's active
     /// account when that one has room, else with the best other account; the tokens come back for
     /// the chat to retry on. `None` only when every account is out: see
     /// [`CodexAccounts::soonest_reset`] for when one frees up.
-    pub async fn on_usage_limit(&self, account_id: &str) -> Option<AccountTokens> {
+    pub async fn on_usage_limit(&self, key: &str) -> Option<AccountTokens> {
         let _op = self.ops.lock().await;
         let held = {
             let mut st = self.load();
-            let n = st
-                .book
-                .accounts
-                .iter()
-                .find(|a| a.account_id == account_id)
-                .map(|a| a.number);
+            let n = st.book.by_key(key).map(|a| a.number);
             if let Some(n) = n {
                 let until = hold_until(&st, n, now());
                 if let Some(a) = st.book.find_mut(n) {

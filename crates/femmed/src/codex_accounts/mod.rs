@@ -7,6 +7,7 @@
 //! scratch home. The chat side reads [`CodexAccounts::active_tokens`] and watches
 //! [`CodexAccounts::generation`].
 
+pub(crate) mod home;
 mod login;
 mod refresh;
 mod remote;
@@ -24,6 +25,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use serde_json::{json, Value};
 use tokio::sync::watch;
 
+pub(crate) use self::home::{BoxLogin, Starting};
 use self::remote::{Http, Remote};
 use self::store::{Account, Book};
 use self::usage::Cached;
@@ -47,6 +49,16 @@ pub struct AccountTokens {
     pub plan: Option<String>,
     pub account_id: String,
     pub access_token: String,
+    /// The accounts' [generation](CodexAccounts::generation) as these were read.
+    pub generation: u64,
+}
+
+impl AccountTokens {
+    /// Names the account to a chat. The account id alone does not: it is the ChatGPT workspace's, the
+    /// same for two people in one.
+    pub fn key(&self) -> String {
+        store::key(self.number, &self.account_id)
+    }
 }
 
 impl fmt::Debug for AccountTokens {
@@ -64,7 +76,7 @@ impl fmt::Debug for AccountTokens {
 pub enum CodexError {
     /// 400: the request names no such account or a value out of range.
     BadRequest(String),
-    /// 409: the request conflicts with the state (removing the active account).
+    /// 409: the request conflicts with the state (a codex process still runs).
     Conflict(String),
     /// 502: codex or ChatGPT did not do what was asked.
     Upstream(String),
@@ -122,6 +134,10 @@ pub(crate) struct State {
     pub(crate) revoked: BTreeSet<u32>,
     /// The last usage reading of each account.
     pub(crate) usage: BTreeMap<u32, Cached>,
+    /// When the last usage reading of an account failed (unix seconds), until one does not.
+    pub(crate) usage_failed: BTreeMap<u32, i64>,
+    /// How often an account was signed in again: an answer to a question from before that is dropped.
+    pub(crate) signed: BTreeMap<u32, u32>,
     /// A problem on the active account (`past every cap`), cleared when it is no longer true.
     pub(crate) problem: Option<String>,
     /// The device sign-in in progress, or the last one's result.
@@ -135,10 +151,17 @@ pub struct CodexAccounts {
     /// `<state>/codex-accounts`: the book, the accounts' auth files and pending sign-ins.
     root: PathBuf,
     remote: Arc<dyn Remote>,
+    /// The `codex` a sign-in runs.
+    codex: PathBuf,
     state: Mutex<State>,
     /// One multi-step operation at a time (a refresh, a switch, a tick, a sign-in's capture).
-    ops: tokio::sync::Mutex<()>,
+    pub(crate) ops: tokio::sync::Mutex<()>,
     generation: watch::Sender<u64>,
+    /// Held while the box's `auth.json` is written, and while a codex process starts: see [`home`].
+    home_lock: Arc<tokio::sync::Mutex<()>>,
+    /// The last refusal in the log: its rule, and how many codex processes were alive.
+    refused: Mutex<Option<(&'static str, usize)>>,
+    alive: home::Alive,
 }
 
 /// How long the user's own switch holds an account, and how long the line about an early end shows.
@@ -148,21 +171,33 @@ impl CodexAccounts {
     /// The daemon's accounts over the box's `home` and the daemon's `state_dir`. Nothing is read
     /// until the first call that needs the book.
     pub fn new(home: PathBuf, state_dir: PathBuf) -> Arc<CodexAccounts> {
-        Self::with_remote(home, state_dir, Arc::new(Http::new()))
+        Self::with_remote(
+            home,
+            state_dir,
+            Arc::new(Http::new()),
+            "codex".into(),
+            home::alive,
+        )
     }
 
     pub(crate) fn with_remote(
         home: PathBuf,
         state_dir: PathBuf,
         remote: Arc<dyn Remote>,
+        codex: PathBuf,
+        alive: home::Alive,
     ) -> Arc<CodexAccounts> {
         Arc::new(CodexAccounts {
             home,
             root: state_dir.join("codex-accounts"),
             remote,
+            codex,
             state: Mutex::default(),
             ops: tokio::sync::Mutex::new(()),
             generation: watch::channel(0).0,
+            home_lock: Arc::default(),
+            refused: Mutex::default(),
+            alive,
         })
     }
 
@@ -200,7 +235,35 @@ impl CodexAccounts {
                 }
             }
         }
+        self.first_people(&mut st);
+        self.note_box(&mut st);
         st
+    }
+
+    /// A book from before [`Book::people`]: the one account of a workspace, when it says whose it is,
+    /// is the person that was there; with two of them that is not certain.
+    fn first_people(&self, st: &mut State) {
+        if st.book.people.is_some() {
+            return;
+        }
+        let mut people = BTreeMap::new();
+        for a in &st.book.accounts {
+            let auth = store::read_auth(&store::auth_path(&self.root, a.number)).ok();
+            let who = auth.as_ref().and_then(store::tokens_of);
+            let who = who.as_ref().and_then(refresh::user_of);
+            people
+                .entry(a.account_id.clone())
+                .and_modify(|p| *p = None)
+                .or_insert(who);
+        }
+        let none = people.is_empty();
+        st.book.people = Some(people);
+        if none {
+            return;
+        }
+        if let Err(e) = self.persist(st) {
+            tracing::warn!("codex accounts: {e}");
+        }
     }
 
     /// Writes the book, unless it could not be read in the first place.
@@ -215,6 +278,7 @@ impl CodexAccounts {
     /// writes the book. The auth file goes first, so a crash leaves at worst an unlisted folder.
     pub(crate) fn adopt_new(&self, st: &mut State, auth: &Value) -> Result<u32, String> {
         let t = store::tokens_of(auth).ok_or("the login has no tokens")?;
+        refresh::user_of(&t).ok_or(home::NAMELESS)?;
         let (email, plan) = refresh::identity(t.id_token.as_deref().unwrap_or(""));
         let n = st.book.next_number();
         store::write_private(&store::auth_path(&self.root, n), &pretty(auth))?;
@@ -229,6 +293,7 @@ impl CodexAccounts {
             disabled: false,
             limited_until: None,
         });
+        st.book.last_number = n;
         if st.book.active.is_none() {
             st.book.active = Some(n);
         }
@@ -245,6 +310,34 @@ impl CodexAccounts {
         self.fresh(n).await
     }
 
+    /// The active account's [`AccountTokens::key`], when one is active.
+    pub(crate) fn active_key(&self) -> Option<String> {
+        let st = self.load();
+        let n = st.book.active?;
+        st.book.find(n).map(|a| store::key(n, &a.account_id))
+    }
+
+    /// Fresh tokens of the account `key`, active or not, for a chat whose access token
+    /// `refused` was not taken: refreshed also when it had not run out, but only when it is still
+    /// the newest (another chat may have asked first). `None` when it is not known which one that was
+    /// (a daemon since): then it may be the newest.
+    pub(crate) async fn tokens_after(
+        &self,
+        key: &str,
+        refused: Option<&str>,
+    ) -> Result<AccountTokens, String> {
+        let _op = self.ops.lock().await;
+        let n = self.load().book.by_key(key).map(|a| a.number);
+        let n = n.ok_or("the chat's account is not stored any more")?;
+        let had = self.tokens(n).ok().map(|t| t.access_token);
+        let t = self.fresh(n).await?;
+        if refused.or(had.as_deref()) != Some(&t.access_token) {
+            return Ok(t);
+        }
+        self.refresh_now(n).await?;
+        self.tokens(n)
+    }
+
     /// Account `n`'s tokens for a request, with the book's details. Err when it is refused or unknown.
     pub(crate) fn tokens(&self, n: u32) -> Result<AccountTokens, String> {
         let st = self.load();
@@ -255,6 +348,7 @@ impl CodexAccounts {
         let auth = store::read_auth(&store::auth_path(&self.root, n))?;
         let t = store::tokens_of(&auth).ok_or(SIGN_IN_AGAIN)?;
         Ok(AccountTokens {
+            generation: *self.generation.borrow(),
             number: n,
             email: account.email.clone(),
             plan: account.plan.clone(),
@@ -335,7 +429,8 @@ impl CodexAccounts {
                 "account {n} must sign in again first"
             )));
         }
-        if active != Some(n) {
+        // the box may have been refused the account it is meant to run on
+        if active != Some(n) || self.box_login().await.key != self.active_key() {
             self.switch_to(n).await.map_err(CodexError::Upstream)?;
         }
         let mut st = self.load();
@@ -420,19 +515,25 @@ impl CodexAccounts {
         Ok(())
     }
 
-    /// Removes account `n` and its login. The active account cannot be removed: switch first.
+    /// Removes account `n` and its login. From the active one the box goes to another account, or is left
+    /// without a login when none can be used; only while no codex process is alive.
     pub async fn remove(&self, n: u32) -> Result<(), CodexError> {
         let _op = self.ops.lock().await;
-        {
-            let mut st = self.load();
-            if st.book.active == Some(n) {
-                return Err(CodexError::Conflict(
-                    "the active account cannot be removed: switch to another first".into(),
-                ));
-            }
+        let active = {
+            let st = self.load();
             if st.book.find(n).is_none() {
                 return Err(CodexError::BadRequest(format!("no account {n}")));
             }
+            st.book.active == Some(n)
+        };
+        if active {
+            self.leave(n).await.map_err(CodexError::Conflict)?;
+        }
+        {
+            let mut st = self.load();
+            // a book from before the field
+            st.book.last_number = st.book.next_number() - 1;
+            st.usage_failed.remove(&n);
             st.book.accounts.retain(|a| a.number != n);
             st.revoked.remove(&n);
             st.usage.remove(&n);
@@ -441,8 +542,32 @@ impl CodexAccounts {
         store::remove_account_dir(&self.root, n).map_err(CodexError::Upstream)
     }
 
+    /// Takes the box off account `n`: onto the best other account, else any other that works, else none.
+    async fn leave(&self, n: u32) -> Result<(), String> {
+        self.none_alive("the box runs on this account")?;
+        if self.switch_to_best(&[n]).await?.is_some() {
+            return Ok(());
+        }
+        let others: Vec<u32> = {
+            let st = self.load();
+            let usable = |a: &&Account| a.number != n && !a.disabled;
+            let all = st.book.accounts.iter().filter(usable);
+            all.map(|a| a.number).collect()
+        };
+        for other in others {
+            match self.switch_to(other).await {
+                Ok(_) => return Ok(()),
+                Err(e) => tracing::warn!("codex accounts: account {other} cannot be used: {e}"),
+            }
+        }
+        self.clear_box(n).await?;
+        self.set_active(None)?;
+        self.bump();
+        Ok(())
+    }
+
     /// The rotation rule when rotation is on; caller holds `ops`.
-    async fn settle_if_rotating(&self) {
+    pub(super) async fn settle_if_rotating(&self) {
         if self.load().book.rotate {
             self.settle_logged().await;
         }

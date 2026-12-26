@@ -789,6 +789,11 @@ impl Daemon {
                 return headless::start(self, &session, holder, saved.clone()).await;
             }
             let env = self.sessions.child_env(&self.cfg, &path);
+            // the box's login stays as it is until codex is there
+            let _starting = match req.agent {
+                Agent::Codex => Some(self.codex_accounts.starting().await),
+                _ => None,
+            };
             if let Err(e) = holder
                 .spawn_pty(MAIN, cmd, req.cwd.clone(), env, COLS, ROWS)
                 .await
