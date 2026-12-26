@@ -10,7 +10,7 @@ use serde_json::json;
 
 use super::round::{key, quiet, words};
 use super::OrgView;
-use crate::org::model::{Person, Seat, SeatState, Talk, TalkState};
+use crate::org::model::{Entry, Person, Seat, SeatState, Talk, TalkState};
 use crate::org::portrait::{self, Motion};
 use crate::theme::{bad, bar_dim, mix, muted, neon, paper, queue, BODY_SIZE, FONT_PIXEL, RULE};
 use crate::transcript::select::Sel;
@@ -138,10 +138,12 @@ impl OrgView {
             TalkState::Waiting => Some(doing("sending")),
             TalkState::Working => Some(doing("working")),
             TalkState::Failed | TalkState::Stopped => Some(self.nothing(person, seat, t, cx)),
-            TalkState::Done => t
-                .why
-                .clone()
-                .map(|why| quiet(format!("{name} said nothing: {why}.")).into_any_element()),
+            TalkState::Done => match (&t.with, &t.why) {
+                (Some(with), _) => Some(self.together(person, t, with, cx)),
+                (_, why) => why
+                    .as_ref()
+                    .map(|why| quiet(format!("{name}: {why}.")).into_any_element()),
+            },
         };
         let motion = Motion {
             beat: beat && matches!(t.state, TalkState::Working),
@@ -177,6 +179,34 @@ impl OrgView {
         let all = org.and_then(|o| o.talks.get(&person.id));
         let newest = all.and_then(|all| all.iter().rfind(|x| x.seat == t.seat));
         newest.is_some_and(|x| x.id == t.id)
+    }
+
+    /// The answer to `t` stands under the later message `with`: says so, and leads there.
+    fn together(
+        &self,
+        person: &Person,
+        t: &Talk,
+        with: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let org = self.org.read(cx).data();
+        let history = org.map(|o| o.history(&person.id)).unwrap_or_default();
+        let (line, row) = together(&history, t, with);
+        let Some(row) = row else {
+            return quiet(format!("{line}.")).into_any_element();
+        };
+        div()
+            .id(SharedString::from(format!("org-with-{}", t.id)))
+            .cursor_pointer()
+            .hover(|s| s.text_color(neon()))
+            .text_color(muted())
+            .text_size(BODY_SIZE)
+            .child(format!("{line} ›"))
+            .on_click(cx.listener(move |t, _, _, cx| {
+                t.rounds.scroll_to_top_of_item(row);
+                cx.notify();
+            }))
+            .into_any_element()
     }
 
     /// No answer came: why, that the message is still here, and saying it again.
@@ -224,6 +254,29 @@ impl OrgView {
     }
 }
 
+/// What is said of `t`, answered under the message `with`, and the row of that one in the history.
+fn together(history: &[Entry<'_>], t: &Talk, with: &str) -> (&'static str, Option<usize>) {
+    let place = |id: &str| {
+        let is = |e: &Entry| matches!(e, Entry::Talk(x) if x.id == id);
+        history.iter().position(is)
+    };
+    let row = place(with);
+    let next = match (place(&t.id), row) {
+        (Some(from), Some(to)) if from < to => {
+            let between = &history[from + 1..to];
+            !between
+                .iter()
+                .any(|e| matches!(e, Entry::Talk(x) if x.seat == t.seat && x.asked()))
+        }
+        _ => false,
+    };
+    let line = match next {
+        true => "Answered together with your next message",
+        false => "Answered together with a later message",
+    };
+    (line, row)
+}
+
 /// A box with something for the user to know or do, under an answer.
 fn told(line: String, more: Option<String>) -> Div {
     ruled(
@@ -243,4 +296,31 @@ fn told(line: String, more: Option<String>) -> Div {
             .child(line)
             .children(more.map(|m| div().text_color(muted()).child(m))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shared_answer_leads_to_the_message_it_stands_under() {
+        let talk = |id: &str, seat: &str| Talk {
+            id: id.into(),
+            seat: seat.into(),
+            text: id.into(),
+            ..Talk::default()
+        };
+        let all = [
+            talk("a", "opus"),
+            talk("b", "opus"),
+            talk("x", "astra"),
+            talk("c", "opus"),
+        ];
+        let history: Vec<Entry> = all.iter().map(Entry::Talk).collect();
+        let next = "Answered together with your next message";
+        let later = "Answered together with a later message";
+        assert_eq!(together(&history, &all[1], "c"), (next, Some(3)));
+        assert_eq!(together(&history, &all[0], "c"), (later, Some(3)));
+        assert_eq!(together(&history, &all[0], ""), (later, None));
+    }
 }

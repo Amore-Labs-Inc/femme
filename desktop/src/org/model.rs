@@ -434,6 +434,8 @@ pub struct Talk {
     pub said: Vec<Words>,
     /// Why there is no answer.
     pub why: Option<String>,
+    /// The later message whose answer is the one to this too; empty when that is no talk on show.
+    pub with: Option<String>,
 }
 
 impl Talk {
