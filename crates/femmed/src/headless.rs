@@ -2169,6 +2169,9 @@ impl Actor {
             self.stopped = false;
             let _ = self.machine.step(Ev::TurnStarted);
             if live_line {
+                if let Ok(s) = d.session(self.sid) {
+                    d.wrote.lock().unwrap().remove(&s.handle);
+                }
                 crate::org::turn_started(d, self.sid);
             }
         }
@@ -2348,13 +2351,27 @@ impl Actor {
 
     /// Whether the turn that ended is not told to the phone.
     fn no_news(&self, d: &Daemon) -> bool {
-        self.waiting.chore()
-            || self.ending == Ending::Finished && (self.waiting.manager() || self.woken_again(d))
+        if self.waiting.chore() {
+            return true;
+        }
+        let manager = self.waiting.manager();
+        match self.ending {
+            Ending::Finished => manager || self.woken_again(d),
+            Ending::Unsure => manager,
+            // the one it asked is a chat
+            Ending::Asks => manager && self.wrote(d),
+        }
+    }
+
+    /// Whether the chat sent another chat something in its last turn.
+    fn wrote(&self, d: &Daemon) -> bool {
+        d.session(self.sid)
+            .is_ok_and(|s| d.wrote.lock().unwrap().contains(&s.handle))
     }
 
     /// Updates the session row, and tells the notifier when its attention changed (`asked` is what
-    /// a blocked agent asks, for the push). Not of a worker that finished what its manager gave it:
-    /// the manager tells the user. And of a manager that others woke, once an hour. A turn that only
+    /// a blocked agent asks, for the push). Not of a worker at what its manager gave it, unless it
+    /// surely asks and told no chat: the manager tells the user. And of a manager that others woke, once an hour. A turn that only
     /// set something or compacted the chat is no news: what the CLI prints then is not read as words.
     fn update(&self, d: &Daemon, asked: Option<&str>, f: impl FnOnce(&mut Session)) {
         let mut before = Attention::None;
@@ -6373,13 +6390,36 @@ mod tests {
             .update(&rig.d, None, |s| s.attention = Attention::Done);
         assert_eq!(pushed(&rx).as_deref(), Some("asks you (fix-ci)"));
 
-        // so does a turn that may have asked: the manager is not known to have the question
+        // not a turn that may have asked, nor a question of a turn that wrote to a chat
+        let mut ends = |ending, wrote: Option<&str>| {
+            rig.a
+                .update(&rig.d, None, |s| s.attention = Attention::None);
+            if let Some(from) = wrote {
+                crate::org::waiting::sent(&rig.d, from);
+            }
+            rig.a.ending = ending;
+            rig.a
+                .update(&rig.d, None, |s| s.attention = Attention::Done);
+            pushed(&rx)
+        };
+        assert_eq!(ends(Ending::Unsure, None), None);
+        let asks = Some("asks you (fix-ci)".to_owned());
+        assert_eq!(ends(Ending::Asks, Some(peer)), asks, "another chat's");
+        let own = "[from FEMME chat work01 \"fix-ci\"; answer with: femmed send work01 \"<text>\"]\nA or B?";
+        assert_eq!(ends(Ending::Asks, Some(own)), None);
+
+        // the next turn wrote to nobody, and in the user's own work both go out
+        assert_eq!(told(&mut rig, &rx, boss).await, None);
+        assert!(!rig.d.wrote.lock().unwrap().contains("work01"));
+        let own_work = answers(&mut rig, &rx, "and the docs?", "Shall I push it?").await;
+        assert_eq!(own_work, finished, "it may ask");
+        crate::org::waiting::sent(&rig.d, own);
         rig.a
             .update(&rig.d, None, |s| s.attention = Attention::None);
-        rig.a.ending = Ending::Unsure;
+        rig.a.ending = Ending::Asks;
         rig.a
             .update(&rig.d, None, |s| s.attention = Attention::Done);
-        assert_eq!(pushed(&rx), finished);
+        assert_eq!(pushed(&rx), asks);
     }
 
     /// The next daemon takes the chat over: it knows only what is saved.
@@ -6429,7 +6469,7 @@ mod tests {
         assert_eq!(told(&mut rig, &rx, boss).await, None);
         assert_eq!(while_away(&mut rig, &rx, peer, "done").await, None);
         let asks = while_away(&mut rig, &rx, peer, "Shall I push it?").await;
-        assert_eq!(asks, finished, "it may ask");
+        assert_eq!(asks, None, "it may ask, and the manager has it");
         assert!(rig.a.waiting.manager());
         let own = while_away(&mut rig, &rx, "and the docs?", "done").await;
         assert!(!rig.a.waiting.manager());
@@ -6505,10 +6545,7 @@ mod tests {
         restarted(&mut rig).await;
         assert_eq!(told(&mut rig, &rx, peer).await, None, "the manager's work");
 
-        // its question still comes through, and so does a turn that fails
-        restarted(&mut rig).await;
-        let asks = answers(&mut rig, &rx, peer, "Shall I push it?").await;
-        assert_eq!(asks, finished, "it may ask");
+        // a turn that fails still comes through
         restarted(&mut rig).await;
         let failed = json!({"type": "result", "subtype": "error_during_execution",
             "is_error": true, "result": "it broke", "duration_ms": 5});

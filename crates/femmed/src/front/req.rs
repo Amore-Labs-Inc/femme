@@ -194,10 +194,13 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
             how,
         } => {
             let pane = main_pane(d, sid)?;
-            done(
-                d.prompt_attached(&pane, &text, &attachments, how, Some(op))
-                    .await,
-            )
+            let sent = d
+                .prompt_attached(&pane, &text, &attachments, how, Some(op))
+                .await;
+            if sent.is_ok() {
+                crate::org::waiting::sent(d, &text);
+            }
+            done(sent)
         }
         Req::Interrupt { sid } => done(d.interrupt(sid).await),
         Req::TakeBack { sid } => match d.take_back(sid).await {

@@ -1,7 +1,8 @@
 //! Who waits for what a worker is doing: the user, or its manager, who gave it the work and tells
 //! the user what came of it. While it is the manager, the worker's `finished` is no news for the
-//! user's phone. Its questions still are, and so is a turn that failed: a chat that hit a limit
-//! cannot tell its manager.
+//! user's phone, nor is a turn that may have asked. Its sure questions still are, unless the turn
+//! wrote to another chat, and so is a turn that failed: a chat that hit a limit cannot tell its
+//! manager.
 
 use femme_proto::state::{ItemKind, ItemStatus};
 use femme_proto::Sid;
@@ -150,6 +151,20 @@ impl Waiting {
     }
 }
 
+/// The handle of the chat that sent `text` with `femmed send`.
+fn sender(text: &str) -> Option<&str> {
+    let named = text.strip_prefix("[from FEMME chat ")?;
+    named.split([' ', ';', ']']).next()
+}
+
+/// A chat got `text`: when another chat sent it, that one's turn has told somebody
+/// ([`Daemon::wrote`]).
+pub(crate) fn sent(d: &Daemon, text: &str) {
+    if let Some(handle) = sender(text) {
+        d.wrote.lock().unwrap().insert(handle.to_owned());
+    }
+}
+
 /// Whether `text` is a lead's closing report of a job (the briefs ask for this start).
 pub(crate) fn closes(text: &str) -> bool {
     text.trim_start().starts_with("DONE:")
@@ -178,9 +193,7 @@ fn whose(d: &Daemon, sid: Sid, text: &str, peer: bool, task: impl FnOnce() -> bo
     if peer || notes.iter().any(|n| text.starts_with(n)) {
         return Whose::Other;
     }
-    let sender = text
-        .strip_prefix("[from FEMME chat ")
-        .and_then(|t| t.split([' ', ';', ']']).next());
+    let sender = sender(text);
     if sender.is_none() && !task() {
         return Whose::User;
     }

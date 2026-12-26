@@ -9,13 +9,13 @@ Anyone who knows the topic can read your notifications, so keep it secret. To us
 
 ntfy.sh takes 250 messages a day from one server address without an account, and refuses the rest until it starts a new count, once a day (seen at about 22:20 UTC, not at midnight). FEMME asks it how many are left and does not spend the last 100 on "finished", so a chat that needs you still gets through. Each push goes to `NTFY_TOPIC` and to every phone that turned on "Push through ntfy" in the FEMME app, and each of those counts. A question is whole in the message, up to ntfy's 4,096 bytes, and its start is the title.
 
-"finished" is not sent for a chat that belongs to a manager in the org chart when that manager gave it the work (or started it): the manager tells you what came of it, and the manager's own "finished" is sent. It is sent when you wrote to the chat yourself, when the manager has no chat, and when the turn failed. Neither a restart of FEMME nor a compaction changes whose the work is. A question, "needs you" and "asks you", is always sent.
+"finished" is not sent for a chat that belongs to a manager in the org chart when that manager gave it the work (or started it): the manager tells you what came of it, and the manager's own "finished" is sent. It is sent when you wrote to the chat yourself, when the manager has no chat, and when the turn failed. Neither a restart of FEMME nor a compaction changes whose the work is. When it waits on a question tool ("needs you") that is always sent. When its turn ends with a question in plain text ("asks you"), that is sent unless the turn wrote to another chat with `femmed send`: then the question is with that chat.
 
 A manager is often woken by a worker's report or a background result. When such a turn, which you did not start, just ends, your phone gets at most one "finished" an hour for that manager: the first at once, the others in that hour not at all. A turn you started, a question, a turn that may ask, a turn that failed and a manager's report that closes a job (it begins with `DONE:`) are not held back by this. A restart of FEMME does not start the hour again.
 
 A turn that is only `/compact`, `/effort` or `/model`, yours or FEMME's own when it compacts a chat, sends nothing unless it fails.
 
-"asks you" is a turn that ended with a question in plain text. It goes to every phone that takes "needs you" or "finished". The [router](router.md) reads the end of the answer. When it is not sure, the push says "finished" but goes to the phones that take "needs you" too, and for a manager's worker as well. When the router does not answer, a question mark or a list to pick from in the last lines counts as not sure, and anything else as a plain "finished". On a day nearly used up the plain ones stop at the last 100 messages and the unsure ones at the last 20, which are only for "needs you" and "asks you".
+"asks you" is a turn that ended with a question in plain text. It goes to every phone that takes "needs you" or "finished". The [router](router.md) reads the end of the answer. When it is not sure, the push says "finished" but goes to the phones that take "needs you" too. For a worker at its manager's work an ending that is not sure is not sent at all. When the router does not answer, a question mark or a list to pick from in the last lines counts as not sure, and anything else as a plain "finished". On a day nearly used up the plain ones stop at the last 100 messages and the unsure ones at the last 20, which are only for "needs you" and "asks you".
 
 When a question cannot be delivered (no network, ntfy is slow or down), FEMME tries four more times over about eight minutes, and stops as soon as you answer, mute the session or remove the phone. It first looks whether ntfy has the push after all, so you do not get it twice. When ntfy says the day is used up it does not try again. A failed "finished" is not repeated.
 
@@ -23,7 +23,8 @@ Known limits:
 
 - Of a manager's "finished" within an hour only the first is sent, so a later report without `DONE:` is only in the chat.
 - The hour counts from that first one, also when your phone was in quiet hours or the day's messages were nearly used up.
-- While the router is down, a question without a question mark or a list is taken for "finished": from a manager it may then be silent within the hour, and from a worker it is not sent.
+- While the router is down, no plain-text question is sure: from a worker at its manager's work none is sent, and one without a question mark or a list is taken for "finished", so from a manager it may be silent within the hour.
+- A worker that wrote to one chat and asked you something else in the same turn is not pushed; the question is in its chat.
 - A restart of the daemon forgets the tries that are left.
 - Now and then a report is taken for a question ("let me know if anything looks off") and comes as "asks you", at the higher priority.
 - When ntfy gives no clear answer and does not show its messages either, the push is not repeated: rather lost than sent twice.
