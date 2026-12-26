@@ -819,6 +819,449 @@ fn codex_reads_again(f: &Fixture, workspace: &str) -> Option<String> {
     auth["chatgpt_user_id"].as_str().map(str::to_owned)
 }
 
+/// The text of a refusal: what to do first, then why.
+fn says_close_first(e: &str) {
+    assert!(e.starts_with("close the Codex chats first"), "{e}");
+}
+
+/// A codex process of ann reads the box's file again before it refreshes: while it is alive there is at
+/// no point a login of bob, of the same workspace, for it to go on with. Not after her account is gone,
+/// and not after a daemon restart.
+#[tokio::test]
+async fn a_running_codex_never_goes_on_as_another_person_of_the_workspace() {
+    let f = fixture();
+    f.put_home(&login_of("ws-1", "ann", "rt-ann", "2026-12-01T00:00:00Z"));
+    let bob = login_of("ws-1", "bob", "rt-bob", "2026-12-02T00:00:00Z");
+    let cat = login_of("ws-2", "cat", "rt-cat", "2026-12-02T00:00:00Z");
+    drop(f.ca.load());
+    f.alive(1);
+    // a workspace the box never had: with chats open
+    card_sign_in(&f, &cat).await;
+    f.ca.switch(2).await.unwrap();
+    assert_eq!(
+        codex_reads_again(&f, "ws-1"),
+        None,
+        "it fails, and can be sent again"
+    );
+    f.ca.remove(1).await.unwrap();
+    card_sign_in(&f, &bob).await;
+    says_close_first(f.ca.switch(3).await.unwrap_err().message());
+    assert_eq!(f.active(), Some(2));
+    assert_eq!(codex_reads_again(&f, "ws-1"), None);
+    let f = f.restarted();
+    says_close_first(f.ca.switch(3).await.unwrap_err().message());
+    f.alive(0);
+    f.ca.switch(3).await.unwrap();
+    assert_eq!(codex_reads_again(&f, "ws-1").as_deref(), Some("bob"));
+    // the same person goes and comes back whatever runs
+    f.alive(1);
+    f.ca.switch(2).await.unwrap();
+    f.ca.switch(3).await.unwrap();
+}
+
+/// Puts accounts into the book as a daemon from before [`store::Book::people`] left them.
+fn old_book(f: &Fixture, auths: &[Value]) {
+    let mut st = f.ca.load();
+    for auth in auths {
+        f.ca.adopt_new(&mut st, auth).unwrap();
+    }
+    st.book.people = None;
+    f.ca.persist(&st).unwrap();
+}
+
+/// A book from before the rule may hold two people of one workspace: nobody knows which of them a process
+/// is on, so the box goes to neither while one is alive, by hand or by rotation.
+#[tokio::test]
+async fn an_old_book_with_two_of_a_workspace_does_not_switch_between_them() {
+    let f = fixture();
+    let of = |ws: &str, who: &str| login_of(ws, who, &format!("rt-{who}"), "2026-12-01T00:00:00Z");
+    f.put_home(&of("ws-1", "ann"));
+    old_book(&f, &[of("ws-1", "bob"), of("ws-2", "cat")]);
+    let f = f.restarted();
+    f.alive(1);
+    says_close_first(f.ca.switch(2).await.unwrap_err().message());
+    // ann is out of usage, bob has the most room: cat it is
+    for (acc, used) in [("ws-1", 10.0), ("ws-2", 50.0)] {
+        let answer = usage_answer(used, now() + 3600, 10.0, now() + 3 * DAY);
+        f.remote.usage.lock().unwrap().insert(acc.into(), answer);
+    }
+    f.ca.tick().await;
+    assert_eq!(f.ca.on_usage_limit("1#ws-1").await.unwrap().number, 3);
+    assert!(f.ca.switch(2).await.is_err());
+    assert_eq!(f.active(), Some(3));
+    f.alive(0);
+    f.ca.switch(2).await.unwrap();
+    assert_eq!(f.active(), Some(2));
+}
+
+/// The day of the update: a book of three accounts in three workspaces from before the rule, and Codex
+/// chats that live on over the restart. The user's switch, the rotation, the move after a limit and the
+/// renewal of tokens all work at once.
+#[tokio::test]
+async fn an_old_book_with_one_of_each_workspace_goes_on_with_chats_open() {
+    let f = fixture();
+    let of = |ws: &str, who: &str| login_of(ws, who, &format!("rt-{who}"), "2026-12-01T00:00:00Z");
+    f.put_home(&of("ws-1", "ann"));
+    old_book(&f, &[of("ws-2", "cat"), of("ws-3", "dan")]);
+    let f = f.restarted();
+    f.alive(3);
+    let on_box = |f: &Fixture, n: u32, who: &str| {
+        assert_eq!(f.active(), Some(n));
+        assert_eq!(
+            codex_reads_again(f, &format!("ws-{n}")).as_deref(),
+            Some(who)
+        );
+    };
+    let uses = |ws: &str, used: f64, days: i64| {
+        let answer = usage_answer(used, now() + 3600, 10.0, now() + days * DAY);
+        f.remote.usage.lock().unwrap().insert(ws.into(), answer);
+        f.ca.load().usage.clear();
+    };
+    // the user's switch, there and back
+    f.ca.switch(2).await.unwrap();
+    on_box(&f, 2, "cat");
+    f.ca.switch(1).await.unwrap();
+    on_box(&f, 1, "ann");
+    f.ca.release().await.unwrap();
+    // the rotation, past the cap of the first
+    uses("ws-1", 97.0, 3);
+    uses("ws-2", 10.0, 3);
+    uses("ws-3", 10.0, 5);
+    f.ca.tick().await;
+    on_box(&f, 2, "cat");
+    // a chat at its limit
+    let moved = f.ca.on_usage_limit("2#ws-2").await.unwrap();
+    assert_eq!(moved.number, 3);
+    on_box(&f, 3, "dan");
+    // signed in again, the account in use and another one
+    card_sign_in(
+        &f,
+        &login_of("ws-3", "dan", "rt-dan1", "2026-12-20T00:00:00Z"),
+    )
+    .await;
+    card_sign_in(
+        &f,
+        &login_of("ws-1", "ann", "rt-ann1", "2026-12-20T00:00:00Z"),
+    )
+    .await;
+    on_box(&f, 3, "dan");
+    assert_eq!(f.home_auth()["tokens"]["refresh_token"], "rt-dan1");
+    assert_eq!(f.stored(1)["tokens"]["refresh_token"], "rt-ann1");
+    // the first sign-in of a workspace, and onto it
+    card_sign_in(
+        &f,
+        &login_of("ws-4", "eve", "rt-eve", "2026-12-20T00:00:00Z"),
+    )
+    .await;
+    f.ca.switch(4).await.unwrap();
+    on_box(&f, 4, "eve");
+    f.ca.switch(3).await.unwrap();
+    // and the renewal, in place
+    let _op = f.ca.ops.lock().await;
+    renews(&f, "rt-dan1", "rt-dan2");
+    f.ca.refresh_now(3).await.unwrap();
+    on_box(&f, 3, "dan");
+    assert_eq!(f.home_auth()["tokens"]["refresh_token"], "rt-dan2");
+    assert_eq!(*f.ca.refused.lock().unwrap(), None, "nothing was refused");
+}
+
+/// The very first sign-in on a box without an account, with a codex alive that has no login.
+#[tokio::test]
+async fn the_first_sign_in_of_all_needs_no_chat_closed() {
+    let f = fixture();
+    f.alive(1);
+    card_sign_in(
+        &f,
+        &login_of("ws-1", "ann", "rt-ann", "2026-12-01T00:00:00Z"),
+    )
+    .await;
+    assert_eq!(f.active(), Some(1));
+    assert_eq!(codex_reads_again(&f, "ws-1").as_deref(), Some("ann"));
+    assert_eq!(*f.ca.refused.lock().unwrap(), None);
+}
+
+/// Answers the refresh token `old` with `new`.
+fn renews(f: &Fixture, old: &str, new: &str) {
+    let r = Refreshed {
+        access_token: jwt(json!({"exp": now() + 5 * DAY, "new": new})),
+        refresh_token: Some(new.into()),
+        id_token: None,
+    };
+    f.remote.refreshes.lock().unwrap().insert(old.into(), r);
+}
+
+/// Newer tokens of the very login the box has go in, also when it is not certain who was there before.
+/// With another person's login there, put by hand, they do not; they are stored all the same.
+#[tokio::test]
+async fn renewed_tokens_are_never_lost() {
+    let f = fixture();
+    let of = |who: &str| login_of("ws-1", who, &format!("rt-{who}"), "2026-12-01T00:00:00Z");
+    f.put_home(&of("ann"));
+    old_book(&f, &[of("bob")]);
+    let f = f.restarted();
+    f.alive(1);
+    let _op = f.ca.ops.lock().await;
+    renews(&f, "rt-ann", "rt-ann2");
+    f.ca.refresh_now(1).await.unwrap();
+    assert_eq!(f.home_auth()["tokens"]["refresh_token"], "rt-ann2");
+    f.put_home(&of("bob"));
+    let before = *f.ca.generation().borrow();
+    renews(&f, "rt-ann2", "rt-ann3");
+    f.ca.refresh_now(1).await.unwrap();
+    assert_eq!(f.stored(1)["tokens"]["refresh_token"], "rt-ann3");
+    assert_eq!(f.home_auth()["tokens"]["refresh_token"], "rt-bob");
+    assert!(
+        *f.ca.generation().borrow() > before,
+        "the chats are given them"
+    );
+}
+
+/// Whose login the box has is kept also when the daemon has no account of it, as after a `codex login`
+/// in a terminal: a process may be on it.
+#[tokio::test]
+async fn a_login_put_there_by_hand_counts() {
+    let f = fixture();
+    let of = |ws: &str, who: &str| login_of(ws, who, &format!("rt-{who}"), "2026-12-01T00:00:00Z");
+    f.put_home(&of("ws-1", "ann"));
+    f.ca.tick().await;
+    f.alive(1);
+    f.put_home(&of("ws-2", "cat"));
+    f.ca.tick().await;
+    f.put_home(&of("ws-1", "ann"));
+    card_sign_in(&f, &of("ws-2", "dan")).await;
+    says_close_first(f.ca.switch(2).await.unwrap_err().message());
+    f.alive(0);
+    f.ca.switch(2).await.unwrap();
+}
+
+/// The daemon ended between the name in the book and the login on the box: at the next start of a codex
+/// they do not agree, and neither person comes in after the other while it is alive.
+#[tokio::test]
+async fn a_name_that_is_not_the_files_is_a_doubt() {
+    let f = fixture();
+    let of = |who: &str| login_of("ws-1", who, &format!("rt-{who}"), "2026-12-01T00:00:00Z");
+    f.put_home(&of("ann"));
+    old_book(&f, &[of("bob")]);
+    f.ca.load().book.people = Some([("ws-1".into(), Some("bob".into()))].into());
+    f.alive(1);
+    drop(f.ca.starting().await);
+    let people = f.ca.load().book.people.clone().unwrap();
+    assert_eq!(people["ws-1"], None);
+    says_close_first(f.ca.switch(2).await.unwrap_err().message());
+    f.alive(0);
+    drop(f.ca.starting().await);
+    let people = f.ca.load().book.people.clone().unwrap();
+    assert_eq!(
+        people["ws-1"].as_deref(),
+        Some("ann"),
+        "none is alive: as the file says"
+    );
+    // the one that was started then is ann's: bob does not pass for the same person
+    f.alive(1);
+    says_close_first(f.ca.switch(2).await.unwrap_err().message());
+    assert_eq!(codex_reads_again(&f, "ws-1").as_deref(), Some("ann"));
+}
+
+/// A codex that is about to start reads the login it was started for: none is written before it is there.
+#[tokio::test]
+async fn the_box_login_stays_while_a_codex_starts() {
+    let f = three_accounts();
+    let starting = f.ca.starting().await;
+    assert_eq!(starting.login.key.as_deref(), Some("1#acc-1"));
+    let ca = f.ca.clone();
+    let switch = tokio::spawn(async move { ca.switch(2).await });
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(f.home_auth()["tokens"]["refresh_token"], "rt-1");
+    drop(starting);
+    switch.await.unwrap().unwrap();
+    assert_eq!(f.home_auth()["tokens"]["refresh_token"], "rt-2");
+}
+
+/// One account, and another person of its workspace signs in: what the refusal says to do works.
+#[tokio::test]
+async fn the_refusal_of_another_person_names_steps_that_work() {
+    let f = fixture();
+    let of = |who: &str| login_of("ws-1", who, &format!("rt-{who}"), "2026-12-01T00:00:00Z");
+    f.put_home(&of("ann"));
+    f.alive(1);
+    let (state, message) = card_sign_in_ends(&f, &of("bob")).await;
+    assert_eq!(state, "failed");
+    let steps = [
+        "close the Codex chats",
+        "remove that account",
+        "sign in again",
+    ];
+    let at: Vec<_> = steps.iter().map(|s| message.find(s).unwrap()).collect();
+    assert!(at.is_sorted(), "{message}");
+    // not before the first step
+    says_close_first(f.ca.remove(1).await.unwrap_err().message());
+    assert_eq!(f.active(), Some(1));
+    f.alive(0);
+    f.ca.remove(1).await.unwrap();
+    assert_eq!(f.active(), None);
+    assert!(!store::home_auth(&f.home).exists(), "left without a login");
+    card_sign_in(&f, &of("bob")).await;
+    assert_eq!(f.active(), Some(2));
+    assert_eq!(codex_reads_again(&f, "ws-1").as_deref(), Some("bob"));
+}
+
+/// The box goes to another account when the one it is on is removed.
+#[tokio::test]
+async fn removing_the_active_account_moves_the_box() {
+    let f = three_accounts();
+    f.ca.load().revoked.insert(2);
+    f.ca.remove(1).await.unwrap();
+    assert_eq!(f.active(), Some(3));
+    assert_eq!(f.home_auth()["tokens"]["refresh_token"], "rt-3");
+}
+
+/// Signed in while the box cannot take it: the account is stored, and the card says what to do.
+#[tokio::test]
+async fn an_account_the_box_cannot_take_yet_is_stored() {
+    let f = fixture();
+    let of = |who: &str| login_of("ws-1", who, &format!("rt-{who}"), "2026-12-01T00:00:00Z");
+    f.put_home(&of("ann"));
+    f.ca.remove(1).await.unwrap();
+    f.alive(1); // one of ann's that started before a look at the processes was possible
+    let (state, message) = card_sign_in_ends(&f, &of("bob")).await;
+    assert_eq!(state, "done");
+    assert!(message.contains("close the Codex chats first"), "{message}");
+    assert_eq!(f.active(), None);
+    f.alive(0);
+    f.ca.switch(2).await.unwrap();
+    assert_eq!(codex_reads_again(&f, "ws-1").as_deref(), Some("bob"));
+}
+
+/// A sign-in that does not say whose it is comes in nowhere: not as the first of its workspace, not
+/// from the box, and an empty name is none.
+#[tokio::test]
+async fn a_sign_in_without_a_user_is_refused_everywhere() {
+    let mut nameless = login_of("ws-9", "", "rt-9", "2026-12-01T00:00:00Z");
+    let f = fixture();
+    f.put_home(&nameless);
+    assert!(f.ca.load().book.accounts.is_empty());
+    let f = three_accounts();
+    let (state, message) = card_sign_in_ends(&f, &nameless).await;
+    assert_eq!(
+        (state.as_str(), message.as_str()),
+        ("failed", super::home::NAMELESS)
+    );
+    assert!(f.ca.left().is_empty());
+    let who = json!({"chatgpt_user_id": "", "user_id": "nia"});
+    let id = jwt(json!({"https://api.openai.com/auth": who}));
+    nameless["tokens"]["id_token"] = json!(id);
+    card_sign_in(&f, &nameless).await;
+}
+
+/// Puts `auth` where a sign-in that was done is found after a restart.
+fn left_behind(f: &Fixture, name: &str, auth: &Value) -> PathBuf {
+    let dir = f.root.join(name);
+    store::make_dir(&dir).unwrap();
+    store::write_private(&dir.join("auth.json"), &pretty(auth)).unwrap();
+    dir
+}
+
+/// A sign-in that was refused for good does not come in by itself once the account in its way is gone.
+#[tokio::test]
+async fn a_refused_sign_in_is_not_kept_for_a_restart() {
+    let f = fixture();
+    let of = |who: &str| login_of("ws-1", who, &format!("rt-{who}"), "2026-12-01T00:00:00Z");
+    f.put_home(&of("ann"));
+    drop(f.ca.load());
+    let refused = [
+        left_behind(&f, "pending-bob", &of("bob")),
+        left_behind(&f, "signed-nobody", &of("")),
+    ];
+    let f = f.restarted();
+    f.ca.adopt_finished().await;
+    assert!(refused.iter().all(|dir| !dir.exists()));
+    f.ca.remove(1).await.unwrap();
+    let f = f.restarted();
+    f.ca.adopt_finished().await;
+    assert!(f.ca.load().book.accounts.is_empty());
+}
+
+/// The same through the card: codex had written the login when the user cancelled. It ends late, and
+/// does not undo the account's login, nor after a restart.
+#[tokio::test]
+async fn a_cancelled_sign_in_that_ends_late_undoes_nothing() {
+    let f = three_accounts();
+    drop(f.ca.load());
+    let mail = "one@example.test";
+    let late = login(
+        "acc-1",
+        "rt-late",
+        now() + DAY,
+        mail,
+        "2026-12-01T00:00:00Z",
+    );
+    codex_signs_in(&f, &late, "exec sleep 30");
+    f.ca.login_start().await.unwrap();
+    f.ca.login_cancel();
+    let kept = |f: &Fixture| {
+        let names = fs::read_dir(&f.root).unwrap().flatten();
+        let mut names = names.map(|e| e.file_name().to_string_lossy().into_owned());
+        names.any(|n| n.starts_with("signed-"))
+    };
+    for _ in 0..100 {
+        if kept(&f) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(kept(&f), "codex was ended and its login looked at");
+    // behind the capture, if that is still under way
+    drop(f.ca.ops.lock().await);
+    assert_eq!(f.stored(1)["tokens"]["refresh_token"], "rt-1");
+    let f = f.restarted();
+    f.ca.adopt_finished().await;
+    assert_eq!(f.stored(1)["tokens"]["refresh_token"], "rt-1");
+    assert_eq!(f.home_auth()["tokens"]["refresh_token"], "rt-1");
+}
+
+/// Tokens say which generation they are of, read under the same lock: the box moving on right after
+/// does not make them pass for the newer account's.
+#[tokio::test]
+async fn tokens_carry_the_generation_they_were_read_at() {
+    let f = three_accounts();
+    f.ca.switch(2).await.unwrap();
+    let two = f.ca.active_tokens().await.unwrap();
+    assert_eq!(two.generation, *f.ca.generation().borrow());
+    f.ca.switch(3).await.unwrap();
+    assert!(two.generation < *f.ca.generation().borrow());
+    for acc in ["acc-1", "acc-2", "acc-3"] {
+        let answer = usage_answer(10.0, now() + 3600, 20.0, now() + 3 * DAY);
+        f.remote.usage.lock().unwrap().insert(acc.into(), answer);
+    }
+    f.ca.tick().await;
+    let moved = f.ca.on_usage_limit("3#acc-3").await.unwrap();
+    assert_eq!(moved.generation, *f.ca.generation().borrow());
+}
+
+/// A sign-in that is not the one the user waits for any more takes an account's place only when it is
+/// newer for certain.
+#[tokio::test]
+async fn a_cancelled_sign_in_replaces_a_login_only_when_it_is_newer() {
+    let f = three_accounts();
+    drop(f.ca.load());
+    let of = |rt: &str, at: &str| login("acc-1", rt, now() + DAY, "one@example.test", at);
+    f.ca.load().revoked.insert(1);
+    let old = left_behind(&f, "signed-a", &of("rt-old", "2026-11-01T00:00:00Z"));
+    f.ca.capture(&old, &|| false).await.unwrap();
+    assert_eq!(f.stored(1)["tokens"]["refresh_token"], "rt-1");
+    // no time, and the very time of the stored one: neither says which is newer
+    for at in ["no time", "2026-12-01T00:00:00Z"] {
+        let odd = left_behind(&f, "signed-b", &of("rt-odd", at));
+        assert!(f.ca.capture(&odd, &|| false).await.is_err());
+        assert_eq!(f.stored(1)["tokens"]["refresh_token"], "rt-1");
+    }
+    let new = left_behind(&f, "signed-c", &of("rt-new", "2026-12-30T00:00:00Z"));
+    f.ca.capture(&new, &|| false).await.unwrap();
+    assert_eq!(f.stored(1)["tokens"]["refresh_token"], "rt-new");
+}
+
 /// A removed account's number is not given again: a chat still on it is not taken for the next one.
 #[tokio::test]
 async fn a_removed_accounts_number_is_never_another_persons() {
