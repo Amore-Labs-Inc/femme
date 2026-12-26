@@ -38,17 +38,24 @@ List<String> promptHistory(List<Item> items, {int max = 20}) {
 }
 
 /// Whether stop takes the prompt back (the desktop's Esc rule, Claude Code's own): the newest
-/// main-thread row that is not a note is still the user's message, so nothing of a reply has shown.
+/// main-thread row that is not a note is still the user's message, so nothing of a reply has shown,
+/// and that message started its turn: the row before it ends a turn, or there is none. A message
+/// sent into a running turn, waiting or read, is not taken back: stop stops the turn.
 bool takesBack(List<Item> items) {
+  var prompt = false;
   for (final i in items.reversed) {
     if (i.parent != null ||
         i.kind == ItemKind.event ||
         i.kind == ItemKind.turnStart) {
       continue;
     }
-    return i.kind == ItemKind.userMessage && i.status != ItemStatus.failed;
+    if (prompt) return i.kind == ItemKind.turnEnd;
+    if (i.kind != ItemKind.userMessage || i.status == ItemStatus.failed) {
+      return false;
+    }
+    prompt = true;
   }
-  return false;
+  return prompt;
 }
 
 class Composer extends StatefulWidget {
