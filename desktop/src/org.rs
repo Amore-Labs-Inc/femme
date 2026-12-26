@@ -15,7 +15,7 @@ mod reset;
 pub mod scene;
 pub mod source;
 mod turned;
-pub mod unsure;
+pub(crate) mod unsure;
 pub mod view;
 
 use std::time::Duration;
@@ -173,10 +173,11 @@ impl Org {
         let asked = self.post("say", whole, cx);
         cx.spawn(async move |this, cx| {
             let answer = asked.await;
-            let next = this.update(cx, |t, cx| match answer {
-                Ok(v) if t.unsure.yes(&sent, &v) => Task::ready(Ok(())),
-                // taken for an older message: it goes out as the new one it is
-                Ok(_) => t.say(sent.body, false, cx),
+            let taken = this.update(cx, |t, cx| match answer {
+                Ok(v) => {
+                    t.unsure.yes(&v);
+                    Ok(())
+                }
                 Err(why) => {
                     let lost = t.unsure.no(sent, why, t.data.as_ref());
                     if lost.is_none() {
@@ -184,13 +185,10 @@ impl Org {
                         t.trouble = None;
                         cx.notify();
                     }
-                    Task::ready(lost.map_or(Ok(()), Err))
+                    lost.map_or(Ok(()), Err)
                 }
             });
-            match next {
-                Ok(next) => next.await,
-                Err(_) => Ok(()), // the app is closing
-            }
+            taken.unwrap_or(Ok(())) // else the app is closing
         })
     }
 

@@ -133,7 +133,7 @@ mod tests {
                 let lost = self.unsure.no(sent, "no answer".into(), Some(&self.shown));
                 return lost.map_or(Ok(()), Err);
             }
-            assert!(self.unsure.yes(&sent, &json!({ "talk": format!("t{at}") })));
+            self.unsure.yes(&json!({ "talk": format!("t{at}") }));
             Ok(())
         }
 

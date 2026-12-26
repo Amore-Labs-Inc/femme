@@ -28,13 +28,12 @@ pub struct Sent {
     /// The talks and rounds that were there before it was first sent; `None` when there was no
     /// org to look at, so nothing can be said to be new.
     before: Option<HashSet<String>>,
-    /// Those that were there when it was last sent.
-    there: HashSet<String>,
 }
 
 /// A message that got no yes.
 #[derive(Debug)]
 pub struct NotSent {
+    /// What was wrong, in words for the user.
     pub why: String,
     /// Hears when the message shows after all; ends without a word when nobody looks for it any
     /// more.
@@ -61,34 +60,22 @@ impl Unsure {
     /// `body` as it goes out: under a new id, unless it is a second try (`again`) of the message
     /// that got no yes.
     pub fn send(&mut self, body: Value, again: bool, org: Option<&Org>) -> Sent {
-        let there = org.map(|o| all(o, &body).map(|e| e.0).collect::<HashSet<_>>());
         match self.last.take() {
-            Some(l) if again && l.sent.body == body => Sent {
-                there: there.unwrap_or_default(),
-                ..l.sent
-            },
+            Some(l) if again && l.sent.body == body => l.sent,
             _ => Sent {
-                before: there.clone(),
-                there: there.unwrap_or_default(),
+                before: org.map(|o| all(o, &body).map(|e| e.0).collect()),
                 id: OpId::new().to_string(),
                 body,
             },
         }
     }
 
-    /// The daemon said yes to `sent`, with the talk or the round it made of it. False when that
-    /// one was on show already as the user sent this: the daemon took it for the older one, and
-    /// the lead does not get it.
-    #[must_use]
-    pub fn yes(&mut self, sent: &Sent, answer: &Value) -> bool {
+    /// The daemon said yes to a message, with the talk or the round it made of it.
+    pub fn yes(&mut self, answer: &Value) {
         let made = answer["talk"].as_str().or(answer["round"].as_str());
-        if made.is_some_and(|m| sent.there.contains(m)) {
-            return false;
-        }
         self.answered.extend(made.map(str::to_owned));
         let over = self.answered.len().saturating_sub(ANSWERED);
         self.answered.drain(..over);
-        true
     }
 
     /// `sent` got no yes, because of `why`. `None` when it shows in `org` all the same: then the
@@ -226,10 +213,9 @@ mod tests {
         // sent again before it showed: the first try has nothing more to hear
         let sent = u.send(said("opus", "yes"), false, Some(&there));
         let mut first = u.no(sent, "no answer".into(), Some(&there)).unwrap();
-        let again = u.send(said("opus", "yes"), true, Some(&there));
+        u.send(said("opus", "yes"), true, Some(&there));
         let closed = oneshot::error::TryRecvError::Closed;
         assert_eq!(first.came.try_recv(), Err(closed));
-        assert!(u.yes(&again, &json!({ "talk": "t2" })));
     }
 
     #[test]
@@ -245,7 +231,7 @@ mod tests {
     fn a_message_that_got_its_yes_is_not_taken_for_the_next_one() {
         let (mut u, none) = (Unsure::default(), org(&[], &[]));
         let first = u.send(said("opus", "go on"), false, Some(&none));
-        assert!(u.yes(&first, &json!({ "talk": "t1" })));
+        u.yes(&json!({ "talk": "t1" }));
         // said again before the first one shows, and this one gets no answer
         let second = u.send(said("opus", "go on"), false, Some(&none));
         assert_ne!(second.id, first.id);
@@ -255,24 +241,5 @@ mod tests {
             u.send(said("opus", "go on"), true, Some(&one)).id,
             second.id
         );
-    }
-
-    #[test]
-    fn a_yes_that_names_an_older_message_on_show_is_none() {
-        let (mut u, none) = (Unsure::default(), org(&[], &[]));
-        let first = u.send(said("opus", "go on"), false, Some(&none));
-        assert!(no(&mut u, &first, &none));
-        // it shows, but in other words than were sent, so it is not known for the same one
-        let there = org(&[("t1", "opus", "Go on.")], &[]);
-        assert_eq!(u.look(&there), None);
-        let again = u.send(said("opus", "go on"), true, Some(&there));
-        assert_eq!(again.id, first.id);
-        assert!(!u.yes(&again, &json!({ "talk": "t1" })), "taken before");
-
-        // sent again before anything shows: the daemon has it once, and that is this one
-        let first = u.send(said("opus", "yes"), false, Some(&there));
-        assert!(no(&mut u, &first, &there));
-        let again = u.send(said("opus", "yes"), true, Some(&there));
-        assert!(u.yes(&again, &json!({ "talk": "t3" })));
     }
 }
