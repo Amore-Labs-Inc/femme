@@ -621,16 +621,18 @@ pub(super) fn plan_of(r: &Round, reader: &str) -> String {
     }
 }
 
+/// Where the last answer in the form of a round begins.
+fn heading(answer: &str) -> Option<usize> {
+    let all = ["## Counterpoint", "## Roast"];
+    all.iter().filter_map(|h| answer.rfind(h)).max()
+}
+
 /// The lines under each heading of an answer: (counterpoints, pitch). A line goes on over the
 /// indented ones after it; an answer with no headings is all pitch.
 pub(super) fn parse(answer: &str) -> (Vec<String>, Vec<String>) {
     // a model that wrote a draft first, then the answer: the last one counts, even when it starts
     // at the end of the draft's line
-    let last = ["## Counterpoint", "## Roast"]
-        .iter()
-        .filter_map(|h| answer.rfind(h))
-        .max();
-    let answer = &answer[last.unwrap_or(0)..];
+    let answer = &answer[heading(answer).unwrap_or(0)..];
     let (mut roast, mut pitch) = (Vec::new(), Vec::new());
     let (mut in_roast, mut open) = (false, false);
     for raw in answer.lines() {
@@ -720,7 +722,11 @@ fn answered(d: &Daemon, seat: &str, t: &Turn) {
         .org
         .read(|st| st.round_by(tag).filter(waits).map(|r| r.id.clone()));
     let Some(id) = id else { return };
-    let Some(answer) = t.answer().filter(|_| !is_error(t)) else {
+    // one that was read together with later messages has its answer under them, and it is one to
+    // this round when it has the form asked for
+    let shared = t.with.as_ref().and_then(|w| w.said.last());
+    let shared = shared.filter(|l| heading(&l.text).is_some());
+    let Some(answer) = t.answer().filter(|_| !is_error(t)).or(shared) else {
         return fail(d, &id, seat, &t.why());
     };
     let (roast, pitch) = parse(&answer.text);
