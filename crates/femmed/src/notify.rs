@@ -367,12 +367,13 @@ impl Notifier {
             return;
         };
         let waits: BTreeMap<String, String> = serde_json::from_slice(&text).unwrap_or_default();
-        self.late.lock().unwrap().save();
         for (sid, label) in waits {
             if let Ok(sid) = sid.parse() {
                 self.late_now(sid, &label);
             }
         }
+        // last: rather one sent twice than one lost
+        self.late.lock().unwrap().save();
     }
 
     /// The user sent chat `sid` a message with app `client`. The agent reads it later, when they
@@ -420,11 +421,21 @@ impl Notifier {
         }
         // seen in the app it is no longer marked, and still not answered
         let marked = row.flatten().map_or(Attention::Done, |s| s.attention);
-        let told = self.last.lock().unwrap().get(&sid).copied();
+        // after a restart nothing was told yet, and a send that fails is tried again only for
+        // what was
+        let change = {
+            let mut last = self.last.lock().unwrap();
+            let told = last.entry(sid).or_insert(Told {
+                attention: marked,
+                at: Instant::now() - DEBOUNCE,
+                change: 0,
+            });
+            told.change
+        };
         let question = Standing {
             sid,
             attention: marked,
-            change: told.map_or(0, |t| t.change),
+            change,
             last: self.last.clone(),
             store: self.store.clone(),
         };
@@ -1653,6 +1664,13 @@ pub(crate) mod tests {
         assert_eq!(within(&rx, SOON).as_deref(), Some("asks you (docs)"));
         next().with_late(file.clone()).send_late();
         assert_eq!(within(&rx, SOON), None, "once");
+
+        // one that fails is sent again, as any question
+        done(&n, ID, Ending::Asks);
+        n.late.lock().unwrap().save();
+        let (base2, rx2) = flaky(vec![Fails(502, ""), Takes]);
+        quick(base2).with_late(file.clone()).send_late();
+        assert_eq!(posts(&rx2).len(), 2);
 
         // an answered one is not in the file any more
         n.answered(ID);
