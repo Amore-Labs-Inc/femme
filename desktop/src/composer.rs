@@ -6,6 +6,8 @@
 //! upload cap) live in the submodules and are unit-tested; this file is the gpui view around them.
 #![warn(missing_docs)]
 
+#[cfg(test)]
+mod again_tests;
 mod chips;
 mod disk;
 mod draft;
@@ -28,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use femme_client::Event;
 use femme_proto::rpc::{PromptHow, Req, Resp, Scope};
-use femme_proto::state::{Agent, Context as Xp, Row, SessionStatus};
+use femme_proto::state::{Agent, Context as Xp, ItemKind, Row, SessionStatus};
 use femme_proto::{OpId, Sid};
 use gpui::{
     deferred, div, prelude::FluentBuilder as _, px, relative, App, AppContext as _, ClipboardEntry,
@@ -45,6 +47,7 @@ use self::draft::{
     join_notices, picker_notice, Chip, ChipId, Drafts, Outgoing, Target, UPLOAD_GONE,
 };
 use crate::net::{ClientEvent, Link, Net};
+use crate::org::unsure::{self, UNANSWERED};
 use crate::theme::{
     self, accent, accent_text, bad, muted, neon, panel, paper, BODY_SIZE, BTN_SIZE, FONT_MONO,
     FONT_PIXEL, META_SIZE,
@@ -141,6 +144,9 @@ pub struct Composer {
     fresh: HashMap<Sid, takeback::Fresh>,
     /// The last prompt sent in each session, kept so that a take-back restores it as it was.
     last_sent: HashMap<Sid, LastSent>,
+    /// What went out to chats, as it went.
+    #[cfg(test)]
+    went: Vec<Pending>,
     /// The router's suggestion for the draft on show ([`suggest`]): the line under the input.
     suggestion: Option<Suggestion>,
     /// The rest after the last edit, then the router asked about the draft: replaced (dropped,
@@ -188,6 +194,11 @@ struct Pending {
     /// The op id it went under, which names its faded bubble in the transcript
     /// ([`crate::net::Model::outbox`]) until its stored message comes, and is dropped if refused.
     shown: OpId,
+    /// The request, to a chat; `None` to somebody of the org, whose messages
+    /// [`crate::org::unsure`] knows again.
+    req: Option<Req>,
+    /// It went out as a second try ([`draft::Lost`]): its stored message may be there already.
+    again: bool,
     /// Whether the session was working when the prompt went out: a `/` command sent then waits for
     /// that turn. Read at the send, not when the daemon answers, because by then the daemon has
     /// marked the session working for the command's own turn, and there is nothing to wait for.
@@ -242,6 +253,11 @@ impl Composer {
                                     }
                                     h.item(item);
                                     changed |= fresh.item(item);
+                                    let ours = item.kind == ItemKind::UserMessage;
+                                    let draft = this.drafts.get_mut(*sid).filter(|_| ours);
+                                    if let Some(draft) = draft {
+                                        draft.came(item);
+                                    }
                                 }
                                 Row::Tombstone { .. } => changed |= fresh.forget(),
                                 _ => {}
@@ -304,6 +320,8 @@ impl Composer {
             stop_timer: None,
             fresh: HashMap::new(),
             last_sent: HashMap::new(),
+            #[cfg(test)]
+            went: Vec::new(),
             suggestion: None,
             pause: None,
             auto: HashMap::new(),
@@ -1580,26 +1598,28 @@ impl Composer {
             }
         }
         let draft = self.drafts.entry(sid);
-        draft.sending = true;
-        draft.notice = None;
+        let again = draft.goes(&text, &ids);
+        let lost = draft.found(again, &attachments);
         // The transcript shows the prompt now, faded, until the daemon's stored copy arrives.
         let files = attachments.iter().map(|a| a.name.clone()).collect();
-        let shown = OpId::new();
+        let new = Req::Prompt {
+            sid,
+            text: body.clone(),
+            attachments,
+            how,
+        };
+        let took = took.filter(|_| lost.is_none());
+        let again = lost.is_some();
+        let (shown, req) = lost.map_or_else(|| (OpId::new(), new), |l| (l.op, l.req));
         net.update(cx, |net, cx| {
             cx.notify();
             net.model
                 .outbox
                 .push(sid, shown, body.clone(), files, Instant::now())
         });
-        let req = Req::Prompt {
-            sid,
-            text: body.clone(),
-            attachments,
-            how,
-        };
         let answer = match took {
-            Some(hint) => self.send_suggested(&net, sid, shown, req, hint, cx),
-            None => request_as(&net, shown, req, cx),
+            Some(hint) => self.send_suggested(&net, sid, shown, req.clone(), hint, cx),
+            None => request_as(&net, shown, req.clone(), cx),
         };
         let pending = Pending {
             sid,
@@ -1607,8 +1627,12 @@ impl Composer {
             text,
             ids,
             shown,
+            req: Some(req),
+            again,
             working,
         };
+        #[cfg(test)]
+        self.went.push(pending.clone());
         cx.spawn_in(window, async move |this, cx| {
             let result = answer.await;
             this.update_in(cx, |this, window, cx| {
@@ -1678,24 +1702,38 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let mut result = result.map_err(unsure::plain);
+        let unanswered = matches!(&result, Err(why) if why == UNANSWERED);
+        // A `/` command is the agent's business: the daemon stores no message for it.
+        let slash = pending.text.trim_start().starts_with('/');
+        if result.is_err() || slash || pending.again {
+            if let Some(net) = &self.net {
+                let held = net.update(cx, |net, cx| {
+                    let held = net.model.outbox.forget(pending.sid, pending.shown);
+                    if held {
+                        cx.notify();
+                    }
+                    held
+                });
+                // its stored message is there: only the answer got lost
+                if unanswered && !held && pending.req.is_some() {
+                    result = Ok(Resp::Ok);
+                }
+            }
+        }
+        if let (Err(_), true, Some(req)) = (&result, unanswered, pending.req.clone()) {
+            self.look_for(pending.clone(), req, window, cx);
+        }
         let Pending {
             sid,
             body,
             text,
             ids,
-            shown,
+            shown: _,
+            req: _,
+            again: _,
             working,
         } = pending;
-        // A `/` command is the agent's business: the daemon stores no message for it.
-        if result.is_err() || text.trim_start().starts_with('/') {
-            if let Some(net) = &self.net {
-                net.update(cx, |net, cx| {
-                    if net.model.outbox.forget(sid, shown) {
-                        cx.notify();
-                    }
-                });
-            }
-        }
         let Some(draft) = self.drafts.get_mut(sid) else {
             return;
         };
@@ -1752,6 +1790,32 @@ impl Composer {
         // sent, or not: the files on disk are those the draft still has
         self.keep_files(sid);
         cx.notify();
+    }
+
+    /// No answer came to `pending`, which went out as `req`: it is kept for a second try, and its
+    /// box is cleared if its stored message still comes.
+    fn look_for(
+        &mut self,
+        pending: Pending,
+        req: Req,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self.drafts.get_mut(pending.sid) else {
+            return;
+        };
+        let (came, comes) = tokio::sync::oneshot::channel();
+        let op = pending.shown;
+        draft.lost = Some(draft::Lost { op, req, came });
+        cx.spawn_in(window, async move |this, cx| {
+            if comes.await.is_ok() {
+                this.update_in(cx, |this, window, cx| {
+                    this.prompt_answered(pending, Ok(Resp::Ok), window, cx)
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// The words in `sid`'s input were changed: they are a message of their own now, also when they

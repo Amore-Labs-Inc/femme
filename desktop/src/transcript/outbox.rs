@@ -84,17 +84,8 @@ impl Outbox {
             if item.sid != sid || item.kind != ItemKind::UserMessage {
                 continue;
             }
-            if let Some(op) = op_of(item) {
-                list.retain(|s| s.op.to_string() != op);
-            } else if item.body.is_none() && item.blob_hash.is_some() {
-                // A long message is stored as a blob, so its op is not in the row; the start of its
-                // text is (the preview). The oldest prompt that starts so is the one.
-                let at = list.iter().position(|s| {
-                    !s.text.trim().is_empty() && matches(&item.preview, false, &s.text)
-                });
-                if let Some(at) = at {
-                    list.remove(at);
-                }
+            if let Some(at) = list.iter().position(|s| is_of(item, s.op, &s.text)) {
+                list.remove(at);
             }
         }
         let gone = list.len() != n;
@@ -122,6 +113,19 @@ fn op_of(item: &Item) -> Option<String> {
     let b: serde_json::Value = serde_json::from_str(item.body.as_deref()?).ok()?;
     b.get("op")?.as_str().map(str::to_owned)
 }
+
+/// Whether `item`, a stored message, is the prompt `text` sent under `op`. A long one is stored as a
+/// blob, so its op is not in the row; the start of its text is (the preview).
+pub fn is_of(item: &Item, op: OpId, text: &str) -> bool {
+    match op_of(item) {
+        Some(of) => of == op.to_string(),
+        None if item.body.is_none() && item.blob_hash.is_some() => {
+            !text.trim().is_empty() && matches(&item.preview, false, text)
+        }
+        None => false,
+    }
+}
+
 /// Whether `real`, a message's text, is the prompt `sent`. A preview (`whole` false) may be cut,
 /// so then a prompt that starts with it counts too.
 pub fn matches(real: &str, whole: bool, sent: &str) -> bool {

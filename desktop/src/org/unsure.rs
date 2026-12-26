@@ -116,12 +116,12 @@ impl Unsure {
 }
 
 /// What is known of a message no answer came to in time. The box adds what is safe to do while that
-/// is so ([`crate::composer`]'s draft).
+/// is so ([`crate::composer`]'s draft), for a pair of leads and for any other chat.
 pub(crate) const UNANSWERED: &str = "No answer yet, it may have arrived.";
 
 /// `why` in words for the user. A refusal says itself what is wrong. No answer in time says
 /// nothing about the message.
-fn plain(why: String) -> String {
+pub(crate) fn plain(why: String) -> String {
     if why == RequestError::Timeout.to_string() {
         return UNANSWERED.to_owned();
     }

@@ -6,13 +6,15 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use femme_proto::rpc::{Attachment, MAX_BLOB_PUT};
-use femme_proto::state::Agent;
-use femme_proto::Sid;
+use femme_proto::rpc::{Attachment, Req, MAX_BLOB_PUT};
+use femme_proto::state::{Agent, Item};
+use femme_proto::{OpId, Sid};
 use gpui::Image;
+use tokio::sync::oneshot;
 
 use super::sniff;
 use crate::org::unsure::UNANSWERED;
+use crate::transcript::outbox;
 
 /// Names a chip across async replies; unique for the life of the composer.
 pub type ChipId = u64;
@@ -278,18 +280,51 @@ pub struct Draft {
     pub notice: Option<String>,
     /// A `Req::Prompt` is in flight.
     pub sending: bool,
-    /// The words that went out last to somebody of the org and got no yes yet, until somebody
-    /// touches the input: sent as they stand, they are a second try and no new message.
+    /// The words that went out last and got no yes yet, until somebody touches the input: sent as
+    /// they stand, they are a second try and no new message.
     pub tried: Option<String>,
     /// The files it went out with, until the words or who hears them change: with the same files
     /// still there, sending it again makes no second message.
     pub same: Option<Vec<ChipId>>,
+    /// The message to a chat that no answer came to in time.
+    pub lost: Option<Lost>,
+}
+
+/// A prompt that may have arrived. The daemon takes the same request under the same id once, so a
+/// second try is this one, also when the chat works by now and a new message would steer it.
+pub struct Lost {
+    pub op: OpId,
+    pub req: Req,
+    /// Told when its stored message comes after all.
+    pub came: oneshot::Sender<()>,
 }
 
 impl Draft {
     /// Nothing worth keeping: dropping the draft loses nothing and no reply is waiting for it.
     pub fn is_empty(&self) -> bool {
         self.text.is_empty() && self.chips.is_empty() && self.notice.is_none() && !self.sending
+    }
+
+    /// `text` goes out with the files `ids`; whether that is a second try.
+    pub fn goes(&mut self, text: &str, ids: &[ChipId]) -> bool {
+        self.sending = true;
+        self.notice = None;
+        self.same = Some(ids.to_vec());
+        self.tried.replace(text.to_owned()).as_deref() == Some(text)
+    }
+
+    /// The lost message, if a second try (`again`) with `files` is that one.
+    pub fn found(&mut self, again: bool, files: &[Attachment]) -> Option<Lost> {
+        let lost = self.lost.take().filter(|_| again)?;
+        matches!(&lost.req, Req::Prompt { attachments, .. } if attachments == files).then_some(lost)
+    }
+
+    /// `item`, a message of the user, is in the chat: tells the lost one's box, if it is that.
+    pub fn came(&mut self, item: &Item) {
+        let is_it = |l: &mut Lost| matches!(&l.req, Req::Prompt { text, .. } if outbox::is_of(item, l.op, text));
+        if let Some(lost) = self.lost.take_if(is_it) {
+            lost.came.send(()).ok();
+        }
     }
 
     /// The line under the input: the notice, and with it that a message nobody answered can be sent

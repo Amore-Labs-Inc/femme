@@ -68,11 +68,7 @@ impl Composer {
         let Some(say) = self.say.clone() else { return };
         self.browse.end();
         self.history.entry(sid).or_default().sent(&text);
-        let draft = self.drafts.entry(sid);
-        draft.sending = true;
-        draft.notice = None;
-        let again = draft.tried.replace(text.clone()).as_ref() == Some(&text);
-        draft.same = Some(out.ids.clone());
+        let again = self.drafts.entry(sid).goes(&text, &out.ids);
         let answer = say(out.text.clone(), out.attachments, again, cx);
         let pending = Pending {
             sid,
@@ -80,6 +76,8 @@ impl Composer {
             text,
             ids: out.ids,
             shown: OpId::new(),
+            req: None,
+            again: false,
             working: false,
         };
         cx.spawn_in(window, async move |this, cx| {
