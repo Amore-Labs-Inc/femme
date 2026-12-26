@@ -5,12 +5,13 @@
 //! The daemon hears from here which chat the user has in front of them (`POST /api/push/here`): their
 //! phone is not told of a chat they are writing in.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use femme_proto::rpc::Resp;
 use femme_proto::Sid;
 use gpui::{
-    div, App, Context, Entity, IntoElement, ParentElement, Render, Subscription, Task, Window,
+    canvas, div, App, Context, DispatchPhase, Entity, IntoElement, MouseDownEvent, MouseMoveEvent,
+    ParentElement, Pixels, Point, Render, ScrollEvent, Styled, Subscription, Task, Window,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -23,6 +24,10 @@ use crate::ui;
 
 /// How often the daemon is asked. It asks ntfy once a minute at most.
 const EVERY: Duration = Duration::from_secs(120);
+
+/// How long after the last key, click, scroll or mouse move in the window the user still counts as
+/// sitting before it: many leave with the window open.
+const THERE: Duration = Duration::from_secs(120);
 
 /// How the day's messages stand; all `None` when nothing is pushed or nobody counts.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -69,6 +74,12 @@ pub struct Pushes {
     sid: Option<Sid>,
     /// The window has the keyboard.
     active: bool,
+    /// The last sign of the user in the window.
+    touched: Option<Instant>,
+    /// Where the pointer was seen last: a window that moves under it is no sign.
+    pointer: Option<Point<Pixels>>,
+    /// Runs while the user is there, until [`THERE`] after their last sign.
+    leaving: Option<Task<()>>,
     /// The chat the daemon was last told of, and whether it is in front.
     told: Option<(Option<Sid>, bool)>,
     _active: Subscription,
@@ -118,6 +129,9 @@ impl Pushes {
             day: Day::default(),
             sid: None,
             active: window.is_window_active(),
+            touched: None,
+            pointer: None,
+            leaving: None,
             told: None,
             _active: active,
             _poll: None,
@@ -136,9 +150,42 @@ impl Pushes {
         self.say(cx);
     }
 
+    /// The user pressed a key, clicked, scrolled or moved the mouse in the window.
+    pub fn touched(&mut self, cx: &mut Context<Self>) {
+        self.touched = Some(cx.background_executor().now());
+        if self.leaving.is_some() {
+            return;
+        }
+        self.leaving = Some(cx.spawn(async move |this, cx| loop {
+            let left = this.update(cx, |t, cx| {
+                let left = t.there(cx);
+                if left.is_none() {
+                    t.leaving = None;
+                    t.say(cx);
+                }
+                left
+            });
+            let Ok(Some(left)) = left else { break };
+            cx.background_executor().timer(left).await;
+        }));
+        self.say(cx);
+    }
+
+    /// How long the user still counts as there; `None` when they do not.
+    fn there(&self, cx: &App) -> Option<Duration> {
+        let gone = cx.background_executor().now() - self.touched?;
+        THERE.checked_sub(gone).filter(|d| !d.is_zero())
+    }
+
+    fn moved(&mut self, to: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.pointer.replace(to).is_some_and(|was| was != to) {
+            self.touched(cx);
+        }
+    }
+
     /// Tells the daemon what the window shows, when that changed.
     fn say(&mut self, cx: &mut Context<Self>) {
-        let now = (self.sid, self.active);
+        let now = (self.sid, self.active && self.there(cx).is_some());
         if self.told == Some(now) {
             return;
         }
@@ -150,6 +197,34 @@ impl Pushes {
         );
         self.told = Some(now);
     }
+}
+
+/// Hears the pointer in the whole window, also where something else takes its events.
+pub fn pointer(pushes: &Entity<Pushes>) -> impl IntoElement {
+    let pushes = pushes.clone();
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            let p = pushes.clone();
+            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    p.update(cx, |p, cx| p.moved(ev.position, cx));
+                }
+            });
+            let p = pushes.clone();
+            window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    p.update(cx, |p, cx| p.touched(cx));
+                }
+            });
+            window.on_mouse_event(move |_: &ScrollEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    pushes.update(cx, |p, cx| p.touched(cx));
+                }
+            });
+        },
+    )
+    .absolute()
 }
 
 impl Render for Pushes {
@@ -178,21 +253,42 @@ mod tests {
     use std::rc::Rc;
 
     use femme_proto::Id;
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{
+        point, px, size, AppContext, InteractiveElement, Modifiers, MouseButton, TestAppContext,
+        VisualTestContext,
+    };
 
     use super::*;
 
     type Said = Rc<RefCell<Vec<Value>>>;
 
-    /// A window in front, and what the daemon hears of it.
+    /// The window: all of it takes the mouse for itself, as a menu does.
+    struct Stage(Entity<Pushes>);
+
+    impl Render for Stage {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(pointer(&self.0)).child(
+                div()
+                    .size_full()
+                    .occlude()
+                    .on_mouse_move(cx.listener(|_, _, _, cx| cx.stop_propagation()))
+                    .on_any_mouse_down(cx.listener(|_, _, _, cx| cx.stop_propagation())),
+            )
+        }
+    }
+
+    /// A window in front with the user before it, and what the daemon hears of it.
     fn window(cx: &mut TestAppContext) -> (Entity<Pushes>, Said, &mut VisualTestContext) {
         let said = Said::default();
         let to = said.clone();
-        let (pushes, cx) = cx.add_window_view(|window, cx| {
+        let (stage, cx) = cx.add_window_view(|window, cx| {
             let tell: Tell = Box::new(move |v, _| to.borrow_mut().push(v));
-            Pushes::telling(Some(tell), window, cx)
+            Stage(cx.new(|cx| Pushes::telling(Some(tell), window, cx)))
         });
+        let pushes = stage.read_with(cx, |s, _| s.0.clone());
+        cx.simulate_resize(size(px(400.), px(300.)));
         cx.update(|window, _| window.activate_window());
+        pushes.update(cx, |p, cx| p.touched(cx));
         cx.run_until_parked();
         (pushes, said, cx)
     }
@@ -234,6 +330,52 @@ mod tests {
             low: Some(left < 20),
             again,
         }
+    }
+
+    #[gpui::test]
+    fn a_user_who_does_nothing_in_the_window_for_two_minutes_has_left(cx: &mut TestAppContext) {
+        let (pushes, said, cx) = window(cx);
+        pushes.update(cx, |p, cx| p.shows(Some(Id(1)), cx));
+        said.take();
+        let pass = |secs, cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_secs(secs));
+            cx.run_until_parked();
+            said.take()
+        };
+        assert!(pass(119, cx).is_empty());
+        assert_eq!(pass(2, cx), [here(Id(1), false)]);
+        assert!(pass(600, cx).is_empty(), "said once");
+
+        // the first place of the pointer is no move
+        let at = |x| point(px(x), px(20.));
+        cx.simulate_mouse_move(at(20.), None, Modifiers::default());
+        cx.simulate_mouse_move(at(20.), None, Modifiers::default());
+        assert!(said.take().is_empty(), "it lies still");
+        cx.simulate_mouse_move(at(30.), None, Modifiers::default());
+        assert_eq!(said.take(), [here(Id(1), true)]);
+
+        // signs that come in time are not said one by one
+        for x in 0..5 {
+            assert!(pass(100, cx).is_empty());
+            cx.simulate_mouse_move(at(40. + x as f32), None, Modifiers::default());
+        }
+        assert!(pass(119, cx).is_empty());
+        assert_eq!(pass(2, cx), [here(Id(1), false)]);
+
+        cx.simulate_mouse_down(at(30.), MouseButton::Left, Modifiers::default());
+        assert_eq!(said.take(), [here(Id(1), true)], "a click");
+        assert_eq!(pass(121, cx).len(), 1);
+        cx.simulate_event(ScrollEvent {
+            position: at(30.),
+            ..Default::default()
+        });
+        assert_eq!(said.take(), [here(Id(1), true)], "a scroll");
+
+        // a sign in a window that is not in front changes nothing
+        cx.deactivate_window();
+        assert_eq!(said.take(), [here(Id(1), false)]);
+        cx.simulate_mouse_move(at(90.), None, Modifiers::default());
+        assert!(said.take().is_empty());
     }
 
     #[test]
