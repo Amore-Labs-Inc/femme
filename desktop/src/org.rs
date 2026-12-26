@@ -228,21 +228,23 @@ impl Org {
         }
         crate::usage::used("org: switch", cx);
         cx.notify();
-        self.turned.moved(person, to);
+        let click = self.turned.moved(person, to);
         let sent = self.post("talk", json!({"person": person, "to": to}), cx);
-        let (person, to) = (person.to_owned(), to.to_owned());
+        let person = person.to_owned();
         cx.spawn(async move |this, cx| {
             let answer = sent.await;
             if let Ok(v) = &answer {
                 let rev = v["rev"].as_u64();
-                this.update(cx, |t, _| t.turned.taken(&person, &to, rev))
+                this.update(cx, |t, _| t.turned.taken(&person, click, rev))
                     .ok();
             }
             if answer.is_err() {
                 this.update(cx, |t, cx| {
-                    t.turned.forget(&person, &to);
+                    if !t.turned.refused(&person, click) {
+                        return;
+                    }
                     let p = t.data.as_mut().and_then(|d| d.person_mut(&person));
-                    if let Some(p) = p.filter(|p| p.to == to) {
+                    if let Some(p) = p {
                         p.to = was;
                         cx.notify();
                     }
