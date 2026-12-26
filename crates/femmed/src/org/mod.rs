@@ -25,6 +25,8 @@ mod solo;
 mod switch_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod together_tests;
 mod turns;
 pub(crate) mod waiting;
 
@@ -499,7 +501,7 @@ pub(crate) fn view(d: &Daemon) -> Value {
         let talks: BTreeMap<&str, Vec<Value>> = st
             .talks
             .iter()
-            .map(|(p, all)| (p.as_str(), all.iter().map(Talk::shown).collect()))
+            .map(|(p, all)| (p.as_str(), all.iter().map(|t| t.shown(all)).collect()))
             .collect();
         json!({
             "v": 1, "rev": st.rev, "people": people, "filed": filed, "talks": talks,

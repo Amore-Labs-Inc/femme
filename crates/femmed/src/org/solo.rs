@@ -66,6 +66,9 @@ pub(crate) struct Talk {
     pub said: Vec<Words>,
     /// Why there is no answer.
     pub why: Option<String>,
+    /// The message in the lead's chat that has the answer to this one too.
+    #[serde(default)]
+    pub with: Option<String>,
     /// What it was sent under, newest send only.
     #[serde(default)]
     pub op: Option<String>,
@@ -85,10 +88,21 @@ impl Talk {
         !self.text.is_empty() || !self.files.is_empty()
     }
 
-    pub(super) fn shown(&self) -> Value {
+    /// As the apps read it; `all` are the talks it stands among.
+    pub(super) fn shown(&self, all: &[Talk]) -> Value {
+        let has = |item: &String| {
+            let mut others = all.iter().filter(|t| t.id != self.id && t.asked());
+            others.find(|t| t.items.contains(item)).map(|t| &t.id)
+        };
+        // empty: a round, or a message the user went elsewhere with
+        let with = self
+            .with
+            .as_ref()
+            .map(|w| has(w).map_or("", String::as_str));
         json!({
             "id": self.id, "seat": self.seat, "text": self.text, "files": self.files,
             "at": self.at, "state": self.state, "said": self.said, "why": self.why,
+            "with": with,
         })
     }
 }
@@ -269,6 +283,7 @@ pub(super) fn say(
         state: Doing::Waiting,
         said: Vec::new(),
         why: None,
+        with: None,
         op: None,
         items: Vec::new(),
         blobs: blobs.clone(),
@@ -623,8 +638,16 @@ fn take(st: &mut State, person: &str, seat: &str, t: &Turn) {
     if t.failed && outbox::is_owed(st, t.op.as_deref()) {
         return;
     }
-    let said: Vec<Words> = t
-        .said
+    // an answer it shares with a message the user can see is shown there. The worker's report or the
+    // like that it was read together with is not to be seen: the answer stands here
+    let (mut with, mut shared) = (None, None);
+    match &t.with {
+        Some(w) if w.is_unseen() => shared = Some(&w.said),
+        Some(w) => with = Some(w.item.clone()),
+        None => {}
+    }
+    let said: Vec<Words> = shared
+        .unwrap_or(&t.said)
         .iter()
         // an agent at its limit says so as an answer too
         .filter(|l| !matches!(&t.end, Some(End::Error(e)) if e.trim() == l.text.trim()))
@@ -639,6 +662,7 @@ fn take(st: &mut State, person: &str, seat: &str, t: &Turn) {
         (_, false) => (Doing::Working, None),
         (Some(End::Stopped), _) => (Doing::Stopped, None),
         (Some(End::Error(e)), _) => (Doing::Failed, Some(e.clone())),
+        _ if with.is_some() => (Doing::Done, None),
         _ if said.is_empty() => (Doing::Done, Some(t.why())),
         _ => (Doing::Done, None),
     };
@@ -646,6 +670,11 @@ fn take(st: &mut State, person: &str, seat: &str, t: &Turn) {
         return;
     }
     let all = st.talks.entry(person.to_owned()).or_default();
+    if t.lent {
+        // it may have stood by itself while the turn went on
+        all.retain(|x| x.asked() || !x.items.contains(&t.item));
+        return;
+    }
     let mine = all.iter_mut().find(|x| {
         x.seat == seat && (x.items.contains(&t.item) || (t.op.is_some() && x.op == t.op))
     });
@@ -658,7 +687,7 @@ fn take(st: &mut State, person: &str, seat: &str, t: &Turn) {
             if x.state == Doing::Failed && state == Doing::Waiting {
                 return;
             }
-            (x.state, x.said, x.why) = (state, said, why);
+            (x.state, x.said, x.why, x.with) = (state, said, why, with);
         }
         return;
     }
@@ -690,6 +719,7 @@ fn take(st: &mut State, person: &str, seat: &str, t: &Turn) {
             state,
             said,
             why: why.filter(|_| t.kind == Asked::User || state == Doing::Failed),
+            with,
             op: t.op.clone(),
             items: vec![t.item.clone()],
             blobs: Vec::new(),

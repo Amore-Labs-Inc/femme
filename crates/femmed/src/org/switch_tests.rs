@@ -145,7 +145,12 @@ impl Lead {
             );
             if !*unread.lock().unwrap() {
                 d.write_items(|tx, now, out| {
-                    crate::sent::reconcile(tx, sid, &Item { ts: now, ..read }, out)
+                    let read = Item { ts: now, ..read };
+                    // as the daemon does it: what was not saved, a command, is a row of its own
+                    if !crate::sent::reconcile(tx, sid, &read, out)? {
+                        out.push(tx.put_item(&read)?);
+                    }
+                    Ok(())
                 })?;
             }
             got.lock().unwrap().push(Got { text, before });
@@ -194,6 +199,13 @@ impl Lead {
             crate::sent::reconcile(tx, self.sid, &echo, out)
         };
         assert!(self.d.write_items(pair).unwrap());
+    }
+
+    /// Another process runs the chat from now on, without anybody having seen the last one end.
+    pub fn runs_in(&self, name: &str) {
+        let saved = json!({ "run": name }).to_string();
+        let set = |tx: &mut femme_store::Tx<'_>, _| tx.set_agent_state(self.sid, 0, &saved);
+        self.d.write(set).unwrap();
     }
 
     pub fn does_not_read(&self) {
@@ -247,7 +259,8 @@ impl Lead {
     }
 
     pub fn ends(&self, stop: Value) {
-        let body = json!({ "stop": stop });
+        let run = self.d.store.read(|c| Ok(crate::sent::run_of(c, self.sid)));
+        let body = json!({ "stop": stop, "run": run.unwrap() });
         row(&self.d, self.sid, &new_id(), ItemKind::TurnEnd, body);
         let idle = |s: &mut Session| s.status = SessionStatus::Idle;
         self.d.update(self.sid, idle).unwrap();
