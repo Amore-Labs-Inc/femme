@@ -172,7 +172,9 @@ mod tests {
                 composer.update(cx, |c, cx| {
                     c.disk = None;
                     c.set_say(sid, say, cx);
-                    c.ensure_input(window, cx);
+                    // as the first drawing does
+                    let input = c.ensure_input(window, cx);
+                    c.sync_input(&input, window, cx);
                 });
                 composer
             });
