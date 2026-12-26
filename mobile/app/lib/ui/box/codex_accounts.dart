@@ -144,7 +144,12 @@ class _CodexAccountsSectionState extends State<CodexAccountsSection>
       context: context,
       builder: (ctx) => CupertinoAlertDialog(
         title: Text('Remove ${a.title}?'),
-        content: const Text('Its sign-in is deleted from the box.'),
+        content: Text(
+          a.active
+              ? 'Its sign-in is deleted from the box. Codex goes on with '
+                    'another account, or is signed out when this is the only one.'
+              : 'Its sign-in is deleted from the box.',
+        ),
         actions: [
           CupertinoDialogAction(
             onPressed: () => Navigator.pop(ctx, false),
@@ -240,7 +245,7 @@ class _CodexAccountsSectionState extends State<CodexAccountsSection>
               caps: _capOf(a),
               onSwitch: a.active ? null : () => _switch(a),
               onDisable: () => _disable(a),
-              onRemove: a.active ? null : () => _remove(a),
+              onRemove: () => _remove(a),
               onCap: (v) => _setCap(a.number, v),
             ),
         if (codex != null)
