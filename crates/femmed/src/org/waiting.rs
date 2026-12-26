@@ -80,6 +80,8 @@ impl Waiting {
             if i.kind == ItemKind::TurnEnd {
                 let body = i.body.as_deref().unwrap_or_default();
                 let body: Value = serde_json::from_str(body).unwrap_or_default();
+                // one of theirs that waited may have begun it
+                w.user_here |= users;
                 queued = queued.saturating_sub(1);
                 users &= queued > 0;
                 silent = true;

@@ -1101,7 +1101,8 @@ impl Actor {
                 model: back,
                 effort: Some(own_effort(d, row.effort)),
                 command: text.trim().to_owned(),
-                id: id.map(str::to_owned),
+                // a command is not saved, so it comes without an id: one that is not FEMME's
+                id: Some(id.map_or_else(femme_agents::uuid_v4, str::to_owned)),
                 resume: false,
                 compacted: false,
             });
@@ -1888,7 +1889,7 @@ impl Actor {
         let body: Value = serde_json::from_str(&body).unwrap_or_default();
         self.ending = match body["text"].as_str() {
             Some(said) => crate::router::asks::ending(&d.cfg, self.sid, said).await,
-            None => Ending::Unsure,
+            None => Ending::Unread,
         };
     }
 
@@ -5737,6 +5738,8 @@ mod tests {
         rig.a.recompact_step(&rig.d).await;
         assert!(rig.a.recompact.is_none());
         assert_eq!(held(&rig)[4..], ["/effort xhigh", typed, "/effort auto"]);
+        let marks: Vec<bool> = rig.a.driver.held_prompts().iter().map(ours).collect();
+        assert_eq!(marks[4..], [true, false, true], "the command is the user's");
         assert_eq!(rig.d.session(SID).unwrap().status, SessionStatus::Idle);
     }
 
@@ -6649,6 +6652,39 @@ mod tests {
         assert_eq!(goes_on(&mut rig, &rx, RESUME, "done").await, finished);
         restarted(&mut rig).await;
         assert_eq!(goes_on(&mut rig, &rx, RESUME, "done").await, finished);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_compaction_and_a_restart_in_the_users_waiting_turn_leave_it_theirs() {
+        let report =
+            "[from FEMME chat work02; answer with: femmed send work02 \"<text>\"]\nit is out";
+        let finished = Some("finished (fix-ci)".to_owned());
+        let (mut rig, rx) = org_rig(None, |st| seat(st, SID)).await;
+        assert_eq!(told(&mut rig, &rx, report).await, finished, "the hour's");
+        async fn feed(rig: &mut Rig, lines: String) {
+            let at = rig.a.recv_end;
+            rig.a.ingest(&rig.d, at, Bytes::from(lines)).await;
+        }
+        let read = |uuid: &str, text: &str| {
+            let line = json!({"type": "user", "isReplay": true, "uuid": uuid,
+                "message": {"role": "user", "content": text}});
+            format!("{line}\n")
+        };
+        // sent into a running turn, it begins the next one, which the compaction stops
+        feed(&mut rig, read("u-docs", "and the docs?")).await;
+        told(&mut rig, &rx, report).await;
+        feed(&mut rig, turn_lines("m-cut", "on it")).await;
+        pushed(&rx);
+        for step in ["/effort xhigh", "/compact", "/effort high"] {
+            assert_eq!(goes_on(&mut rig, &rx, step, "ok").await, None);
+        }
+        let lines = turn_lines("m-docs", "done");
+        let (says, ends) = lines.split_once('\n').unwrap();
+        let goes_on = read(&sent::our_id(), RESUME);
+        feed(&mut rig, format!("{goes_on}{says}\n")).await;
+        restarted(&mut rig).await;
+        feed(&mut rig, ends.to_owned()).await;
+        assert_eq!(pushed(&rx), finished);
     }
 
     #[tokio::test(flavor = "multi_thread")]
