@@ -23,7 +23,7 @@ const COMPACT_MODEL: &str = "haiku";
 const COMPACT_EFFORT: &str = "/effort xhigh";
 
 /// What the chat is told once it is compacted: the turn the compaction stopped goes on.
-pub(super) const RESUME: &str = "Continue from where you left off.";
+pub(crate) const RESUME: &str = "Continue from where you left off.";
 
 /// A Claude chat being compacted on Haiku, and what it goes back to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

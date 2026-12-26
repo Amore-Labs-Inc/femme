@@ -39,6 +39,7 @@ use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::Instant;
 
+pub(crate) use self::recompact::RESUME;
 use self::recompact::{is_compact, own_effort, Recompact, Step};
 use crate::config::Config;
 use crate::core::CoreError;
@@ -6524,6 +6525,29 @@ mod tests {
         assert_eq!(told(&mut rig, &rx, "Build the thing.").await, None);
         restarted(&mut rig).await;
         assert_eq!(told(&mut rig, &rx, peer).await, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_worker_femme_compacted_is_still_its_managers() {
+        let boss = "[from FEMME chat boss01; answer with: femmed send boss01 \"<text>\"]\nfix it";
+        let note = "<task-notification>done</task-notification>";
+        let worker = |st: &mut crate::org::State| {
+            seat(st, BOSS);
+            st.filed.insert(SID, "femme".into());
+        };
+        let (mut rig, rx) = org_rig(None, worker).await;
+        assert_eq!(told(&mut rig, &rx, boss).await, None);
+        assert_eq!(told(&mut rig, &rx, RESUME).await, None);
+        assert_eq!(told(&mut rig, &rx, note).await, None);
+        restarted(&mut rig).await;
+        assert_eq!(told(&mut rig, &rx, note).await, None, "after a restart too");
+
+        // what the user asked for stays theirs over a compaction
+        let finished = Some("finished (fix-ci)".to_owned());
+        assert_eq!(told(&mut rig, &rx, "and the docs?").await, finished);
+        assert_eq!(told(&mut rig, &rx, RESUME).await, finished);
+        restarted(&mut rig).await;
+        assert_eq!(told(&mut rig, &rx, RESUME).await, finished);
     }
 
     #[tokio::test(flavor = "multi_thread")]

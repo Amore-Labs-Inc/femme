@@ -10,6 +10,7 @@ use serde_json::Value;
 use super::filing::STAYS;
 use super::State;
 use crate::daemon::Daemon;
+use crate::headless::RESUME;
 
 /// Whose a message is, as far as the work goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,7 +21,14 @@ enum Whose {
     /// Another chat, a background task's result, a note of FEMME's: the work in hand goes on, for
     /// whoever waited for it.
     Other,
+    /// A setting or a compaction ([`CHORES`]), typed or FEMME's own: no work at all.
+    Chore,
+    /// FEMME has the turn go on that a compaction stopped ([`RESUME`]).
+    Resume,
 }
+
+/// The commands that give a chat no work.
+const CHORES: [&str; 3] = ["/effort", "/compact", "/model"];
 
 /// How many of a chat's newest messages and turn ends tell who gave it the work it is at.
 const BACK: usize = 200;
@@ -35,6 +43,13 @@ pub(crate) struct Waiting {
     /// The turn that ended last was not the user's: another chat's word, a background result or
     /// nothing at all began it.
     woken: bool,
+    /// The user spoke in the last turn that was more than a chore.
+    user_before: bool,
+    /// What the turn that runs has read: a chore, and anything else.
+    chore: bool,
+    spoken: bool,
+    /// The turn that ended last was a chore and nothing else.
+    chore_done: bool,
     /// The chat has read a message, as far as is known.
     begun: bool,
 }
@@ -75,8 +90,8 @@ impl Waiting {
                 let whose = whose(d, sid, &i.preview, peer, || task && !w.begun);
                 queued += 1;
                 silent = false;
-                users |= whose == Whose::User;
                 w.read(whose);
+                users |= whose == Whose::User || whose == Whose::Resume && w.user_before;
             }
         }
         // a turn with no message of its own may be the user's too: one push too many is fine, one of
@@ -94,16 +109,25 @@ impl Waiting {
     }
 
     fn read(&mut self, whose: Whose) {
-        self.begun = true;
+        self.chore |= whose == Whose::Chore;
+        self.spoken |= whose != Whose::Chore;
+        self.begun |= !matches!(whose, Whose::Chore | Whose::Resume);
         match whose {
             Whose::User => (self.manager, self.user_here) = (false, true),
             Whose::Manager => self.manager = !self.user_here,
-            Whose::Other => {}
+            Whose::Resume => self.user_here |= self.user_before,
+            Whose::Other | Whose::Chore => {}
         }
     }
 
     /// The turn ended, `well` or with an error.
     pub(crate) fn turn_ended(&mut self, well: bool) {
+        let chore = std::mem::take(&mut self.chore) && !self.spoken;
+        self.spoken = false;
+        self.chore_done = chore && well;
+        if !chore {
+            self.user_before = self.user_here;
+        }
         // when no message of it is known, it is not known who began the turn
         self.woken = well && self.begun && !self.user_here;
         self.user_here = false;
@@ -113,6 +137,11 @@ impl Waiting {
     /// Whether the manager waits, and the user hears of it from them.
     pub(crate) fn manager(&self) -> bool {
         self.manager
+    }
+
+    /// Whether the turn that ended only set something or compacted the chat: no news for anyone.
+    pub(crate) fn chore(&self) -> bool {
+        self.chore_done
     }
 
     /// Whether the turn that ended, ended well and without the user in it.
@@ -133,6 +162,12 @@ fn whose(d: &Daemon, sid: Sid, text: &str, peer: bool, task: impl FnOnce() -> bo
     // the user pressed a button, and the turn answers what they had said
     if text.starts_with(STAYS) {
         return Whose::User;
+    }
+    if text == RESUME {
+        return Whose::Resume;
+    }
+    if CHORES.contains(&text.split_whitespace().next().unwrap_or_default()) {
+        return Whose::Chore;
     }
     // a compaction's summary is no message
     let notes = [
@@ -232,6 +267,35 @@ mod tests {
             after(&[&[User, Manager], &[Manager]]),
             "the next turn is the manager's"
         );
+    }
+
+    #[test]
+    fn a_compaction_changes_neither_whose_the_work_is_nor_whose_the_turn() {
+        use Whose::*;
+        for (from, woken) in [(User, false), (Manager, true), (Other, true)] {
+            let mut w = Waiting::default();
+            w.read(from);
+            w.turn_ended(true);
+            let manager = w.manager();
+            for _ in 0..3 {
+                w.read(Chore);
+                w.turn_ended(true);
+                assert!(w.chore(), "a step of its own");
+            }
+            w.read(Resume);
+            w.turn_ended(true);
+            assert!(!w.chore());
+            assert_eq!((w.manager(), w.woken()), (manager, woken), "{from:?}");
+        }
+        // a command that is read beside a message, or fails, is not all there was
+        let mut w = Waiting::default();
+        w.read(Chore);
+        w.read(User);
+        w.turn_ended(true);
+        assert!(!w.chore());
+        w.read(Chore);
+        w.turn_ended(false);
+        assert!(!w.chore());
     }
 
     #[test]
