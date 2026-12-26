@@ -128,6 +128,19 @@ pub(crate) fn plain(why: String) -> String {
     why
 }
 
+/// A chat that takes no message now, for which the daemon has only a code.
+const NOT_NOW: &str =
+    "The chat takes no message right now: it is starting, or waits for your answer to a question.";
+
+/// The daemon's refusal in its words: the code before them is for programs.
+pub(crate) fn refused(why: &RequestError) -> String {
+    match why {
+        RequestError::Server { msg, .. } if msg == "agent_not_ready" => NOT_NOW.to_owned(),
+        RequestError::Server { msg, .. } => msg.clone(),
+        why => why.to_string(),
+    }
+}
+
 /// Whose box `body` comes from.
 fn person(body: &Value) -> &str {
     body["person"].as_str().unwrap_or_default()
@@ -149,6 +162,7 @@ fn all<'a>(org: &'a Org, body: &Value) -> impl Iterator<Item = (String, &'a str)
 
 #[cfg(test)]
 mod tests {
+    use femme_proto::rpc::ErrCode;
     use serde_json::json;
 
     use super::*;
@@ -168,6 +182,19 @@ mod tests {
 
     fn said(to: &str, text: &str) -> Value {
         json!({ "person": "femme", "to": to, "text": text, "files": [] })
+    }
+
+    #[test]
+    fn a_refusal_shows_no_code() {
+        let of = |code, msg: &str| {
+            let msg = msg.to_owned();
+            refused(&RequestError::Server { code, msg })
+        };
+        let words = "the chat did not start, so it did not get this message.";
+        assert_eq!(of(ErrCode::Internal, words), words);
+        assert_eq!(of(ErrCode::Bad, "a: b"), "a: b");
+        assert_eq!(of(ErrCode::Busy, "agent_not_ready"), NOT_NOW);
+        assert_eq!(plain(refused(&RequestError::Timeout)), UNANSWERED);
     }
 
     /// Whether `sent` counts as not sent when its answer fails.

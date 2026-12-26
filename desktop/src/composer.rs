@@ -2042,7 +2042,7 @@ fn request_as(
     let sent = rt.spawn(async move { client.request_as(op, req).await });
     cx.spawn(async move |_, _| match sent.await {
         Ok(Ok(resp)) => Ok(resp),
-        Ok(Err(why)) => Err(why.to_string()),
+        Ok(Err(why)) => Err(unsure::refused(&why)),
         Err(why) => Err(why.to_string()),
     })
 }
@@ -2057,7 +2057,7 @@ fn request(net: &Entity<Net>, req: Req, cx: &mut Context<Composer>) -> Task<Resu
     let sent = rt.spawn(async move { client.request(req).await });
     cx.spawn(async move |_, _| match sent.await {
         Ok(Ok(resp)) => Ok(resp),
-        Ok(Err(why)) => Err(why.to_string()),
+        Ok(Err(why)) => Err(unsure::refused(&why)),
         Err(why) => Err(why.to_string()),
     })
 }
