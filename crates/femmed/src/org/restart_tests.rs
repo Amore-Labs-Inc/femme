@@ -133,6 +133,39 @@ async fn a_message_lost_while_the_chat_is_at_work_is_sent_when_it_rests() {
     assert_eq!(texts(&p.opus), ["first", "second"]);
 }
 
+/// It waits for the user's answer to a question, for as long as that takes: the message has its
+/// button, and the one after it is not held up by it.
+#[tokio::test]
+async fn a_message_under_way_to_a_chat_that_asks_does_not_hold_up_the_next() {
+    let (p, _) = saved_and_not_handed_over().await;
+    let is = |status| p.d.update(p.opus.sid, |s| s.status = status).unwrap();
+    is(SessionStatus::Blocked);
+    started(&p.d);
+    is_back(&p.d, p.opus.sid);
+    tokio::time::sleep(Duration::from_secs(9)).await;
+    until(|| p.talks()[0]["state"] == "failed").await;
+    assert!(p.talks()[0]["why"]
+        .as_str()
+        .unwrap()
+        .contains("your answer"));
+    until(|| p.opus.got().len() == 1).await;
+    assert_eq!(texts(&p.opus), ["second"]);
+}
+
+/// Its row says that it works and never stops saying so.
+#[tokio::test]
+async fn a_message_under_way_to_a_chat_at_work_for_good_gets_its_button() {
+    let (p, _) = saved_and_not_handed_over().await;
+    let is = |status| p.d.update(p.opus.sid, |s| s.status = status).unwrap();
+    is(SessionStatus::Working);
+    started(&p.d);
+    tokio::time::sleep(Duration::from_secs(14)).await;
+    assert_eq!(p.talks()[0]["state"], "waiting", "not at once");
+    until(|| p.talks()[0]["state"] == "failed").await;
+    until(|| p.opus.got().len() == 1).await;
+    assert_eq!(texts(&p.opus), ["second"]);
+}
+
 /// The chat has not come back yet: its message is still on the list, and nothing is given away.
 #[tokio::test]
 async fn nothing_is_given_while_its_chat_is_not_back() {

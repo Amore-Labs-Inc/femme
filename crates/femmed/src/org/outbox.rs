@@ -36,8 +36,14 @@ const SETTLED: u32 = 40;
 const AWAY: u32 = if cfg!(test) { 60 } else { 480 };
 /// So many looks at one it did not get until that is sure: 3 s.
 const ECHOED: u32 = 12;
+/// So many looks while the chat is at work: 10 minutes. What comes after the message waits behind it
+/// so long, and a row can stay at work for good.
+const BUSY: u32 = if cfg!(test) { 16 } else { 600 };
 /// Why a message stands as not sent, for the user.
 const UNSURE: &str = "FEMME restarted while it was being sent: it may have arrived";
+const ASKS: &str =
+    "FEMME restarted while it was being sent, and the chat waits for your answer to a \
+     question: it may read the message after that";
 const NEVER_SENT: &str = "FEMME restarted before it was sent";
 const GONE: &str = "its message is gone from its chat";
 const TAKEN_BACK: &str = "the message was taken back in its own chat";
@@ -153,7 +159,7 @@ async fn hand_over(d: &Daemon, o: &Owed) -> Result<(), String> {
         if came(d, o.sid, &o.op) {
             match fared(d, o).await {
                 Fared::Got => return Ok(()),
-                Fared::Unsure => return Err(UNSURE.to_owned()),
+                Fared::Unsure(why) => return Err(why.to_owned()),
                 Fared::Missed => {}
             }
         } else if !d
@@ -184,23 +190,31 @@ enum Fared {
     Got,
     /// It never got it, and the row is gone: the message can be sent anew.
     Missed,
-    /// Nobody can tell. Rather once with a button than twice.
-    Unsure,
+    /// Nobody can tell, and why. Rather once with a button than twice.
+    Unsure(&'static str),
 }
 
 /// How the message fared that the last daemon had begun to hand over. The chat says so once it rests
 /// ([`crate::sent::settle`]): at once when it is back, or, where a turn or a compaction still runs,
 /// at its end. Until it is back nothing it said counts, and no time runs. An agent that did get the
-/// message reads it within a moment, and then it was got after all.
+/// message reads it within a moment, and then it was got after all. A chat that waits for the user's
+/// answer is at rest here: that can take days, and what comes after the message would wait as long.
 async fn fared(d: &Daemon, o: &Owed) -> Fared {
-    let row = || row_of(d, o.sid, &o.op).map(|(i, _)| i);
-    let (mut away, mut waits, mut missed) = (0, 0, 0);
-    while away < AWAY && waits < SETTLED {
+    let Some((first, _)) = row_of(d, o.sid, &o.op) else {
+        return Fared::Got;
+    };
+    // that one row from here on: a chat can hold thousands
+    let row = || {
+        let item = |c: &_| femme_store::items::get_item(c, o.sid, &first.item_id);
+        d.store.read(item).ok().flatten()
+    };
+    let (mut away, mut waits, mut missed, mut busy) = (0, 0, 0, 0);
+    while away < AWAY && waits < SETTLED && busy < BUSY {
         let mut look = LOOK;
         let Some(i) = row() else { return Fared::Got };
         match i.status {
             ItemStatus::Pending | ItemStatus::Failed if is_busy(d, o.sid) => {
-                (waits, look) = (0, LOOK_BUSY);
+                (waits, busy, look) = (0, busy + 1, LOOK_BUSY);
             }
             ItemStatus::Pending | ItemStatus::Failed if !d.org.has_come_back(o.sid) => away += 1,
             ItemStatus::Pending => waits += 1,
@@ -210,14 +224,17 @@ async fn fared(d: &Daemon, o: &Owed) -> Fared {
         }
         tokio::time::sleep(look).await;
     }
-    Fared::Unsure
+    match d.session(o.sid).map(|s| s.status) {
+        Ok(SessionStatus::Blocked) => Fared::Unsure(ASKS),
+        _ => Fared::Unsure(UNSURE),
+    }
 }
 
-/// Something still runs in the chat, or it waits for an answer.
+/// Something still runs in the chat.
 fn is_busy(d: &Daemon, sid: Sid) -> bool {
-    use SessionStatus::{Blocked, Starting, Working};
+    use SessionStatus::{Starting, Working};
     let status = d.session(sid).map(|s| s.status);
-    matches!(status, Ok(Starting | Working | Blocked))
+    matches!(status, Ok(Starting | Working))
 }
 
 /// Whether the chat has the message sent under `op`, read or not.
