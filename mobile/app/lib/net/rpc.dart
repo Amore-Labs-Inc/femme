@@ -141,6 +141,11 @@ abstract final class Req {
     'Interrupt': {'sid': sid},
   };
 
+  /// Stops one background task (a shell, a Monitor or an agent) by its id; the turn goes on.
+  static Object taskStop(String sid, String taskId) => {
+    'TaskStop': {'sid': sid, 'task_id': taskId},
+  };
+
   /// Stop right after sending: the newest prompt comes back (`Resp.takenBack`), or the turn is
   /// only interrupted (`Ok`).
   static Object takeBack(String sid) => {

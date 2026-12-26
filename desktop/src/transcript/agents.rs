@@ -3,6 +3,9 @@
 //! the transcript. A chip opens the subagent's own view (its items are the ones whose `parent`
 //! is the call's id). Next to them, one chip per background shell or Monitor of the session
 //! (Claude Code 2.1.327's list of live background tasks), which stay across turns.
+//!
+//! A stop of the turn ends none of the background work, so each piece has a `✕` of its own: a
+//! shell's or Monitor's chip, and the chip of a background agent that still runs ([`stops`]).
 
 use femme_proto::state::{BgTask, ItemKind, ItemStatus};
 
@@ -22,6 +25,9 @@ pub struct Chip {
     pub running: bool,
     /// Unix ms of the call.
     pub since: i64,
+    /// Claude's task id of a background agent (the `agentId` of its launch result): what
+    /// `Req::TaskStop` names. `None` for a foreground agent.
+    pub task: Option<String>,
     /// Launched in the background: its result came at once and its items follow on their own.
     background: bool,
     /// Called by a turn that has ended: it goes as soon as it stops.
@@ -34,10 +40,44 @@ fn spawns(name: &str) -> bool {
 }
 
 /// What the result of a background `Agent` call says (Claude Code): the agent goes on working.
-fn launched(items: &Items, result: &Entry) -> bool {
-    result.item.status != ItemStatus::Failed
-        && matches!(items.parsed(result), Parsed::ToolResult(r)
-            if !r.is_error && r.output.starts_with("Async agent launched"))
+/// `Some` then, with the agent's task id when the result names one ([`agent_id`]).
+fn launched(items: &Items, result: &Entry) -> Option<Option<String>> {
+    if result.item.status == ItemStatus::Failed {
+        return None;
+    }
+    match items.parsed(result) {
+        Parsed::ToolResult(r) if !r.is_error && r.output.starts_with("Async agent launched") => {
+            Some(agent_id(&r.output))
+        }
+        _ => None,
+    }
+}
+
+/// The task id in a background agent's launch result, which reads
+/// `Async agent launched successfully. agentId: a55886d605955716e (internal ID - …)`: the word
+/// after `agentId: `. It is the `task_id` of the agent's `local_agent` entry in the session's
+/// background task list.
+fn agent_id(output: &str) -> Option<String> {
+    let rest = output.split_once("agentId: ")?.1;
+    let id: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .collect();
+    (!id.is_empty()).then_some(id)
+}
+
+/// The task a chip's `✕` stops, with `tasks` the session's live background tasks: its own, when
+/// it runs in the background and Claude lists it as an agent's task. `None` (no `✕`) for a
+/// foreground agent, which only a stop of the turn ends, for one that has finished, and for one
+/// Claude does not list (it has ended, or its list has not come yet).
+pub fn stops(chip: &Chip, tasks: &[BgTask]) -> Option<String> {
+    let id = chip.task.as_ref()?;
+    (chip.running
+        && chip.background
+        && tasks
+            .iter()
+            .any(|t| t.task_type == "local_agent" && t.task_id == *id))
+    .then(|| id.clone())
 }
 
 /// The call an event line says stopped (`femme_agents::items::TaskEnd`).
@@ -90,6 +130,7 @@ pub fn chips(items: &Items) -> Vec<Chip> {
                     running: line.running
                         || (line.result.is_none() && e.item.status != ItemStatus::Failed),
                     since: e.item.ts,
+                    task: None,
                     background: false,
                     earlier: false,
                 });
@@ -99,8 +140,10 @@ pub fn chips(items: &Items) -> Vec<Chip> {
                     continue;
                 };
                 if let Some(c) = out.iter_mut().find(|c| c.id == call) {
-                    c.background = launched(items, e);
+                    let launch = launched(items, e);
+                    c.background = launch.is_some();
                     c.running = c.background;
+                    c.task = launch.flatten();
                 }
             }
             ItemKind::Event => {
@@ -137,7 +180,8 @@ pub struct TaskChip {
 const TASK_LABEL: usize = 40;
 
 /// The chips of the session's background tasks, in Claude's order. A `local_agent` task has
-/// none: it is a subagent, which [`chips`] already shows.
+/// none: it is a subagent, which [`chips`] already shows (with the `✕` that stops it,
+/// [`stops`]).
 pub fn task_chips(tasks: &[BgTask]) -> Vec<TaskChip> {
     tasks
         .iter()
@@ -379,5 +423,97 @@ mod tests {
         assert_eq!(on(&chips(&it)), vec![("b2", false)]);
         it.apply_rows(&[item(13, TurnEnd, "e2", "", Some(r#"{"stop":"done"}"#))]);
         assert!(chips(&it).is_empty());
+    }
+
+    /// What Claude Code answers a background `Agent` call with.
+    const LAUNCH: &str = "Async agent launched successfully. The agent is working in the \
+        background. agentId: a55886d605955716e (internal ID - do not mention to user)";
+
+    #[test]
+    fn the_launch_result_names_the_agents_task() {
+        assert_eq!(agent_id(LAUNCH).as_deref(), Some("a55886d605955716e"));
+        assert_eq!(
+            agent_id("agentId: fix-43_b\nmore").as_deref(),
+            Some("fix-43_b")
+        );
+        assert_eq!(agent_id("Async agent launched successfully"), None);
+        assert_eq!(agent_id("agentId: (none)"), None);
+    }
+
+    #[test]
+    fn a_running_background_agents_chip_stops_its_own_task() {
+        let mut it = Items::new(Some(Id(1)));
+        it.apply_rows(&[
+            call(1, "b1", "bench in the background"),
+            result(2, "b1", LAUNCH),
+            call(3, "b2", "a second one"),
+            result(4, "b2", "Async agent launched successfully. agentId: a-2"),
+        ]);
+        let c = chips(&it);
+        assert_eq!(c[0].task.as_deref(), Some("a55886d605955716e"));
+        let tasks = [
+            bg("sh1", "local_bash", "sleep"),
+            bg(
+                "a55886d605955716e",
+                "local_agent",
+                "bench in the background",
+            ),
+            bg("a-2", "local_agent", "a second one"),
+        ];
+        // each chip names its own task, not the other's
+        assert_eq!(stops(&c[0], &tasks).as_deref(), Some("a55886d605955716e"));
+        assert_eq!(stops(&c[1], &tasks).as_deref(), Some("a-2"));
+    }
+
+    #[test]
+    fn a_foreground_agents_chip_has_no_stop() {
+        let mut it = Items::new(Some(Id(1)));
+        it.apply_rows(&[call(1, "f1", "in the foreground")]);
+        let c = chips(&it);
+        assert!(c[0].running);
+        assert_eq!(c[0].task, None);
+        let tasks = [bg("f1", "local_agent", "in the foreground")];
+        assert_eq!(stops(&c[0], &tasks), None);
+        // nor once it has answered, even if its answer happens to name an agent
+        it.apply_rows(&[result(2, "f1", "done. agentId: f1")]);
+        assert_eq!(stops(&chips(&it)[0], &tasks), None);
+    }
+
+    #[test]
+    fn a_background_agent_claude_does_not_list_has_no_stop() {
+        let mut it = Items::new(Some(Id(1)));
+        it.apply_rows(&[call(1, "b1", "bench"), result(2, "b1", LAUNCH)]);
+        let c = chips(&it);
+        assert!(c[0].running);
+        assert_eq!(stops(&c[0], &[]), None);
+        assert_eq!(stops(&c[0], &[bg("other", "local_agent", "x")]), None);
+        // a shell with the same id is not the agent's task
+        assert_eq!(
+            stops(&c[0], &[bg("a55886d605955716e", "local_bash", "x")]),
+            None
+        );
+        // a launch result that names no agent: nothing to stop it by
+        it.apply_rows(&[
+            call(3, "b2", "old claude"),
+            result(4, "b2", "Async agent launched successfully"),
+        ]);
+        let c = chips(&it);
+        assert!(c[1].running && c[1].task.is_none());
+        assert_eq!(stops(&c[1], &[bg("b2", "local_agent", "x")]), None);
+    }
+
+    #[test]
+    fn a_finished_background_agents_chip_has_no_stop() {
+        let mut it = Items::new(Some(Id(1)));
+        it.apply_rows(&[
+            call(1, "b1", "bench"),
+            result(2, "b1", LAUNCH),
+            ended(3, "b1"),
+        ]);
+        let c = chips(&it);
+        assert!(!c[0].running);
+        // even while Claude's list still has it
+        let tasks = [bg("a55886d605955716e", "local_agent", "bench")];
+        assert_eq!(stops(&c[0], &tasks), None);
     }
 }

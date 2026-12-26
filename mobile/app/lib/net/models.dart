@@ -123,6 +123,18 @@ class Goal {
   };
 }
 
+/// One of Claude's live background tasks: its id (what `Req.taskStop` takes) and its `task_type`
+/// (`local_agent`, `local_bash`, `monitor_*`, ...).
+class BgTask {
+  const BgTask({required this.id, required this.type});
+
+  final String id;
+  final String type;
+
+  /// A background agent: the only kind the stop sheet offers to stop with the turn.
+  bool get isAgent => type == 'local_agent';
+}
+
 class Session {
   const Session({
     required this.id,
@@ -167,9 +179,15 @@ class Session {
   final String? effort;
   final Goal? goal;
 
-  /// The `task_type` of each of Claude's live background tasks (`local_agent`, `local_bash`,
-  /// `monitor_*`, ...), as the daemon's `Session::bg_tasks` lists them: a stop ends them all.
-  final List<String> bgTasks;
+  /// Claude's live background tasks, as the daemon's `Session::bg_tasks` lists them. A stop ends
+  /// only the turn: they all keep running, and each is stopped on its own (`Req.taskStop`).
+  final List<BgTask> bgTasks;
+
+  /// The ids of the background agents (`local_agent`) among [bgTasks].
+  List<String> get bgAgents => [
+    for (final t in bgTasks)
+      if (t.isAgent) t.id,
+  ];
 
   /// What a session is called, as the desktop (`desktop/src/net.rs` `title`): its name, else its
   /// label, else the last component of its folder, else its handle.
@@ -208,7 +226,8 @@ class Session {
     goal: j['goal'] == null ? null : Goal.fromJson(j['goal'] as Json),
     bgTasks: [
       for (final t in (j['bg_tasks'] as List?) ?? const [])
-        if (t is Map) '${t['task_type'] ?? ''}',
+        if (t is Map)
+          BgTask(id: '${t['task_id'] ?? ''}', type: '${t['task_type'] ?? ''}'),
     ],
   );
 
@@ -234,7 +253,7 @@ class Session {
     'goal': goal?.toJson(),
     if (bgTasks.isNotEmpty)
       'bg_tasks': [
-        for (final t in bgTasks) {'task_type': t},
+        for (final t in bgTasks) {'task_id': t.id, 'task_type': t.type},
       ],
   };
 }

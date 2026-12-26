@@ -6,12 +6,15 @@
 //! open (a panel, a card, the `/` menu), the keyboard comes back to the message box, and without
 //! this the repeats would interrupt the turn. Pure, so the decision is tested without gpui.
 //!
-//! A stop ends the session's background work too (Claude Code stops every background agent and
-//! shell when an app interrupts it), so while there is any, the first Esc only says so
-//! ([`Arm`]) and a second one, within [`CONFIRM`], stops.
+//! A stop ends only the turn. What runs in the background goes on: shells and Monitors always
+//! did, and background agents do since the daemon tells Claude Code that each task can be
+//! stopped on its own. So one Esc stops at once, whatever runs, and each background agent is
+//! stopped by the `✕` of its chip under the transcript. When agents go on after a stop, a line
+//! under the input says so for a moment ([`kept_line`], [`Kept`]).
 
 use std::time::{Duration, Instant};
 
+use femme_proto::rpc::Req;
 use femme_proto::state::BgTask;
 
 /// Esc presses closer together than this are one held key (or a double tap): only the first
@@ -100,66 +103,56 @@ impl Repeats {
     }
 }
 
-/// How long after the first Esc a second one stops a turn that has background work. The second
-/// must also come after [`REPEAT`], or it is read as the first one held.
-pub const CONFIRM: Duration = Duration::from_millis(4000);
+/// How long the line that says what a stop left running shows under the input.
+pub const SHOWN: Duration = Duration::from_millis(4000);
 
-/// What a stop would end besides the turn: `2 background agents`, `1 background shell`,
-/// `3 background tasks` (mixed); `None` when there is nothing in the background.
-pub fn stops_too(tasks: &[BgTask]) -> Option<String> {
-    let n = tasks.len();
-    if n == 0 {
-        return None;
+/// The line under the input after a stop, with `tasks` in the background at that moment:
+/// `stopped · 2 background agents keep running`. Only agents count: `None` when nothing runs or
+/// only shells and Monitors do (those never stopped with a turn, so there is nothing to say).
+pub fn kept_line(tasks: &[BgTask]) -> Option<String> {
+    let n = tasks
+        .iter()
+        .filter(|t| t.task_type == "local_agent")
+        .count();
+    match n {
+        0 => None,
+        1 => Some("stopped · 1 background agent keeps running".to_owned()),
+        n => Some(format!("stopped · {n} background agents keep running")),
     }
-    let all = |ty: &str| tasks.iter().all(|t| t.task_type == ty);
-    let what = if all("local_agent") {
-        "agent"
-    } else if all("local_bash") {
-        "shell"
-    } else {
-        "task"
-    };
-    let s = if n == 1 { "" } else { "s" };
-    Some(format!("{n} background {what}{s}"))
 }
 
-/// The line under the input after a first Esc: what a second one does.
-pub fn arm_line(what: &str) -> String {
-    format!("esc again to stop: {what} stop too")
+/// What a bare Esc that reached the turn does, with `req` what Esc means now (`takeback::esc`)
+/// and `tasks` in the background: the request goes out on this first press, whatever runs
+/// (nothing waits for a second Esc), along with the line to show once the turn is stopped.
+/// `None`: the session is not working, Esc is not for it.
+pub fn stop(req: Option<Req>, tasks: &[BgTask]) -> Option<(Req, Option<String>)> {
+    req.map(|req| (req, kept_line(tasks)))
 }
 
-/// A stop waiting for its second Esc.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Arm {
-    at: Option<Instant>,
+/// The line a stop left under the input, for [`SHOWN`]. Its text is the one of the moment of
+/// the stop: an agent that ends meanwhile does not change it.
+#[derive(Clone, Debug, Default)]
+pub struct Kept {
+    line: Option<(Instant, String)>,
 }
 
-impl Arm {
-    /// An Esc that would stop a turn, at `now`, with `tasks` in the background. True: stop now
-    /// (nothing in the background, or this is the second Esc within [`CONFIRM`]). False: this one
-    /// only arms; the caller shows [`arm_line`].
-    pub fn esc(&mut self, tasks: &[BgTask], now: Instant) -> bool {
-        if tasks.is_empty() {
-            self.at = None;
-            return true;
-        }
-        if self.armed(now) {
-            self.at = None;
-            return true;
-        }
-        self.at = Some(now);
-        false
+impl Kept {
+    /// A turn was stopped at `now` and `line` says what goes on.
+    pub fn set(&mut self, line: String, now: Instant) {
+        self.line = Some((now, line));
     }
 
-    /// Whether a first Esc is waiting (its line shows).
-    pub fn armed(&self, now: Instant) -> bool {
-        self.at
-            .is_some_and(|t| now.saturating_duration_since(t) < CONFIRM)
+    /// The line, while it shows.
+    pub fn line(&self, now: Instant) -> Option<&str> {
+        self.line
+            .as_ref()
+            .filter(|(at, _)| now.saturating_duration_since(*at) < SHOWN)
+            .map(|(_, line)| line.as_str())
     }
 
-    /// Any other key, a send, another chat, the turn's end: the stop is off.
-    pub fn clear(&mut self) {
-        self.at = None;
+    /// A send, another chat: the line goes. Whether there was one.
+    pub fn clear(&mut self) -> bool {
+        self.line.take().is_some()
     }
 }
 
@@ -176,67 +169,71 @@ mod tests {
         }
     }
 
+    const SID: femme_proto::Sid = femme_proto::Id(7);
+
     #[test]
-    fn without_background_work_the_first_esc_stops() {
-        let mut a = Arm::default();
-        assert!(a.esc(&[], Instant::now()));
+    fn the_line_counts_the_agents_that_keep_running() {
+        assert_eq!(
+            kept_line(&[bg("local_agent")]).as_deref(),
+            Some("stopped · 1 background agent keeps running")
+        );
+        assert_eq!(
+            kept_line(&[bg("local_agent"), bg("local_bash"), bg("local_agent")]).as_deref(),
+            Some("stopped · 2 background agents keep running")
+        );
     }
 
     #[test]
-    fn with_background_agents_the_first_esc_only_asks() {
-        let tasks = [bg("local_agent"), bg("local_agent")];
-        let mut a = Arm::default();
+    fn nothing_is_said_about_shells_monitors_or_nothing() {
+        assert_eq!(kept_line(&[]), None);
+        assert_eq!(kept_line(&[bg("local_bash"), bg("monitor_mcp")]), None);
+    }
+
+    #[test]
+    fn the_first_esc_stops_whatever_runs_in_the_background() {
+        let interrupt = Req::Interrupt { sid: SID };
+        let agents = [bg("local_agent"), bg("local_agent")];
+        let shells = [bg("local_bash"), bg("monitor_mcp")];
+        // a press, nothing open, the session working: the stop goes out on this one
+        assert_eq!(owner(Open::default(), false), Esc::Interrupt);
+        for tasks in [&agents[..], &shells[..], &[]] {
+            let (req, _) = stop(Some(interrupt.clone()), tasks).expect("stops at once");
+            assert_eq!(req, interrupt);
+        }
+        // only the line differs
+        assert_eq!(
+            stop(Some(interrupt.clone()), &agents).unwrap().1.as_deref(),
+            Some("stopped · 2 background agents keep running")
+        );
+        assert_eq!(stop(Some(interrupt.clone()), &shells).unwrap().1, None);
+        assert_eq!(stop(Some(interrupt), &[]).unwrap().1, None);
+        // a take-back goes out the same way
+        let back = Req::TakeBack { sid: SID };
+        assert_eq!(stop(Some(back.clone()), &agents).unwrap().0, back);
+        // not working: Esc is not the turn's
+        assert_eq!(stop(None, &agents), None);
+    }
+
+    #[test]
+    fn the_line_shows_for_a_while_and_then_goes() {
+        let mut k = Kept::default();
         let t = Instant::now();
-        assert!(!a.esc(&tasks, t));
-        assert!(a.armed(t));
-        assert_eq!(
-            arm_line(&stops_too(&tasks).unwrap()),
-            "esc again to stop: 2 background agents stop too"
-        );
-        // a second press after the held-key window and within CONFIRM stops
-        let second = t + REPEAT + Duration::from_millis(200);
-        assert!(!Repeats { last: Some(t) }.key(true, second));
-        assert!(a.esc(&tasks, second));
-        assert!(!a.armed(second));
+        assert_eq!(k.line(t), None);
+        k.set(kept_line(&[bg("local_agent")]).unwrap(), t);
+        let line = Some("stopped · 1 background agent keeps running");
+        assert_eq!(k.line(t), line);
+        assert_eq!(k.line(t + SHOWN - Duration::from_millis(1)), line);
+        assert_eq!(k.line(t + SHOWN), None);
     }
 
     #[test]
-    fn a_second_esc_too_late_asks_again() {
-        let tasks = [bg("local_agent")];
-        let mut a = Arm::default();
+    fn a_send_or_another_chat_takes_the_line_away() {
+        let mut k = Kept::default();
         let t = Instant::now();
-        assert!(!a.esc(&tasks, t));
-        assert!(!a.armed(t + CONFIRM));
-        assert!(!a.esc(&tasks, t + CONFIRM));
-        assert!(a.esc(&tasks, t + CONFIRM + REPEAT));
-    }
-
-    #[test]
-    fn anything_else_clears_the_ask() {
-        let tasks = [bg("local_bash")];
-        let mut a = Arm::default();
-        let t = Instant::now();
-        assert!(!a.esc(&tasks, t));
-        a.clear();
-        assert!(!a.armed(t));
-        assert!(!a.esc(&tasks, t + REPEAT + REPEAT));
-    }
-
-    #[test]
-    fn the_line_names_what_stops() {
-        assert_eq!(stops_too(&[]), None);
-        assert_eq!(
-            stops_too(&[bg("local_agent")]).as_deref(),
-            Some("1 background agent")
-        );
-        assert_eq!(
-            stops_too(&[bg("local_bash"), bg("local_bash")]).as_deref(),
-            Some("2 background shells")
-        );
-        assert_eq!(
-            stops_too(&[bg("local_agent"), bg("monitor_mcp"), bg("local_bash")]).as_deref(),
-            Some("3 background tasks")
-        );
+        k.set("stopped · 1 background agent keeps running".into(), t);
+        assert!(k.clear());
+        assert_eq!(k.line(t), None);
+        assert!(!k.clear());
     }
 
     fn only(set: impl FnOnce(&mut Open)) -> Open {

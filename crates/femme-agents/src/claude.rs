@@ -2351,7 +2351,11 @@ impl Driver for ClaudeDriver {
         self.sid = l.resume.clone().or_else(|| Some(self.planned.clone()));
         self.awaiting_init = true;
         self.live = true;
-        out.line(&json!({"type":"control_request","request_id":INIT_ID,"request":{"subtype":"initialize"}}));
+        // `perTaskStopAffordance`: we can stop a single task (`stop_task`), so an interrupt ends
+        // only the turn. Without it the CLI fails closed: every interrupt also ends the chat's
+        // background agents and workflows (checked on 2.1.358: gone within 40 ms).
+        out.line(&json!({"type":"control_request","request_id":INIT_ID,
+            "request":{"subtype":"initialize","perTaskStopAffordance":true}}));
     }
 
     fn attach(&mut self, _: &Launch, a: &Attach, _: &mut Out) {
@@ -4178,6 +4182,22 @@ mod tests {
             "uuid":"u2","session_id":"s"}),
         );
         assert_eq!(ev, [AgentEvent::BackgroundTasks(Vec::new())]);
+    }
+
+    /// An interrupt spares the background agents only when the app said at `initialize` that it
+    /// can stop a single task.
+    #[test]
+    fn the_first_line_says_single_tasks_can_be_stopped() {
+        let mut d = ClaudeDriver::new();
+        let mut out = Out::default();
+        d.on_start(&Launch::default(), &mut out);
+        let first = out.stdin.split(|b| *b == b'\n').next().unwrap();
+        let line: Value = serde_json::from_slice(first).unwrap();
+        assert_eq!(
+            line,
+            json!({"type":"control_request","request_id":INIT_ID,
+                "request":{"subtype":"initialize","perTaskStopAffordance":true}})
+        );
     }
 
     /// `stop_task` and `get_task_output` are one control request each; the output's

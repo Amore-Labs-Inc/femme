@@ -317,11 +317,16 @@ class _ComposerState extends State<Composer> {
   /// Stop: only once confirmed ([confirmStop]), so a stray tap next to send stops nothing.
   Future<void> _interrupt() async {
     HapticFeedback.mediumImpact();
-    if (!await confirmStop(context, _session?.bgTasks ?? const []) ||
-        !mounted) {
-      return;
-    }
+    final agents = _session?.bgAgents ?? const <String>[];
+    final stop = await confirmStop(context, agents.length);
+    if (stop == null || !mounted) return;
     final chat = ChatScope.of(context);
+    await _stopTurn(chat);
+    if (stop == Stop.agentsToo) await _stopAgents(chat, agents);
+  }
+
+  /// Ends the turn only. A prompt just sent comes back to edit instead (`TakeBack`).
+  Future<void> _stopTurn(ChatController chat) async {
     final items = Femme.of(context).store.items(widget.sid);
     if (_session?.agent == Agent.claude && takesBack(items)) {
       try {
@@ -340,14 +345,25 @@ class _ComposerState extends State<Composer> {
     if (err != null && mounted) toast(context, 'interrupt failed: $err');
   }
 
+  /// Stops each background agent on its own (`TaskStop`): the interrupt leaves them running.
+  Future<void> _stopAgents(ChatController chat, List<String> agents) async {
+    for (final id in agents) {
+      final err = await chat.run(Req.taskStop(widget.sid, id));
+      if (err != null && mounted) {
+        toast(context, 'stopping an agent failed: $err');
+      }
+    }
+  }
+
   /// Long-press on send/steer: stops the turn and sends now, once confirmed ([confirmStop]).
   Future<void> _interruptThenSend() async {
     HapticFeedback.mediumImpact();
-    if (!await confirmStop(context, _session?.bgTasks ?? const []) ||
-        !mounted) {
-      return;
-    }
+    final agents = _session?.bgAgents ?? const <String>[];
+    final stop = await confirmStop(context, agents.length);
+    if (stop == null || !mounted) return;
+    final chat = ChatScope.of(context);
     await _send(interrupt: true);
+    if (stop == Stop.agentsToo) await _stopAgents(chat, agents);
   }
 
   Future<void> _attach() async {
@@ -583,46 +599,42 @@ class _IconBtn extends StatelessWidget {
   );
 }
 
-/// What a stop ends besides the turn, as the desktop says it (`composer/esc.rs` `stops_too`):
-/// `2 background agents stop too.`, `1 background shell stops too.`, `3 background tasks stop
-/// too.` (mixed); with nothing in the background, the general warning.
-String stopsToo(List<String> tasks) {
-  final n = tasks.length;
-  if (n == 0) return 'Background agents stop too.';
-  final what = tasks.every((t) => t == 'local_agent')
-      ? 'agent'
-      : tasks.every((t) => t == 'local_bash')
-      ? 'shell'
-      : 'task';
-  return n == 1
-      ? '1 background $what stops too.'
-      : '$n background ${what}s stop too.';
-}
+/// What the stop sheet's "Stop" ends: the turn only, or the background agents with it.
+enum Stop { turn, agentsToo }
 
-/// Asks before a turn is stopped: Claude Code stops the session's background work with it
-/// ([tasks]: their `task_type`s, counted in the message), so a stop is never one stray tap. True
-/// only for "Stop"; Cancel or a tap outside is false.
-Future<bool> confirmStop(
-  BuildContext context, [
-  List<String> tasks = const [],
-]) async {
-  final yes = await showCupertinoModalPopup<bool>(
-    context: context,
-    builder: (ctx) => CupertinoActionSheet(
-      title: const Text('Stop this turn?'),
-      message: Text(stopsToo(tasks)),
-      actions: [
-        CupertinoActionSheetAction(
-          isDestructiveAction: true,
-          onPressed: () => Navigator.pop(ctx, true),
-          child: const Text('Stop'),
+/// The sheet's second choice, with [agents] background agents running (one or more).
+String stopAgentsToo(int agents) => agents == 1
+    ? 'Stop, and the background agent too'
+    : 'Stop, and the $agents background agents too';
+
+/// Asks before a turn is stopped, so a stop is never one stray tap. A stop ends only the turn:
+/// with [agents] background agents (`local_agent`) running the sheet says they keep running and
+/// offers to stop them too; shells and Monitors always outlive a stop and are not mentioned.
+/// Null for Cancel or a tap outside.
+Future<Stop?> confirmStop(BuildContext context, [int agents = 0]) =>
+    showCupertinoModalPopup<Stop>(
+      context: context,
+      builder: (ctx) => CupertinoActionSheet(
+        title: const Text('Stop this turn?'),
+        message: agents > 0
+            ? const Text('Background agents keep running.')
+            : null,
+        actions: [
+          CupertinoActionSheetAction(
+            isDestructiveAction: true,
+            onPressed: () => Navigator.pop(ctx, Stop.turn),
+            child: const Text('Stop'),
+          ),
+          if (agents > 0)
+            CupertinoActionSheetAction(
+              isDestructiveAction: true,
+              onPressed: () => Navigator.pop(ctx, Stop.agentsToo),
+              child: Text(stopAgentsToo(agents)),
+            ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('Cancel'),
         ),
-      ],
-      cancelButton: CupertinoActionSheetAction(
-        onPressed: () => Navigator.pop(ctx, false),
-        child: const Text('Cancel'),
       ),
-    ),
-  );
-  return yes ?? false;
-}
+    );

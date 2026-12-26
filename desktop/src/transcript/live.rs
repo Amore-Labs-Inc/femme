@@ -958,7 +958,9 @@ impl Transcript {
         });
     }
 
-    /// The `✕` of a task's chip: Claude stops the task; its chip goes with the next task list.
+    /// The `✕` of a chip, a background shell's, a Monitor's or a background agent's: Claude stops
+    /// that one task and nothing else. A shell's chip goes with the next task list; an agent's
+    /// when the agent says it stopped.
     fn stop_task(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(sid) = self.items.sid() else {
             return;
@@ -974,7 +976,9 @@ impl Transcript {
     /// The strip under the list: the main thread first, then one chip per subagent of the turn
     /// (the thread on show is lit), then one per background shell or Monitor of the session
     /// (`⟳ description · 14m ✕`), which stay between turns. A click on a task's chip shows the end
-    /// of its output under the strip; only its `✕` stops it. Nothing while there is neither.
+    /// of its output under the strip; only its `✕` stops it. A background agent that runs has the
+    /// same `✕` ([`agents::stops`]): a stop of the turn leaves it running, so this is how it is
+    /// stopped; the rest of its chip opens its thread. Nothing while there is neither.
     fn strip(&self, cx: &mut Context<Self>) -> Option<Div> {
         let tasks = agents::task_chips(&self.tasks);
         if self.chips.is_empty() && self.view.is_none() && tasks.is_empty() {
@@ -1007,30 +1011,58 @@ impl Transcript {
             } else {
                 "done".to_owned()
             };
+            let stop = agents::stops(c, &self.tasks);
             div()
-                .id(("agent", ix))
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(5.))
                 .h(px(18.))
-                .px(px(6.))
                 .max_w(px(220.))
-                .cursor_pointer()
-                .hover(|s| s.bg(panel()))
                 .when(on, |d| d.bg(panel()))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_view(Some(id.clone()), cx);
-                }))
-                .child(dot(if c.running { neon() } else { done() }))
                 .child(
                     div()
+                        .id(("agent", ix))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
                         .min_w_0()
-                        .truncate()
-                        .text_color(if c.running { ink() } else { muted() })
-                        .child(c.label.clone()),
+                        .h_full()
+                        .pl(px(6.))
+                        .pr(px(if stop.is_some() { 4. } else { 6. }))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(panel()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_view(Some(id.clone()), cx);
+                        }))
+                        .child(dot(if c.running { neon() } else { done() }))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(if c.running { ink() } else { muted() })
+                                .child(c.label.clone()),
+                        )
+                        .child(div().flex_none().text_color(muted()).child(when)),
                 )
-                .child(div().flex_none().text_color(muted()).child(when))
+                // the same `✕` as a background shell's chip; beside the chip, so that a click on
+                // it does not also open the thread
+                .children(stop.map(|stop| {
+                    div()
+                        .id(("agent-stop", ix))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .h_full()
+                        .px(px(4.))
+                        .cursor_pointer()
+                        .text_color(ink())
+                        .hover(|s| s.bg(panel()).text_color(bad()))
+                        .tooltip(|window, cx| Tooltip::new("stop").build(window, cx))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.stop_task(stop.clone(), cx);
+                        }))
+                        .child("✕")
+                }))
         });
         let open = self.task_open.as_ref();
         let task_chips = tasks.into_iter().enumerate().map(|(ix, t)| {
