@@ -137,7 +137,26 @@ pub(crate) struct Saved {
     /// model.
     #[serde(default)]
     recompact: Option<Recompact>,
+    /// The process has not been judged since it started ([`Young`]).
+    #[serde(default)]
+    young: Option<Young>,
 }
+
+/// A process that was starting when the last daemon ended. An engine takes a message before it reads
+/// any (pi; every one of them after a restart), so what it did not echo yet is no message lost: it
+/// is judged [`JUDGE`] after its first word, or at the end of a turn. Saved, so that a second
+/// restart does not judge it at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Young {
+    /// It has said nothing yet.
+    Silent,
+    /// It has, and may be about to read.
+    Spoke,
+}
+
+/// How long after its first word a process that rests has read what it was given.
+const JUDGE: Duration = Duration::from_millis(if cfg!(test) { 400 } else { 5000 });
 
 impl Saved {
     /// The state of a new session that is `copy`, a fork of conversation `parent`.
@@ -510,6 +529,13 @@ pub(crate) async fn reattach(d: &Daemon, s: &Session, holder: Holder) -> Result<
         a.spool = Some(holder.spool_read(from).await.map_err(holder_err)?);
         a.replay_until = Some(hi);
         a.live = alive;
+        a.young = match saved.young {
+            _ if !alive => None,
+            None if s.status != SessionStatus::Starting => None,
+            Some(Young::Spoke) => Some(Young::Spoke),
+            _ if from < hi => Some(Young::Spoke),
+            _ => Some(Young::Silent),
+        };
         if alive {
             a.saved.asleep = false;
         } else if !saved.asleep {
@@ -537,6 +563,9 @@ struct Actor {
     live: bool,
     /// Nothing of this process has been read yet: its first line makes a `Starting` session ready.
     starting: bool,
+    young: Option<Young>,
+    /// When a young process is judged.
+    judge_at: Option<Instant>,
     spool: Option<mpsc::Receiver<(u64, Bytes)>>,
     lines: SpoolLines,
     /// End of the spool bytes received so far.
@@ -693,6 +722,8 @@ impl Actor {
             t0: Instant::now(),
             live: false,
             starting: false,
+            young: None,
+            judge_at: None,
             spool: None,
             lines: SpoolLines::new(committed),
             recv_end: committed,
@@ -783,6 +814,7 @@ impl Actor {
                 self.upgrade_at,
                 self.doze_at,
                 self.dozing,
+                self.judge_at,
                 self.moving.as_ref().map(|(_, kill_at)| *kill_at),
             ]
             .into_iter()
@@ -1558,7 +1590,7 @@ impl Actor {
             Ok(HolderEvent::ChildExited {
                 target: Target::Agent,
                 status,
-            }) => self.agent_exited(d, status).await,
+            }) => self.agent_ended(d, status).await,
             Ok(HolderEvent::ChildExited {
                 target: Target::Pane(MAIN),
                 ..
@@ -1587,7 +1619,7 @@ impl Actor {
         match self.machine.phase {
             Phase::Headless | Phase::StoppingAgent { .. } => {
                 if let Some(a) = info.agent.filter(|a| self.live && !a.alive) {
-                    self.agent_exited(d, a.exit.unwrap_or(-1)).await;
+                    self.agent_ended(d, a.exit.unwrap_or(-1)).await;
                 }
             }
             Phase::Tui | Phase::WaitingStop | Phase::StoppingTui { .. } => {
@@ -1627,6 +1659,9 @@ impl Actor {
         if self.restart_at.is_some_and(|t| t <= now) {
             self.restart_at = None;
             self.restart(d).await;
+        }
+        if self.judge_at.is_some_and(|t| t <= now) {
+            self.judge_young(d).await;
         }
         if self.tick_at.is_some_and(|t| t <= now) {
             self.tick_at = Some(now + TICK);
@@ -1917,14 +1952,35 @@ impl Actor {
             }
         });
         // before anything goes out: what the agent was just given is held by nobody until its echo
-        if ds == AgentStatus::Idle {
-            self.never_handed_over(d).await;
+        match (ds, self.young) {
+            (AgentStatus::Idle, None) => self.never_handed_over(d).await,
+            (AgentStatus::Idle, Some(Young::Silent)) => {}
+            (AgentStatus::Idle, Some(Young::Spoke)) => self.judge_at = Some(Instant::now() + JUDGE),
+            // a turn runs: its end judges
+            _ => self.young = None,
         }
         self.recompact_attached(d).await;
         if self.recompact.is_none() {
             self.send_held(d).await;
         }
         self.commit(d, Vec::new()).await;
+    }
+
+    /// A young process said its first word a moment ago. One that rests has read by now what it was
+    /// given; one at work is judged when its turn ends.
+    async fn judge_young(&mut self, d: &Daemon) {
+        self.judge_at = None;
+        if self.young.take().is_none() {
+            return;
+        }
+        let rests = d
+            .session(self.sid)
+            .is_ok_and(|s| s.status == SessionStatus::Idle);
+        if rests && self.driver.status() == AgentStatus::Idle {
+            self.never_handed_over(d).await;
+        } else {
+            self.commit(d, Vec::new()).await;
+        }
     }
 
     /// The last daemon saved a message and stopped before the agent had it: nobody holds it, and
@@ -2088,8 +2144,17 @@ impl Actor {
             if !f.missed.is_empty() {
                 self.missed.push(sent::Gone::Prompts(f.missed));
             }
+            if live_line && f.turn_started {
+                (self.young, self.judge_at) = (None, None);
+            } else if live_line && self.young == Some(Young::Silent) {
+                self.young = Some(Young::Spoke);
+                self.judge_at = Some(Instant::now() + JUDGE);
+            }
             // idle with a saved message still waiting and nothing holding it: not got
-            if live_line && matches!(f.state, Some((SessionStatus::Idle, _))) {
+            if live_line
+                && self.young.is_none()
+                && matches!(f.state, Some((SessionStatus::Idle, _)))
+            {
                 let held = self
                     .driver
                     .held_prompts()
@@ -2331,6 +2396,7 @@ impl Actor {
             engines: self.saved.engines.clone(),
             carry: self.saved.carry.clone(),
             recompact: self.recompact.clone(),
+            young: self.young,
         };
         // not while replaying: the driver has not seen the questions it holds answers for yet
         let state = (self.replay_until.is_none() && saved != self.saved).then(|| saved.json());
@@ -2529,6 +2595,21 @@ impl Actor {
         d.view(&self.holder, self.sid)
             .await
             .map_err(|e| e.to_string())
+    }
+
+    /// The process ended. A young one takes its judgement with it: what it had not read is lost,
+    /// unless the next one was given it already.
+    async fn agent_ended(&mut self, d: &Daemon, code: i32) {
+        let young = self.young.is_some();
+        self.agent_exited(d, code).await;
+        if !young {
+            return;
+        }
+        self.judge_at = None;
+        self.young = self.live.then_some(Young::Silent);
+        if !self.live {
+            self.never_handed_over(d).await;
+        }
     }
 
     /// The agent exited. Its last output is read first, then the driver closes what was open; the
@@ -5136,6 +5217,7 @@ mod tests {
     struct FakeHolder {
         info: Arc<Mutex<HolderInfo>>,
         asked: Arc<Mutex<Vec<HolderReq>>>,
+        said: Arc<Mutex<Vec<u8>>>,
     }
 
     impl FakeHolder {
@@ -5152,16 +5234,25 @@ mod tests {
                 agent: Some(agent(true, None)),
             }));
             let asked = Arc::new(Mutex::new(Vec::new()));
-            let (i, a) = (info.clone(), asked.clone());
+            let said = Arc::new(Mutex::new(Vec::new()));
+            let (i, a, l) = (info.clone(), asked.clone(), said.clone());
             tokio::spawn(async move {
                 while let Ok((stream, _)) = listener.accept().await {
-                    tokio::spawn(hold(stream, i.clone(), a.clone()));
+                    tokio::spawn(hold(stream, i.clone(), a.clone(), l.clone()));
                     if once {
                         break;
                     }
                 }
             });
-            FakeHolder { info, asked }
+            FakeHolder { info, asked, said }
+        }
+
+        /// The agent prints a line.
+        fn says(&self, line: &Value) {
+            let mut said = self.said.lock().unwrap();
+            said.extend(format!("{line}\n").bytes());
+            let mut info = self.info.lock().unwrap();
+            info.agent.as_mut().unwrap().spool_hi = said.len() as u64;
         }
 
         fn asked(&self) -> Vec<HolderReq> {
@@ -5183,6 +5274,7 @@ mod tests {
         stream: UnixStream,
         info: Arc<Mutex<HolderInfo>>,
         asked: Arc<Mutex<Vec<HolderReq>>>,
+        said: Arc<Mutex<Vec<u8>>>,
     ) {
         let mut f = LengthDelimitedCodec::builder()
             .little_endian()
@@ -5199,7 +5291,28 @@ mod tests {
                 HolderReq::Attach { .. } | HolderReq::SpoolRead { .. } | HolderReq::Term(_) => None,
                 _ => Some(HolderResp::Ok),
             };
+            let from = match &req {
+                HolderReq::SpoolRead { from } => Some(*from),
+                _ => None,
+            };
             asked.lock().unwrap().push(req);
+            // the rest of this connection is what the agent prints
+            if let Some(mut offset) = from {
+                loop {
+                    let at = usize::try_from(offset).unwrap();
+                    let data = said.lock().unwrap().get(at..).unwrap_or_default().to_vec();
+                    if !data.is_empty() {
+                        let next = offset + data.len() as u64;
+                        let r = HolderResp::Spool { offset, data };
+                        let sent = f.send(Bytes::from(codec::encode(&r).unwrap())).await;
+                        if sent.is_err() {
+                            return;
+                        }
+                        offset = next;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
             if let Some(r) = reply {
                 let sent = f.send(Bytes::from(codec::encode(&r).unwrap())).await;
                 if sent.is_err() {
@@ -5842,6 +5955,83 @@ mod tests {
             );
             assert_eq!(status(&held.item_id), ItemStatus::Pending);
         }
+    }
+
+    /// A chat that was starting when the daemon stopped, with a message saved: `reattach` as at the
+    /// next start. Taking it up again ends the one before, as another restart does.
+    async fn taken_up(d: &Arc<Daemon>) {
+        let s = d.session(SID).unwrap();
+        let holder = Holder::connect(&d.sessions.dirs, SID).await.unwrap();
+        reattach(d, &s, holder).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+
+    fn first_word() -> Value {
+        json!({"type": "control_response", "response": {"subtype": "success", "request_id": "init", "response": {}}})
+    }
+
+    fn young() -> (Arc<Daemon>, tempfile::TempDir, FakeHolder, Item) {
+        let (d, dir) = daemon();
+        let fake = FakeHolder::start(&d, SID, false);
+        insert_row(
+            &d,
+            &session_row(SID, Mode::Headless, SessionStatus::Starting),
+        );
+        let s = d.session(SID).unwrap();
+        let row = d.save_prompt(&s, "lost", None).unwrap().unwrap();
+        let row = item_of(&d, &row.item_id);
+        (d, dir, fake, row)
+    }
+
+    fn item_of(d: &Daemon, id: &str) -> Item {
+        let got = d.store.read(|c| store_items::get_item(c, SID, id));
+        got.unwrap().unwrap()
+    }
+
+    /// What a starting process was given may still be read: it is judged a moment after the first
+    /// word, not before.
+    #[tokio::test]
+    async fn a_message_to_a_chat_still_starting_is_judged_after_its_first_word() {
+        let (d, _dir, fake, row) = young();
+        let status = || item_of(&d, &row.item_id).status;
+        taken_up(&d).await;
+        tokio::time::sleep(JUDGE * 2).await;
+        assert_eq!(status(), ItemStatus::Pending, "it has said nothing");
+        fake.says(&first_word());
+        tokio::time::sleep(JUDGE / 2).await;
+        assert_eq!(status(), ItemStatus::Pending, "it may be about to read");
+        tokio::time::sleep(JUDGE).await;
+        assert_eq!(status(), ItemStatus::Failed, "it rests and never had it");
+    }
+
+    #[tokio::test]
+    async fn a_second_restart_does_not_judge_a_chat_still_starting_either() {
+        let (d, _dir, fake, row) = young();
+        let status = || item_of(&d, &row.item_id).status;
+        taken_up(&d).await;
+        taken_up(&d).await;
+        tokio::time::sleep(JUDGE * 2).await;
+        assert_eq!(status(), ItemStatus::Pending, "silent over two restarts");
+        fake.says(&first_word());
+        tokio::time::sleep(JUDGE / 4).await;
+        // and one between its first word and the judgement
+        taken_up(&d).await;
+        assert_eq!(status(), ItemStatus::Pending);
+        tokio::time::sleep(JUDGE * 2).await;
+        assert_eq!(status(), ItemStatus::Failed);
+    }
+
+    #[tokio::test]
+    async fn a_message_a_starting_chat_reads_is_read_once_and_never_judged() {
+        let (d, _dir, fake, row) = young();
+        let body: Value = serde_json::from_str(row.body.as_deref().unwrap()).unwrap();
+        taken_up(&d).await;
+        assert_eq!(item_of(&d, &row.item_id).status, ItemStatus::Pending);
+        fake.says(&first_word());
+        fake.says(&json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "lost"}]},
+            "parent_tool_use_id": null, "uuid": body["echo"], "isReplay": true}));
+        tokio::time::sleep(JUDGE * 2).await;
+        assert_eq!(item_of(&d, &row.item_id).status, ItemStatus::Completed);
     }
 
     /// The daemon ended in the middle of a compaction on Haiku with one message in line and one
