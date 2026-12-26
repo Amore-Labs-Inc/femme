@@ -75,6 +75,11 @@ seat's `key`, or `fight`, the default), so it survives a restart and stays until
 - A lead that cannot answer (its limit is reached, or the turn failed) says so in the view with the
   reason and a `say it again` button, and the switch stays where it is. The message is never passed to
   the other lead and never lost.
+- A lead whose agent ended twice within 30 seconds, or would not start, has given up: nothing runs in
+  its chat and nothing starts by itself. A message to it, or one still waiting there, says at once that
+  it did not get it and why (a round's side too), and is kept with the button. `say it again` starts
+  the lead once for that message, also after a restart of the daemon; if that does not help, the
+  message says so again and nothing more is tried until the next press.
 - A lead that finds several messages waiting may read them in one go and answer them in one. The
   answer stands under the last; the ones before it say "Answered together with your next message"
   and lead there, and until then they are at work like that one. If it ends in an error, a stop or
