@@ -199,7 +199,10 @@ fn on_home(proc: &Path, own: u32, home: &Path) -> bool {
     if !is_codex(&cmd) {
         return false;
     }
-    let status = fs::read_to_string(proc.join("status")).unwrap_or_default();
+    let Ok(status) = fs::read_to_string(proc.join("status")) else {
+        // still there, and this user's: it counts, as nobody can say that it ended
+        return fs::metadata(proc).is_ok_and(|m| m.uid() == own);
+    };
     let field = |name: &str| {
         let line = status.lines().find_map(|l| l.strip_prefix(name));
         line.and_then(|l| l.split_whitespace().next())
@@ -288,6 +291,21 @@ mod tests {
         ];
         assert!(yes.iter().all(|c| is_codex(c)));
         assert!(!no.iter().any(|c| is_codex(c)));
+    }
+
+    /// What cannot be read of a codex that is there does not make it an ended one.
+    #[test]
+    fn a_codex_whose_status_cannot_be_read_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let (proc, home) = (dir.path().join("7"), Path::new("/home/u"));
+        fs::create_dir(&proc).unwrap();
+        let own = fs::metadata(&proc).unwrap().uid();
+        assert!(!on_home(&proc, own, home), "no command line");
+        fs::write(proc.join("cmdline"), b"codex\0app-server\0").unwrap();
+        assert!(on_home(&proc, own, home));
+        assert!(!on_home(&proc, own + 1, home), "another user's");
+        fs::write(proc.join("status"), "State:\tZ (zombie)\n").unwrap();
+        assert!(!on_home(&proc, own, home), "ended");
     }
 
     /// Against real processes: a stand-in named `codex`, in this home, in another, and gone.
