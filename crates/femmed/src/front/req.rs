@@ -203,7 +203,7 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
             if sent.is_ok() {
                 crate::org::waiting::wrote(d, &text, sid);
                 if !crate::org::waiting::from_chat(&text) {
-                    d.notifier.here.wrote(ctx.client, sid, Instant::now());
+                    d.notifier.wrote(ctx.client, sid);
                 }
             }
             done(sent)

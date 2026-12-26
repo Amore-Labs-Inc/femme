@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::here::Here;
+use crate::hub::ClientId;
 use crate::router::asks::Ending;
 use chrono::Timelike;
 use femme_proto::rpc::{PushPlatform, PushRules};
@@ -372,6 +373,13 @@ impl Notifier {
                 self.late_now(sid, &label);
             }
         }
+    }
+
+    /// The user sent chat `sid` a message with app `client`. The agent reads it later, when they
+    /// may have left the chat.
+    pub(crate) fn wrote(&self, client: ClientId, sid: Sid) {
+        self.here.wrote(client, sid, Instant::now());
+        self.answered(sid);
     }
 
     /// The user wrote in chat `sid`: what it asked is answered.
@@ -1617,6 +1625,16 @@ pub(crate) mod tests {
         let n = in_the_chat(base);
         done(&n, ID, Ending::Asks);
         n.here.says(7, shows(ID, false), Instant::now());
+        assert_eq!(within(&rx, SOON), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_user_who_answers_and_leaves_at_once_is_not_asked_again() {
+        let (base, rx) = stub();
+        let n = in_the_chat(base);
+        done(&n, ID, Ending::Asks);
+        n.wrote(7, ID);
+        n.here.says(7, shows(femme_proto::Id(77), true), Instant::now());
         assert_eq!(within(&rx, SOON), None);
     }
 
