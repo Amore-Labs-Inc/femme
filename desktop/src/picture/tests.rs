@@ -420,6 +420,26 @@ fn an_image_given_up_twice_is_freed_all_the_same(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn only_a_new_image_makes_the_looks_quick_again(cx: &mut TestAppContext) {
+    let (shows, cx) = window(cx);
+    let held = png(64, 48, RED);
+    show(&shows, Some(held), cx);
+    let image = drawn(&shows, cx);
+    let wait = |cx: &mut VisualTestContext| cx.update(|_, cx| cx.global::<Retired>().wait);
+    cx.update(|_, cx| retire([image.clone()], cx));
+    pass(2000, cx);
+    assert_eq!(wait(cx), SWEEP_MAX, "still on screen");
+    cx.update(|_, cx| {
+        retire([], cx);
+        retire([image], cx);
+    });
+    assert_eq!(wait(cx), SWEEP_MAX);
+    let other = from_bgra((1, 1), vec![0; 4]);
+    cx.update(|_, cx| retire(other, cx));
+    assert_eq!(wait(cx), SWEEP);
+}
+
+#[gpui::test]
 fn a_picture_that_cannot_be_read_lets_the_chats_copy_go(cx: &mut TestAppContext) {
     let (_, cx) = window(cx);
     let svg = cx.update(|_, cx| cx.svg_renderer());

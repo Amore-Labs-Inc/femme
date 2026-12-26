@@ -559,7 +559,7 @@ Keep it current: when your module's public API changes, edit your section in the
   the first minute, at most 200 frames).
 - **Pictures and memory** (`desktop/src/picture.rs`): a chat draws small copies of its pictures, made
   off the window's thread for their box on this screen (its scale too) and freed when the chat is
-  left. The whole picture is decoded only for the lightbox and the tile beside the chat, off the
+  left; the hover preview's copy is made on the hover and goes with the preview. The whole picture is decoded only for the lightbox and the tile beside the chat, off the
   window's thread too, and freed when it is closed or replaced; until it is there the small copy
   stands in its place, enlarged. An animated GIF or WebP moves in both of those (not while another
   window is the active one, the system asks for less motion or the app runs in low power) and stands

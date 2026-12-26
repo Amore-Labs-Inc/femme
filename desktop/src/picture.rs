@@ -879,14 +879,19 @@ impl Global for Retired {}
 /// once but looked at from a timer until it is free: a timer never runs while a window is drawn.
 pub(crate) fn retire(images: impl IntoIterator<Item = Arc<RenderImage>>, cx: &mut App) {
     let retired = cx.default_global::<Retired>();
+    let before = retired.images.len();
     for image in images {
         // Twice in the list, an image would hold itself.
         if !retired.images.iter().any(|i| Arc::ptr_eq(i, &image)) {
             retired.images.push(image);
         }
     }
+    // Some callers have nothing to give up, frame after frame: that must not hurry the looks.
+    if retired.images.len() == before {
+        return;
+    }
     retired.wait = SWEEP;
-    if retired.images.is_empty() || retired.sweep.is_some() {
+    if retired.sweep.is_some() {
         return;
     }
     let task = cx.spawn(async move |cx: &mut AsyncApp| loop {
