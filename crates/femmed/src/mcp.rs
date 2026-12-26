@@ -301,10 +301,20 @@ impl Server {
             }
             "stop_chat" => {
                 let sid = self.sid(&s("chat").unwrap_or_default()).await?;
+                // counted before the stop: an agent that ends by itself right after is one less
+                let agents = {
+                    let c = self.chats.lock().unwrap_or_else(|e| e.into_inner());
+                    let tasks = c.by_id.get(&sid).map(|s| &s.bg_tasks[..]);
+                    tasks
+                        .unwrap_or_default()
+                        .iter()
+                        .filter(|t| t.task_type == "local_agent")
+                        .count()
+                };
                 self.client
                     .request_timeout(Req::Interrupt { sid }, WAIT)
                     .await?;
-                Ok(format!("stopped the turn of {sid}; the chat stays open"))
+                Ok(stopped_line(sid, agents))
             }
             "close_chat" => {
                 let sid = self.sid(&s("chat").unwrap_or_default()).await?;
@@ -516,6 +526,16 @@ impl Server {
     }
 }
 
+/// What `stop_chat` (and `femmed stop`) answers: a stop ends the turn only, so the chat's
+/// `agents` background agents are still at work.
+fn stopped_line(sid: Sid, agents: usize) -> String {
+    match agents {
+        0 => format!("stopped the turn of {sid}; the chat stays open"),
+        1 => format!("stopped the turn of {sid}; 1 background agent keeps running"),
+        n => format!("stopped the turn of {sid}; {n} background agents keep running"),
+    }
+}
+
 /// The tools' definitions.
 fn tools() -> Value {
     let chat =
@@ -559,7 +579,7 @@ fn tools() -> Value {
         },
         {
             "name": "stop_chat",
-            "description": "Stop what a chat on the box is doing now (its current turn), as Esc does. The chat stays open and can be messaged.",
+            "description": "Stop what a chat on the box is doing now (its current turn), as Esc does. The chat stays open and can be messaged; its background agents keep running.",
             "inputSchema": {"type": "object", "properties": {"chat": chat}, "required": ["chat"]},
         },
         {
@@ -590,6 +610,23 @@ fn guest_tools() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stop_says_which_background_agents_keep_running() {
+        let sid = femme_proto::Id(7);
+        assert_eq!(
+            stopped_line(sid, 0),
+            format!("stopped the turn of {sid}; the chat stays open")
+        );
+        assert_eq!(
+            stopped_line(sid, 1),
+            format!("stopped the turn of {sid}; 1 background agent keeps running")
+        );
+        assert_eq!(
+            stopped_line(sid, 2),
+            format!("stopped the turn of {sid}; 2 background agents keep running")
+        );
+    }
 
     #[test]
     fn every_tool_has_a_name_schema_and_description() {
