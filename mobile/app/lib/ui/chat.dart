@@ -50,6 +50,7 @@ class _ChatScreenState extends State<ChatScreen> {
       _onShow = OnShow(f.link, widget.sid);
       _store = f.store..subscribe(widget.sid);
     }
+    _onShow!.visible(TickerMode.valuesOf(context).enabled);
   }
 
   @override

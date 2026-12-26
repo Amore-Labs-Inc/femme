@@ -6,21 +6,27 @@ import '../net/rpc.dart';
 /// goes to the background, so it is said again on each new one. A box too old to know refuses it.
 class OnShow {
   OnShow(this._link, this._sid) {
-    _last = this;
     _link.state.addListener(_follow);
-    _follow();
   }
 
   final Link _link;
   final String _sid;
   bool _told = false;
 
-  /// The chat opened last: one that closes under it says nothing.
-  static OnShow? _last;
+  /// The chat on the screen: one that goes away under it says nothing.
+  static OnShow? _seen;
+
+  /// Whether the chat's page is on the screen: not behind another tab, nor under another page.
+  void visible(bool on) {
+    if (on == identical(_seen, this)) return;
+    _seen = on ? this : null;
+    _told = _link.isOnline;
+    if (_told) _say(on ? _sid : null);
+  }
 
   void _follow() {
     final online = _link.isOnline;
-    if (online && !_told && identical(_last, this)) _say(_sid);
+    if (online && !_told && identical(_seen, this)) _say(_sid);
     _told = online;
   }
 
@@ -37,8 +43,6 @@ class OnShow {
 
   void dispose() {
     _link.state.removeListener(_follow);
-    if (!identical(_last, this)) return;
-    _last = null;
-    if (_link.isOnline) _say(null);
+    visible(false);
   }
 }
