@@ -135,6 +135,7 @@ def shell(sid, call, command, status, output=None, first=False):
 def end(rid, sid, stop):
     update(sid, {"sessionUpdate": "usage_update", "used": 12970, "size": 4194304,
                  "cost": {"amount": 0, "currency": "USD"}})
+    running[0] = None  # before the answer: a client may send its next prompt at once
     result(rid, {"stopReason": stop, "usage": {"inputTokens": 11815, "outputTokens": 3, "totalTokens": 12970,
                                                "cachedReadTokens": 1152}, "_meta": {}})
 
@@ -145,6 +146,7 @@ def run_prompt(rid, sid, text):
     t = text.strip().lower()
     update(sid, {"sessionUpdate": "config_option_update", "configOptions": options(sid)})
     if t == "fail":
+        running[0] = None
         return error(rid, -32603, "fake opencode: the model call failed")
     call = "call_%s" % uuid.uuid4().hex[:24]
     if t == "tool":
@@ -177,9 +179,8 @@ def prompt_thread(rid, sid, text):
     try:
         run_prompt(rid, sid, text)
     except Exception as e:  # never leave the client waiting
-        error(rid, -32603, "fake opencode crashed: %s" % e)
-    finally:
         running[0] = None
+        error(rid, -32603, "fake opencode crashed: %s" % e)
 
 
 def not_found(rid, sid):
