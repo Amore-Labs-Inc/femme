@@ -6,6 +6,7 @@ import 'package:flutter/cupertino.dart';
 
 import '../net/models.dart' hide Row;
 import '../state/chat.dart';
+import '../state/on_show.dart';
 import '../state/store.dart';
 import 'chat/composer.dart';
 import 'chat/header.dart';
@@ -34,6 +35,7 @@ class ChatScreen extends StatefulWidget {
 class _ChatScreenState extends State<ChatScreen> {
   ChatController? _c;
   Store? _store;
+  OnShow? _onShow;
   late final DateTime _openedAt = DateTime.now();
   bool _sheetChecked = false;
 
@@ -45,12 +47,14 @@ class _ChatScreenState extends State<ChatScreen> {
     if (_c == null) {
       final f = Femme.of(context);
       _c = ChatController(widget.sid, f.link);
+      _onShow = OnShow(f.link, widget.sid);
       _store = f.store..subscribe(widget.sid);
     }
   }
 
   @override
   void dispose() {
+    _onShow?.dispose();
     _store?.unsubscribe(widget.sid);
     _c?.dispose();
     super.dispose();
