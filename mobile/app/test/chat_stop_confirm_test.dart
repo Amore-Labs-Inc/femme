@@ -1,12 +1,13 @@
 import 'dart:convert';
 
 import 'package:femme_mobile/net/link.dart';
+import 'package:femme_mobile/net/models.dart';
 import 'package:femme_mobile/net/rpc.dart';
 import 'package:femme_mobile/state/chat.dart';
 import 'package:femme_mobile/state/prefs.dart';
 import 'package:femme_mobile/state/store.dart';
 import 'package:femme_mobile/ui/chat.dart';
-import 'package:femme_mobile/ui/chat/composer.dart' show stopsToo;
+import 'package:femme_mobile/ui/chat/composer.dart' show stopAgentsToo;
 import 'package:femme_mobile/ui/femme.dart';
 import 'package:femme_mobile/ui/theme.dart';
 import 'package:flutter/cupertino.dart';
@@ -18,6 +19,14 @@ import 'fixtures.dart';
 S2C msg(Object json) => S2C.fromJson(jsonDecode(jsonEncode(json)) as Object);
 
 const question = 'Stop this turn?';
+const keep = 'Background agents keep running.';
+
+Object task(String id, String type) => {
+  'task_id': id,
+  'task_type': type,
+  'description': 'long job',
+  'since': 0,
+};
 
 /// A link that answers every request `Ok` at once and keeps the ones that stop a turn.
 class RecordingLink extends Link {
@@ -36,6 +45,8 @@ class RecordingLink extends Link {
       for (final k in ['Interrupt', 'TakeBack']) {
         if (req.containsKey(k)) sent.add(k);
       }
+      final stop = req['TaskStop'];
+      if (stop is Map) sent.add('TaskStop ${stop['sid']} ${stop['task_id']}');
     }
     return Future.value(const Resp('Ok', 'Ok'));
   }
@@ -102,7 +113,9 @@ void main() {
     await tester.tap(stop);
     await tester.pumpAndSettle();
     expect(find.text(question), findsOneWidget);
-    expect(find.text('Background agents stop too.'), findsOneWidget);
+    // nothing in the background: nothing is said, and the turn is the only thing to stop
+    expect(find.text(keep), findsNothing);
+    expect(find.textContaining('too'), findsNothing);
 
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
@@ -159,15 +172,7 @@ void main() {
     await done(tester, link);
   });
 
-  testWidgets('the confirm counts the background agents that stop', (
-    tester,
-  ) async {
-    Object task(String id, String type) => {
-      'task_id': id,
-      'task_type': type,
-      'description': 'long job',
-      'since': 0,
-    };
+  testWidgets('two background agents: Stop ends the turn only', (tester) async {
     final link = await pumpWorking(
       tester,
       bg: [task('a1', 'local_agent'), task('a2', 'local_agent')],
@@ -175,23 +180,109 @@ void main() {
     await tester.tap(find.bySemanticsLabel('interrupt'));
     await tester.pumpAndSettle();
     expect(find.text(question), findsOneWidget);
-    expect(find.text('2 background agents stop too.'), findsOneWidget);
+    expect(find.text(keep), findsOneWidget);
+    expect(find.text('Stop, and the 2 background agents too'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(link.sent, isEmpty);
+
+    await tester.tap(find.bySemanticsLabel('interrupt'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Stop'));
+    await tester.pumpAndSettle();
+    expect(link.sent, ['Interrupt']);
     await done(tester, link);
   });
 
-  test('stopsToo names what stops', () {
-    expect(stopsToo([]), 'Background agents stop too.');
-    expect(stopsToo(['local_agent']), '1 background agent stops too.');
-    expect(
-      stopsToo(['local_bash', 'local_bash']),
-      '2 background shells stop too.',
+  testWidgets('the second choice interrupts, then stops each agent', (
+    tester,
+  ) async {
+    final link = await pumpWorking(
+      tester,
+      bg: [
+        task('a1', 'local_agent'),
+        task('b1', 'local_bash'),
+        task('a2', 'local_agent'),
+        task('m1', 'monitor_mcp'),
+      ],
     );
-    expect(
-      stopsToo(['local_agent', 'monitor_mcp', 'local_bash']),
-      '3 background tasks stop too.',
+    await tester.tap(find.bySemanticsLabel('interrupt'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Stop, and the 2 background agents too'));
+    await tester.pumpAndSettle();
+    expect(find.text(question), findsNothing);
+    // the shell and the Monitor are left alone
+    expect(link.sent, ['Interrupt', 'TaskStop $sid a1', 'TaskStop $sid a2']);
+    await done(tester, link);
+  });
+
+  testWidgets('one background agent is named in the singular', (tester) async {
+    final link = await pumpWorking(tester, bg: [task('a1', 'local_agent')]);
+    await tester.tap(find.bySemanticsLabel('interrupt'));
+    await tester.pumpAndSettle();
+    expect(find.text(keep), findsOneWidget);
+    await tester.tap(find.text('Stop, and the background agent too'));
+    await tester.pumpAndSettle();
+    expect(link.sent, ['Interrupt', 'TaskStop $sid a1']);
+    await done(tester, link);
+  });
+
+  testWidgets('shells and Monitors alone: a plain stop, nothing said', (
+    tester,
+  ) async {
+    final link = await pumpWorking(
+      tester,
+      bg: [task('b1', 'local_bash'), task('m1', 'monitor_mcp')],
     );
+    await tester.tap(find.bySemanticsLabel('interrupt'));
+    await tester.pumpAndSettle();
+    expect(find.text(question), findsOneWidget);
+    expect(find.text(keep), findsNothing);
+    expect(find.textContaining('too'), findsNothing);
+    await tester.tap(find.text('Stop'));
+    await tester.pumpAndSettle();
+    expect(link.sent, ['Interrupt']);
+    await done(tester, link);
+  });
+
+  testWidgets('interrupt-and-send can stop the agents too', (tester) async {
+    final link = await pumpWorking(tester, bg: [task('a1', 'local_agent')]);
+    await tester.enterText(find.byType(CupertinoTextField).last, 'do this');
+    await tester.pump();
+    await tester.longPress(find.bySemanticsLabel('steer'));
+    await tester.pumpAndSettle();
+    expect(find.text(keep), findsOneWidget);
+    await tester.tap(find.text('Stop, and the background agent too'));
+    await tester.pumpAndSettle();
+    expect(prompts(), ['interruptThenSend: do this']);
+    expect(link.sent, ['TaskStop $sid a1']);
+    await done(tester, link);
+  });
+
+  test('stopAgentsToo counts the agents', () {
+    expect(stopAgentsToo(1), 'Stop, and the background agent too');
+    expect(stopAgentsToo(2), 'Stop, and the 2 background agents too');
+    expect(stopAgentsToo(3), 'Stop, and the 3 background agents too');
+  });
+
+  test('a session keeps its background tasks\' ids and types', () {
+    final s = Session.fromJson({
+      ...sessionJson(status: 'Working'),
+      'bg_tasks': [
+        task('a1', 'local_agent'),
+        task('b1', 'local_bash'),
+        task('a2', 'local_agent'),
+      ],
+    });
+    expect(
+      [for (final t in s.bgTasks) '${t.id} ${t.type}'],
+      ['a1 local_agent', 'b1 local_bash', 'a2 local_agent'],
+    );
+    expect(s.bgAgents, ['a1', 'a2']);
+    // and they survive the cache's round trip
+    final again = Session.fromJson(s.toJson());
+    expect(again.bgAgents, ['a1', 'a2']);
+    expect(again.bgTasks.length, 3);
+    expect(Session.fromJson(sessionJson()).bgTasks, isEmpty);
   });
 }
