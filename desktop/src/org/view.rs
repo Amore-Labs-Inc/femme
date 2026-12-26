@@ -242,7 +242,7 @@ impl OrgView {
             .get_or_insert_with(|| cx.new(|cx| Composer::new(self.net.clone(), cx)))
             .clone();
         let (org, to) = (self.org.clone(), person.id.clone());
-        let hand_over: say::Say = Rc::new(move |text, files, cx| {
+        let hand_over: say::Say = Rc::new(move |text, files, again, cx| {
             let files: Vec<_> = files.iter().map(say::file_json).collect();
             let mut body = json!({"person": to, "text": text, "files": files});
             // where the switch stands as the user sees it, whatever is still on its way
@@ -250,7 +250,7 @@ impl OrgView {
             if let Some(p) = person.filter(|p| p.has_switch()) {
                 body["to"] = json!(p.to);
             }
-            org.update(cx, |o, cx| o.say(body, cx))
+            org.update(cx, |o, cx| o.say(body, again, cx))
         });
         let dictation = self.dictation.clone();
         composer.update(cx, |c, cx| {

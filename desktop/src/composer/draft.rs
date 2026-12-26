@@ -274,6 +274,9 @@ pub struct Draft {
     pub notice: Option<String>,
     /// A `Req::Prompt` is in flight.
     pub sending: bool,
+    /// The words that went out last to somebody of the org and got no yes yet, until somebody
+    /// touches the input: sent as they stand, they are a second try and no new message.
+    pub tried: Option<String>,
 }
 
 impl Draft {

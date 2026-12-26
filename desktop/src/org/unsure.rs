@@ -2,13 +2,14 @@
 //! time (a chat that has to start first, a link that drops): sent again as it is, it goes under
 //! the same id, and the daemon takes it once.
 //!
-//! The id is kept only while nobody knows. Once the message shows among what was said it was sent,
-//! and the box it came from hears of it ([`NotSent::came`]): words that stood there under an error
-//! would be sent a second time. After [`KEPT`] the same words are far more likely a new message ("go on"):
-//! under the old id the daemon would take them for the old one, and the lead would never get them.
+//! Which it is, a second try or the same words anew ("yes"), the box says: a second try is the
+//! failed message left there as it was. Under the old id the daemon would take new words for the old
+//! ones, and the lead would never get them.
+//!
+//! Once the message shows among what was said it was sent, and the box it came from hears of it
+//! ([`NotSent::came`]): words that stood there under an error would be sent a second time.
 
 use std::collections::HashSet;
-use std::time::{Duration, Instant};
 
 use femme_proto::OpId;
 use serde_json::Value;
@@ -16,8 +17,6 @@ use tokio::sync::oneshot;
 
 use super::model::Org;
 
-/// How long after no answer the same words still count as the same message.
-const KEPT: Duration = Duration::from_secs(120);
 /// How many of the newest messages that got a yes are remembered.
 const ANSWERED: usize = 20;
 
@@ -46,7 +45,6 @@ pub struct NotSent {
 #[derive(Debug)]
 struct Lost {
     sent: Sent,
-    since: Instant,
     why: String,
     tell: oneshot::Sender<()>,
 }
@@ -60,11 +58,12 @@ pub struct Unsure {
 }
 
 impl Unsure {
-    /// `body` as it goes out: under a new id, unless it is the message that got no yes.
-    pub fn send(&mut self, body: Value, org: Option<&Org>, now: Instant) -> Sent {
+    /// `body` as it goes out: under a new id, unless it is a second try (`again`) of the message
+    /// that got no yes.
+    pub fn send(&mut self, body: Value, again: bool, org: Option<&Org>) -> Sent {
         let there = org.map(|o| all(o, &body).map(|e| e.0).collect::<HashSet<_>>());
         match self.last.take() {
-            Some(l) if l.sent.body == body && now < l.since + KEPT => Sent {
+            Some(l) if again && l.sent.body == body => Sent {
                 there: there.unwrap_or_default(),
                 ..l.sent
             },
@@ -94,20 +93,13 @@ impl Unsure {
 
     /// `sent` got no yes, because of `why`. `None` when it shows in `org` all the same: then the
     /// daemon has it, and it was sent.
-    pub fn no(
-        &mut self,
-        sent: Sent,
-        why: String,
-        org: Option<&Org>,
-        now: Instant,
-    ) -> Option<NotSent> {
+    pub fn no(&mut self, sent: Sent, why: String, org: Option<&Org>) -> Option<NotSent> {
         if org.is_some_and(|o| self.shows(&sent, o)) {
             return None;
         }
         let (tell, came) = oneshot::channel();
         self.last = Some(Lost {
             sent,
-            since: now,
             why: why.clone(),
             tell,
         });
@@ -176,55 +168,55 @@ mod tests {
     }
 
     /// Whether `sent` counts as not sent when its answer fails.
-    fn no(u: &mut Unsure, sent: &Sent, org: Option<&Org>, now: Instant) -> bool {
-        u.no(sent.clone(), "no answer".into(), org, now).is_some()
+    fn no(u: &mut Unsure, sent: &Sent, org: &Org) -> bool {
+        u.no(sent.clone(), "no answer".into(), Some(org)).is_some()
     }
 
     #[test]
-    fn a_message_sent_again_after_no_answer_keeps_its_id() {
-        let (mut u, o, now) = (Unsure::default(), org(&[], &[]), Instant::now());
+    fn a_second_try_keeps_its_id_and_the_same_words_anew_do_not() {
+        let (mut u, o) = (Unsure::default(), org(&[], &[]));
         let green = said("opus", "paint it green");
-        let first = u.send(green.clone(), Some(&o), now);
-        assert!(no(&mut u, &first, Some(&o), now));
-        u.look(&o);
-        assert_eq!(u.send(green.clone(), Some(&o), now).id, first.id);
-        // it was taken: the same words are a new message now
-        assert_ne!(u.send(green.clone(), Some(&o), now).id, first.id);
+        let first = u.send(green.clone(), false, Some(&o));
+        assert!(no(&mut u, &first, &o));
+        assert_eq!(u.look(&o), None);
+        let again = u.send(green.clone(), true, Some(&o));
+        assert_eq!(again.id, first.id);
 
-        assert!(no(&mut u, &first, Some(&o), now));
-        let other = u.send(said("astra", "paint it green"), Some(&o), now);
+        assert!(no(&mut u, &again, &o));
+        assert_ne!(u.send(green.clone(), false, Some(&o)).id, first.id, "anew");
+        assert_ne!(u.send(green.clone(), true, Some(&o)).id, first.id, "gone");
+
+        assert!(no(&mut u, &first, &o));
+        let other = u.send(said("astra", "paint it green"), true, Some(&o));
         assert_ne!(other.id, first.id, "to the other lead");
-        assert_ne!(u.send(green, Some(&o), now).id, first.id);
     }
 
     #[test]
-    fn the_same_words_are_a_new_message_once_the_first_one_shows() {
-        let (mut u, now) = (Unsure::default(), Instant::now());
-        // the same was said before: that one does not count
-        let before = org(&[("t1", "opus", "go on")], &[]);
-        let first = u.send(said("opus", "go on"), Some(&before), now);
-        assert!(no(&mut u, &first, Some(&before), now));
-        u.look(&before);
-        let to_astra = org(&[("t1", "opus", "go on"), ("t2", "astra", "go on")], &[]);
-        u.look(&to_astra);
-        let again = u.send(said("opus", "go on"), Some(&before), now);
-        assert_eq!(again.id, first.id, "nothing new to this lead");
+    fn only_a_new_message_to_the_same_one_in_the_same_words_counts() {
+        let mut u = Unsure::default();
+        let before = org(&[("t1", "opus", "go on")], &[("r1", "go on")]);
+        let sent = u.send(said("opus", " go on\n"), false, Some(&before));
+        assert!(no(&mut u, &sent, &before), "said before");
+        for (id, seat, text) in [("t2", "astra", "go on"), ("t2", "opus", "go on with it")] {
+            let o = org(&[("t1", "opus", "go on"), (id, seat, text)], &[]);
+            assert!(no(&mut u, &sent, &o), "{seat}: {text}");
+        }
+        let round = org(&[("t1", "opus", "go on")], &[("r2", "go on")]);
+        assert!(no(&mut u, &sent, &round), "a round is no talk");
+        let there = org(&[("t2", "opus", "go on\n\nAttached: /tmp/a.png")], &[]);
+        assert!(!no(&mut u, &sent, &there));
 
-        assert!(no(&mut u, &again, Some(&before), now));
-        let there = org(&[("t1", "opus", "go on"), ("t3", "opus", "go on")], &[]);
-        u.look(&there);
-        assert_ne!(
-            u.send(said("opus", "go on"), Some(&there), now).id,
-            first.id
-        );
+        let sent = u.send(said("fight", "go on"), false, Some(&before));
+        assert!(no(&mut u, &sent, &there), "a talk is no round");
+        assert!(!no(&mut u, &sent, &round));
     }
 
     #[test]
     fn the_box_hears_when_the_message_shows_after_its_error() {
-        let (mut u, now, none) = (Unsure::default(), Instant::now(), org(&[], &[]));
+        let (mut u, none) = (Unsure::default(), org(&[], &[]));
         let there = org(&[("t1", "opus", "go on")], &[]);
-        let sent = u.send(said("opus", "go on"), Some(&none), now);
-        let mut lost = u.no(sent, "no answer".into(), Some(&none), now).unwrap();
+        let sent = u.send(said("opus", "go on"), false, Some(&none));
+        let mut lost = u.no(sent, "no answer".into(), Some(&none)).unwrap();
         assert_eq!(u.look(&none), None);
         assert!(lost.came.try_recv().is_err(), "nothing to say yet");
         assert_eq!(u.look(&there).as_deref(), Some("no answer"));
@@ -232,111 +224,55 @@ mod tests {
         assert_eq!(u.look(&there), None, "once");
 
         // sent again before it showed: the first try has nothing more to hear
-        let sent = u.send(said("opus", "yes"), Some(&there), now);
-        let mut first = u.no(sent, "no answer".into(), Some(&there), now).unwrap();
-        let again = u.send(said("opus", "yes"), Some(&there), now);
-        assert_eq!(
-            first.came.try_recv(),
-            Err(oneshot::error::TryRecvError::Closed)
-        );
+        let sent = u.send(said("opus", "yes"), false, Some(&there));
+        let mut first = u.no(sent, "no answer".into(), Some(&there)).unwrap();
+        let again = u.send(said("opus", "yes"), true, Some(&there));
+        let closed = oneshot::error::TryRecvError::Closed;
+        assert_eq!(first.came.try_recv(), Err(closed));
         assert!(u.yes(&again, &json!({ "talk": "t2" })));
     }
 
     #[test]
     fn without_an_org_at_the_send_nothing_counts_as_the_message() {
-        let (mut u, now) = (Unsure::default(), Instant::now());
+        let mut u = Unsure::default();
         let old = org(&[("t1", "opus", "go on")], &[]);
-        let sent = u.send(said("opus", "go on"), None, now);
-        assert!(no(&mut u, &sent, Some(&old), now));
+        let sent = u.send(said("opus", "go on"), false, None);
+        assert!(no(&mut u, &sent, &old));
         assert_eq!(u.look(&old), None);
     }
 
     #[test]
-    fn a_message_that_shows_when_its_answer_fails_was_sent() {
-        let (mut u, now) = (Unsure::default(), Instant::now());
-        let first = u.send(said("opus", " go on\n"), Some(&org(&[], &[])), now);
-        let there = org(&[("t1", "opus", "go on\n\nAttached: /tmp/a.png")], &[]);
-        assert!(!no(&mut u, &first, Some(&there), now));
-
-        let longer = org(&[("t2", "opus", "go on with it")], &[]);
-        let next = u.send(said("opus", "go on"), Some(&org(&[], &[])), now);
-        assert!(no(&mut u, &next, Some(&longer), now), "other words");
-    }
-
-    #[test]
-    fn a_round_is_found_among_the_rounds() {
-        let (mut u, now, none) = (Unsure::default(), Instant::now(), org(&[], &[]));
-        let first = u.send(said("fight", "go on"), Some(&none), now);
-        assert!(no(
-            &mut u,
-            &first,
-            Some(&org(&[("t1", "opus", "go on")], &[])),
-            now
-        ));
-        let again = u.send(said("fight", "go on"), Some(&none), now);
-        assert_eq!(again.id, first.id);
-        assert!(!no(
-            &mut u,
-            &again,
-            Some(&org(&[], &[("r1", "go on")])),
-            now
-        ));
-
-        let alone = u.send(said("opus", "go on"), Some(&none), now);
-        assert!(
-            no(&mut u, &alone, Some(&org(&[], &[("r2", "go on")])), now),
-            "a round is no talk"
-        );
-    }
-
-    #[test]
     fn a_message_that_got_its_yes_is_not_taken_for_the_next_one() {
-        let (mut u, now, none) = (Unsure::default(), Instant::now(), org(&[], &[]));
-        let first = u.send(said("opus", "go on"), Some(&none), now);
+        let (mut u, none) = (Unsure::default(), org(&[], &[]));
+        let first = u.send(said("opus", "go on"), false, Some(&none));
         assert!(u.yes(&first, &json!({ "talk": "t1" })));
         // said again before the first one shows, and this one gets no answer
-        let second = u.send(said("opus", "go on"), Some(&none), now);
+        let second = u.send(said("opus", "go on"), false, Some(&none));
         assert_ne!(second.id, first.id);
         let one = org(&[("t1", "opus", "go on")], &[]);
-        assert!(
-            no(&mut u, &second, Some(&one), now),
-            "that is the first one"
+        assert!(no(&mut u, &second, &one), "that is the first one");
+        assert_eq!(
+            u.send(said("opus", "go on"), true, Some(&one)).id,
+            second.id
         );
-        assert_eq!(u.send(said("opus", "go on"), Some(&one), now).id, second.id);
     }
 
     #[test]
     fn a_yes_that_names_an_older_message_on_show_is_none() {
-        let (mut u, now, none) = (Unsure::default(), Instant::now(), org(&[], &[]));
-        let first = u.send(said("opus", "go on"), Some(&none), now);
-        assert!(no(&mut u, &first, Some(&none), now));
+        let (mut u, none) = (Unsure::default(), org(&[], &[]));
+        let first = u.send(said("opus", "go on"), false, Some(&none));
+        assert!(no(&mut u, &first, &none));
         // it shows, but in other words than were sent, so it is not known for the same one
         let there = org(&[("t1", "opus", "Go on.")], &[]);
-        u.look(&there);
-        let again = u.send(said("opus", "go on"), Some(&there), now);
+        assert_eq!(u.look(&there), None);
+        let again = u.send(said("opus", "go on"), true, Some(&there));
         assert_eq!(again.id, first.id);
         assert!(!u.yes(&again, &json!({ "talk": "t1" })), "taken before");
-        let anew = u.send(said("opus", "go on"), Some(&there), now);
-        assert_ne!(anew.id, first.id);
-        assert!(u.yes(&anew, &json!({ "talk": "t2" })));
 
         // sent again before anything shows: the daemon has it once, and that is this one
-        let first = u.send(said("opus", "yes"), Some(&there), now);
-        assert!(no(&mut u, &first, Some(&there), now));
-        let again = u.send(said("opus", "yes"), Some(&there), now);
+        let first = u.send(said("opus", "yes"), false, Some(&there));
+        assert!(no(&mut u, &first, &there));
+        let again = u.send(said("opus", "yes"), true, Some(&there));
         assert!(u.yes(&again, &json!({ "talk": "t3" })));
-    }
-
-    #[test]
-    fn after_two_minutes_the_same_words_are_a_new_message() {
-        let (mut u, now) = (Unsure::default(), Instant::now());
-        // a person with one chat: nothing of what is said to it shows here
-        let yes = json!({ "person": "exposure", "text": "yes", "files": [] });
-        let first = u.send(yes.clone(), None, now);
-        assert!(no(&mut u, &first, None, now));
-        let soon = u.send(yes.clone(), None, now + KEPT - Duration::from_secs(1));
-        assert_eq!(soon.id, first.id);
-        assert!(no(&mut u, &soon, None, now));
-        assert_ne!(u.send(yes, None, now + KEPT).id, first.id);
     }
 }

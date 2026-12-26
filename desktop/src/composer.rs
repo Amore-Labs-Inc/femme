@@ -774,6 +774,9 @@ impl Composer {
             _ => None,
         };
         let Some(text) = text else { return };
+        if let Some(sid) = self.session {
+            self.touched(sid);
+        }
         input.update(cx, |input, cx| {
             input.set_value(text.clone(), window, cx);
             let end = input.text().len();
@@ -902,6 +905,7 @@ impl Composer {
                 let empty = input.read(cx).text().len() == 0;
                 if let Some(sid) = self.session {
                     self.keep(sid, &input.read(cx).value());
+                    self.touched(sid);
                 }
                 self.suggest_later(empty, cx);
                 let stale = self
@@ -1712,6 +1716,7 @@ impl Composer {
                 }
             }
             Ok(_) => {
+                draft.tried = None;
                 draft.notice = slash::queued_notice(working, &text);
                 let gone = draft.sent(&ids);
                 if draft.text == text {
@@ -1742,6 +1747,14 @@ impl Composer {
         // sent, or not: the files on disk are those the draft still has
         self.keep_files(sid);
         cx.notify();
+    }
+
+    /// The words in `sid`'s input were changed: they are a message of their own now, also when they
+    /// end up as they were.
+    fn touched(&mut self, sid: Sid) {
+        if let Some(draft) = self.drafts.get_mut(sid) {
+            draft.tried = None;
+        }
     }
 
     /// Keeps `text` for `sid` on disk (see [`disk`]), so it is back after a quit. A draft that

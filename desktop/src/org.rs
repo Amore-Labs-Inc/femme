@@ -18,7 +18,7 @@ mod turned;
 pub mod unsure;
 pub mod view;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use femme_proto::Sid;
 use gpui::{Context, Entity, Task};
@@ -159,9 +159,15 @@ impl Org {
         })
     }
 
-    /// Sends a message, under an id the daemon takes it once by ([`unsure`]).
-    pub fn say(&mut self, body: Value, cx: &mut Context<Self>) -> Task<Result<(), NotSent>> {
-        let sent = self.unsure.send(body, self.data.as_ref(), Instant::now());
+    /// Sends a message, under an id the daemon takes it once by ([`unsure`]). `again`: it is the
+    /// one that failed, left in its box as it was.
+    pub fn say(
+        &mut self,
+        body: Value,
+        again: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), NotSent>> {
+        let sent = self.unsure.send(body, again, self.data.as_ref());
         let mut whole = sent.body.clone();
         whole["id"] = json!(sent.id);
         let asked = self.post("say", whole, cx);
@@ -170,9 +176,9 @@ impl Org {
             let next = this.update(cx, |t, cx| match answer {
                 Ok(v) if t.unsure.yes(&sent, &v) => Task::ready(Ok(())),
                 // taken for an older message: it goes out as the new one it is
-                Ok(_) => t.say(sent.body, cx),
+                Ok(_) => t.say(sent.body, false, cx),
                 Err(why) => {
-                    let lost = t.unsure.no(sent, why, t.data.as_ref(), Instant::now());
+                    let lost = t.unsure.no(sent, why, t.data.as_ref());
                     if lost.is_none() {
                         // the answer got lost, not the message: it stands among what was said
                         t.trouble = None;

@@ -14,8 +14,10 @@ use crate::net::{BoxId, Net};
 use crate::org::unsure::NotSent;
 
 /// Takes a message, its text and its uploaded files, and answers once it has been handed over, or
-/// with why nobody said yes to it.
-pub(crate) type Say = Rc<dyn Fn(String, Vec<Attachment>, &mut App) -> Task<Result<(), NotSent>>>;
+/// with why nobody said yes to it. The flag is set for a second try: the message that failed, left
+/// in the input as it was.
+pub(crate) type Say =
+    Rc<dyn Fn(String, Vec<Attachment>, bool, &mut App) -> Task<Result<(), NotSent>>>;
 
 /// `{"name", "blob"}` as the org's API takes a file: the blob is the hash of its upload, in hex.
 pub(crate) fn file_json(file: &Attachment) -> serde_json::Value {
@@ -65,7 +67,8 @@ impl Composer {
         let draft = self.drafts.entry(sid);
         draft.sending = true;
         draft.notice = None;
-        let answer = say(out.text.clone(), out.attachments, cx);
+        let again = draft.tried.replace(text.clone()).as_ref() == Some(&text);
+        let answer = say(out.text.clone(), out.attachments, again, cx);
         let pending = Pending {
             sid,
             body: out.text,
@@ -99,64 +102,202 @@ impl Composer {
 mod tests {
     use std::cell::RefCell;
 
-    use gpui::{AppContext as _, TestAppContext};
-    use tokio::sync::oneshot;
+    use gpui::{AppContext as _, TestAppContext, VisualTestContext};
+    use gpui_component::input::InputEvent;
+    use serde_json::json;
 
     use super::*;
+    use crate::org::{model, unsure::Unsure};
 
-    /// Sends "go on" to somebody who does not answer, writes `then` into the box, and has the
-    /// message show after all; what the box holds under the error and at the end.
-    fn shows_late(then: Option<&str>, cx: &mut TestAppContext) -> [(String, Option<String>); 2] {
-        let cx = cx.add_empty_window();
-        let sid = Sid::new();
-        let (tell, came) = oneshot::channel();
-        let lost = RefCell::new(Some(NotSent {
-            why: "no answer".into(),
-            came,
-        }));
-        let say: Say = Rc::new(move |_, _, _| Task::ready(Err(lost.take().unwrap())));
-        let composer = cx.update(|_, cx| cx.new(|cx| Composer::new(None, cx)));
-        let holds = |cx: &mut gpui::VisualTestContext| {
-            cx.run_until_parked();
-            composer.read_with(cx, |c, _| {
-                let d = c.drafts.get(sid).unwrap();
-                assert!(!d.sending);
-                (d.text.clone(), d.notice.clone())
-            })
-        };
-        cx.update(|window, cx| {
-            composer.update(cx, |c, cx| {
-                c.say = Some(say);
-                c.drafts.entry(sid).text = "go on ".into();
-                let out = Outgoing {
-                    text: "go on".into(),
-                    attachments: Vec::new(),
-                    ids: Vec::new(),
-                };
-                c.send_said(sid, "go on ".into(), out, window, cx);
-            })
-        });
-        let failed = holds(cx);
-        if let Some(then) = then {
-            cx.update(|_, cx| {
-                composer.update(cx, |c, _| c.drafts.entry(sid).text = then.to_owned())
+    /// A daemon that takes a message once under its id, and the app's look at it.
+    #[derive(Default)]
+    struct Far {
+        unsure: Unsure,
+        shown: model::Org,
+        /// Ids and words, as the lead got them.
+        got: Vec<(String, String)>,
+        /// Its answers get lost on the way.
+        mute: bool,
+    }
+
+    impl Far {
+        fn say(&mut self, text: String, again: bool) -> Result<(), NotSent> {
+            let body = json!({ "person": "femme", "to": "opus", "text": text });
+            let sent = self.unsure.send(body, again, Some(&self.shown));
+            let known = self.got.iter().position(|(id, _)| *id == sent.id);
+            let at = known.unwrap_or_else(|| {
+                self.got.push((sent.id.clone(), text));
+                self.got.len() - 1
             });
+            if self.mute {
+                let lost = self.unsure.no(sent, "no answer".into(), Some(&self.shown));
+                return lost.map_or(Ok(()), Err);
+            }
+            assert!(self.unsure.yes(&sent, &json!({ "talk": format!("t{at}") })));
+            Ok(())
         }
-        tell.send(()).unwrap();
-        [failed, holds(cx)]
+
+        /// The app hears what the daemon has.
+        fn poll(&mut self) {
+            let talk = |(i, (_, text)): (usize, &(String, String))| json!({ "id": format!("t{i}"), "seat": "opus", "text": text });
+            let talks: Vec<_> = self.got.iter().enumerate().map(talk).collect();
+            let seats = json!([{ "key": "opus" }, { "key": "astra" }]);
+            self.shown = serde_json::from_value(json!({
+                "people": [{ "id": "femme", "seats": seats }],
+                "talks": { "femme": talks },
+            }))
+            .unwrap();
+            self.unsure.look(&self.shown);
+        }
+    }
+
+    struct Rig<'a> {
+        far: Rc<RefCell<Far>>,
+        composer: Entity<Composer>,
+        sid: Sid,
+        cx: &'a mut VisualTestContext,
+    }
+
+    impl<'a> Rig<'a> {
+        fn new(cx: &'a mut TestAppContext) -> Self {
+            cx.update(gpui_component::init);
+            let cx = cx.add_empty_window();
+            let far = Rc::new(RefCell::new(Far::default()));
+            far.borrow_mut().poll();
+            let (to, sid) = (far.clone(), Sid::new());
+            let say: Say =
+                Rc::new(move |text, _, again, _| Task::ready(to.borrow_mut().say(text, again)));
+            let composer = cx.update(|window, cx| {
+                let composer = cx.new(|cx| Composer::new(None, cx));
+                composer.update(cx, |c, cx| {
+                    c.disk = None;
+                    c.set_say(sid, say, cx);
+                    c.ensure_input(window, cx);
+                });
+                composer
+            });
+            let rig = Rig {
+                far,
+                composer,
+                sid,
+                cx,
+            };
+            rig.cx.run_until_parked();
+            rig
+        }
+
+        /// The user changes the input to `text`.
+        fn write(&mut self, text: &str) {
+            let input = self.composer.read_with(self.cx, |c, _| c.input.clone());
+            self.cx.update(|window, cx| {
+                input.unwrap().update(cx, |i, cx| {
+                    i.set_value(text.to_owned(), window, cx);
+                    cx.emit(InputEvent::Change);
+                })
+            });
+            self.cx.run_until_parked();
+        }
+
+        /// The user presses Enter.
+        fn send(&mut self) {
+            let (sid, composer) = (self.sid, self.composer.clone());
+            self.cx.update(|window, cx| {
+                composer.update(cx, |c, cx| {
+                    let text = c.input.as_ref().unwrap().read(cx).value().to_string();
+                    let out = Outgoing {
+                        text: text.trim().to_owned(),
+                        attachments: Vec::new(),
+                        ids: Vec::new(),
+                    };
+                    c.send_said(sid, text, out, window, cx);
+                })
+            });
+            self.cx.run_until_parked();
+        }
+
+        fn poll(&mut self) {
+            self.far.borrow_mut().poll();
+            self.cx.run_until_parked();
+        }
+
+        /// The input and the line under it.
+        fn holds(&mut self) -> (String, Option<String>) {
+            self.composer.read_with(self.cx, |c, cx| {
+                let text = c.input.as_ref().unwrap().read(cx).value().to_string();
+                let notice = c.drafts.get(self.sid).and_then(|d| d.notice.clone());
+                (text, notice)
+            })
+        }
+
+        /// What the lead got.
+        fn got(&self) -> Vec<String> {
+            let far = self.far.borrow();
+            far.got.iter().map(|(_, text)| text.clone()).collect()
+        }
     }
 
     #[gpui::test]
-    fn a_message_that_shows_after_its_error_leaves_the_box(cx: &mut TestAppContext) {
-        let [failed, end] = shows_late(None, cx);
-        assert_eq!(failed, ("go on ".into(), Some("no answer".into())));
-        assert_eq!(end, (String::new(), None));
+    fn a_message_that_shows_after_its_error_leaves_nothing_to_press(cx: &mut TestAppContext) {
+        let mut r = Rig::new(cx);
+        r.far.borrow_mut().mute = true;
+        r.write("go on ");
+        r.send();
+        assert_eq!(r.holds(), ("go on ".into(), Some("no answer".into())));
+        r.poll();
+        assert_eq!(r.holds(), (String::new(), None));
+        assert_eq!(r.got(), ["go on"]);
+    }
+
+    #[gpui::test]
+    fn a_failed_message_sent_again_as_it_stands_is_one_message(cx: &mut TestAppContext) {
+        let mut r = Rig::new(cx);
+        r.far.borrow_mut().mute = true;
+        r.write("yes");
+        r.send();
+        r.send();
+        r.far.borrow_mut().mute = false;
+        r.send();
+        assert_eq!(r.holds(), (String::new(), None));
+        assert_eq!(r.got(), ["yes"]);
+    }
+
+    #[gpui::test]
+    fn the_same_word_to_the_next_question_arrives(cx: &mut TestAppContext) {
+        let mut r = Rig::new(cx);
+        r.far.borrow_mut().mute = true;
+        r.write("yes");
+        r.send();
+        r.poll();
+        r.far.borrow_mut().mute = false;
+        r.write("yes");
+        r.send();
+        assert_eq!(r.got(), ["yes", "yes"]);
+
+        // also when the first one never showed and the box was emptied by hand
+        r.poll();
+        r.far.borrow_mut().mute = true;
+        r.write("ok");
+        r.send();
+        r.write("");
+        r.write("ok");
+        r.far.borrow_mut().mute = false;
+        r.send();
+        assert_eq!(r.got(), ["yes", "yes", "ok", "ok"]);
+        assert_eq!(r.holds(), (String::new(), None));
     }
 
     #[gpui::test]
     fn words_written_since_the_error_stay(cx: &mut TestAppContext) {
-        let [_, end] = shows_late(Some("go on with the roof"), cx);
-        assert_eq!(end, ("go on with the roof".into(), None));
+        let mut r = Rig::new(cx);
+        r.far.borrow_mut().mute = true;
+        r.write("go on");
+        r.send();
+        r.write("go on with the roof");
+        r.poll();
+        assert_eq!(r.holds(), ("go on with the roof".into(), None));
+        r.far.borrow_mut().mute = false;
+        r.send();
+        assert_eq!(r.got(), ["go on", "go on with the roof"]);
     }
 
     #[test]
