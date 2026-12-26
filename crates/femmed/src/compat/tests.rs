@@ -3002,15 +3002,22 @@ async fn the_codex_accounts_answer_in_the_window_and_refuse_bad_requests() {
     assert_eq!(r.status, 200);
     assert_eq!(window(&h).await.json()["codex"]["rotate"], false);
 
-    // Removing: the active account is refused (409); a bad or unknown number is a 400.
-    assert_eq!(
-        h.delete("/api/accounts/codex/1")
-            .cookie(&cookie)
-            .send()
-            .await
-            .status,
-        409
-    );
+    // Removing: the account in use is refused (409) while a codex runs on this home, and the answer says
+    // what to do; a bad or unknown number is a 400.
+    let mut codex = {
+        use std::os::unix::process::CommandExt;
+        let mut c = std::process::Command::new("sleep");
+        c.arg0("codex").arg("60").env("HOME", &h.home);
+        c.env_remove("CODEX_HOME").spawn().unwrap()
+    };
+    let remove = |h: &Harness| h.delete("/api/accounts/codex/1").cookie(&cookie).send();
+    let r = remove(&h).await;
+    assert_eq!(r.status, 409);
+    let says = r.json()["error"].as_str().unwrap_or_default().to_owned();
+    assert!(says.starts_with("close the Codex chats first"), "{says}");
+    assert!(h.home.join(".codex/auth.json").exists());
+    codex.kill().unwrap();
+    codex.wait().unwrap();
     assert_eq!(
         h.delete("/api/accounts/codex/abc")
             .cookie(&cookie)
@@ -3028,6 +3035,12 @@ async fn the_codex_accounts_answer_in_the_window_and_refuse_bad_requests() {
         (r.status, r.json()["error"].as_str()),
         (400, Some("no account 9"))
     );
+    // with no codex running it goes, and the box is left without a login
+    assert_eq!(remove(&h).await.status, 200);
+    let v = window(&h).await.json();
+    assert_eq!(v["codex"]["accounts"], json!([]));
+    assert_eq!(v["codex"]["active"], json!(null));
+    assert!(!h.home.join(".codex/auth.json").exists());
 
     // Cancelling a sign-in that is not running is fine; the window says there is none.
     let r = h

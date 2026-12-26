@@ -30,7 +30,7 @@ pub(crate) fn login(account_id: &str, refresh: &str, exp: i64, email: &str, last
         "auth_mode": "chatgpt",
         "OPENAI_API_KEY": null,
         "tokens": {
-            "id_token": jwt(json!({"email": email, "https://api.openai.com/auth": {"chatgpt_plan_type": "plus"}})),
+            "id_token": jwt(json!({"email": email, "https://api.openai.com/auth": {"chatgpt_plan_type": "plus", "chatgpt_user_id": format!("user of {account_id}")}})),
             "access_token": jwt(json!({"exp": exp, "sub": account_id})),
             "refresh_token": refresh,
             "account_id": account_id,
@@ -43,6 +43,8 @@ pub(crate) fn login(account_id: &str, refresh: &str, exp: i64, email: &str, last
 /// and an optional step run when a refresh arrives (it stands in for codex rotating the box's login).
 #[derive(Default)]
 pub(super) struct FakeRemote {
+    /// A usage reading waits here until it is told to go on.
+    pub usage_gate: Option<Arc<tokio::sync::Semaphore>>,
     pub refreshes: Mutex<HashMap<String, Refreshed>>,
     pub refresh_calls: Mutex<Vec<String>>,
     pub usage: Mutex<HashMap<String, Value>>,
@@ -55,6 +57,9 @@ pub(super) struct FakeRemote {
 impl Remote for FakeRemote {
     async fn usage(&self, _access: &str, account_id: &str) -> Result<Value, Failure> {
         self.usage_calls.lock().unwrap().push(account_id.to_owned());
+        if let Some(gate) = &self.usage_gate {
+            gate.acquire().await.unwrap().forget();
+        }
         let answer = self.usage.lock().unwrap().get(account_id).cloned();
         answer.ok_or_else(|| Failure::Other("usage: HTTP 500".into()))
     }
@@ -82,12 +87,16 @@ pub(super) struct Fixture {
 }
 
 pub(super) fn fixture() -> Fixture {
+    fixture_with(FakeRemote::default())
+}
+
+fn fixture_with(remote: FakeRemote) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let state = dir.path().join("state");
     fs::create_dir_all(&home).unwrap();
-    let remote = Arc::new(FakeRemote::default());
-    let ca = CodexAccounts::with_remote(home.clone(), state.clone(), remote.clone());
+    let remote = Arc::new(remote);
+    let ca = daemon_on(&home, &state, &remote);
     Fixture {
         _dir: dir,
         home,
@@ -97,7 +106,31 @@ pub(super) fn fixture() -> Fixture {
     }
 }
 
+/// How many codex processes are alive, as [`Fixture::alive`] says.
+fn alive(home: &Path) -> usize {
+    let said = fs::read_to_string(home.join("alive")).unwrap_or_default();
+    said.parse().unwrap_or(0)
+}
+
+fn daemon_on(home: &Path, state: &Path, remote: &Arc<FakeRemote>) -> Arc<CodexAccounts> {
+    let (home, state) = (home.to_owned(), state.to_owned());
+    let codex = home.join("codex");
+    CodexAccounts::with_remote(home, state, remote.clone(), codex, alive)
+}
+
 impl Fixture {
+    /// From now on `n` codex processes are alive.
+    pub fn alive(&self, n: usize) {
+        fs::write(self.home.join("alive"), n.to_string()).unwrap();
+    }
+
+    /// The next daemon, on the same folders.
+    pub fn restarted(mut self) -> Fixture {
+        let state = self.root.parent().unwrap().to_owned();
+        self.ca = daemon_on(&self.home, &state, &self.remote);
+        self
+    }
+
     /// Puts `auth` where codex keeps the box's login.
     pub fn put_home(&self, auth: &Value) {
         store::write_private(&store::home_auth(&self.home), &pretty(auth)).unwrap();
@@ -443,7 +476,7 @@ async fn with_no_account_left_the_active_one_stays_past_every_cap_and_the_soones
     assert_eq!(f.ca.view()["accounts"][0]["problem"], "past every cap");
 
     // The mid-turn path: a usage limit on account 1 with nowhere to go returns no tokens.
-    assert!(f.ca.on_usage_limit("acc-1").await.is_none());
+    assert!(f.ca.on_usage_limit("1#acc-1").await.is_none());
     assert_eq!(f.active(), Some(1));
     let limited = f.ca.load().book.find(1).unwrap().limited_until;
     assert!(
@@ -482,7 +515,7 @@ async fn a_usage_limit_mid_turn_moves_the_box_and_returns_the_new_tokens_to_retr
 
     // Codex hits the usage limit on account 1 mid-turn: account 3 resets its week soonest of those with room.
     let t =
-        f.ca.on_usage_limit("acc-1")
+        f.ca.on_usage_limit("1#acc-1")
             .await
             .expect("accounts 2 and 3 have room");
     assert_eq!((t.number, t.account_id.as_str()), (3, "acc-3"));
@@ -519,7 +552,7 @@ async fn a_usage_limit_holds_the_account_until_the_window_that_is_full_resets() 
     f.ca.tick().await;
     // The box is already on another account with room: the chat goes on there.
     let t =
-        f.ca.on_usage_limit("acc-1")
+        f.ca.on_usage_limit("1#acc-1")
             .await
             .expect("tokens of the active account");
     assert_ne!(t.account_id, "acc-1");
@@ -574,7 +607,7 @@ async fn a_finished_sign_in_adds_an_account_and_signing_in_again_replaces_that_l
         "2026-12-03T00:00:00Z",
     );
     store::write_private(&pending.join("auth.json"), &pretty(&new)).unwrap();
-    f.ca.capture(&pending).await.unwrap();
+    f.ca.capture(&pending, &|| true).await.unwrap();
     let view = f.ca.view();
     assert_eq!(view["accounts"].as_array().unwrap().len(), 4);
     assert_eq!(view["accounts"][3]["email"], "four@example.test");
@@ -590,7 +623,7 @@ async fn a_finished_sign_in_adds_an_account_and_signing_in_again_replaces_that_l
         "2026-12-04T00:00:00Z",
     );
     store::write_private(&pending.join("auth.json"), &pretty(&again)).unwrap();
-    f.ca.capture(&pending).await.unwrap();
+    f.ca.capture(&pending, &|| true).await.unwrap();
     let view = f.ca.view();
     assert_eq!(view["accounts"].as_array().unwrap().len(), 4);
     assert_eq!(view["accounts"][1]["signed_in"], true);
@@ -614,9 +647,566 @@ async fn signing_in_again_on_the_active_account_rewrites_the_boxs_login() {
     );
     store::write_private(&pending.join("auth.json"), &pretty(&again)).unwrap();
     let before = *f.ca.generation().borrow();
-    f.ca.capture(&pending).await.unwrap();
+    f.ca.capture(&pending, &|| true).await.unwrap();
     assert_eq!(f.home_auth()["tokens"]["refresh_token"], "rt-1b");
     assert!(*f.ca.generation().borrow() > before);
+}
+
+/// Signs in with `auth` from the model providers' card, through a stand-in for `codex login
+/// --device-auth` (it fails without a folder of its own), until the sign-in is over.
+async fn card_sign_in(f: &Fixture, auth: &Value) {
+    let (state, message) = card_sign_in_ends(f, auth).await;
+    assert_eq!(state, "done", "{message}");
+}
+
+/// Signs in from the card and answers how that ended.
+async fn card_sign_in_ends(f: &Fixture, auth: &Value) -> (String, String) {
+    store::write_private(&f.home.join("next.json"), &pretty(auth)).unwrap();
+    let script = format!(
+        "#!/bin/sh\n[ -n \"$CODEX_HOME\" ] || exit 1\necho https://auth.example.test/device\n\
+         echo ABCD-12345\ncp '{}/next.json' \"$CODEX_HOME/auth.json\"\n",
+        f.home.display()
+    );
+    fs::write(f.home.join("codex"), script).unwrap();
+    fs::set_permissions(f.home.join("codex"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = "/api/providers/codex/login";
+    let (status, body) = crate::providers::call(&f.home, &f.ca, "POST", path, "{}").await;
+    assert_eq!(
+        (status, serde_json::from_str::<Value>(&body).unwrap()),
+        (
+            200,
+            json!({"url": "https://auth.example.test/device", "code": "ABCD-12345"})
+        )
+    );
+    for _ in 0..100 {
+        if f.ca.view()["login"]["state"] != "waiting" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let login = f.ca.view()["login"].take();
+    let text = |k: &str| login[k].as_str().unwrap_or_default().to_owned();
+    (text("state"), text("message"))
+}
+
+/// The model providers' card (desktop and phone) signs in to Codex too: it ends as an account, and
+/// the box's own login stays the active account's.
+#[tokio::test]
+async fn the_providers_cards_sign_in_ends_as_an_account_too() {
+    let f = three_accounts();
+    let before = f.home_auth();
+    let four = login("acc-4", "rt-4", now() + DAY, "four@example.test", "x");
+    card_sign_in(&f, &four).await;
+    assert_eq!(f.ca.view()["accounts"][3]["email"], "four@example.test");
+    assert_eq!(f.active(), Some(1), "the box stays on its account");
+    assert_eq!(f.home_auth(), before);
+}
+
+#[tokio::test]
+async fn the_first_sign_in_from_the_card_is_the_one_the_box_runs_on() {
+    let f = fixture();
+    let one = login("acc-1", "rt-1", now() + DAY, "one@example.test", "x");
+    card_sign_in(&f, &one).await;
+    assert_eq!(f.active(), Some(1));
+    assert_eq!(f.home_auth()["tokens"]["refresh_token"], "rt-1");
+    assert_eq!(f.ca.active_tokens().await.unwrap().account_id, "acc-1");
+}
+
+#[tokio::test]
+async fn the_active_account_signed_in_again_from_the_card_goes_on_with_the_new_login() {
+    let f = three_accounts();
+    f.ca.load().revoked.insert(1);
+    assert!(f.ca.active_tokens().await.is_err());
+    let before = *f.ca.generation().borrow();
+    let again = login("acc-1", "rt-1b", now() + DAY, "one@example.test", "x");
+    card_sign_in(&f, &again).await;
+    let one = &f.ca.view()["accounts"][0];
+    assert_eq!(
+        (&one["signed_in"], &one["problem"]),
+        (&json!(true), &json!(null))
+    );
+    assert_eq!(f.ca.view()["accounts"].as_array().unwrap().len(), 3);
+    assert_eq!(f.home_auth()["tokens"]["refresh_token"], "rt-1b");
+    assert!(
+        *f.ca.generation().borrow() > before,
+        "running chats take the new login"
+    );
+    f.ca.active_tokens().await.unwrap();
+}
+
+/// A turn that runs past the end of its access token, on an account the box has left.
+#[tokio::test]
+async fn a_chat_gets_fresh_tokens_of_its_own_account_and_a_refresh_token_is_used_once() {
+    let f = three_accounts();
+    f.ca.load().book.active = Some(2);
+    let old = store::tokens_of(&f.stored(1)).unwrap().access_token;
+    let new = jwt(json!({"exp": now() + 5 * DAY, "sub": "acc-1"}));
+    f.remote.refreshes.lock().unwrap().insert(
+        "rt-1".into(),
+        Refreshed {
+            access_token: new.clone(),
+            refresh_token: Some("rt-1b".into()),
+            id_token: None,
+        },
+    );
+    // Two chats were refused the same token: the second gets what the first one's request brought.
+    for _ in 0..2 {
+        let t = f.ca.tokens_after("1#acc-1", Some(&old)).await.unwrap();
+        assert_eq!((t.account_id.as_str(), &t.access_token), ("acc-1", &new));
+    }
+    assert_eq!(*f.remote.refresh_calls.lock().unwrap(), ["rt-1"]);
+    assert_eq!(f.stored(1)["tokens"]["refresh_token"], "rt-1b");
+    assert_eq!(
+        f.home_auth()["tokens"]["refresh_token"],
+        "rt-1",
+        "not the box's account any more: its login is not written"
+    );
+    assert!(f.ca.tokens_after("9#acc-9", None).await.is_err());
+}
+
+/// [`login`] of `user` in the workspace `account_id`.
+fn login_of(account_id: &str, user: &str, refresh: &str, last: &str) -> Value {
+    let mail = format!("{user}@example.test");
+    let mut auth = login(account_id, refresh, now() + DAY, &mail, last);
+    let who = json!({"chatgpt_plan_type": "team", "chatgpt_user_id": user});
+    auth["tokens"]["id_token"] = json!(jwt(
+        json!({"email": mail, "https://api.openai.com/auth": who})
+    ));
+    auth
+}
+
+/// Codex tells two people of one workspace apart only when it writes the box's login: the second one's
+/// sign-in is refused, and the first account stays as it is. So is one that does not say whose it is.
+#[tokio::test]
+async fn a_second_person_of_a_workspace_is_refused() {
+    let f = fixture();
+    let ann = |rt: &str, at: &str| login_of("ws-1", "ann", rt, at);
+    f.put_home(&ann("rt-ann", "2026-12-01T00:00:00Z"));
+    let bob = login_of("ws-1", "bob", "rt-bob", "2026-12-02T00:00:00Z");
+    let mut nameless = bob.clone();
+    nameless["tokens"]["id_token"] = json!(jwt(json!({"email": "ann@example.test"})));
+    let refused = [
+        (&bob, super::login::OTHER_PERSON),
+        (&nameless, super::home::NAMELESS),
+    ];
+    for (other, why) in refused {
+        let (state, message) = card_sign_in_ends(&f, other).await;
+        assert_eq!((state.as_str(), message.as_str()), ("failed", why));
+        assert_eq!(f.ca.view()["accounts"].as_array().unwrap().len(), 1);
+        assert_eq!(f.stored(1)["tokens"]["refresh_token"], "rt-ann");
+        assert_eq!(f.home_auth()["tokens"]["refresh_token"], "rt-ann");
+        assert!(f.ca.left().is_empty());
+        // found in the box's file it is not taken either, and the box's account is not known
+        f.put_home(other);
+        assert_eq!(f.ca.box_login().await.key, None);
+        f.ca.active_tokens().await.unwrap();
+        assert_eq!(f.stored(1)["tokens"]["refresh_token"], "rt-ann");
+        f.put_home(&ann("rt-ann", "2026-12-01T00:00:00Z"));
+    }
+    // the same person again renews the account
+    card_sign_in(&f, &ann("rt-ann2", "2026-12-03T00:00:00Z")).await;
+    assert_eq!(f.ca.view()["accounts"].as_array().unwrap().len(), 1);
+    assert_eq!(f.stored(1)["tokens"]["refresh_token"], "rt-ann2");
+    assert_eq!(f.ca.box_login().await.key.as_deref(), Some("1#ws-1"));
+}
+
+/// What codex 0.178.0 does before it refreshes: it takes the login in the box's file when that is of the
+/// workspace it is on. Whose it then is.
+fn codex_reads_again(f: &Fixture, workspace: &str) -> Option<String> {
+    let t = store::tokens_of(&f.home_auth()).filter(|t| t.account_id == workspace)?;
+    let auth =
+        super::refresh::claims(t.id_token.as_deref()?)?["https://api.openai.com/auth"].take();
+    auth["chatgpt_user_id"].as_str().map(str::to_owned)
+}
+
+/// A removed account's number is not given again: a chat still on it is not taken for the next one.
+#[tokio::test]
+async fn a_removed_accounts_number_is_never_another_persons() {
+    let f = fixture();
+    f.put_home(&login_of("ws-1", "ann", "rt-ann", "2026-12-01T00:00:00Z"));
+    let bob = login_of("ws-2", "bob", "rt-bob", "2026-12-02T00:00:00Z");
+    card_sign_in(&f, &bob).await;
+    // as a book from before the field
+    f.ca.load().book.last_number = 0;
+    f.ca.remove(2).await.unwrap();
+    let cat = login_of("ws-2", "cat", "rt-cat", "2026-12-03T00:00:00Z");
+    card_sign_in(&f, &cat).await;
+    assert!(f.ca.tokens_after("2#ws-2", None).await.is_err());
+    let three = f.ca.tokens_after("3#ws-2", Some("another")).await.unwrap();
+    assert_eq!(three.number, 3);
+    f.ca.on_usage_limit("2#ws-2").await;
+    let limited = |a: &store::Account| a.limited_until.is_some();
+    assert!(!f.ca.load().book.accounts.iter().any(limited));
+}
+
+/// A chat that needs its tokens does not wait for ChatGPT to answer a usage reading.
+#[tokio::test]
+async fn a_slow_usage_reading_holds_no_chat_up() {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let f = fixture_with(FakeRemote {
+        usage_gate: Some(gate.clone()),
+        ..FakeRemote::default()
+    });
+    f.put_home(&login(
+        "acc-1",
+        "rt-1",
+        now() + DAY,
+        "one@example.test",
+        "x",
+    ));
+    let ca = f.ca.clone();
+    let tick = tokio::spawn(async move { ca.tick().await });
+    while f.remote.usage_calls.lock().unwrap().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    let wait = std::time::Duration::from_secs(2);
+    let t = tokio::time::timeout(wait, f.ca.active_tokens()).await;
+    assert_eq!(t.expect("not behind the reading").unwrap().number, 1);
+    gate.add_permits(10);
+    tick.await.unwrap();
+    // it failed (the fake has no answer): not asked again by the next passes
+    f.ca.tick().await;
+    assert_eq!(f.remote.usage_calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_switch_the_box_does_not_take_leaves_the_account_active() {
+    let f = three_accounts();
+    drop(f.ca.load());
+    fs::remove_dir_all(f.home.join(".codex")).unwrap();
+    fs::write(f.home.join(".codex"), "in the way").unwrap();
+    assert!(f.ca.switch_to(2).await.is_err());
+    assert_eq!(f.active(), Some(1));
+    let book = store::read_book(&f.root).unwrap().unwrap();
+    assert_eq!(book.active, Some(1));
+}
+
+/// The daemon ended with a sign-in done and not taken yet: the next one takes it, once.
+#[tokio::test]
+async fn a_sign_in_the_last_daemon_left_is_taken() {
+    let f = three_accounts();
+    drop(f.ca.load());
+    let left = |name: &str, auth: Option<&Value>| {
+        let dir = f.root.join(name);
+        store::make_dir(&dir).unwrap();
+        if let Some(auth) = auth {
+            store::write_private(&dir.join("auth.json"), &pretty(auth)).unwrap();
+        }
+    };
+    let four = login(
+        "acc-4",
+        "rt-4",
+        now() + DAY,
+        "four@example.test",
+        "2026-12-08T00:00:00Z",
+    );
+    left("signed-a", Some(&four));
+    // taken before, its folder not removed: older than what account 1 has now
+    let old = login(
+        "acc-1",
+        "rt-0",
+        now() + DAY,
+        "one@example.test",
+        "2020-01-01T00:00:00Z",
+    );
+    left("pending-b", Some(&old));
+    left("pending-c", None);
+    f.ca.adopt_finished().await;
+    assert_eq!(f.ca.view()["accounts"].as_array().unwrap().len(), 4);
+    assert_eq!(f.stored(1)["tokens"]["refresh_token"], "rt-1");
+    assert!(!f.root.join("signed-a").exists() && !f.root.join("pending-b").exists());
+}
+
+/// A sign-in that could not be stored stays on disk, and one that does not say whether it is newer than
+/// what the account has is neither taken nor lost.
+#[tokio::test]
+async fn a_finished_sign_in_is_removed_only_when_stored_or_older() {
+    let f = three_accounts();
+    let left = |name: &str, auth: &Value| {
+        let dir = f.root.join(name);
+        store::make_dir(&dir).unwrap();
+        store::write_private(&dir.join("auth.json"), &pretty(auth)).unwrap();
+        dir
+    };
+    let mail = "one@example.test";
+    let timeless = left("signed-a", &login("acc-1", "rt-x", now() + DAY, mail, "x"));
+    // the account's folder cannot be written: a file is where it should be
+    let four = login("acc-4", "rt-4", now() + DAY, "four@example.test", "x");
+    let four = left("signed-b", &four);
+    fs::write(f.root.join("4"), "in the way").unwrap();
+    f.ca.adopt_finished().await;
+    assert!(timeless.exists() && four.exists());
+    assert_eq!(f.stored(1)["tokens"]["refresh_token"], "rt-1");
+    // the next start
+    fs::remove_file(f.root.join("4")).unwrap();
+    f.ca.adopt_finished().await;
+    assert!(timeless.exists() && !four.exists());
+    assert_eq!(f.stored(4)["tokens"]["refresh_token"], "rt-4");
+    // an account that is removed does not come back from what was left of it
+    f.ca.switch(2).await.unwrap();
+    f.ca.remove(1).await.unwrap();
+    f.ca.adopt_finished().await;
+    assert!(!timeless.exists());
+    assert_eq!(f.ca.view()["accounts"].as_array().unwrap().len(), 3);
+}
+
+/// A new login for the active account that was stored, but did not reach the box's login: the next start
+/// finishes it.
+#[tokio::test]
+async fn a_sign_in_that_stopped_half_way_is_finished() {
+    let f = three_accounts();
+    let again = login(
+        "acc-1",
+        "rt-1b",
+        now() + DAY,
+        "one@example.test",
+        "2026-12-20T00:00:00Z",
+    );
+    let dir = f.root.join("signed-a");
+    store::make_dir(&dir).unwrap();
+    store::write_private(&dir.join("auth.json"), &pretty(&again)).unwrap();
+    store::write_private(&store::auth_path(&f.root, 1), &pretty(&again)).unwrap();
+    f.ca.adopt_finished().await;
+    assert_eq!(f.home_auth()["tokens"]["refresh_token"], "rt-1b");
+    assert!(!dir.exists());
+}
+
+/// A new daemon does not know which token a chat was refused: it does not hand out the same again.
+#[tokio::test]
+async fn a_refused_token_nobody_remembers_is_refreshed() {
+    let f = three_accounts();
+    let new = jwt(json!({"exp": now() + 5 * DAY, "sub": "acc-1"}));
+    f.remote.refreshes.lock().unwrap().insert(
+        "rt-1".into(),
+        Refreshed {
+            access_token: new.clone(),
+            refresh_token: Some("rt-1b".into()),
+            id_token: None,
+        },
+    );
+    let t = f.ca.tokens_after("1#acc-1", None).await.unwrap();
+    assert_eq!(t.access_token, new);
+}
+
+/// An account that is signed in again while its usage is asked for: the answer was for the old login.
+#[tokio::test]
+async fn a_usage_answer_from_before_a_sign_in_is_dropped() {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let f = fixture_with(FakeRemote {
+        usage_gate: Some(gate.clone()),
+        ..FakeRemote::default()
+    });
+    let mail = "one@example.test";
+    f.put_home(&login("acc-1", "rt-1", now() + DAY, mail, "x"));
+    let ca = f.ca.clone();
+    let asked = tokio::spawn(async move { ca.usage_of(1).await });
+    while f.remote.usage_calls.lock().unwrap().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    *f.ca.load().signed.entry(1).or_default() += 1;
+    gate.add_permits(1);
+    asked.await.unwrap().unwrap();
+    let st = f.ca.load();
+    assert!(st.usage.is_empty() && st.usage_failed.is_empty());
+}
+
+/// Two accounts, account 1 active, whose usage answers wait at a gate; and a pass that is asking.
+async fn asking() -> (
+    Fixture,
+    Arc<tokio::sync::Semaphore>,
+    tokio::task::JoinHandle<()>,
+) {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let f = fixture_with(FakeRemote {
+        usage_gate: Some(gate.clone()),
+        ..FakeRemote::default()
+    });
+    let auth = |n: u32| {
+        let (acc, rt, mail) = (
+            format!("acc-{n}"),
+            format!("rt-{n}"),
+            format!("{n}@example.test"),
+        );
+        login(&acc, &rt, now() + DAY, &mail, "2026-12-01T00:00:00Z")
+    };
+    f.put_home(&auth(1));
+    {
+        let mut st = f.ca.load();
+        f.ca.adopt_new(&mut st, &auth(2)).unwrap();
+    }
+    for (acc, used) in [("acc-1", 99.0), ("acc-2", 10.0)] {
+        let answer = usage_answer(used, now() + 3600, 10.0, now() + 3 * DAY);
+        f.remote.usage.lock().unwrap().insert(acc.into(), answer);
+    }
+    let ca = f.ca.clone();
+    let tick = tokio::spawn(async move { ca.tick().await });
+    while f.remote.usage_calls.lock().unwrap().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    (f, gate, tick)
+}
+
+#[tokio::test]
+async fn rotation_turned_off_during_a_pass_moves_nothing() {
+    for off in [false, true] {
+        let (f, gate, tick) = asking().await;
+        if off {
+            f.ca.set_rotate(false).await.unwrap();
+        }
+        gate.add_permits(2);
+        tick.await.unwrap();
+        assert_eq!(f.active(), Some(if off { 1 } else { 2 }));
+    }
+}
+
+#[tokio::test]
+async fn a_limit_reached_while_usage_is_asked_for_stays() {
+    let (f, gate, tick) = asking().await;
+    let until = now() + 3600;
+    f.ca.load().book.find_mut(1).unwrap().limited_until = Some(until);
+    gate.add_permits(2);
+    tick.await.unwrap();
+    let st = f.ca.load();
+    assert_eq!(st.book.find(1).unwrap().limited_until, Some(until));
+}
+
+#[tokio::test]
+async fn an_answer_for_a_removed_account_leaves_nothing() {
+    for fails in [false, true] {
+        let (f, gate, tick) = asking().await;
+        gate.add_permits(1);
+        while f.remote.usage_calls.lock().unwrap().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+        f.ca.set_rotate(false).await.unwrap();
+        f.ca.remove(2).await.unwrap();
+        if fails {
+            f.remote.usage.lock().unwrap().clear();
+        }
+        gate.add_permits(1);
+        tick.await.unwrap();
+        let st = f.ca.load();
+        assert!(!st.usage.contains_key(&2) && !st.usage_failed.contains_key(&2));
+    }
+}
+
+/// While a sign-in left behind waits for its turn, the account gets a newer login: that one stays.
+#[tokio::test]
+async fn a_left_sign_in_is_compared_when_it_is_its_turn() {
+    let f = three_accounts();
+    drop(f.ca.load());
+    let mail = "one@example.test";
+    let of = |rt: &str, at: &str| login("acc-1", rt, now() + DAY, mail, at);
+    let dir = f.root.join("signed-a");
+    store::make_dir(&dir).unwrap();
+    let left = of("rt-left", "2026-12-20T00:00:00Z");
+    store::write_private(&dir.join("auth.json"), &pretty(&left)).unwrap();
+    let op = f.ca.ops.lock().await;
+    let ca = f.ca.clone();
+    let adopt = tokio::spawn(async move { ca.adopt_finished().await });
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    let newer = of("rt-new", "2026-12-21T00:00:00Z");
+    store::write_private(&store::auth_path(&f.root, 1), &pretty(&newer)).unwrap();
+    drop(op);
+    adopt.await.unwrap();
+    assert_eq!(f.stored(1)["tokens"]["refresh_token"], "rt-new");
+    assert!(!dir.exists(), "proven older");
+}
+
+/// Two sign-ins to one account that are stored in the wrong order: the newer login stays. An account
+/// that is signed out takes the older one all the same.
+#[tokio::test]
+async fn sign_ins_stored_out_of_order_leave_the_newer_login() {
+    let f = three_accounts();
+    drop(f.ca.load());
+    let mail = "one@example.test";
+    let left = |name: &str, rt: &str, at: &str| {
+        let dir = f.root.join(name);
+        store::make_dir(&dir).unwrap();
+        let auth = login("acc-1", rt, now() + DAY, mail, at);
+        store::write_private(&dir.join("auth.json"), &pretty(&auth)).unwrap();
+        dir
+    };
+    let older = left("signed-a", "rt-older", "2026-12-20T00:00:00Z");
+    let newer = left("signed-b", "rt-newer", "2026-12-21T00:00:00Z");
+    f.ca.capture(&newer, &|| true).await.unwrap();
+    f.ca.capture(&older, &|| true).await.unwrap();
+    assert_eq!(f.stored(1)["tokens"]["refresh_token"], "rt-newer");
+    assert_eq!(f.home_auth()["tokens"]["refresh_token"], "rt-newer");
+    f.ca.load().revoked.insert(1);
+    f.ca.capture(&older, &|| true).await.unwrap();
+    assert_eq!(f.stored(1)["tokens"]["refresh_token"], "rt-older");
+}
+
+/// The card's sign-in ends while the disk refuses it: it says so, and the next daemon has it.
+#[tokio::test]
+async fn a_sign_in_that_could_not_be_stored_is_there_after_a_restart() {
+    let f = three_accounts();
+    drop(f.ca.load());
+    fs::write(f.root.join("4"), "in the way").unwrap();
+    let four = login("acc-4", "rt-4", now() + DAY, "four@example.test", "x");
+    codex_signs_in(&f, &four, "");
+    f.ca.login_start().await.unwrap();
+    for _ in 0..100 {
+        if f.ca.view()["login"]["state"] != "waiting" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(f.ca.view()["login"]["state"], "failed");
+    assert!(f.ca.load().book.find(4).is_none());
+    fs::remove_file(f.root.join("4")).unwrap();
+    let f = f.restarted();
+    f.ca.adopt_finished().await;
+    assert_eq!(f.ca.load().book.find(4).unwrap().account_id, "acc-4");
+    assert_eq!(f.stored(4)["tokens"]["refresh_token"], "rt-4");
+}
+
+/// A `codex` that writes the login `auth`, prints its link and then runs `end`.
+fn codex_signs_in(f: &Fixture, auth: &Value, end: &str) {
+    store::write_private(&f.home.join("next.json"), &pretty(auth)).unwrap();
+    let script = format!(
+        "#!/bin/sh\ncp '{}/next.json' \"$CODEX_HOME/auth.json\"\n\
+         echo https://auth.example.test/device\necho ABCD-12345\n{end}\n",
+        f.home.display()
+    );
+    fs::write(f.home.join("codex"), script).unwrap();
+    fs::set_permissions(f.home.join("codex"), fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Cancelled when codex had written the login but not ended: the sign-in was done, and is kept.
+#[tokio::test]
+async fn a_cancel_after_the_login_was_written_loses_nothing() {
+    let f = three_accounts();
+    drop(f.ca.load());
+    let four = login("acc-4", "rt-4", now() + DAY, "four@example.test", "x");
+    codex_signs_in(&f, &four, "exec sleep 30");
+    f.ca.login_start().await.unwrap();
+    f.ca.login_cancel();
+    for _ in 0..100 {
+        if f.ca.load().book.find(4).is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(f.stored(4)["tokens"]["refresh_token"], "rt-4");
+}
+
+#[test]
+fn no_token_shows_in_a_debug_line() {
+    let t = store::tokens_of(&login("acc-1", "RT-secret", 1, "one@example.test", "x")).unwrap();
+    let r = Refreshed {
+        access_token: "AT-secret".into(),
+        refresh_token: Some("RT-secret".into()),
+        id_token: None,
+    };
+    let said = format!("{t:?} {r:?}");
+    assert!(
+        !said.contains("secret") && !said.contains(&t.access_token),
+        "{said}"
+    );
 }
 
 #[tokio::test]
@@ -644,7 +1234,7 @@ async fn a_switch_by_hand_holds_past_the_caps_until_released() {
     assert_eq!(v["hold"]["account"], 2);
     assert!((7190..=7200).contains(&(v["hold"]["until"].as_i64().unwrap() - now())));
     // A chat still on account 1 that hits its limit goes on with the held account.
-    let t = f.ca.on_usage_limit("acc-1").await.unwrap();
+    let t = f.ca.on_usage_limit("1#acc-1").await.unwrap();
     assert_eq!((t.account_id.as_str(), f.active()), ("acc-2", Some(2)));
 
     f.ca.release().await.unwrap();
@@ -665,7 +1255,7 @@ async fn a_hold_ends_when_its_account_is_out() {
     f.ca.tick().await;
     // A refused turn: the chat gets another account's tokens at once.
     f.ca.switch(2).await.unwrap();
-    let t = f.ca.on_usage_limit("acc-2").await.unwrap();
+    let t = f.ca.on_usage_limit("2#acc-2").await.unwrap();
     assert_ne!(t.account_id, "acc-2");
     let v = f.ca.view();
     assert!(v["hold"].is_null());
@@ -713,22 +1303,29 @@ fn the_start_says_in_numbers_how_many_logins_name_their_user() {
         a["tokens"]["id_token"] = json!(jwt(json!({"https://api.openai.com/auth": claims})));
         a
     };
-    // Account 1 is the box's own login, adopted at the first look: it names nobody.
-    f.put_home(&of(json!({"chatgpt_user_id": "", "user_id": ""})));
+    // the box's own login is not adopted while it names nobody
+    let nobody = of(json!({"chatgpt_user_id": "", "user_id": ""}));
+    f.put_home(&nobody);
     assert_eq!(
         f.ca.logins_that_name_their_user(),
-        "1 stored accounts, 0 name their user; the box's login does not name its user"
+        "0 stored accounts, 0 name their user; the box's login does not name its user"
     );
     for named in [
         json!({"chatgpt_user_id": "user-x"}),
         json!({"user_id": "user-x"}),
         json!({"chatgpt_user_id": "", "user_id": "user-x"}),
     ] {
+        let f = fixture();
         f.put_home(&of(named));
-        store::write_private(&store::auth_path(&f.root, 1), &pretty(&f.home_auth())).unwrap();
         assert_eq!(
             f.ca.logins_that_name_their_user(),
             "1 stored accounts, 1 name their user; the box's login names its user"
+        );
+        // one that is stored from before the rule
+        store::write_private(&store::auth_path(&f.root, 1), &pretty(&nobody)).unwrap();
+        assert_eq!(
+            f.ca.logins_that_name_their_user(),
+            "1 stored accounts, 0 name their user; the box's login names its user"
         );
     }
 }
