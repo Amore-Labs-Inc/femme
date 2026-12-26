@@ -166,6 +166,31 @@ async fn a_message_under_way_to_a_chat_at_work_for_good_gets_its_button() {
     assert_eq!(texts(&p.opus), ["second"]);
 }
 
+/// The row of a message goes when it is sent anew, and what stood in front of it comes again.
+#[tokio::test]
+async fn a_message_sent_anew_brings_its_record() {
+    let old = Pair::new();
+    old.turn_to("opus").await;
+    old.say("paint it green").await;
+    old.opus.nth(1).await;
+    old.opus.answers("green it is");
+    old.turn_to("astra").await;
+    old.astra.is_busy();
+    old.say("first").await;
+    // how far the record goes is written down by now
+    old.astra.was_asked().await;
+    let p = old.killed(|_| ());
+    let op = p.d.org.read(|st| st.owed[0].op.parse().unwrap());
+    let s = p.d.session(p.astra.sid).unwrap();
+    p.d.save_prompt(&s, "first", Some(op)).unwrap();
+    p.astra.refuses("first");
+    started(&p.d);
+    is_back(&p.d, p.astra.sid);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let before = p.astra.nth(1).await.before.unwrap();
+    assert!(before.contains("green it is"), "{before}");
+}
+
 /// The chat has not come back yet: its message is still on the list, and nothing is given away.
 #[tokio::test]
 async fn nothing_is_given_while_its_chat_is_not_back() {
