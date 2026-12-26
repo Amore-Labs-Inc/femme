@@ -50,10 +50,15 @@ const DAY_USED_UP: u64 = 42908;
 /// chat shows it and nothing waits for the user.
 const FINISHED: &str = "finished";
 
-/// The day's last messages, which the end of a turn the user did not begin does not take.
+/// The day's last messages, which a turn does not take that others began and that only finished.
 const KEPT: u64 = 150;
-/// The very last ones, kept for questions alone: not even the end of the user's own turn takes them.
-const KEPT_TO_ASK: u64 = 40;
+/// The same when that turn may have asked.
+const KEPT_UNSURE: u64 = 100;
+/// The same for the user's own turn.
+const KEPT_OWN: u64 = 40;
+/// The very last ones: for sure questions alone, not even for what looks like one while the router
+/// is silent.
+const KEPT_TO_ASK: u64 = 20;
 /// How long ntfy's count of the messages left is used before it is asked again.
 const LEFT_FOR: Duration = Duration::from_secs(60);
 
@@ -77,9 +82,11 @@ impl From<Ending> for Turn {
 impl Turn {
     /// How many of the day's messages must be left over for others when no sure question ended it.
     fn kept(self) -> u64 {
-        match self.woken {
-            true => KEPT,
-            false => KEPT_TO_ASK,
+        match (self.ending, self.woken) {
+            (Ending::Unread, _) => KEPT_TO_ASK,
+            (Ending::Finished, true) => KEPT,
+            (_, true) => KEPT_UNSURE,
+            (_, false) => KEPT_OWN,
         }
     }
 }
@@ -1061,6 +1068,8 @@ pub(crate) mod tests {
             );
             n.attention_at(id(6), "f", None, Attention::Done, 12, woken(Ending::Unsure));
             n.attention_at(id(7), "g", None, Attention::Done, 12, woken(Ending::Asks));
+            n.attention_at(id(8), "h", None, Attention::Done, 12, Ending::Unread);
+            n.attention_at(id(9), "i", None, Attention::Done, 12, woken(Ending::Unread));
             n.attention_at(id(2), "b", None, Attention::Done, 12, Ending::Asks);
             n.attention_at(id(3), "c", None, Attention::Blocked, 12, Ending::Finished);
             n.attention_at(id(4), "d", None, Attention::Done, 12, Ending::Unsure);
@@ -1087,13 +1096,18 @@ pub(crate) mod tests {
                 .chain(["needs you (c)".to_owned()])
                 .collect()
         };
-        // a, d: the user's own turns; e, f: turns that others woke; d and f may ask
+        // a, d, h: the user's own turns; e, f, i: turns that others began. a and e finished, d and f
+        // may ask, h and i look like it and the router was silent
         let left = [
-            (Some(151), "adef"),
-            (Some(150), "ad"),
-            (Some(41), "ad"),
-            (Some(40), ""),
-            (None, "adef"),
+            (Some(151), "adefhi"),
+            (Some(150), "adfhi"),
+            (Some(101), "adfhi"),
+            (Some(100), "adhi"),
+            (Some(41), "adhi"),
+            (Some(40), "hi"),
+            (Some(21), "hi"),
+            (Some(20), ""),
+            (None, "adefhi"),
         ];
         let got = futures::future::join_all(left.map(|(n, _)| told(n))).await;
         for ((n, ended), got) in left.into_iter().zip(got) {
