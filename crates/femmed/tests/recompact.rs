@@ -97,6 +97,45 @@ async fn a_refused_compaction_goes_to_haiku_and_back_and_the_turn_goes_on() {
     );
 }
 
+/// The stop a compaction makes ends the turn only: a background agent of the chat works through
+/// all the steps (2026-12-13: four agents ended this way, their work lost).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_compaction_on_haiku_leaves_a_background_agent_running() {
+    let b = Box_::new();
+    let (d, _stop) = b.start(None).await;
+    let (sid, pane) = chat(&b, &d, "0.1").await;
+    let agents = |d: &Daemon| {
+        let row = d
+            .store
+            .read(|c| femme_store::sessions::get_session(c, sid))
+            .unwrap()
+            .unwrap();
+        row.bg_tasks
+            .iter()
+            .filter(|t| t.task_type == "local_agent")
+            .count()
+    };
+    d.prompt(&pane, "bgagent").await.unwrap();
+    until_ran(&b, "own bgagent").await;
+    idle(&d, sid).await;
+    assert_eq!(agents(&d), 1);
+    d.prompt(&pane, "refuse").await.unwrap();
+    until_ran(&b, &format!("own {RESUME}")).await;
+    is_back(&b, &d, sid, &pane).await;
+    assert_eq!(
+        ran(&b)[..6],
+        [
+            "own bgagent".to_owned(),
+            "own refuse".into(),
+            "haiku /effort xhigh".into(),
+            "haiku /compact".into(),
+            "own /effort high".into(),
+            format!("own {RESUME}"),
+        ]
+    );
+    assert_eq!(agents(&d), 1, "{:#?}", ran(&b));
+}
+
 /// The message is in Claude's own queue when the compaction is refused, as `--now` puts it there:
 /// it ran on Haiku, and the chat stayed there (2026-12-25).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

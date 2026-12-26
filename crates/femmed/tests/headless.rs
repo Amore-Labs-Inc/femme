@@ -277,6 +277,88 @@ async fn a_question_blocks_the_session_until_an_answer_and_the_first_answer_wins
     d.close_session(sid).await.unwrap();
 }
 
+/// Claude 2.1.358, an app that says it can stop single tasks: a stop ends the turn and nothing
+/// else. The background agents work on, and `Req::TaskStop` ends the one it names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_the_turn_and_a_task_stop_ends_one_background_agent() {
+    let b = Box_::new();
+    let (d, _stop) = b.start(None).await;
+    let s = d.create_session(headless(&b.home())).await.unwrap();
+    let (sid, pane) = (s.sid, pane_of(&s));
+    let idle = || {
+        wait_for(&d, sid, "idle", |s| {
+            s.is_some_and(|s| s.status == SessionStatus::Idle)
+        })
+    };
+    // the chat's background agents, once there are `n` of them
+    let agents = |n: usize| {
+        let d = &d;
+        async move {
+            let t0 = Instant::now();
+            loop {
+                let row = d
+                    .store
+                    .read(|c| femme_store::sessions::get_session(c, sid))
+                    .unwrap()
+                    .unwrap();
+                let ids: Vec<String> = row
+                    .bg_tasks
+                    .into_iter()
+                    .filter(|t| t.task_type == "local_agent")
+                    .map(|t| t.task_id)
+                    .collect();
+                if ids.len() == n {
+                    return ids;
+                }
+                assert!(
+                    t0.elapsed() < Duration::from_secs(20),
+                    "{} background agents, not {n}",
+                    ids.len()
+                );
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    };
+    idle().await;
+    for n in 1..=2 {
+        d.prompt(&pane, "bgagent").await.unwrap();
+        agents(n).await;
+        wait_items(&d, sid, "the turn's reply", |v| {
+            v.iter()
+                .filter(|i| i.kind == ItemKind::TurnEnd && i.status == ItemStatus::Completed)
+                .count()
+                == n
+        })
+        .await;
+        idle().await;
+    }
+
+    d.prompt(&pane, "slow").await.unwrap();
+    wait_for(&d, sid, "working", |s| {
+        s.is_some_and(|s| s.status == SessionStatus::Working)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    d.interrupt(sid).await.unwrap();
+    idle().await;
+    let v = items(&d, sid);
+    let slow = v
+        .iter()
+        .rfind(|i| i.kind == ItemKind::AssistantMessage)
+        .unwrap();
+    assert!(!text_of(slow).contains("tick 50"), "{:#?}", shape(&v));
+    // the list an agent's end would send has had its time
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let both = agents(2).await;
+
+    d.stop_task(sid, &both[0]).await.unwrap();
+    assert_eq!(agents(1).await, both[1..]);
+    let stopped = |i: &&Item| i.kind == ItemKind::Event && i.preview.ends_with(": stopped");
+    let v = wait_items(&d, sid, "its row", |v| v.iter().any(|i| stopped(&i))).await;
+    assert_eq!(v.iter().filter(stopped).count(), 1, "{:#?}", shape(&v));
+    d.close_session(sid).await.unwrap();
+}
+
 /// Claude 2.1.319: a Bash command the turn waits for can be moved to the background (`Ctrl+B`):
 /// the call's result says so, the turn ends at once, and the task's end comes as its own event
 /// and turn later. With nothing in the foreground the request is `Busy`.
