@@ -166,13 +166,14 @@ impl CodexAccounts {
     pub(super) async fn clear_box(&self, n: u32) -> Result<(), String> {
         let _held = self.home_lock.lock().await;
         self.none_alive("the box runs on this account")?;
-        let (on_box, st) = (self.on_box(), self.load());
+        let stored = store::read_auth(&store::auth_path(&self.root, n)).ok();
+        let stored = stored.as_ref().and_then(store::tokens_of);
+        // the very login that is stored, or a later one of the same person
         let its = |t: &Tokens| {
-            let a = st.book.find(n);
-            a.is_some_and(|a| a.account_id == t.account_id)
+            stored.is_some_and(|s| s.refresh_token == t.refresh_token) || self.is_login_of(n, t)
         };
-        // a login the user put there by hand is not this account's
-        if on_box.as_ref().is_some_and(its) {
+        // one the user put there by hand is not this account's, also of the same workspace
+        if self.on_box().is_some_and(|t| its(&t)) {
             let path = store::home_auth(&self.home);
             fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         }

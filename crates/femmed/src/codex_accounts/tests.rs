@@ -1129,6 +1129,24 @@ async fn the_refusal_of_another_person_names_steps_that_work() {
     assert_eq!(codex_reads_again(&f, "ws-1").as_deref(), Some("bob"));
 }
 
+/// Another person of the workspace signed in on the box by hand: removing the account leaves that login,
+/// the only copy, where it is. One of the account's own goes, also when it was renewed meanwhile.
+#[tokio::test]
+async fn removing_the_last_account_leaves_a_login_that_is_not_its_own() {
+    for (who, stays) in [("bob", true), ("ann", false)] {
+        let f = fixture();
+        f.put_home(&login_of("ws-1", "ann", "rt-ann", "2026-12-01T00:00:00Z"));
+        drop(f.ca.load());
+        let there = login_of("ws-1", who, "rt-by-hand", "2026-11-01T00:00:00Z");
+        f.put_home(&there);
+        f.ca.remove(1).await.unwrap();
+        assert_eq!(store::home_auth(&f.home).exists(), stays, "{who}");
+        if stays {
+            assert_eq!(f.home_auth(), there);
+        }
+    }
+}
+
 /// The box goes to another account when the one it is on is removed.
 #[tokio::test]
 async fn removing_the_active_account_moves_the_box() {
