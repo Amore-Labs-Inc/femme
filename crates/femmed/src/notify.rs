@@ -1539,6 +1539,7 @@ pub(crate) mod tests {
     fn in_the_chat(base: String) -> Notifier {
         let mut n = Notifier::new(Some("owner".into())).with_base(base);
         n.late_for = (Duration::from_secs(3), Duration::from_millis(20));
+        n.here.came(7);
         n.here.says(7, shows(ID, true), Instant::now());
         n.here.wrote(7, ID, Instant::now());
         n

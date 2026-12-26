@@ -551,6 +551,7 @@ async fn run_ctrl(
         id: daemon.hub.add_client(push.clone()),
         daemon: daemon.clone(),
     };
+    daemon.notifier.here.came(registered.id);
     let ctx = Arc::new(Ctx {
         daemon: daemon.clone(),
         front,

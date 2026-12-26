@@ -51,10 +51,18 @@ impl App {
 pub(crate) struct Here(Mutex<HashMap<ClientId, App>>);
 
 impl Here {
+    /// App `client` connected.
+    pub(crate) fn came(&self, client: ClientId) {
+        self.0.lock().unwrap().insert(client, App::default());
+    }
+
     /// App `client` shows this from `now` on.
     pub(crate) fn says(&self, client: ClientId, shows: Shows, now: Instant) {
         let mut apps = self.0.lock().unwrap();
-        let app = apps.entry(client).or_default();
+        // a request may be answered after its connection ended
+        let Some(app) = apps.get_mut(&client) else {
+            return;
+        };
         app.behind = match (app.shows.front, shows.front) {
             (true, false) => Some(now),
             (false, false) => app.behind,
@@ -66,9 +74,10 @@ impl Here {
     /// The user sent a message to chat `sid` with app `client`.
     pub(crate) fn wrote(&self, client: ClientId, sid: Sid, now: Instant) {
         let mut apps = self.0.lock().unwrap();
-        let wrote = &mut apps.entry(client).or_default().wrote;
-        wrote.retain(|_, t| now - *t < WROTE);
-        wrote.insert(sid, now);
+        if let Some(app) = apps.get_mut(&client) {
+            app.wrote.retain(|_, t| now - *t < WROTE);
+            app.wrote.insert(sid, now);
+        }
     }
 
     /// The connection of app `client` ended.
@@ -96,13 +105,28 @@ mod tests {
 
     const CHAT: Sid = Id(1);
 
+    fn with(clients: &[ClientId]) -> Here {
+        let h = Here::default();
+        clients.iter().for_each(|c| h.came(*c));
+        h
+    }
+
+    #[test]
+    fn a_connection_that_ended_says_nothing_more() {
+        let (h, t) = (with(&[7]), Instant::now());
+        h.gone(7);
+        h.says(7, shows(Some(CHAT), true), t);
+        h.wrote(7, CHAT, t);
+        assert!(!h.shown(CHAT, t) && !h.writing(CHAT, t));
+    }
+
     fn shows(sid: Option<Sid>, front: bool) -> Shows {
         Shows { sid, front }
     }
 
     #[test]
     fn the_user_is_in_a_chat_they_wrote_in_and_still_see() {
-        let (h, t) = (Here::default(), Instant::now());
+        let (h, t) = (with(&[7, 8, 9]), Instant::now());
         let at = |s| t + Duration::from_secs(s);
         h.wrote(7, CHAT, t);
         assert!(!h.writing(CHAT, t), "the app never said what it shows");
@@ -118,7 +142,7 @@ mod tests {
 
     #[test]
     fn a_short_loss_of_focus_is_no_leaving_and_another_chat_is() {
-        let (h, t) = (Here::default(), Instant::now());
+        let (h, t) = (with(&[7, 8, 9]), Instant::now());
         let at = |s| t + Duration::from_secs(s);
         h.says(7, shows(Some(CHAT), true), t);
         h.wrote(7, CHAT, t);

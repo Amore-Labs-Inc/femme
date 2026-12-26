@@ -7382,6 +7382,7 @@ mod tests {
             let here = &rig.d.notifier.here;
             let now = std::time::Instant::now();
             let shows = json!({"sid": SID.to_string(), "front": true});
+            here.came(7);
             here.says(7, serde_json::from_value(shows).unwrap(), now);
             here.wrote(7, SID, now);
             rig.a.ending = Ending::Asks;
