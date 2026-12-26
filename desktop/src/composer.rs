@@ -1806,7 +1806,8 @@ impl Composer {
         };
         let (came, comes) = tokio::sync::oneshot::channel();
         let op = pending.shown;
-        draft.lost = Some(draft::Lost { op, req, came });
+        let at = std::time::SystemTime::now();
+        draft.lost = Some(draft::Lost { op, req, at, came });
         cx.spawn_in(window, async move |this, cx| {
             if comes.await.is_ok() {
                 this.update_in(cx, |this, window, cx| {

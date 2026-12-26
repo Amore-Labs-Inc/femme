@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use femme_proto::rpc::{Attachment, Req, MAX_BLOB_PUT};
 use femme_proto::state::{Agent, Item};
@@ -290,11 +291,22 @@ pub struct Draft {
     pub lost: Option<Lost>,
 }
 
+/// How long a lost message can be sent again as the same one: the daemon knows an id for a day.
+pub const KNOWN: Duration = Duration::from_secs(23 * 3600);
+
+impl Lost {
+    fn known(&self) -> bool {
+        self.at.elapsed().is_ok_and(|since| since < KNOWN)
+    }
+}
+
 /// A prompt that may have arrived. The daemon takes the same request under the same id once, so a
 /// second try is this one, also when the chat works by now and a new message would steer it.
 pub struct Lost {
     pub op: OpId,
     pub req: Req,
+    /// When no answer had come.
+    pub at: SystemTime,
     /// Told when its stored message comes after all.
     pub came: oneshot::Sender<()>,
 }
@@ -315,14 +327,13 @@ impl Draft {
 
     /// The lost message, if a second try (`again`) with `files` is that one.
     pub fn found(&mut self, again: bool, files: &[Attachment]) -> Option<Lost> {
-        let lost = self.lost.take().filter(|_| again)?;
+        let lost = self.lost.take().filter(|l| again && l.known())?;
         matches!(&lost.req, Req::Prompt { attachments, .. } if attachments == files).then_some(lost)
     }
 
     /// `item`, a message of the user, is in the chat: tells the lost one's box, if it is that.
     pub fn came(&mut self, item: &Item) {
-        let is_it = |l: &mut Lost| matches!(&l.req, Req::Prompt { text, .. } if outbox::is_of(item, l.op, text));
-        if let Some(lost) = self.lost.take_if(is_it) {
+        if let Some(lost) = self.lost.take_if(|l| outbox::names(item, l.op)) {
             lost.came.send(()).ok();
         }
     }
@@ -333,9 +344,10 @@ impl Draft {
         let line = self.notice.clone()?;
         let files = self.chips.iter().map(|c| c.id);
         let same = self.same.as_ref();
+        let known = self.lost.as_ref().is_none_or(Lost::known);
         let is_same = same.is_some_and(|ids| ids.iter().copied().eq(files));
         Some(
-            match line == UNANSWERED && self.tried.is_some() && is_same {
+            match line == UNANSWERED && self.tried.is_some() && is_same && known {
                 true => format!("{line} {AGAIN}"),
                 false => line,
             },

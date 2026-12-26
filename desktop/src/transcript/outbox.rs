@@ -25,6 +25,8 @@ pub struct Sent {
     pub files: Vec<String>,
     /// When it was sent, for [`KEEP`].
     at: Instant,
+    /// Not any more once a message that starts the same is in the chat, which may be this one.
+    drawn: bool,
 }
 
 /// The prompts on their way, per session, oldest first.
@@ -46,10 +48,11 @@ impl Outbox {
             text,
             files,
             at,
+            drawn: true,
         });
     }
 
-    /// Drops prompt `op` of `sid` (the daemon refused it); whether it was held.
+    /// Drops prompt `op` of `sid`; whether it was held: not once its stored message is there.
     pub fn forget(&mut self, sid: Sid, op: OpId) -> bool {
         let Some(list) = self.by_sid.get_mut(&sid) else {
             return false;
@@ -76,7 +79,7 @@ impl Outbox {
         let Some(list) = self.by_sid.get_mut(&sid) else {
             return false;
         };
-        let n = list.len();
+        let mut gone = false;
         for item in items {
             if list.is_empty() {
                 break;
@@ -84,11 +87,15 @@ impl Outbox {
             if item.sid != sid || item.kind != ItemKind::UserMessage {
                 continue;
             }
-            if let Some(at) = list.iter().position(|s| is_of(item, s.op, &s.text)) {
-                list.remove(at);
+            if let Some(at) = list.iter().position(|s| names(item, s.op)) {
+                gone |= list.remove(at).drawn;
+            } else if let Some(s) = list
+                .iter_mut()
+                .find(|s| s.drawn && starts_as(item, &s.text))
+            {
+                (s.drawn, gone) = (false, true);
             }
         }
-        let gone = list.len() != n;
         self.ver += u64::from(gone);
         gone
     }
@@ -99,7 +106,7 @@ impl Outbox {
             .get(&sid)
             .into_iter()
             .flatten()
-            .filter(move |s| now.saturating_duration_since(s.at) < KEEP)
+            .filter(move |s| s.drawn && now.saturating_duration_since(s.at) < KEEP)
     }
 
     /// When the next of `sid`'s prompts runs out of [`KEEP`], if one is held.
@@ -114,16 +121,18 @@ fn op_of(item: &Item) -> Option<String> {
     b.get("op")?.as_str().map(str::to_owned)
 }
 
-/// Whether `item`, a stored message, is the prompt `text` sent under `op`. A long one is stored as a
-/// blob, so its op is not in the row; the start of its text is (the preview).
-pub fn is_of(item: &Item, op: OpId, text: &str) -> bool {
-    match op_of(item) {
-        Some(of) => of == op.to_string(),
-        None if item.body.is_none() && item.blob_hash.is_some() => {
-            !text.trim().is_empty() && matches(&item.preview, false, text)
-        }
-        None => false,
-    }
+/// Whether `item`, a stored message, names `op` as the one it was sent under.
+pub fn names(item: &Item, op: OpId) -> bool {
+    op_of(item).is_some_and(|of| of == op.to_string())
+}
+
+/// Whether `item` is a long message that starts as `text` does: stored as a blob, its row has no op,
+/// only the start of its text (the preview). It may be another one that starts the same.
+fn starts_as(item: &Item, text: &str) -> bool {
+    item.body.is_none()
+        && item.blob_hash.is_some()
+        && !text.trim().is_empty()
+        && matches(&item.preview, false, text)
 }
 
 /// Whether `real`, a message's text, is the prompt `sent`. A preview (`whole` false) may be cut,

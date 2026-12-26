@@ -241,13 +241,6 @@ fn a_message_that_is_in_the_chat_leaves_nothing_to_press(cx: &mut TestAppContext
     assert_eq!(r.holds().0, "ok", "another device's");
     r.shows(second, "ok");
     assert_eq!(r.holds(), (String::new(), None));
-    // a long one too
-    let long = "and so on. ".repeat(600);
-    r.write(&long);
-    let op = r.send(PromptHow::Queue);
-    r.times_out();
-    r.shows(op, &long);
-    assert_eq!(r.holds(), (String::new(), None));
     // it comes when the user writes something else by now
     r.write("go on");
     let third = r.send(PromptHow::Queue);
@@ -269,5 +262,47 @@ fn a_message_taken_back_is_a_new_one(cx: &mut TestAppContext) {
     let (sid, composer) = (r.sid, r.composer.clone());
     r.cx.update(|window, cx| composer.update(cx, |c, cx| c.take_back(sid, "yes", window, cx)));
     assert_eq!(r.holds(), ("yes".into(), None));
+    assert_ne!(r.send(PromptHow::Queue), first);
+}
+
+/// A long message's row does not say which one it is: another that starts the same empties no box.
+#[gpui::test]
+fn a_long_message_is_not_taken_for_another_that_starts_the_same(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let long = "and so on. ".repeat(600);
+    let mended = format!("{long}and so forth.");
+    for early in [true, false] {
+        r.write(&mended);
+        let op = r.send(PromptHow::Queue);
+        if early {
+            r.shows(OpId::new(), &long);
+            assert_eq!(r.faded(), 0);
+        }
+        r.times_out();
+        if !early {
+            r.shows(OpId::new(), &long);
+        }
+        assert_eq!(r.holds().0, mended, "{early}");
+        assert!(r.holds().1.unwrap().contains("not arrive twice"));
+        // the daemon says what became of it
+        assert_eq!(r.send(PromptHow::Queue), op);
+        r.answer(Ok(Resp::Ok));
+        assert_eq!(r.holds(), (String::new(), None));
+        assert_eq!(r.faded(), 0);
+    }
+}
+
+#[gpui::test]
+fn after_a_day_the_daemon_does_not_know_it_again(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.write("yes");
+    let first = r.send(PromptHow::Queue);
+    r.times_out();
+    let sid = r.sid;
+    r.composer.update(r.cx, |c, _| {
+        let lost = c.drafts.get_mut(sid).unwrap().lost.as_mut().unwrap();
+        lost.at -= draft::KNOWN;
+    });
+    assert_eq!(r.holds().1, Some(UNANSWERED.into()));
     assert_ne!(r.send(PromptHow::Queue), first);
 }

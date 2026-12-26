@@ -655,7 +655,8 @@ Keep it current: when your module's public API changes, edit your section in the
 - **A message with no answer in time**: the words stay in the box and the line under it says "No
   answer yet, it may have arrived. Send it again as it is: it will not arrive twice." A second press
   sends the same request under the same id, which the daemon takes once. The second sentence goes as
-  soon as the words or the files change, because then it is a new message. If the message shows in the
+  soon as the words or the files change, because then it is a new message, and after 23 hours, because
+  the daemon knows an id for a day. If the message shows in the
   chat after all, the box is cleared. The box of two co-leads has the same rule (`docs/org.md`).
 - **Suggestion line** (`composer/suggest.rs`): 600 ms after the last edit, a draft of at least 12
   characters (trimmed) that is not a `/` command, in a Claude chat, is sent with `BoardApi POST
