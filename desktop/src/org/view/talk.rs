@@ -3,8 +3,9 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    div, px, AnyElement, App, ClickEvent, Context, Div, FontWeight, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window,
 };
 use serde_json::json;
 
@@ -195,18 +196,12 @@ impl OrgView {
         let Some(row) = row else {
             return quiet(format!("{line}.")).into_any_element();
         };
-        div()
-            .id(SharedString::from(format!("org-with-{}", t.id)))
-            .cursor_pointer()
-            .hover(|s| s.text_color(neon()))
-            .text_color(muted())
-            .text_size(BODY_SIZE)
-            .child(format!("{line} ›"))
-            .on_click(cx.listener(move |t, _, _, cx| {
-                t.rounds.scroll_to_top_of_item(row);
-                cx.notify();
-            }))
-            .into_any_element()
+        let id = SharedString::from(format!("org-with-{}", t.id));
+        let go = cx.listener(move |t: &mut Self, _: &ClickEvent, _, cx| {
+            t.rounds.scroll_to_top_of_item(row);
+            cx.notify();
+        });
+        link(id, line, go).into_any_element()
     }
 
     /// No answer came: why, that the message is still here, and saying it again.
@@ -252,6 +247,25 @@ impl OrgView {
             .child(again)
             .into_any_element()
     }
+}
+
+/// A quiet line that leads somewhere, in a row of its own: only its words take the click.
+fn link(
+    id: SharedString,
+    line: &str,
+    go: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let words = div()
+        .id(id)
+        .debug_selector(|| "org-link".to_owned())
+        .flex_none()
+        .cursor_pointer()
+        .hover(|s| s.text_color(neon()))
+        .text_color(muted())
+        .text_size(BODY_SIZE)
+        .child(format!("{line} ›"))
+        .on_click(go);
+    div().flex().child(words)
 }
 
 /// What is said of `t`, answered under the message `with`, and the row of that one in the history.
@@ -300,7 +314,40 @@ fn told(line: String, more: Option<String>) -> Div {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui::{point, IntoElement, Modifiers, Render, TestAppContext};
+
     use super::*;
+
+    /// The line as it stands under a message: in a column that is wider than it.
+    struct Column(Rc<Cell<usize>>);
+
+    impl Render for Column {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let clicks = self.0.clone();
+            let go =
+                move |_: &ClickEvent, _: &mut Window, _: &mut App| clicks.set(clicks.get() + 1);
+            let line = link("t".into(), "Answered together", go);
+            div().w(px(900.)).flex().flex_col().child(line)
+        }
+    }
+
+    #[gpui::test]
+    fn only_the_words_of_a_line_lead_somewhere(cx: &mut TestAppContext) {
+        let clicks = Rc::new(Cell::new(0));
+        let column = Column(clicks.clone());
+        let (_, cx) = cx.add_window_view(|_, _| column);
+        cx.run_until_parked();
+        let words = cx.debug_bounds("org-link").unwrap();
+        cx.simulate_click(words.center(), Modifiers::default());
+        assert_eq!(clicks.get(), 1);
+        for x in [words.right() + px(4.), px(880.)] {
+            cx.simulate_click(point(x, words.center().y), Modifiers::default());
+            assert_eq!(clicks.get(), 1, "beside the words, at {x:?}");
+        }
+    }
 
     #[test]
     fn a_shared_answer_leads_to_the_message_it_stands_under() {
