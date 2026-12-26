@@ -876,7 +876,7 @@ impl Global for Retired {}
 /// Gives `images` up: each leaves every window's textures once nothing else holds it. The last frame
 /// drawn may still hold one, and so may a card on screen or a lightbox it stands in for; an image
 /// drawn again after it was freed would be uploaded again and stay for good. So it is not freed at
-/// once but looked at until it is free, and never while a window is being drawn.
+/// once but looked at from a timer until it is free: a timer never runs while a window is drawn.
 pub(crate) fn retire(images: impl IntoIterator<Item = Arc<RenderImage>>, cx: &mut App) {
     let retired = cx.default_global::<Retired>();
     for image in images {
