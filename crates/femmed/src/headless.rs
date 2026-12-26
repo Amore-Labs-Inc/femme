@@ -6084,6 +6084,24 @@ mod tests {
         );
     }
 
+    /// A process an older daemon started has no name: it gets one as this daemon picks it up, at once
+    /// where the read marks look for it, and keeps it under the next.
+    #[tokio::test]
+    async fn a_process_without_a_name_is_given_one_for_good() {
+        let rig = Rig::new(Mode::Headless).await;
+        rig.row();
+        let name = || rig.d.store.read(|c| Ok(sent::run_of(c, SID))).unwrap();
+        assert_eq!(name(), None);
+        let s = session_row(SID, Mode::Headless, SessionStatus::Idle);
+        let mut names = Vec::new();
+        for _ in 0..2 {
+            let holder = Holder::connect(&rig.d.sessions.dirs, SID).await.unwrap();
+            reattach(&rig.d, &s, holder).await.unwrap();
+            names.push(name().expect("saved at once"));
+        }
+        assert_eq!(names[0], names[1]);
+    }
+
     /// Claude's task list is the session's, a task keeps the time it was first seen, and the
     /// tasks go with the process: a restart starts with none.
     #[tokio::test]
