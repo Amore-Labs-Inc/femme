@@ -43,8 +43,6 @@ use crate::theme::{
     accent_deep, bad, done, goal, goal_met, ink, muted, neon, panel, paper, FONT_MONO, FONT_PIXEL,
 };
 use crate::ui::{dot, meta, ruled};
-use crate::video::Clip;
-use gpui::{Image, ImageFormat};
 use gpui_component::tooltip::Tooltip;
 
 /// How many older items one request asks for.
@@ -115,6 +113,10 @@ pub struct Transcript {
     failed: HashSet<[u8; 32]>,
     /// The attached files seen so far, by path.
     pub(super) thumbs: HashMap<String, Thumb>,
+    /// The thumbnails being made: dropped, and so given up, when the chat is left.
+    pub(super) making: Vec<Task<()>>,
+    /// The scale of the screen it was last drawn on: the thumbnails are made for it.
+    pub(super) sf: f32,
     /// The open questions.
     pub(super) asks: HashMap<u64, Ask>,
     /// The markdown of the messages, read once per version of the item.
@@ -148,6 +150,8 @@ pub struct Transcript {
     _status: Option<Subscription>,
     /// Redraws the pictures' buttons when the tile beside the chat changes.
     _dock: Option<Subscription>,
+    /// A tile that is closed gives its pictures back.
+    _release: Subscription,
 }
 
 impl Transcript {
@@ -220,6 +224,8 @@ impl Transcript {
             fetching: HashSet::new(),
             failed: HashSet::new(),
             thumbs: HashMap::new(),
+            making: Vec::new(),
+            sf: 1.,
             asks: HashMap::new(),
             docs: HashMap::new(),
             fresh: HashMap::new(),
@@ -237,6 +243,7 @@ impl Transcript {
             _events: events,
             _status: status,
             _dock: crate::app::dock::watch(cx),
+            _release: cx.on_release(|this, cx| this.drop_thumbs(cx)),
         }
     }
 
@@ -260,7 +267,7 @@ impl Transcript {
         self.asks.clear();
         self.docs.clear();
         self.fresh.clear();
-        self.thumbs.clear();
+        self.drop_thumbs(cx);
         self.fetching.clear();
         self.failed.clear();
         (self.paging, self.page_failed) = (false, false);
@@ -679,65 +686,6 @@ impl Transcript {
             }
             cx.notify();
         });
-    }
-
-    /// Reads an attached picture from the box, once.
-    pub(super) fn want_thumb(&mut self, path: &str, cx: &mut Context<Self>) {
-        let Some(sid) = self.items.sid() else {
-            return;
-        };
-        if self.thumbs.contains_key(path) {
-            return;
-        }
-        self.thumbs.insert(path.to_owned(), Thumb::Loading);
-        let path = path.to_owned();
-        let req = Req::FsRead {
-            sid,
-            path: path.clone(),
-        };
-        self.request(req, cx, move |this, answer, cx| {
-            let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
-            let thumb = match answer {
-                Ok(Resp::FsData(bytes)) if crate::video::is_video(&name) => {
-                    this.video_thumb(path, name, bytes, cx);
-                    return;
-                }
-                Ok(Resp::FsData(bytes)) => Thumb::from_bytes(&name, bytes),
-                Ok(_) => Thumb::Failed,
-                Err(e) => {
-                    this.note = Some(format!("{name}: {e}"));
-                    Thumb::Failed
-                }
-            };
-            this.thumbs.insert(path, thumb);
-            cx.notify();
-        });
-    }
-
-    /// A video's thumbnail: its file kept on this machine and a still of it, made off the main
-    /// thread (`ffmpeg`).
-    fn video_thumb(&mut self, path: String, name: String, bytes: Vec<u8>, cx: &mut Context<Self>) {
-        let made = cx.background_executor().spawn(async move {
-            let clip = Clip::from_bytes(&name, &bytes).map_err(|e| e.to_string())?;
-            let still = clip.poster()?;
-            Ok::<_, String>(Thumb::Ready {
-                image: Arc::new(Image::from_bytes(ImageFormat::Png, still)),
-                name,
-                clip: Some(clip),
-            })
-        });
-        cx.spawn(async move |this, cx| {
-            let thumb = made.await;
-            this.update(cx, |this, cx| {
-                if let Err(why) = &thumb {
-                    this.note = Some(format!("{path}: {why}"));
-                }
-                this.thumbs.insert(path, thumb.unwrap_or(Thumb::Failed));
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1300,6 +1248,7 @@ impl Transcript {
 
 impl Render for Transcript {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.on_screen_of(window.scale_factor(), cx);
         if self.unseen.is_some() && self.list.is_following_tail() {
             self.seen();
         }

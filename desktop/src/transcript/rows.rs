@@ -367,7 +367,7 @@ impl Transcript {
         let (text, _) = self.text_of(seq);
         let (text, files) = attach::split(&text);
         for file in files.iter().filter(|f| f.image) {
-            self.want_thumb(&file.path, cx);
+            self.want_thumb(&file.path, (thumb::THUMB, thumb::THUMB), cx);
         }
         let (docs, rest): (Vec<_>, Vec<_>) =
             files.iter().partition(|f| attach::is_markdown(&f.name));
@@ -580,7 +580,7 @@ impl Transcript {
         // `Attached:` lines are what `femmed show` put there: the files it showed, as pictures.
         let (text, files) = attach::split(&text);
         for file in files.iter().filter(|f| f.image) {
-            self.want_thumb(&file.path, cx);
+            self.want_thumb(&file.path, thumb::SHOWN, cx);
         }
         let doc = self.doc(seq, &text);
         let (docs, rest): (Vec<_>, Vec<_>) =

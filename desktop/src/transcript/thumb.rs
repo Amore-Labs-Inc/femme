@@ -2,9 +2,10 @@
 //! transcript: a chip with the file's name for any file, and for an image a thumbnail (a bigger
 //! box for the agent's) that opens a larger preview while the pointer is on it, and the whole
 //! window's [`crate::lightbox`] on a click. The
-//! bytes come from the box (`Req::FsRead`); the thumbnail and the preview both draw the picture
-//! with gpui's `img`, fitted whole into their box: it keeps its ratio, sits in the middle, and the
-//! panel colour shows around it. A markdown file is a chip that opens it rendered (the lightbox),
+//! bytes come from the box (`Req::FsRead`); the thumbnail and the preview both draw a small copy made
+//! for their box ([`crate::picture`]), off the window's thread: it keeps the picture's ratio, sits in
+//! the middle, and the panel colour shows around it. The copies stay while the chat is open. A GIF
+//! stands still here, with a tag that says so, and moves in the lightbox and beside the chat. A markdown file is a chip that opens it rendered (the lightbox),
 //! and any other file that is not a picture (a PDF, a text file) a chip that opens it there as the
 //! files panel shows it. A right click on a thumbnail opens its menu (`copy image`, `open`),
 //! drawn by [`crate::ui::ctx`]: the picture to copy is the one the thumbnail already holds.
@@ -13,10 +14,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    div, img, px, relative, AnyElement, App, AppContext as _, Context, ElementId, Image, Img,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ObjectFit,
-    ParentElement as _, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _, Window,
+    div, px, relative, AnyElement, App, AppContext as _, Context, ElementId, Image, ImageFormat,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
+    Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
 };
 
 use gpui::prelude::FluentBuilder as _;
@@ -30,16 +30,17 @@ use super::attach::{self, Attached};
 use super::live::Transcript;
 use crate::app::dock::{self, Origin};
 use crate::lightbox::Lightbox;
+use crate::picture::{centred, make_copies, retire, Copies, Fit, Small};
 use crate::theme::{self, bad, muted, panel, paper, FONT_MONO};
 use crate::ui::ctx::Item;
-use crate::ui::{clip, meta, ruled, tb};
+use crate::ui::{chip as chip_of, clip, meta, ruled, tb};
 use crate::video::Clip;
 
 /// Side of a thumbnail's box.
 pub const THUMB: f32 = 88.;
 
 /// Size of a picture the agent shows (`femmed show`): big enough to read a screenshot.
-const SHOWN: (f32, f32) = (360., 240.);
+pub(super) const SHOWN: (f32, f32) = (360., 240.);
 
 /// Size of the preview.
 const PREVIEW: (f32, f32) = (460., 380.);
@@ -49,49 +50,55 @@ const PREVIEW_DELAY: Duration = Duration::from_millis(180);
 
 /// What is known of an attached file.
 #[derive(Clone)]
-pub enum Thumb {
+pub(crate) enum Thumb {
     /// The bytes are being fetched.
     Loading,
-    /// A picture gpui can draw.
+    /// A picture that can be drawn.
     Ready {
-        /// The decoded-on-demand picture; the preview draws this same one, so gpui decodes it once.
+        /// The file as it came: the lightbox and the panel beside the chat read it whole.
         image: Arc<Image>,
+        /// Its small copies, one per box of [`boxes`]: the thumbnail and the preview.
+        copies: Arc<Copies>,
         /// The file's name.
         name: String,
         /// A video's file on this machine (the picture is a still of it): a click plays it.
         clip: Option<Arc<Clip>>,
     },
-    /// It could not be fetched, or it is not a picture.
-    Failed,
+    /// It could not be fetched, or it is not a picture: a word for its box.
+    Failed(&'static str),
 }
 
-impl Thumb {
-    /// The state after `bytes` of the file called `name` arrived.
-    pub fn from_bytes(name: &str, bytes: Vec<u8>) -> Self {
-        match attach::image_format(name, &bytes) {
-            Some(format) => Thumb::Ready {
-                image: Arc::new(Image::from_bytes(format, bytes)),
-                name: name.to_owned(),
-                clip: None,
-            },
-            None => Thumb::Failed,
-        }
-    }
+/// What a thumbnail says when its file did not come, and when it cannot be drawn.
+pub(super) const UNAVAILABLE: &str = "unavailable";
+const CANNOT_DRAW: &str = "cannot draw";
+
+/// The boxes a picture of a chat is drawn in, inside their rule: the thumbnail's own, `side` wide
+/// and high, and the preview's under its title.
+fn boxes((w, h): (f32, f32)) -> Vec<Fit> {
+    let rule = 2. * f32::from(theme::RULE);
+    let (pw, ph) = PREVIEW;
+    vec![
+        Fit::Whole(w - rule, h - rule),
+        Fit::Whole(pw - rule, ph - rule - PREVIEW_TITLE),
+    ]
 }
 
-/// The picture fitted whole into the box it is put in: it keeps its ratio and is centred, and the
-/// box's own background shows around it. It is placed absolutely and takes the box's size, so the
-/// box must have one: an image in the flow is never laid out shorter than its width over its
-/// ratio, which leaves a tall one no room to be letterboxed.
-pub(crate) fn picture(image: &Arc<Image>) -> Img {
-    img(image.clone())
+/// The height of the preview's title: its line and the space above and below it.
+const PREVIEW_TITLE: f32 = 28.;
+
+/// The tag on a picture that moves once it is opened: here it is a still of it.
+fn gif_mark() -> Div {
+    chip_of("GIF")
         .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .object_fit(ObjectFit::Contain)
-        .with_loading(|| div().size_full().bg(panel()).into_any_element())
-        .with_fallback(|| note("cannot draw", bad()).into_any_element())
+        .right(px(4.))
+        .bottom(px(4.))
+        .h(px(18.))
+        .px(px(5.))
+}
+
+/// Why a picture is not there: in the middle of the box it would have filled.
+pub(crate) fn cannot_draw(why: &str) -> impl IntoElement {
+    note(format!("{CANNOT_DRAW}: {why}"), bad())
 }
 
 /// The ▶ on a video's still: a dark disc in the middle of the box.
@@ -119,7 +126,16 @@ fn play_mark() -> Div {
 /// The preview that opens over a thumbnail: the picture, fitted whole into a titled box.
 struct Preview {
     name: SharedString,
-    image: Arc<Image>,
+    small: Option<Small>,
+}
+
+impl Preview {
+    fn new(name: &str, copies: &Copies) -> Self {
+        Preview {
+            name: name.to_owned().into(),
+            small: copies.largest().cloned(),
+        }
+    }
 }
 
 impl Render for Preview {
@@ -143,7 +159,7 @@ impl Render for Preview {
                 .w_full()
                 .bg(panel())
                 .overflow_hidden()
-                .child(picture(&self.image)),
+                .children(self.small.as_ref().map(centred)),
         )
     }
 }
@@ -152,7 +168,7 @@ impl Render for Preview {
 /// it. `id` tells it apart from the other attachments on screen; `sid` is the chat it is in, whose
 /// picture an "open beside" button under it opens. `on_menu` hears a right click on a thumbnail
 /// that shows its picture.
-pub fn attachment(
+pub(crate) fn attachment(
     id: String,
     file: &Attached,
     thumb: Option<&Thumb>,
@@ -164,7 +180,7 @@ pub fn attachment(
 }
 
 /// A file the agent shows the user: a picture as a readable-sized box, any other file as a chip.
-pub fn shown(
+pub(crate) fn shown(
     id: String,
     file: &Attached,
     thumb: Option<&Thumb>,
@@ -198,10 +214,15 @@ fn framed(
             .overflow_hidden(),
     );
     match thumb {
-        Some(Thumb::Ready { image, name, clip }) => {
-            let (image, name) = (image.clone(), SharedString::from(name.clone()));
-            let thumb = picture(&image);
-            let opened = (name.clone(), image.clone(), clip.clone());
+        Some(Thumb::Ready {
+            image,
+            copies,
+            name,
+            clip,
+        }) => {
+            let name = SharedString::from(name.clone());
+            let small = copies.in_box(boxes((w, h))[0]);
+            let opened = (name.clone(), image.clone(), copies.clone(), clip.clone());
             let origin = sid.map(|sid| Origin {
                 sid,
                 path: file.path.clone(),
@@ -210,33 +231,37 @@ fn framed(
             let frame = frame
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Right, on_menu)
-                .on_click(move |_, _, cx| match &opened.2 {
-                    Some(clip) => Lightbox::play(&opened.0, clip.clone(), cx),
-                    None => Lightbox::picture_from(from.clone(), &opened.0, opened.1.clone(), cx),
+                .on_click(move |_, _, cx| {
+                    let (name, image, copies, clip) = &opened;
+                    match clip {
+                        Some(clip) => Lightbox::play(name, clip.clone(), cx),
+                        None => {
+                            Lightbox::picture_from(from.clone(), name, image.clone(), copies, cx)
+                        }
+                    }
                 })
                 .tooltip_show_delay(PREVIEW_DELAY)
                 .tooltip({
-                    let (name, image) = (name.clone(), image.clone());
-                    move |_, cx: &mut App| {
-                        let (name, image) = (name.clone(), image.clone());
-                        cx.new(|_| Preview { name, image }).into()
-                    }
+                    let (name, copies) = (name.clone(), copies.clone());
+                    move |_, cx: &mut App| cx.new(|_| Preview::new(&name, &copies)).into()
                 })
-                .child(thumb)
-                .when(clip.is_some(), |d| d.child(play_mark()));
+                .children(small.as_ref().map(centred))
+                .when(clip.is_some(), |d| d.child(play_mark()))
+                .when(copies.moves, |d| d.child(gif_mark()));
             // A picture (not a video) has its button under it, always shown, beside the picture
             // rather than on it, so the picture stays whole. A video's still does not open beside.
             let beside = clip.is_none().then(|| {
-                let (name, image) = (name.clone(), image.clone());
+                let (name, image, copies) = (name.clone(), image.clone(), copies.clone());
                 let held = origin.as_ref().is_some_and(|o| dock::is_beside(o, cx));
                 let label = dock::beside_label(held, w < 200.);
                 dock::beside_button(format!("{id}-beside"), label, held).on_click(
                     move |_, _, cx| {
                         let docked = origin
                             .clone()
-                            .is_some_and(|o| dock::open(o, &name, image.clone(), cx));
+                            .is_some_and(|o| dock::open(o, &name, image.clone(), &copies, cx));
                         if !docked {
-                            Lightbox::picture_from(origin.clone(), &name, image.clone(), cx);
+                            let from = origin.clone();
+                            Lightbox::picture_from(from, &name, image.clone(), &copies, cx);
                         }
                     },
                 )
@@ -252,7 +277,7 @@ fn framed(
                 .children(beside)
                 .into_any_element()
         }
-        Some(Thumb::Failed) => frame.child(note("unavailable", bad())).into_any_element(),
+        Some(Thumb::Failed(why)) => frame.child(note(*why, bad())).into_any_element(),
         Some(Thumb::Loading) | None => frame.child(note("loading", muted())).into_any_element(),
     }
 }
@@ -285,6 +310,149 @@ fn entries(image: &Image) -> &'static [Entry] {
 }
 
 impl Transcript {
+    /// Reads the picture of the file at `path` from the box, once, for a thumbnail of the size `side`.
+    pub(super) fn want_thumb(&mut self, path: &str, side: (f32, f32), cx: &mut Context<Self>) {
+        let Some(sid) = self.items.sid() else {
+            return;
+        };
+        if self.thumbs.contains_key(path) {
+            return;
+        }
+        self.thumbs.insert(path.to_owned(), Thumb::Loading);
+        let path = path.to_owned();
+        let req = Req::FsRead {
+            sid,
+            path: path.clone(),
+        };
+        self.request(req, cx, move |this, answer, cx| {
+            let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+            match answer {
+                Ok(Resp::FsData(bytes)) => this.thumb_from(path, name, bytes, side, cx),
+                Ok(_) => this.no_thumb(path, UNAVAILABLE, cx),
+                Err(e) => {
+                    this.note = Some(format!("{name}: {e}"));
+                    this.no_thumb(path, UNAVAILABLE, cx);
+                }
+            }
+        });
+    }
+
+    fn no_thumb(&mut self, path: String, why: &'static str, cx: &mut Context<Self>) {
+        self.thumbs.insert(path, Thumb::Failed(why));
+        cx.notify();
+    }
+
+    /// The thumbnail of the file `name` at `path`, made of its `bytes` off the window's thread; for
+    /// a video, of a still of it (`ffmpeg`), with its file kept on this machine.
+    pub(super) fn thumb_from(
+        &mut self,
+        path: String,
+        name: String,
+        bytes: Vec<u8>,
+        side: (f32, f32),
+        cx: &mut Context<Self>,
+    ) {
+        let still = if crate::video::is_video(&name) {
+            let name = name.clone();
+            cx.background_spawn(async move {
+                let clip = Clip::from_bytes(&name, &bytes).map_err(|e| e.to_string())?;
+                let image = Image::from_bytes(ImageFormat::Png, clip.poster()?);
+                Ok::<_, String>((Arc::new(image), Some(clip)))
+            })
+        } else {
+            match attach::image_format(&name, &bytes) {
+                Some(f) => Task::ready(Ok((Arc::new(Image::from_bytes(f, bytes)), None))),
+                None => return self.no_thumb(path, UNAVAILABLE, cx),
+            }
+        };
+        let sf = self.sf;
+        let making = cx.spawn(async move |this, cx| {
+            let (image, clip) = match still.await {
+                Ok(still) => still,
+                Err(why) => {
+                    this.update(cx, |this, cx| {
+                        this.note = Some(format!("{path}: {why}"));
+                        this.no_thumb(path, UNAVAILABLE, cx);
+                    })
+                    .ok();
+                    return;
+                }
+            };
+            let made = cx.update(|cx| make_copies(image.clone(), sf, boxes(side), cx));
+            let made = made.await;
+            this.update(cx, |this, cx| {
+                let Ok(copies) = made else {
+                    return this.no_thumb(path, CANNOT_DRAW, cx);
+                };
+                let copies = Arc::new(copies);
+                this.thumbs.insert(
+                    path,
+                    Thumb::Ready {
+                        image,
+                        copies,
+                        name,
+                        clip,
+                    },
+                );
+                // The window went to another screen while this one was made.
+                if this.sf != sf {
+                    this.remake_thumbs(cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        self.making.push(making);
+    }
+
+    /// The transcript is drawn on a screen of scale `sf`: on another one than before, the small
+    /// copies are made again for it, and the ones there are stay until then.
+    pub(super) fn on_screen_of(&mut self, sf: f32, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.sf, sf) != sf {
+            self.remake_thumbs(cx);
+        }
+    }
+
+    fn remake_thumbs(&mut self, cx: &mut Context<Self>) {
+        let sf = self.sf;
+        for (path, thumb) in &self.thumbs {
+            let Thumb::Ready { image, copies, .. } = thumb else {
+                continue;
+            };
+            if copies.sf == sf {
+                continue;
+            }
+            let made = make_copies(image.clone(), sf, copies.boxes.clone(), cx);
+            let path = path.clone();
+            self.making.push(cx.spawn(async move |this, cx| {
+                let Ok(made) = made.await else { return };
+                this.update(cx, |this, cx| {
+                    // Another screen again: copies for that one are on their way.
+                    if this.sf != sf {
+                        return;
+                    }
+                    if let Some(Thumb::Ready { copies, .. }) = this.thumbs.get_mut(&path) {
+                        let old = std::mem::replace(copies, Arc::new(made));
+                        retire(old.images(), cx);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }));
+        }
+    }
+
+    /// The chat is left: its small copies and their textures go, and those still being made are not
+    /// waited for.
+    pub(super) fn drop_thumbs(&mut self, cx: &mut App) {
+        self.making.clear();
+        for (_, thumb) in self.thumbs.drain() {
+            if let Thumb::Ready { copies, .. } = thumb {
+                retire(copies.images(), cx);
+            }
+        }
+    }
+
     /// Opens a shown or attached file that is not a picture (a PDF, a text file, a spreadsheet) in
     /// the lightbox, as the files panel would show it: read from the box, then shown.
     pub(super) fn open_file(&mut self, path: &str, cx: &mut Context<Self>) {
@@ -316,16 +484,19 @@ impl Transcript {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(Thumb::Ready { image, name, .. }) = self.thumbs.get(path) else {
+        let Some(Thumb::Ready {
+            image,
+            copies,
+            name,
+            ..
+        }) = self.thumbs.get(path)
+        else {
             return;
         };
         if window.has_focused_input(cx) {
             window.prevent_default();
         }
-        let preview = cx.new(|_| Preview {
-            name: name.clone().into(),
-            image: image.clone(),
-        });
+        let preview = cx.new(|_| Preview::new(name, copies));
         let items = entries(image)
             .iter()
             .map(|entry| match entry {
@@ -410,7 +581,7 @@ fn chip(name: &str) -> impl IntoElement {
 }
 
 /// A word in the middle of a thumbnail's box.
-fn note(text: &'static str, color: gpui::Rgba) -> impl IntoElement {
+fn note(text: impl Into<SharedString>, color: gpui::Rgba) -> impl IntoElement {
     div()
         .size_full()
         .flex()

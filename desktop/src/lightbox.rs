@@ -20,11 +20,12 @@ use gpui::{
     canvas, div, img, px, relative, AnyElement, App, AppContext as _, Bounds, Context, Div, Entity,
     FocusHandle, Global, Image, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
     MouseMoveEvent, ObjectFit, ParentElement as _, Pixels, Point, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Window,
 };
 
 use crate::app::dock::{self, Origin};
 use crate::files::transfer::{downloads_dir, save_new, tilde};
+use crate::picture::{fitted, retire, Copies, Picture};
 use crate::theme::{
     self, bad, bar, bar_text, ink, muted, neon, panel, paper, BODY_SIZE, FONT_MONO, FONT_PIXEL,
     FONT_UI, TB_SIZE,
@@ -45,7 +46,11 @@ const STEP: f64 = 5.;
 
 /// What the card shows.
 enum Body {
-    Picture(Arc<Image>),
+    /// A picture, and what redraws the card when it is read and with each frame of one that moves.
+    Picture {
+        picture: Entity<Picture>,
+        _watch: Subscription,
+    },
     /// `ffprobe` and the first frame are on their way.
     Opening,
     Video(Player),
@@ -118,20 +123,45 @@ impl Lightbox {
     pub fn show(name: &str, image: Arc<Image>, cx: &mut App) {
         if let Some(this) = installed(cx) {
             crate::usage::used("lightbox: picture", cx);
-            this.update(cx, |t, cx| t.set(name, Body::Picture(image), cx));
+            this.update(cx, |t, cx| t.picture(None, name, image, None, cx));
         }
     }
 
     /// [`Lightbox::show`] for a picture of a chat, `from`, which gets the "open beside" button.
-    pub(crate) fn picture_from(from: Option<Origin>, name: &str, image: Arc<Image>, cx: &mut App) {
+    /// `copies` are the chat's small ones: the largest is shown while the picture is read.
+    pub(crate) fn picture_from(
+        from: Option<Origin>,
+        name: &str,
+        image: Arc<Image>,
+        copies: &Copies,
+        cx: &mut App,
+    ) {
         if let Some(this) = installed(cx) {
             crate::usage::used("lightbox: picture", cx);
-            this.update(cx, |t, cx| {
-                t.set(name, Body::Picture(image), cx);
-                if let Some(open) = t.open.as_mut() {
-                    open.from = from;
-                }
-            });
+            this.update(cx, |t, cx| t.picture(from, name, image, Some(copies), cx));
+        }
+    }
+
+    fn picture(
+        &mut self,
+        from: Option<Origin>,
+        name: &str,
+        image: Arc<Image>,
+        copies: Option<&Copies>,
+        cx: &mut Context<Self>,
+    ) {
+        let picture = Picture::open(image, copies, cx);
+        let watch = cx.observe(&picture, |_, _, cx| cx.notify());
+        self.set(
+            name,
+            Body::Picture {
+                picture,
+                _watch: watch,
+            },
+            cx,
+        );
+        if let Some(open) = self.open.as_mut() {
+            open.from = from;
         }
     }
 
@@ -198,7 +228,6 @@ impl Lightbox {
         cx.notify();
     }
 
-    /// Lets go of what is open: a video stops and its frames leave the sprite atlas.
     /// `↓`: the picture's bytes or the video's file, saved under its name in this machine's
     /// Downloads folder (a free name, never over an older one).
     fn download(&mut self, cx: &mut Context<Self>) {
@@ -207,7 +236,9 @@ impl Lightbox {
         };
         let name = open.name.to_string();
         let saved = match &open.body {
-            Body::Picture(image) => save_new(&downloads_dir(), &name, image.bytes()),
+            Body::Picture { picture, .. } => {
+                save_new(&downloads_dir(), &name, picture.read(cx).file().bytes())
+            }
             Body::Video(p) => std::fs::read(p.path())
                 .map_err(|e| format!("{}: {e}", p.path().display()))
                 .and_then(|data| save_new(&downloads_dir(), &name, &data)),
@@ -218,6 +249,8 @@ impl Lightbox {
         cx.notify();
     }
 
+    /// Lets go of what is open: a video stops and its frames leave the sprite atlas. A picture frees
+    /// itself.
     fn forget(&mut self, cx: &mut App) {
         self.scrubbing = false;
         if let Some(Open {
@@ -225,14 +258,7 @@ impl Lightbox {
             ..
         }) = self.open.take()
         {
-            // The window that shows these frames may be out of the app during this event: they are
-            // let go once the event is over, when every window is back.
-            let images = p.images();
-            cx.defer(move |cx| {
-                for image in images {
-                    cx.drop_image(image, None);
-                }
-            });
+            retire(p.images(), cx);
         }
     }
 
@@ -460,31 +486,37 @@ impl Render for Lightbox {
         let saved = open.saved.clone();
         // A picture of a chat opens beside it when there is room; the button is there only then.
         let beside = match (&open.from, &open.body) {
-            (Some(from), Body::Picture(image)) if dock::can_open(cx) => {
-                Some((from.clone(), image.clone(), name.clone()))
+            (Some(from), Body::Picture { picture, .. }) if dock::can_open(cx) => {
+                Some((from.clone(), picture.downgrade(), name.clone()))
             }
+            _ => None,
+        };
+        let word = match &open.body {
+            Body::Picture { picture, .. } => picture.read(cx).word(),
             _ => None,
         };
         let can_save = matches!(
             open.body,
-            Body::Picture(_) | Body::Video(_) | Body::File(..)
+            Body::Picture { .. } | Body::Video(_) | Body::File(..)
         );
         let body: AnyElement = match &open.body {
-            Body::Picture(image) => div()
-                .relative()
-                .flex_1()
-                .min_h(px(0.))
-                .w_full()
-                .bg(panel())
-                .child(
-                    img(image.clone())
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .object_fit(ObjectFit::Contain),
-                )
-                .into_any_element(),
+            Body::Picture { picture, .. } => {
+                picture.update(cx, |p, cx| p.keep_moving(window, cx));
+                let picture = picture.read(cx);
+                let now = picture.now().cloned().zip(picture.source());
+                if let Some(why) = picture.failed() {
+                    note(format!("cannot draw it: {why}"), bad()).into_any_element()
+                } else {
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .w_full()
+                        .bg(panel())
+                        .children(now.map(|(image, source)| fitted(image, source)))
+                        .into_any_element()
+                }
+            }
             Body::Doc(doc) => div()
                 .id("lightbox-doc")
                 .flex_1()
@@ -529,11 +561,15 @@ impl Render for Lightbox {
                     .on_click(cx.listener(|t, _, window, cx| t.close(window, cx))),
             )
             .child(div().flex_1().truncate().child(name))
-            .when_some(beside, |d, (from, image, name)| {
+            .children(word.map(|w| div().flex_none().text_color(muted()).child(w)))
+            .when_some(beside, |d, (from, picture, name)| {
                 d.child(
                     dock::beside_button("lightbox-beside", dock::beside_label(false, false), false)
                         .on_click(cx.listener(move |t, _, window, cx| {
-                            if dock::show_beside(from.clone(), &name, image.clone(), cx) {
+                            let Some(picture) = picture.upgrade() else {
+                                return;
+                            };
+                            if dock::show_beside(from.clone(), &name, picture, cx) {
                                 t.close(window, cx);
                             }
                         })),

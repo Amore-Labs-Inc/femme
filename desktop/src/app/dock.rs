@@ -14,7 +14,6 @@
 //! and the lightbox).
 
 use std::cell::Cell;
-use std::io::Cursor;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,7 +22,7 @@ use femme_proto::Sid;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     canvas, div, img, px, App, AppContext as _, Axis, Bounds, ClickEvent, Context, Div,
-    DragMoveEvent, ElementId, Empty, Entity, FocusHandle, Global, Image, ImageSource,
+    DragMoveEvent, ElementId, Empty, Entity, EventEmitter, FocusHandle, Global, Image,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement as _, PinchEvent, Pixels, Point, Render,
     RenderImage, ScrollEvent, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
@@ -32,12 +31,12 @@ use gpui::{
 use gpui_component::resizable::HandleEdge;
 use gpui_component::resize_handle;
 use gpui_component::tooltip::Tooltip;
-use image::{Frame, ImageBuffer, ImageReader, RgbaImage};
 
 use super::split::MAX_TILES;
 use crate::frame::Centre;
-use crate::theme::{panel, GUTTER, STRIP_W};
-use crate::transcript::thumb::picture;
+use crate::picture::{dimensions, fitted, from_bgra, retire, Copies, Picture};
+use crate::theme::{muted, panel, GUTTER, STRIP_W};
+use crate::transcript::thumb::cannot_draw;
 use crate::ui::{button_box, button_held, icon, name_bar, win, Glyph};
 use crate::zoom::{
     self, act_of_key, apply, wheel_factor, Act, Pointer, Vec2, View, Zoom, WHEEL_LINE,
@@ -151,29 +150,14 @@ fn closes_on(key: &str) -> bool {
 /// the picture is drawn smoothed and no copy is made per frame.
 const SETTLE: Duration = Duration::from_millis(120);
 
-/// Where a picture's pixels are: read once, the first time it is shown. `whole` is the picture as
-/// gpui draws it (smoothed), made when the picture is on screen and given back to the app when it
-/// goes or steps aside; the pixels stay, so it comes back without a read.
-enum Source {
-    Unread,
-    Read {
-        rgba: Arc<RgbaImage>,
-        whole: Option<Arc<RenderImage>>,
-    },
-    /// Not readable as pixels (an SVG, say): such a picture is drawn fitted, as it always was.
-    Unreadable,
-}
-
 /// What a docked tile shows. A picture today.
 enum Content {
     Picture {
         name: SharedString,
-        image: Arc<Image>,
-        /// The picture's size in its own pixels. `None` when its header cannot be read: the picture
-        /// is then drawn fitted, with no zoom.
-        size: Option<Vec2>,
+        picture: Entity<Picture>,
         zoom: Zoom,
-        pixels: Source,
+        /// Redraws the tile when the picture is read, and with each frame of one that moves.
+        _watch: Subscription,
     },
 }
 
@@ -181,49 +165,6 @@ enum Content {
 struct Tile {
     origin: Origin,
     content: Content,
-}
-
-/// The picture's size in its own pixels, from its header.
-fn picture_size(image: &Image) -> Option<Vec2> {
-    let reader = ImageReader::new(Cursor::new(image.bytes()))
-        .with_guessed_format()
-        .ok()?;
-    let (w, h) = reader.into_dimensions().ok()?;
-    Some(Vec2::new(w as f32, h as f32))
-}
-
-/// A picture's pixels, and the whole picture as gpui draws it. Runs off the main thread (see
-/// [`Dock::read_pixels`]); `None` when the pixels cannot be read.
-fn decode(image: &Image) -> Option<(Arc<RgbaImage>, Arc<RenderImage>)> {
-    let rgba = Arc::new(image::load_from_memory(image.bytes()).ok()?.to_rgba8());
-    let whole = bgra(rgba.dimensions(), rgba.as_raw().clone())?;
-    Some((rgba, whole))
-}
-
-/// The picture's pixels and the whole picture as gpui draws it, once they are read. `None` until
-/// the background read has finished (gpui draws the picture meanwhile) and when they cannot be read.
-fn pixels_of(pixels: &mut Source) -> Option<(Arc<RgbaImage>, Arc<RenderImage>)> {
-    let Source::Read { rgba, whole } = pixels else {
-        return None;
-    };
-    let made = match whole {
-        Some(made) => made.clone(),
-        None => {
-            let made = bgra(rgba.dimensions(), rgba.as_raw().clone())?;
-            *whole = Some(made.clone());
-            made
-        }
-    };
-    Some((rgba.clone(), made))
-}
-
-/// A screen image from RGBA pixels: the BGRA order the screen takes.
-fn bgra(size: (u32, u32), mut rgba: Vec<u8>) -> Option<Arc<RenderImage>> {
-    for px in rgba.as_chunks_mut::<4>().0 {
-        px.swap(0, 2);
-    }
-    let buffer = ImageBuffer::from_raw(size.0, size.1, rgba)?;
-    Some(Arc::new(RenderImage::new(vec![Frame::new(buffer)])))
 }
 
 /// What a screen image was drawn for: its size and the view, in device pixels.
@@ -254,12 +195,11 @@ impl Drawn {
 }
 
 /// The picture as the screen draws it at 100% or more: each device pixel shows its own picture
-/// pixel. Made once the view stands still; dropped as soon as the view moves or the picture goes.
+/// pixel. Made once the view stands still; given up as soon as the view moves or the picture goes.
 fn screen(
     shown: &mut Option<(Drawn, Arc<RenderImage>)>,
-    src: &RgbaImage,
+    src: &RenderImage,
     key: Drawn,
-    window: &mut Window,
     cx: &mut App,
 ) -> Option<Arc<RenderImage>> {
     if let Some((old, img)) = shown {
@@ -267,10 +207,10 @@ fn screen(
             return Some(img.clone());
         }
     }
-    let rgba = zoom::sample(src.as_raw(), src.dimensions(), key.view(), key.size);
-    let img = bgra(key.size, rgba)?;
+    let bgra = zoom::sample(src.as_bytes(0)?, dimensions(src), key.view(), key.size);
+    let img = from_bgra(key.size, bgra)?;
     if let Some((_, old)) = shown.replace((key, img.clone())) {
-        cx.drop_image(old, Some(window));
+        retire([old], cx);
     }
     Some(img)
 }
@@ -321,10 +261,14 @@ pub struct Dock {
     moved: Option<Instant>,
     /// The timer that waits for the view to stand still, while one runs.
     settling: Option<Task<()>>,
-    /// Copies of pictures that left the tile, waiting for a frame: gpui frees a texture only with a
-    /// window to free it from, and an event has none. Freed by [`Dock::release_retired`].
-    retired: Vec<Arc<RenderImage>>,
 }
+
+/// The tile opened, closed, took another picture, or came on or left the screen. Not sent for a
+/// zoom or a pan: the chats beside it label their pictures' buttons after this, and need not be
+/// drawn again for those.
+pub(crate) struct Changed;
+
+impl EventEmitter<Changed> for Dock {}
 
 impl Dock {
     fn new(cx: &mut Context<Self>) -> Self {
@@ -341,42 +285,53 @@ impl Dock {
             last: None,
             moved: None,
             settling: None,
-            retired: Vec::new(),
         }
     }
 
     /// The app laid out the centre for this frame: `room` for the chat `shown` and the `splits`
-    /// beside it. No notify: the tile and the transcripts are drawn after it, in the same frame.
-    fn lay_out(&mut self, room: Room, shown: Option<Sid>, splits: &[Sid]) {
+    /// beside it. No notify: the tile is drawn after it, in the same frame.
+    fn lay_out(
+        &mut self,
+        room: Room,
+        shown: Option<Sid>,
+        splits: &[Sid],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.room = room;
         let owner = self.tile.as_ref().map(|t| t.origin.sid);
-        self.visible = visible(owner, room, shown, splits);
+        let was = std::mem::replace(&mut self.visible, visible(owner, room, shown, splits));
+        if self.visible != was {
+            cx.emit(Changed);
+        }
         if !self.visible {
-            self.hide_copies();
-            self.last = None;
-            self.moved = None;
+            self.forget_view(cx);
+            if was {
+                self.rest(window, cx);
+            }
         }
     }
 
-    /// While the picture is not on screen, its copies on the screen go back to the app: the sharp
-    /// copy and the whole picture as gpui draws it. Its pixels stay, so it comes back without a read.
-    fn hide_copies(&mut self) {
-        if let Some((_, img)) = self.shown.take() {
-            self.retired.push(img);
+    /// A picture that steps aside stands still and gives its texture back. It stays decoded: when it comes back it is
+    /// drawn at once, with nothing to read and no copy to make.
+    fn rest(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Content::Picture { picture, .. }) = self.tile.as_ref().map(|t| &t.content) else {
+            return;
+        };
+        let full = picture.update(cx, |p, _| {
+            p.rest();
+            p.full().cloned()
+        });
+        if let Some(full) = full {
+            cx.drop_image(full, Some(window));
         }
-        if let Some(Tile {
-            content:
-                Content::Picture {
-                    pixels: Source::Read { whole, .. },
-                    ..
-                },
-            ..
-        }) = self.tile.as_mut()
-        {
-            if let Some(img) = whole.take() {
-                self.retired.push(img);
-            }
-        }
+    }
+
+    /// Lets the screen's copy of the picture go, and what is known of the view's motion.
+    fn forget_view(&mut self, cx: &mut Context<Self>) {
+        retire(self.shown.take().map(|(_, img)| img), cx);
+        self.last = None;
+        self.moved = None;
     }
 
     /// Drops the tile when its chat is no longer live.
@@ -395,14 +350,14 @@ impl Dock {
         self.visible && self.tile.as_ref().is_some_and(|t| t.origin == *origin)
     }
 
-    /// The picture `image`, called `name`, of `origin`, beside the chat. With `toggle`, the picture
-    /// on screen there already is closed; without, it stays. False when there is no room.
+    /// The picture that `open` gives, called `name`, of `origin`, beside the chat. With `toggle`, the
+    /// picture on screen there already is closed; without, it stays. False when there is no room.
     fn offer(
         &mut self,
         origin: Origin,
         name: &str,
-        image: Arc<Image>,
         toggle: bool,
+        open: impl FnOnce(&mut App) -> Entity<Picture>,
         cx: &mut Context<Self>,
     ) -> bool {
         let same = self.tile.as_ref().is_some_and(|t| t.origin == origin);
@@ -416,22 +371,20 @@ impl Dock {
             Step::NoRoom => false,
             Step::Show => {
                 // A new picture starts fitted, whatever the one before it was.
-                let size = picture_size(&image);
-                self.drop_shown();
-                self.last = None;
-                self.moved = None;
+                self.forget_view(cx);
                 self.pointer = Pointer::default();
-                self.read_pixels(image.clone(), cx);
+                let picture = open(cx);
+                let watch = cx.observe(&picture, |_, _, cx| cx.notify());
                 self.tile = Some(Tile {
                     origin,
                     content: Content::Picture {
                         name: name.to_owned().into(),
-                        image,
-                        size,
+                        picture,
                         zoom: Zoom::Fit,
-                        pixels: Source::Unread,
+                        _watch: watch,
                     },
                 });
+                cx.emit(Changed);
                 cx.notify();
                 true
             }
@@ -439,78 +392,12 @@ impl Dock {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
-        self.drop_shown();
+        self.forget_view(cx);
         self.tile = None;
         self.visible = false;
         self.pointer = Pointer::default();
-        self.last = None;
-        self.moved = None;
+        cx.emit(Changed);
         cx.notify();
-    }
-
-    /// Hands the picture's copies to [`Dock::release_retired`]: the screen's copy and the whole
-    /// picture as gpui draws it. Called before the tile goes or takes another picture.
-    fn drop_shown(&mut self) {
-        if let Some((_, img)) = self.shown.take() {
-            self.retired.push(img);
-        }
-        if let Some(Tile {
-            content: Content::Picture { pixels, .. },
-            ..
-        }) = self.tile.as_mut()
-        {
-            if let Source::Read {
-                whole: Some(whole), ..
-            } = std::mem::replace(pixels, Source::Unread)
-            {
-                self.retired.push(whole);
-            }
-        }
-    }
-
-    /// Frees the pictures that left the tile. Called by the app each frame, with the window that
-    /// draws it: a texture is freed from that window, and one taken out during an event is kept.
-    fn release_retired(&mut self, window: &mut Window, cx: &mut App) {
-        for img in self.retired.drain(..) {
-            cx.drop_image(img, Some(window));
-        }
-    }
-
-    /// Reads the picture's pixels in the background, then hands them to the tile if it still shows
-    /// that picture. Until then the picture is drawn by gpui, as before.
-    fn read_pixels(&self, image: Arc<Image>, cx: &mut Context<Self>) {
-        let for_read = image.clone();
-        cx.spawn(async move |this, cx| {
-            let read = cx
-                .background_executor()
-                .spawn(async move { decode(&for_read) })
-                .await;
-            this.update(cx, |d, cx| {
-                if let Some(Tile {
-                    content:
-                        Content::Picture {
-                            image: now,
-                            pixels: pixels @ Source::Unread,
-                            ..
-                        },
-                    ..
-                }) = d.tile.as_mut()
-                {
-                    if Arc::ptr_eq(now, &image) {
-                        *pixels = match read {
-                            Some((rgba, whole)) => Source::Read {
-                                rgba,
-                                whole: Some(whole),
-                            },
-                            None => Source::Unreadable,
-                        };
-                        cx.notify();
-                    }
-                }
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// The picture's box as the last frame measured it, when it has a size.
@@ -530,10 +417,10 @@ impl Dock {
     }
 
     /// The box, the picture's size and its zoom, when the picture can be zoomed.
-    fn frame(&self) -> Option<(Vec2, Vec2, Zoom)> {
+    fn frame(&self, cx: &App) -> Option<(Vec2, Vec2, Zoom)> {
         let boxed = self.box_size()?;
-        let Content::Picture { size, zoom, .. } = &self.tile.as_ref()?.content;
-        Some((boxed, (*size)?, *zoom))
+        let Content::Picture { picture, zoom, .. } = &self.tile.as_ref()?.content;
+        Some((boxed, zoomed_size(picture.read(cx))?, *zoom))
     }
 
     fn set_zoom(&mut self, z: Zoom, cx: &mut Context<Self>) {
@@ -549,7 +436,7 @@ impl Dock {
 
     /// A button or a key: what it does to the zoom now.
     fn act(&mut self, a: Act, cx: &mut Context<Self>) -> bool {
-        let Some((boxed, size, zoom)) = self.frame() else {
+        let Some((boxed, size, zoom)) = self.frame(cx) else {
             return false;
         };
         // The keys' moves are logical pixels; the zoom works in device pixels.
@@ -566,7 +453,7 @@ impl Dock {
     /// pan. What the press means is decided by [`Pointer`].
     fn press(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) {
         let at = Vec2::new(f32::from(ev.position.x), f32::from(ev.position.y));
-        let zoom = self.zoom_now();
+        let zoom = self.frame(cx).map(|(_, _, zoom)| zoom);
         if self.pointer.press(at, zoom, ev.click_count) {
             self.act(Act::Fit, cx);
         }
@@ -578,19 +465,13 @@ impl Dock {
             self.pointer.hover();
             return;
         }
-        let Some((boxed, size, _)) = self.frame() else {
+        let Some((boxed, size, _)) = self.frame(cx) else {
             return;
         };
         let to = Vec2::new(f32::from(ev.position.x), f32::from(ev.position.y));
         if let Some(z) = self.pointer.moved_to(to, boxed, size, self.sf) {
             self.set_zoom(z, cx);
         }
-    }
-
-    /// The zoom of the picture, when it can be zoomed (its size is known).
-    fn zoom_now(&self) -> Option<Zoom> {
-        let Content::Picture { size, zoom, .. } = &self.tile.as_ref()?.content;
-        size.map(|_| *zoom)
     }
 
     /// The wheel over the picture zooms about the pointer; the chat behind it does not scroll.
@@ -607,7 +488,7 @@ impl Dock {
     }
 
     fn zoom_about(&mut self, at: Point<Pixels>, factor: f32, cx: &mut Context<Self>) {
-        let Some((boxed, size, zoom)) = self.frame() else {
+        let Some((boxed, size, zoom)) = self.frame(cx) else {
             return;
         };
         let Some(local) = self.local(at) else {
@@ -616,6 +497,12 @@ impl Dock {
         let next = zoom::zoom_at(zoom, boxed, size, local, factor);
         self.set_zoom(next, cx);
     }
+}
+
+/// The size of a picture that can be zoomed, in its own pixels.
+fn zoomed_size(picture: &Picture) -> Option<Vec2> {
+    let (w, h) = picture.source().filter(|_| picture.has_pixels())?;
+    Some(Vec2::new(w as f32, h as f32))
 }
 
 /// A button of the picture's title bar that keeps the keyboard where it is.
@@ -663,16 +550,24 @@ impl Render for Dock {
             ),
             None => (0., 0.),
         };
-        let Some(tile) = self.tile.as_mut() else {
+        let Some(tile) = self.tile.as_ref() else {
             return div().into_any_element();
         };
         let Content::Picture {
             name,
-            image,
-            size,
+            picture,
             zoom,
-            pixels,
-        } = &mut tile.content;
+            ..
+        } = &tile.content;
+        // Under the lightbox it stands still, as everything there does.
+        if !crate::lightbox::is_showing(cx) {
+            picture.update(cx, |p, cx| p.keep_moving(window, cx));
+        }
+        let seen = picture.read(cx);
+        let size = zoomed_size(seen);
+        let (image, pixels) = (seen.now().cloned(), seen.pixels().cloned());
+        let (source, word) = (seen.source(), seen.word());
+        let failed = seen.failed().map(str::to_owned);
         let grip = resize_handle::<DockGrip, DockGrip>("dock-grip", Axis::Horizontal)
             .inside(HandleEdge::Leading)
             .on_drag(DockGrip, |grip, _, _, cx| cx.new(|_| grip.clone()))
@@ -682,11 +577,11 @@ impl Render for Dock {
                 d.width = Some(clamp(d.room.right - x, d.room.centre));
                 cx.notify();
             }));
-        let percent = match (boxed, *size) {
+        let percent = match (boxed, size) {
             (Some(b), Some(s)) => Some((zoom::scale_of(*zoom, b, s) * 100.).round() as u32),
             _ => None,
         };
-        let layer = match (boxed, *size) {
+        let layer = match (boxed, size) {
             (Some(b), Some(s)) => {
                 // The view on the device grid: the screen's copy and the smoothed picture land on the
                 // same device pixels, so the switch between them does not move the picture.
@@ -698,21 +593,15 @@ impl Render for Dock {
                     // stands in until the view has stood still.
                     if self.last.is_some() {
                         self.moved = Some(now);
-                        if let Some((_, old)) = self.shown.take() {
-                            cx.drop_image(old, Some(window));
-                        }
+                        retire(self.shown.take().map(|(_, img)| img), cx);
                         settle(&mut self.settling, cx);
                     }
                     self.last = Some(key);
                 }
                 let still = self.moved.is_none_or(|t| now.duration_since(t) >= SETTLE);
-                let decoded = pixels_of(pixels);
-                let sharp = match &decoded {
-                    Some((rgba, _)) if zoom::crisp(v.scale) && still => {
-                        screen(&mut self.shown, rgba, key, window, cx)
-                    }
-                    _ => None,
-                };
+                let sharp = pixels
+                    .filter(|_| zoom::crisp(v.scale) && still)
+                    .and_then(|src| screen(&mut self.shown, &src, key, cx));
                 match sharp {
                     Some(rendered) => div()
                         .absolute()
@@ -722,26 +611,30 @@ impl Render for Dock {
                         .h(px(key.size.1 as f32 / sf))
                         .child(img(rendered).size_full().object_fit(ObjectFit::Fill))
                         .into_any_element(),
-                    None => {
-                        let source: ImageSource = match decoded {
-                            Some((_, whole)) => whole.into(),
-                            None => image.clone().into(),
-                        };
-                        div()
-                            .absolute()
-                            .left(px(snap_x + v.at.x / sf))
-                            .top(px(snap_y + v.at.y / sf))
-                            .w(px(s.x * v.scale / sf))
-                            .h(px(s.y * v.scale / sf))
-                            .child(img(source).size_full().object_fit(ObjectFit::Fill))
-                            .into_any_element()
-                    }
+                    // Smoothed, and the chat's small copy while the picture is read: in the same place.
+                    None => div()
+                        .absolute()
+                        .left(px(snap_x + v.at.x / sf))
+                        .top(px(snap_y + v.at.y / sf))
+                        .w(px(s.x * v.scale / sf))
+                        .h(px(s.y * v.scale / sf))
+                        .children(image.map(|i| img(i).size_full().object_fit(ObjectFit::Fill)))
+                        .into_any_element(),
                 }
             }
-            _ => picture(image).into_any_element(),
+            _ => match (image, source) {
+                (Some(image), Some(source)) => fitted(image, source).into_any_element(),
+                _ => div().size_full().into_any_element(),
+            },
+        };
+        let layer = match failed {
+            Some(why) => cannot_draw(&why).into_any_element(),
+            None => layer,
         };
         // The zoom controls come before the close button; a picture that cannot be zoomed has none.
-        let mut head = name_bar(name.clone()).pr(px(4.));
+        let mut head = name_bar(name.clone())
+            .pr(px(4.))
+            .children(word.map(|w| div().flex_none().text_color(muted()).child(w)));
         if let Some(p) = percent {
             head = head.child(
                 div()
@@ -870,29 +763,43 @@ pub fn install(cx: &mut App) -> Entity<Dock> {
     dock
 }
 
-/// Redraws the entity of `cx` whenever the tile opens, closes or changes its picture: a transcript
-/// labels its pictures' buttons after it.
+/// Redraws the entity of `cx` whenever the tile opens, closes or changes its picture ([`Changed`]): a
+/// transcript labels its pictures' buttons after it.
 pub(crate) fn watch<T: 'static>(cx: &mut Context<T>) -> Option<Subscription> {
     let dock = docked(cx)?;
-    Some(cx.observe(&dock, |_, _, cx| cx.notify()))
+    Some(cx.subscribe(&dock, |_, _, _: &Changed, cx| cx.notify()))
 }
 
-/// Opens the picture `image`, called `name`, of `origin` beside its chat. False when there is no
-/// room: the caller then opens the lightbox. The picture on screen there, pressed again, closes.
-pub(crate) fn open(origin: Origin, name: &str, image: Arc<Image>, cx: &mut App) -> bool {
+/// Opens the picture `image`, called `name`, of `origin` beside its chat; `copies` are the chat's
+/// small ones of it. False when there is no room: the caller then opens the lightbox. The picture on
+/// screen there, pressed again, closes.
+pub(crate) fn open(
+    origin: Origin,
+    name: &str,
+    image: Arc<Image>,
+    copies: &Copies,
+    cx: &mut App,
+) -> bool {
     let Some(dock) = docked(cx) else {
         return false;
     };
-    dock.update(cx, |d, cx| d.offer(origin, name, image, true, cx))
+    let read = |cx: &mut App| Picture::open(image, Some(copies), cx);
+    dock.update(cx, |d, cx| d.offer(origin, name, true, read, cx))
 }
 
-/// Shows the picture `image`, called `name`, of `origin` beside its chat, and leaves it there when
-/// it is there already (the lightbox's button). False when there is no room.
-pub(crate) fn show_beside(origin: Origin, name: &str, image: Arc<Image>, cx: &mut App) -> bool {
+/// Shows `picture`, called `name`, of `origin` beside its chat, and leaves it there when it is there
+/// already (the lightbox's button: the picture it holds moves over as it is). False when there is no
+/// room.
+pub(crate) fn show_beside(
+    origin: Origin,
+    name: &str,
+    picture: Entity<Picture>,
+    cx: &mut App,
+) -> bool {
     let Some(dock) = docked(cx) else {
         return false;
     };
-    dock.update(cx, |d, cx| d.offer(origin, name, image, false, cx))
+    dock.update(cx, |d, cx| d.offer(origin, name, false, |_| picture, cx))
 }
 
 /// Whether the picture of `origin` is on screen beside its chat: its button then closes it.
@@ -955,8 +862,7 @@ impl super::FemmeApp {
             splits: splits.len(),
         };
         self.dock.update(cx, |d, cx| {
-            d.lay_out(room, shown, &splits);
-            d.release_retired(window, cx);
+            d.lay_out(room, shown, &splits, window, cx);
         });
         let dock = self.dock.read(cx);
         if !dock.visible && dock.focus.is_focused(window) {

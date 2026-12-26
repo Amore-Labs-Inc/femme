@@ -239,8 +239,8 @@ pub fn pan(zoom: Zoom, boxed: Vec2, pic: Vec2, d: Vec2) -> Zoom {
 }
 
 /// The screen image of a picture drawn at `view`, with nearest-neighbour sampling: each pixel of the
-/// `out` size shows the picture pixel under its centre, so edges stay hard. `src` is the picture as
-/// RGBA bytes, `pic` its size in pixels. Outside the picture the pixels are transparent. `view` and
+/// `out` size shows the picture pixel under its centre, so edges stay hard. `src` is the picture at
+/// four bytes a pixel, `pic` its size in pixels. Outside the picture the pixels are transparent. `view` and
 /// `out` are in the same pixels (device pixels, for a sharp screen).
 pub fn sample(src: &[u8], pic: (u32, u32), view: View, out: (u32, u32)) -> Vec<u8> {
     let (pw, ph) = (pic.0 as f32, pic.1 as f32);
