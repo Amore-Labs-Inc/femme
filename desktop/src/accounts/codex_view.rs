@@ -157,8 +157,7 @@ impl AccountsOverlay {
         self.codex_rows.get(&n).map(cap_boxes)
     }
 
-    /// `disable` or `enable`, and `remove` (which asks first). Remove is not there for the account in
-    /// use: the daemon refuses it.
+    /// `disable` or `enable`, and `remove`, which asks first and says what happens to the box.
     fn codex_actions(&self, a: &CodexAccount, cx: &mut Context<Self>) -> Div {
         let n = a.number;
         let disabled = a.disabled;
@@ -174,12 +173,13 @@ impl AccountsOverlay {
             .items_center()
             .gap(px(6.))
             .child(toggle);
-        if !a.can_remove() {
-            return row;
-        }
         if self.codex_removing == Some(n) {
+            let others = match &self.accounts {
+                Load::Ready(doc) => doc.codex.as_ref().is_some_and(|c| c.accounts.len() > 1),
+                _ => true,
+            };
             return row
-                .child(meta(format!("remove {n}? its stored sign-in is deleted.")))
+                .child(meta(a.removing(others)))
                 .child(
                     small(("codex-remove-yes", n), "remove", self.busy)
                         .on_click(cx.listener(move |t, _, _, cx| t.codex_remove(n, cx))),

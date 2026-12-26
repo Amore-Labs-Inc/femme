@@ -187,9 +187,18 @@ impl CodexAccount {
         !self.active && self.signed_in
     }
 
-    /// Remove is refused by the daemon for the account in use, so the card does not offer it.
-    pub fn can_remove(&self) -> bool {
-        !self.active
+    /// What removing it does, said before it is done. The daemon refuses it for the account in use while
+    /// Codex runs, and says so.
+    pub fn removing(&self, others: bool) -> String {
+        let then = match (self.active, others) {
+            (false, _) => "",
+            (true, true) => " Codex goes on with another account.",
+            (true, false) => " It is the only one: Codex on the box is signed out.",
+        };
+        format!(
+            "remove {}? its stored sign-in is deleted.{then}",
+            self.number
+        )
     }
 
     /// A disabled account is drawn dimmed.
@@ -321,9 +330,13 @@ mod tests {
     fn the_switch_remove_and_dim_rules() {
         let d = doc();
         let (ada, grace, linus) = (&d.accounts[0], &d.accounts[1], &d.accounts[2]);
-        // The account in use cannot be switched to or removed.
-        assert!(!ada.can_switch() && !ada.can_remove());
-        assert!(grace.can_switch() && grace.can_remove());
+        // The account in use cannot be switched to; removing it says what the box does then.
+        assert!(!ada.can_switch() && grace.can_switch());
+        assert!(ada
+            .removing(true)
+            .ends_with("goes on with another account."));
+        assert!(ada.removing(false).ends_with("is signed out."));
+        assert!(grace.removing(true).ends_with("is deleted."));
         // A signed-out account has nothing to switch to.
         assert!(!linus.can_switch());
         assert!(linus.dimmed() && !grace.dimmed());
