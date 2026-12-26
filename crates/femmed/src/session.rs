@@ -790,14 +790,12 @@ impl Daemon {
             }
             let env = self.sessions.child_env(&self.cfg, &path);
             // the box's login stays as it is until codex is there
-            let _starting = match req.agent {
+            let starting = match req.agent {
                 Agent::Codex => Some(self.codex_accounts.starting().await),
                 _ => None,
             };
-            if let Err(e) = holder
-                .spawn_pty(MAIN, cmd, req.cwd.clone(), env, COLS, ROWS)
-                .await
-            {
+            let spawn = holder.spawn_pty(MAIN, cmd, req.cwd.clone(), env, COLS, ROWS);
+            if let Err(e) = crate::codex_accounts::Starting::over(starting, spawn).await {
                 let _ = holder.shutdown().await;
                 return Err(e.to_string());
             }

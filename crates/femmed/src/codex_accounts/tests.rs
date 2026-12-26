@@ -1079,6 +1079,28 @@ async fn the_box_login_stays_while_a_codex_starts() {
     assert_eq!(f.home_auth()["tokens"]["refresh_token"], "rt-2");
 }
 
+/// One codex whose start gets no answer does not keep the box's login from the others for ever; its own
+/// chat goes on waiting for it.
+#[tokio::test]
+async fn a_start_without_an_answer_lets_the_box_login_go() {
+    let f = three_accounts();
+    let before = f.ca.box_login().await;
+    let starting = f.ca.starting().await;
+    let (answer, spawn) = tokio::sync::oneshot::channel::<u32>();
+    let chat = tokio::spawn(super::Starting::over(Some(starting), spawn));
+    tokio::time::pause();
+    let wait = std::time::Duration::from_secs(60);
+    let switched = tokio::time::timeout(wait, f.ca.switch(2)).await;
+    switched.expect("the login is free again").unwrap();
+    assert!(!chat.is_finished());
+    assert!(
+        f.ca.box_login().await != before,
+        "the late one cannot be sure"
+    );
+    answer.send(7).unwrap();
+    assert_eq!(chat.await.unwrap(), Ok(7));
+}
+
 /// One account, and another person of its workspace signs in: what the refusal says to do works.
 #[tokio::test]
 async fn the_refusal_of_another_person_names_steps_that_work() {

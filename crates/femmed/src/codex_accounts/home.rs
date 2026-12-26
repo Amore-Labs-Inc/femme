@@ -9,8 +9,10 @@
 //! [`Book::people`]: super::store::Book::people
 
 use std::fs;
+use std::future::Future;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::Value;
 use tokio::sync::OwnedMutexGuard;
@@ -48,6 +50,30 @@ pub(crate) struct BoxLogin {
 pub(crate) struct Starting {
     pub login: BoxLogin,
     _held: OwnedMutexGuard<()>,
+}
+
+/// How long a codex process's start may keep the box's login as it is.
+const START_WAIT: Duration = Duration::from_secs(10);
+
+impl Starting {
+    /// Starts the process with `spawn` while the box's login stays as it is; nothing is held for a chat
+    /// that has none. A start that takes long goes on, but no longer holds the login: the other chats
+    /// need it, and [`Actor::account_started`] sees when it moved meanwhile.
+    ///
+    /// [`Actor::account_started`]: crate::headless
+    pub(crate) async fn over<T>(held: Option<Starting>, spawn: impl Future<Output = T>) -> T {
+        let mut spawn = std::pin::pin!(spawn);
+        if held.is_some() {
+            if let Ok(done) = tokio::time::timeout(START_WAIT, &mut spawn).await {
+                return done;
+            }
+            tracing::warn!(
+                "codex accounts: a codex takes long to start; the box's login is free again"
+            );
+            drop(held);
+        }
+        spawn.await
+    }
 }
 
 impl CodexAccounts {

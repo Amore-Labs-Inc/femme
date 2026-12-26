@@ -41,6 +41,7 @@ use tokio::time::Instant;
 
 use self::recompact::{is_compact, own_effort, Recompact, Step};
 pub(crate) use self::recompact::{COMPACT_EFFORT, RESUME};
+use crate::codex_accounts::Starting;
 use crate::config::Config;
 use crate::core::CoreError;
 use crate::daemon::{core_err, now_ms, Daemon};
@@ -2626,11 +2627,9 @@ impl Actor {
         sp.cmd[0] =
             find_on_path(&prog, &path).ok_or_else(|| format!("{prog}: not found on PATH"))?;
         let starting = self.account_start(d).await?;
-        self.holder
-            .spawn_agent(sp.cmd, sp.cwd, sp.env)
+        Starting::over(starting, self.holder.spawn_agent(sp.cmd, sp.cwd, sp.env))
             .await
             .map_err(|e| e.to_string())?;
-        drop(starting);
         self.driver.on_start(&launch, &mut self.out);
         self.flush().await;
         self.live = true;
@@ -2673,11 +2672,12 @@ impl Actor {
         // it stays on the box's login
         let starting = self.account_start(d).await?;
         self.account_starts = None;
-        self.holder
-            .spawn_pty(MAIN, sp.cmd, sp.cwd, sp.env, COLS, ROWS)
+        let spawn = self
+            .holder
+            .spawn_pty(MAIN, sp.cmd, sp.cwd, sp.env, COLS, ROWS);
+        Starting::over(starting, spawn)
             .await
             .map_err(|e| e.to_string())?;
-        drop(starting);
         d.view(&self.holder, self.sid)
             .await
             .map_err(|e| e.to_string())
