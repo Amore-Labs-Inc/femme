@@ -189,7 +189,8 @@ impl CodexAccounts {
         self.log_refusal("one person per workspace", n);
         Err(format!(
             "{CLOSE_FIRST}, and any codex in a terminal: {why}, and Codex still runs ({n} process{}). \
-             Then try again",
+             Then try again. If none is open, it was a short look of FEMME's own: try again in a few \
+             seconds",
             if n == 1 { "" } else { "es" }
         ))
     }

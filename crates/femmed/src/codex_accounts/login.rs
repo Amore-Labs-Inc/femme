@@ -50,15 +50,30 @@ pub(super) fn view(st: &State) -> Value {
 }
 
 /// Why another person's sign-in is refused: a workspace has one person here ([`super::home`]).
-pub(super) const OTHER_PERSON: &str = "this ChatGPT workspace has an account here already, and this \
-    sign-in is another person's, or that account does not say whose it is. Nothing was changed. To use \
-    this one instead: close the Codex chats, and any codex in a terminal, remove that account (if it \
-    shows no `remove`, update the FEMME app first), then sign in again";
+/// How it begins; [`other_person`] is the whole.
+const OTHER_PERSON: &str = "this ChatGPT workspace has an account here already";
+
+/// The refusal, with the accounts that are in the way: their numbers, and the names the card shows.
+pub(super) fn other_person(there: &[(u32, Option<String>)]) -> String {
+    let name = |(n, email): &(u32, Option<String>)| match email {
+        Some(email) => format!("account {n} ({email})"),
+        None => format!("account {n}"),
+    };
+    let names = there.iter().map(name).collect::<Vec<_>>().join(" and ");
+    format!(
+        "{OTHER_PERSON}, {names}, and this sign-in is another person's, or that account does not say \
+         whose it is. Nothing was changed. To use this one instead: close the Codex chats, and any \
+         codex in a terminal, remove {names} (if it shows no `remove`, update the FEMME app first), \
+         then sign in again"
+    )
+}
 
 /// The rule a sign-in was refused by for good; one that was is not kept to be tried once more.
 fn for_good(e: &str) -> Option<&'static str> {
     match e {
-        OTHER_PERSON => Some("a sign-in of another person or beside a nameless account"),
+        _ if e.starts_with(OTHER_PERSON) => {
+            Some("a sign-in of another person or beside a nameless account")
+        }
         NAMELESS => Some("a sign-in that names no user"),
         _ => None,
     }
@@ -316,10 +331,12 @@ impl CodexAccounts {
                 n
             }
             None => {
-                let same = |a: &store::Account| a.account_id == t.account_id;
                 let mut st = self.load();
-                if st.book.accounts.iter().any(same) {
-                    return Err(OTHER_PERSON.to_string());
+                let same = st.book.accounts.iter();
+                let same = same.filter(|a| a.account_id == t.account_id);
+                let there: Vec<_> = same.map(|a| (a.number, a.email.clone())).collect();
+                if !there.is_empty() {
+                    return Err(other_person(&there));
                 }
                 self.adopt_new(&mut st, &auth)?
             }

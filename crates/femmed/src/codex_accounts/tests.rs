@@ -785,10 +785,8 @@ async fn a_second_person_of_a_workspace_is_refused() {
     let bob = login_of("ws-1", "bob", "rt-bob", "2026-12-02T00:00:00Z");
     let mut nameless = bob.clone();
     nameless["tokens"]["id_token"] = json!(jwt(json!({"email": "ann@example.test"})));
-    let refused = [
-        (&bob, super::login::OTHER_PERSON),
-        (&nameless, super::home::NAMELESS),
-    ];
+    let there = super::login::other_person(&[(1, Some("ann@example.test".into()))]);
+    let refused = [(&bob, there.as_str()), (&nameless, super::home::NAMELESS)];
     for (other, why) in refused {
         let (state, message) = card_sign_in_ends(&f, other).await;
         assert_eq!((state.as_str(), message.as_str()), ("failed", why));
@@ -1112,13 +1110,16 @@ async fn the_refusal_of_another_person_names_steps_that_work() {
     assert_eq!(state, "failed");
     let steps = [
         "close the Codex chats",
-        "remove that account",
+        "remove account 1 (ann@example.test)",
         "sign in again",
     ];
     let at: Vec<_> = steps.iter().map(|s| message.find(s).unwrap()).collect();
     assert!(at.is_sorted(), "{message}");
     // not before the first step
-    says_close_first(f.ca.remove(1).await.unwrap_err().message());
+    let e = f.ca.remove(1).await.unwrap_err();
+    says_close_first(e.message());
+    let short = "try again in a few seconds";
+    assert!(e.message().contains(short), "{}", e.message());
     assert_eq!(f.active(), Some(1));
     f.alive(0);
     f.ca.remove(1).await.unwrap();
