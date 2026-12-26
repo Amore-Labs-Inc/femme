@@ -89,9 +89,7 @@ impl Org {
                 reset::on_our_clock(&mut org);
                 self.turned
                     .show(&mut org, self.data.as_ref().map_or(0, |d| d.rev));
-                if let Some(why) = self.unsure.look(&org) {
-                    self.trouble.take_if(|t| *t == why);
-                }
+                self.unsure.look(&org);
                 let same = self.data.as_ref().is_some_and(|d| *d == org);
                 if same {
                     return match self.source {
@@ -130,7 +128,7 @@ impl Org {
         self.trouble.as_deref()
     }
 
-    /// Another screen opened: what went wrong on the last one is old news.
+    /// Another screen opened, or a message went out: what went wrong before is old news.
     fn calm(&mut self, cx: &mut Context<Self>) {
         if self.trouble.take().is_some() {
             cx.notify();
@@ -160,7 +158,8 @@ impl Org {
     }
 
     /// Sends a message, under an id the daemon takes it once by ([`unsure`]). `again`: it is the
-    /// one that failed, left in its box as it was.
+    /// one that failed, left in its box as it was. What goes wrong is said under that box, and not
+    /// in [`Self::trouble`] too.
     pub fn say(
         &mut self,
         body: Value,
@@ -170,21 +169,18 @@ impl Org {
         let sent = self.unsure.send(body, again, self.data.as_ref());
         let mut whole = sent.body.clone();
         whole["id"] = json!(sent.id);
-        let asked = self.post("say", whole, cx);
+        let asked = self.source.post("say", whole, cx);
         cx.spawn(async move |this, cx| {
             let answer = asked.await;
             let taken = this.update(cx, |t, cx| match answer {
                 Ok(v) => {
                     t.unsure.yes(&v);
+                    t.calm(cx);
                     Ok(())
                 }
                 Err(why) => {
+                    // none: the answer got lost, not the message, which stands among what was said
                     let lost = t.unsure.no(sent, why, t.data.as_ref());
-                    if lost.is_none() {
-                        // the answer got lost, not the message: it stands among what was said
-                        t.trouble = None;
-                        cx.notify();
-                    }
                     lost.map_or(Ok(()), Err)
                 }
             });

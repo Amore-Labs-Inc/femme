@@ -9,8 +9,9 @@
 //! Once the message shows among what was said it was sent, and the box it came from hears of it
 //! ([`NotSent::came`]): words that stood there under an error would be sent a second time.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
+use femme_client::RequestError;
 use femme_proto::OpId;
 use serde_json::Value;
 use tokio::sync::oneshot;
@@ -44,14 +45,13 @@ pub struct NotSent {
 #[derive(Debug)]
 struct Lost {
     sent: Sent,
-    why: String,
     tell: oneshot::Sender<()>,
 }
 
 #[derive(Debug, Default)]
 pub struct Unsure {
-    /// The last message that got no yes.
-    last: Option<Lost>,
+    /// The last message of each person's box that got no yes.
+    last: HashMap<String, Lost>,
     /// The talks and rounds of messages that did get one, oldest first: they may show later.
     answered: Vec<String>,
 }
@@ -60,7 +60,7 @@ impl Unsure {
     /// `body` as it goes out: under a new id, unless it is a second try (`again`) of the message
     /// that got no yes.
     pub fn send(&mut self, body: Value, again: bool, org: Option<&Org>) -> Sent {
-        match self.last.take() {
+        match self.last.remove(person(&body)) {
             Some(l) if again && l.sent.body == body => l.sent,
             _ => Sent {
                 before: org.map(|o| all(o, &body).map(|e| e.0).collect()),
@@ -85,21 +85,19 @@ impl Unsure {
             return None;
         }
         let (tell, came) = oneshot::channel();
-        self.last = Some(Lost {
-            sent,
-            why: why.clone(),
-            tell,
-        });
+        let of = person(&sent.body).to_owned();
+        self.last.insert(of, Lost { sent, tell });
+        let why = plain(why);
         Some(NotSent { why, came })
     }
 
-    /// Forgets the message that got no yes once it shows in `org`, and tells its box. Answers what
-    /// had been said to be wrong with it.
-    pub fn look(&mut self, org: &Org) -> Option<String> {
-        let shows = self.last.as_ref().is_some_and(|l| self.shows(&l.sent, org));
-        let lost = self.last.take_if(|_| shows)?;
-        lost.tell.send(()).ok();
-        Some(lost.why)
+    /// Forgets the message that got no yes once it shows in `org`, and tells its box.
+    pub fn look(&mut self, org: &Org) {
+        let shown = |(of, l): (&String, &Lost)| self.shows(&l.sent, org).then(|| of.clone());
+        let shown: Vec<String> = self.last.iter().filter_map(shown).collect();
+        for lost in shown.iter().filter_map(|of| self.last.remove(of)) {
+            lost.tell.send(()).ok();
+        }
     }
 
     fn shows(&self, sent: &Sent, org: &Org) -> bool {
@@ -117,9 +115,24 @@ impl Unsure {
     }
 }
 
+/// `why` in words for the user. A refusal says itself what is wrong. No answer in time says
+/// nothing about the message, so the words say what is known and what is safe to do.
+fn plain(why: String) -> String {
+    if why == RequestError::Timeout.to_string() {
+        return "No answer yet, it may have arrived. Send it again as it is: it will not arrive twice."
+            .to_owned();
+    }
+    why
+}
+
+/// Whose box `body` comes from.
+fn person(body: &Value) -> &str {
+    body["person"].as_str().unwrap_or_default()
+}
+
 /// What was said where `body` goes, to one lead alone or in rounds: ids and words.
 fn all<'a>(org: &'a Org, body: &Value) -> impl Iterator<Item = (String, &'a str)> {
-    let person = body["person"].as_str().unwrap_or_default();
+    let person = person(body);
     let to = body["to"].as_str().unwrap_or_default().to_owned();
     let talks = org.talks.get(person).into_iter().flatten();
     let talks = talks.filter(move |t| t.asked() && t.seat == to);
@@ -165,7 +178,7 @@ mod tests {
         let green = said("opus", "paint it green");
         let first = u.send(green.clone(), false, Some(&o));
         assert!(no(&mut u, &first, &o));
-        assert_eq!(u.look(&o), None);
+        u.look(&o);
         let again = u.send(green.clone(), true, Some(&o));
         assert_eq!(again.id, first.id);
 
@@ -204,11 +217,10 @@ mod tests {
         let there = org(&[("t1", "opus", "go on")], &[]);
         let sent = u.send(said("opus", "go on"), false, Some(&none));
         let mut lost = u.no(sent, "no answer".into(), Some(&none)).unwrap();
-        assert_eq!(u.look(&none), None);
+        u.look(&none);
         assert!(lost.came.try_recv().is_err(), "nothing to say yet");
-        assert_eq!(u.look(&there).as_deref(), Some("no answer"));
+        u.look(&there);
         assert_eq!(lost.came.try_recv(), Ok(()));
-        assert_eq!(u.look(&there), None, "once");
 
         // sent again before it showed: the first try has nothing more to hear
         let sent = u.send(said("opus", "yes"), false, Some(&there));
@@ -219,12 +231,46 @@ mod tests {
     }
 
     #[test]
+    fn a_message_to_somebody_else_leaves_the_second_try_what_it_is() {
+        let (mut u, o) = (Unsure::default(), org(&[], &[]));
+        let first = u.send(said("opus", "yes"), false, Some(&o));
+        let mut lost = u.no(first.clone(), "no answer".into(), Some(&o)).unwrap();
+        let other = json!({ "person": "inference", "to": "neon", "text": "hello" });
+        let sent = u.send(other.clone(), false, Some(&o));
+        assert!(no(&mut u, &sent, &o));
+        assert_eq!(u.send(other, true, Some(&o)).id, sent.id);
+        u.look(&org(&[("t1", "opus", "yes")], &[]));
+        assert_eq!(lost.came.try_recv(), Ok(()), "still looked for");
+
+        assert!(no(&mut u, &first, &o));
+        assert!(no(&mut u, &sent, &o));
+        assert_eq!(u.send(said("opus", "yes"), true, Some(&o)).id, first.id);
+    }
+
+    #[test]
     fn without_an_org_at_the_send_nothing_counts_as_the_message() {
         let mut u = Unsure::default();
         let old = org(&[("t1", "opus", "go on")], &[]);
         let sent = u.send(said("opus", "go on"), false, None);
-        assert!(no(&mut u, &sent, &old));
-        assert_eq!(u.look(&old), None);
+        let mut lost = u.no(sent, "no answer".into(), Some(&old)).unwrap();
+        u.look(&old);
+        assert!(lost.came.try_recv().is_err());
+    }
+
+    #[test]
+    fn only_a_message_nobody_answered_may_have_arrived() {
+        let (mut u, o) = (Unsure::default(), org(&[], &[]));
+        let mut why = |e: &str| {
+            let sent = u.send(said("opus", "yes"), false, Some(&o));
+            u.no(sent, e.to_owned(), Some(&o)).unwrap().why
+        };
+        let late = why(&RequestError::Timeout.to_string());
+        assert!(late.contains("may have arrived"), "{late}");
+        assert!(late.contains("not arrive twice"), "{late}");
+        assert_eq!(
+            why("opus: nobody on that side"),
+            "opus: nobody on that side"
+        );
     }
 
     #[test]
