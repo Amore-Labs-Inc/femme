@@ -231,7 +231,8 @@ Keep it current: when your module's public API changes, edit your section in the
   opencode, pi, Antigravity, Codex), `femmed chats` lists the open chats, `femmed read <chat>`
   prints one's latest messages, `femmed send <chat> "<text>"` sends it a message (after its
   current turn; `--now` stops the turn and delivers at once), `femmed stop <chat>` stops its
-  turn as Esc does, and `femmed close <chat>` ends it for good (a killed agent process is
+  turn as Esc does (it answers `stopped the turn of <chat>; 2 background agents keep running`
+  when the chat has any), and `femmed close <chat>` ends it for good (a killed agent process is
   started again by its holder; a closed chat is not). `<chat>` is an id, a handle or a label only
   one open chat has. A sent message opens with the sender's handle and the command that answers
   it, and a spawned chat's task ends with a line naming its parent and these commands, so an
@@ -488,7 +489,9 @@ Keep it current: when your module's public API changes, edit your section in the
   steps: a `PreCompact` hook (passed with `--settings`) refuses the automatic compaction, the
   daemon interrupts the turn, switches to Haiku, sends `/effort xhigh` and `/compact`, switches
   back to the chat's model and effort, and sends `Continue from where you left off.` Those
-  commands show in the transcript. A message sent meanwhile waits for the last step; with `--now`
+  commands show in the transcript. The chat's background agents keep running through all of it
+  (the daemon tells Claude Code at `initialize` that it can stop single tasks,
+  `perTaskStopAffordance`, so an interrupt ends the turn only). A message sent meanwhile waits for the last step; with `--now`
   (stop and send) the stopped turn is not taken up again. Not for
   gateway models. The hook refuses once in ten minutes per process: if the daemon does not
   compact, Claude Code's next try runs as before.
@@ -584,7 +587,11 @@ Keep it current: when your module's public API changes, edit your section in the
   goes back (`Esc` only interrupts the session from the main thread). The chips go when the turn
   ends, except an agent launched in the background (its items keep coming after the turn): its
   chip stays, `●` and counting, until the agent reports it stopped, as Claude Code's own list of
-  background tasks does. The Agent row stays in the main thread as the way back in. The composer
+  background tasks does. A running background agent's chip ends in a `✕` (as a shell's chip
+  does): it stops that agent alone (`Req::TaskStop` with the `agentId` of the call's launch
+  result, while `Session::bg_tasks` lists it as a `local_agent`), and its row `<description>:
+  stopped` lands in the transcript. Stopping the turn does not stop it. A foreground agent has
+  no `✕`: it ends with its turn. The Agent row stays in the main thread as the way back in. The composer
   is unchanged: a message sent while a subagent is on show goes to the session as always.
 - **MCP servers** (`/mcp`; `claude -p` has no `/mcp` panel and cannot run a sign-in): when a call
   to an MCP server fails because its sign-in lapsed, or Claude says a connector needs sign-in (and
@@ -681,13 +688,12 @@ Keep it current: when your module's public API changes, edit your section in the
   held Esc counts once: Esc presses less than a second apart with no other key between (the key's
   repeats) never interrupt, so the Esc that closed a card, a panel or a menu does not go on to stop
   the turn once the keyboard is back in the message box. To interrupt after closing something, press
-  Esc again after a moment. A stop ends the session's background work too (Claude Code stops every
-  background agent and shell when an app interrupts it), so while `Session::bg_tasks` lists any,
-  the first Esc that would stop the turn (or take the prompt back) stops nothing: the red line under
-  the input reads `esc again to stop: 2 background agents stop too` (`shell`s when all are shells,
-  `task`s when mixed), and a second Esc within 4 s (at least 1 s after the first, or it counts as
-  the first one held) stops. Any other key, another chat or the end of the turn takes the line
-  away; after 4 s it goes by itself. With nothing in the background one Esc stops, as before.
+  Esc again after a moment. A stop ends the turn and nothing else: background agents, shells and
+  Monitors keep running (Claude Code 2.1.358, `perTaskStopAffordance`), so one Esc always stops at
+  once. After a stop with background agents at work, the line under the input says so for about
+  4 s, in the muted colour: `stopped · 2 background agents keep running`. Each is stopped with the
+  `✕` of its chip. Nothing is said for shells and Monitors. A Claude process started before this
+  version still ends its agents on a stop until the chat next starts again.
 - **Selecting text**: all of the transcript's text is selectable, like text on a web page: a drag
   selects across paragraphs, list items and rows, in reading order (pink, the colour of the
   composer's selection), a double click selects a word, a triple click the paragraph (the text
