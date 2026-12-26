@@ -133,10 +133,10 @@ pub struct Composer {
     /// The Esc going down now ended something in the message box ([`Composer::esc_key`]): its
     /// `Escape` action must not interrupt. Set again on every Esc.
     esc_quiet: bool,
-    /// A stop that ends background work waits for a second Esc ([`esc::Arm`]); its line shows.
-    stop_arm: esc::Arm,
-    /// Takes the stop's line away once its time is up.
-    stop_timer: Option<Task<()>>,
+    /// What the last stop left running in the selected chat ([`esc::Kept`]); its line shows.
+    kept: esc::Kept,
+    /// Takes that line away once its time is up.
+    kept_timer: Option<Task<()>>,
     /// Per session, whether its newest row is still the user's prompt: Esc then takes it back.
     fresh: HashMap<Sid, takeback::Fresh>,
     /// The last prompt sent in each session, kept so that a take-back restores it as it was.
@@ -299,8 +299,8 @@ impl Composer {
             browse: history::Browse::default(),
             esc_repeats: esc::Repeats::default(),
             esc_quiet: false,
-            stop_arm: esc::Arm::default(),
-            stop_timer: None,
+            kept: esc::Kept::default(),
+            kept_timer: None,
             fresh: HashMap::new(),
             last_sent: HashMap::new(),
             suggestion: None,
@@ -316,7 +316,7 @@ impl Composer {
         if self.session == sid {
             return;
         }
-        self.disarm(cx);
+        self.unkeep(cx);
         // While `reload` is pending the input still holds the text of a session already parked.
         if let (Some(old), Some(input), false) = (self.session, &self.input, self.reload) {
             let text = input.read(cx).value().to_string();
@@ -448,9 +448,6 @@ impl Composer {
         let bare_esc = ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified();
         // Wherever the keyboard is: the press that closed a card elsewhere counts.
         let repeat = self.esc_repeats.key(bare_esc, Instant::now());
-        if !bare_esc && self.stop_arm.armed(Instant::now()) {
-            self.disarm(cx);
-        }
         let here = self
             .input
             .as_ref()
@@ -1395,20 +1392,13 @@ impl Composer {
     /// Esc interrupts a working session, or takes the prompt back when nothing of a reply has
     /// shown yet; otherwise it is left for whoever else binds it.
     /// An Esc that ended something here ([`Composer::esc_key`]) goes no further than that.
-    /// With background work running, the first Esc that would stop the turn only says what a stop
-    /// ends ([`esc::Arm`]); a second within [`esc::CONFIRM`] stops.
+    /// The one Esc stops the turn, whatever runs in the background: a stop ends only the turn.
+    /// Background agents go on (a line under the input says so, [`esc::kept_line`]) and are
+    /// stopped one by one with the `✕` of their chips.
     fn on_escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.esc_quiet) {
             return cx.propagate();
         }
-        if self.esc_req(cx).is_some() && !self.stop_arm.esc(&self.bg_tasks(cx), Instant::now()) {
-            self.stop_timer = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(esc::CONFIRM).await;
-                this.update(cx, |_, cx| cx.notify()).ok();
-            }));
-            return cx.notify();
-        }
-        self.stop_timer = None;
         if !self.interrupt(window, cx) {
             cx.propagate();
         }
@@ -1424,19 +1414,26 @@ impl Composer {
             .unwrap_or_default()
     }
 
-    /// The stop waiting for a second Esc is off, and its line goes.
-    fn disarm(&mut self, cx: &mut Context<Self>) {
-        self.stop_arm.clear();
-        self.stop_timer = None;
+    /// `sid`'s turn was stopped and `line` says what goes on in its background: it shows under
+    /// the input for [`esc::SHOWN`], if that chat is still the one on show.
+    fn keep_line(&mut self, sid: Sid, line: String, cx: &mut Context<Self>) {
+        if self.session != Some(sid) {
+            return;
+        }
+        self.kept.set(line, Instant::now());
+        self.kept_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(esc::SHOWN).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        }));
         cx.notify();
     }
 
-    /// The line under the input while a stop waits for its second Esc (and the turn still runs).
-    fn stop_line(&self, cx: &App) -> Option<String> {
-        if !self.stop_arm.armed(Instant::now()) || self.esc_req(cx).is_none() {
-            return None;
+    /// The line a stop left goes: a message was sent, or another chat is on show.
+    fn unkeep(&mut self, cx: &mut Context<Self>) {
+        self.kept_timer = None;
+        if self.kept.clear() {
+            cx.notify();
         }
-        esc::stops_too(&self.bg_tasks(cx)).map(|what| esc::arm_line(&what))
     }
 
     /// Whether the session on show is in a turn.
@@ -1450,12 +1447,14 @@ impl Composer {
 
     /// Sends what Esc means now ([`Composer::esc_req`]); false when that is nothing. The daemon
     /// answers a `TakeBack` with the prompt's text, which goes back into the input, or with a
-    /// plain `Ok` when it could only interrupt.
+    /// plain `Ok` when it could only interrupt. It goes out at once, whatever runs in the
+    /// background ([`esc::stop`]); once the turn is stopped (not taken back), the line that says
+    /// which background agents go on shows, as they were when Esc went down.
     fn interrupt(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let (Some(net), Some(sid)) = (self.net.clone(), self.session) else {
             return false;
         };
-        let Some(req) = self.esc_req(cx) else {
+        let Some((req, kept)) = esc::stop(self.esc_req(cx), &self.bg_tasks(cx)) else {
             return false;
         };
         let answer = request(&net, req, cx);
@@ -1463,7 +1462,11 @@ impl Composer {
             let answer = answer.await;
             this.update_in(cx, |this, window, cx| match answer {
                 Ok(Resp::TakenBack { text }) => this.take_back(sid, &text, window, cx),
-                Ok(_) => {}
+                Ok(_) => {
+                    if let Some(line) = kept {
+                        this.keep_line(sid, line, cx);
+                    }
+                }
                 Err(why) => this.notice(sid, format!("interrupt failed: {why}"), cx),
             })
             .ok();
@@ -1574,6 +1577,7 @@ impl Composer {
                 });
             }
         }
+        self.unkeep(cx);
         let draft = self.drafts.entry(sid);
         draft.sending = true;
         draft.notice = None;
@@ -2082,9 +2086,13 @@ impl Render for Composer {
 
         let draft = self.session.and_then(|sid| self.drafts.get(sid));
         let chips = draft.map_or(&[][..], |d| &d.chips[..]);
-        let notice = self
-            .stop_line(cx)
-            .or_else(|| draft.and_then(|d| d.notice.clone()));
+        let notice = draft.and_then(|d| d.notice.clone());
+        // What the last stop left running: said in the muted colour, it is no error. A notice
+        // has the line to itself.
+        let kept = match notice {
+            None => self.kept.line(Instant::now()).map(str::to_owned),
+            Some(_) => None,
+        };
         let suggestion = self
             .shown_suggestion(cx)
             .filter(|_| takes)
@@ -2212,6 +2220,15 @@ impl Render for Composer {
                         .font_family(FONT_MONO)
                         .text_size(META_SIZE)
                         .text_color(bad())
+                        .child(line),
+                )
+            })
+            .when_some(kept, |card, line| {
+                card.child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(META_SIZE)
+                        .text_color(muted())
                         .child(line),
                 )
             })
