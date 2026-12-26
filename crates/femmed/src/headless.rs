@@ -149,6 +149,11 @@ pub(crate) struct Saved {
     account: Option<String>,
     #[serde(default)]
     codex: codex_account::Logins,
+    /// FEMME's name for the process that runs, a new one for each: what it read and the ends of its
+    /// turns carry it ([`crate::sent::run_of`]), so that two of them can be told to be one
+    /// process's.
+    #[serde(default)]
+    run: Option<String>,
 }
 
 /// A process that was starting when the last daemon ended. An engine takes a message before it reads
@@ -491,12 +496,16 @@ pub(crate) async fn reattach(d: &Daemon, s: &Session, holder: Holder) -> Result<
             ))
         })
         .map_err(core_err)?;
-    let (epoch, saved) = state.map_or((0, Saved::default()), |(epoch, json)| {
+    let (epoch, mut saved) = state.map_or((0, Saved::default()), |(epoch, json)| {
         (epoch, serde_json::from_str(&json).unwrap_or_default())
     });
     let (hi, alive, exit) = info.agent.as_ref().map_or((0, false, -1), |a| {
         (a.spool_hi, a.alive, a.exit.unwrap_or(-1))
     });
+    // started by a daemon that named none
+    if alive && saved.run.is_none() {
+        saved.run = Some(new_run());
+    }
     let mut a = Actor::new(d, s, holder.clone(), committed, epoch + 1, saved.clone());
     let events = holder.subscribe();
     if s.mode == Mode::Tui {
@@ -722,6 +731,7 @@ impl Actor {
         let (version, cron) = (saved.version.clone(), saved.cron);
         let recompact = saved.recompact.clone();
         let wakeup_until = saved.wakeup.then(|| Instant::now() + WAKEUP_MAX);
+        let saved_run = saved.run.clone();
         Actor {
             d: d.me.clone(),
             sid: s.id,
@@ -747,6 +757,7 @@ impl Actor {
             fold: FoldState {
                 // until the agent says which model it runs on, the row's
                 model: s.model.clone(),
+                run: saved_run,
                 ..FoldState::default()
             },
             pending_puts: Vec::new(),
@@ -2478,6 +2489,7 @@ impl Actor {
             young: self.young,
             account: self.saved.account.clone(),
             codex: self.saved.codex.clone(),
+            run: self.saved.run.clone(),
         };
         // not while replaying: the driver has not seen the questions it holds answers for yet
         let state = (self.replay_until.is_none() && saved != self.saved).then(|| saved.json());
@@ -2635,9 +2647,10 @@ impl Actor {
         self.live = true;
         self.starting = true;
         self.wakeup_until = None;
-        if std::mem::take(&mut self.saved.asleep) {
-            self.save_state(d);
-        }
+        self.saved.asleep = false;
+        self.saved.run = Some(new_run());
+        self.fold.run.clone_from(&self.saved.run);
+        self.save_state(d);
         self.stderr.clear();
         Ok(())
     }
@@ -3482,6 +3495,13 @@ struct FoldState {
     last_end: Option<String>,
     /// The model the agent said it runs on (`Started`, `ModelChanged`): each turn's end names it.
     model: Option<String>,
+    /// [`Saved::run`]: each turn's end names it.
+    run: Option<String>,
+}
+
+/// A name for an agent process.
+fn new_run() -> String {
+    ulid::Ulid::generate().to_string()
 }
 
 /// One write to the transcript.
@@ -3653,6 +3673,7 @@ fn fold(st: &mut FoldState, sid: Sid, base: &str, events: Vec<AgentEvent>, now: 
                     usage,
                     duration_ms,
                     model: st.model.clone(),
+                    run: st.run.clone(),
                 });
                 let id = next_id();
                 st.last_end = Some(id.clone());

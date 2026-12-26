@@ -254,6 +254,14 @@ pub(crate) fn read_row(i: &Item) -> Option<String> {
     b["read"].as_str().map(str::to_owned)
 }
 
+/// The agent process that runs the chat, by the name the daemon gave it: what an item says of it is
+/// under `run` in its body. `None` for one that was never named.
+pub(crate) fn run_of(c: &rusqlite::Connection, sid: Sid) -> Option<String> {
+    let (_, json) = sessions::agent_state(c, sid).ok()??;
+    let saved: Value = serde_json::from_str(&json).ok()?;
+    saved["run"].as_str().map(str::to_owned)
+}
+
 /// Deletes the saved row that still waits for the echo `echo` (the agent gave the message back
 /// before it echoed it).
 pub(crate) fn unsend(tx: &mut Tx<'_>, sid: Sid, echo: &str) -> femme_store::Result<()> {
@@ -311,6 +319,10 @@ pub(crate) fn reconcile(
     rewrite(tx, row, ItemStatus::Completed, &b, published)?;
     let who = sessions::get_session(tx, sid)?.map_or("The agent", |s| agent_label(s.agent));
     let text = format!("{who} read your message");
+    let mut says = json!({ "text": text, "read": row_id });
+    if let Some(run) = run_of(tx, sid) {
+        says["run"] = json!(run);
+    }
     let mark = Item {
         sid,
         item_id: echo.item_id.clone(),
@@ -319,7 +331,7 @@ pub(crate) fn reconcile(
         kind: ItemKind::Event,
         status: ItemStatus::Completed,
         preview: text.clone(),
-        body: Some(json!({ "text": text, "read": row_id }).to_string()),
+        body: Some(says.to_string()),
         blob_hash: None,
         ts: echo.ts,
         parent: None,

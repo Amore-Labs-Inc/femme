@@ -33,8 +33,10 @@ fn context(d: &Daemon, sid: Sid) -> Option<Context> {
         .context
 }
 
-/// What a transcript says, without the ids and times that differ between runs.
+/// What a transcript says, without the ids and times that differ between runs. The agent's processes
+/// are numbered as they appear, so a name that changed on the way is a difference.
 fn shape(items: &[Item]) -> Vec<(ItemKind, ItemStatus, Value)> {
+    let mut runs: Vec<Value> = Vec::new();
     items
         .iter()
         .map(|i| {
@@ -49,6 +51,14 @@ fn shape(items: &[Item]) -> Vec<(ItemKind, ItemStatus, Value)> {
                     if o.remove(k).is_some() {
                         o.insert(k.into(), Value::Bool(true));
                     }
+                }
+                if let Some(run) = o.get_mut("run") {
+                    let known = runs.iter().position(|r| r == run);
+                    let n = known.unwrap_or_else(|| {
+                        runs.push(run.clone());
+                        runs.len() - 1
+                    });
+                    *run = Value::from(n + 1);
                 }
             }
             (i.kind, i.status, body)
@@ -387,6 +397,9 @@ async fn a_daemon_restart_mid_turn_resumes_from_the_committed_offset_with_an_ide
                 && body["text"].as_str().unwrap().contains("tick 50")),
         "{reference:#?}"
     );
+    // the message's read mark and the end of its turn name the process
+    let named = reference.iter().filter(|(.., body)| body["run"] == 1);
+    assert_eq!(named.count(), 2, "{reference:#?}");
     d.close_session(sid).await.unwrap();
 
     // the same turn with the daemon restarted three times while it streams
