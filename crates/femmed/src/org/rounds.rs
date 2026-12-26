@@ -431,7 +431,9 @@ pub(super) async fn send(
             .prompt_attached_after(&pane, text, blobs, how, op, before.clone())
             .await
         {
-            Err(CoreError::Busy) if tokio::time::Instant::now() < until => {
+            Err(CoreError::Busy)
+                if tokio::time::Instant::now() < until && !solo::gave_up(d, sid) =>
+            {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 // the user went elsewhere with it meanwhile
                 if owed && !is_owed() {

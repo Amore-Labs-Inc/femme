@@ -242,6 +242,10 @@ enum Cmd {
         reconnect: Option<String>,
         reply: mcp::Listed,
     },
+    /// A chat that gave up ([`Actor::fail`]) starts its process once more.
+    StartAgain {
+        reply: Reply,
+    },
     /// End an idle chat's process so that it starts again and reads its MCP servers anew.
     Restart {
         reply: Reply,
@@ -285,24 +289,27 @@ pub(crate) struct Head {
 #[cfg(test)]
 impl Head {
     /// A way in with no actor and no agent behind it: `on` gets each prompt's text, the id it is to
-    /// be echoed under and what stood in front of it, and says how handing it over went.
+    /// be echoed under and what stood in front of it, and says how handing it over went; `start`
+    /// says how starting a chat that gave up went.
     pub(crate) fn stand_in(
         mut on: impl FnMut(String, Option<String>, Option<String>) -> Result<(), CoreError>
             + Send
             + 'static,
+        mut start: impl FnMut() -> Result<(), CoreError> + Send + 'static,
     ) -> Head {
         let (tx, mut rx) = mpsc::channel(8);
         tokio::spawn(async move {
             while let Some(cmd) = rx.recv().await {
-                if let Cmd::Prompt {
-                    text,
-                    id,
-                    before,
-                    reply,
-                    ..
-                } = cmd
-                {
-                    let _ = reply.send(on(text, id, before));
+                match cmd {
+                    Cmd::Prompt {
+                        text,
+                        id,
+                        before,
+                        reply,
+                        ..
+                    } => drop(reply.send(on(text, id, before))),
+                    Cmd::StartAgain { reply } => drop(reply.send(start())),
+                    _ => {}
                 }
             }
         });
@@ -333,6 +340,10 @@ impl Head {
             reply,
         })
         .await
+    }
+
+    async fn start_again(&self) -> Result<(), CoreError> {
+        self.call(|reply| Cmd::StartAgain { reply }).await
     }
 
     pub(crate) async fn interrupt(&self) -> Result<(), CoreError> {
@@ -499,7 +510,9 @@ pub(crate) async fn reattach(d: &Daemon, s: &Session, holder: Holder) -> Result<
     let (epoch, mut saved) = state.map_or((0, Saved::default()), |(epoch, json)| {
         (epoch, serde_json::from_str(&json).unwrap_or_default())
     });
-    let (hi, alive, exit) = info.agent.as_ref().map_or((0, false, -1), |a| {
+    // a new holder of an old chat ([`pick_up`]) has had no agent yet, and goes on with the old file
+    let kept = std::fs::metadata(d.sessions.dirs.spool(s.id)).map_or(0, |m| m.len());
+    let (hi, alive, exit) = info.agent.as_ref().map_or((kept, false, -1), |a| {
         (a.spool_hi, a.alive, a.exit.unwrap_or(-1))
     });
     // started by a daemon that named none
@@ -563,6 +576,40 @@ pub(crate) async fn reattach(d: &Daemon, s: &Session, holder: Holder) -> Result<
     }
     a.launch(d, events);
     Ok(())
+}
+
+impl Daemon {
+    /// Starts a chat that gave up once more, on the user's word; nothing for any other. It is not
+    /// tried again by itself: `Busy` when it did not start, and its row is `Failed` as before.
+    pub async fn start_again(&self, sid: Sid) -> Result<(), CoreError> {
+        let s = self.session(sid)?;
+        if s.status != SessionStatus::Failed {
+            return Ok(());
+        }
+        if self.sessions.head(sid).is_none() {
+            pick_up(self, &s).await?;
+        }
+        let head = self.sessions.head(sid).ok_or_else(gone)?;
+        head.start_again().await
+    }
+}
+
+/// An actor for a chat that gave up under a daemon that is gone: `reconcile` leaves such a chat
+/// alone. It is taken over as one asleep, so that nothing starts by itself.
+async fn pick_up(d: &Daemon, s: &Session) -> Result<(), CoreError> {
+    let state = d.store.read(|c| sessions::agent_state(c, s.id));
+    let (epoch, json) = state.map_err(core_err)?.ok_or(CoreError::NotFound)?;
+    let holder = match Holder::connect(&d.sessions.dirs, s.id).await {
+        Ok(h) => h,
+        // it went with the box
+        Err(_) => d.sessions.spawn_holder(s.id).await.map_err(holder_err)?,
+    };
+    let saved = Saved {
+        asleep: true,
+        ..serde_json::from_str(&json).unwrap_or_default()
+    };
+    d.write(|tx, _| tx.set_agent_state(s.id, epoch, &saved.json()))?;
+    reattach(d, s, holder).await
 }
 
 // ---- the actor ----------------------------------------------------------------------------------
@@ -635,7 +682,8 @@ struct Actor {
     /// Where the conversation's transcript on disk ended, and when, as the TUI started: the
     /// backfill after it reads from there (`None`: the TUI was running when this daemon started).
     tui_from: Option<(u64, std::time::SystemTime)>,
-    /// The agent died twice or would not start: nothing runs until the session is closed.
+    /// The agent died twice or would not start: nothing runs until the user asks for it once more
+    /// ([`Daemon::start_again`]) or closes the session.
     failed: bool,
     /// The agent was stopped to start again on another provider's model.
     switching: bool,
@@ -962,6 +1010,10 @@ impl Actor {
                         let _ = reply.send(Err(e));
                     }
                 }
+            }
+            Cmd::StartAgain { reply } => {
+                let r = self.start_again(d).await;
+                let _ = reply.send(r);
             }
             Cmd::Restart { reply } => {
                 let r = self.restart_idle(d).await;
@@ -1791,6 +1843,36 @@ impl Actor {
             return;
         }
         tracing::info!(sid = %self.sid, "chat woken");
+        self.anew_if_unspoken(d);
+        self.restart(d).await;
+        // not a crash: the next exit may restart it
+        self.restarted_at = None;
+    }
+
+    /// The user asks for a chat that gave up: one more process, on the same conversation. One that
+    /// ends soon after is not started again by itself.
+    async fn start_again(&mut self, d: &Daemon) -> Result<(), CoreError> {
+        if d.session(self.sid)?.status != SessionStatus::Failed {
+            return Ok(());
+        }
+        if self.machine.phase != Phase::Headless {
+            return Err(CoreError::Busy);
+        }
+        tracing::info!(sid = %self.sid, "chat that gave up started once more");
+        self.failed = false;
+        self.update(d, None, |s| {
+            s.status = SessionStatus::Starting;
+            s.attention = Attention::None;
+        });
+        self.anew_if_unspoken(d);
+        self.restart(d).await;
+        match self.failed {
+            true => Err(CoreError::Busy),
+            false => Ok(()),
+        }
+    }
+
+    fn anew_if_unspoken(&mut self, d: &Daemon) {
         // a chat nothing was said in has no conversation on disk to resume: it starts anew
         // (the message that wakes it is an item already, so the agent's own are looked for)
         let spoken = handoff::items(d, self.sid).iter().any(|(i, _)| {
@@ -1800,9 +1882,6 @@ impl Actor {
         if !spoken && self.saved.fork_from.is_none() {
             self.update(d, None, |s| s.agent_sid = None);
         }
-        self.restart(d).await;
-        // not a crash: the next exit may restart it
-        self.restarted_at = None;
     }
 
     /// `Req::McpRestart`: the chat's process ends between turns (its stdin is closed) and
@@ -2860,6 +2939,7 @@ impl Actor {
             s.status = SessionStatus::Failed;
             s.attention = Attention::None;
         });
+        crate::org::gave_up(d, self.sid);
         if let Some(r) = self.takeover_reply.take() {
             let _ = r.send(Err(CoreError::Internal(text.into())));
         }
@@ -6100,6 +6180,28 @@ mod tests {
             names.push(name().expect("saved at once"));
         }
         assert_eq!(names[0], names[1]);
+    }
+
+    /// The org hears that a lead's chat gave up: the message that waited there says so.
+    #[tokio::test]
+    async fn a_message_waiting_in_a_leads_chat_that_gives_up_says_so() {
+        let mut rig = Rig::new(Mode::Headless).await;
+        rig.row();
+        let op = femme_proto::OpId::new();
+        crate::org::seated(&rig.d, SID, &op.to_string());
+        let body = json!({ "text": "hi", "op": op.to_string(), "echo": "e1" });
+        let row = Item {
+            ts: now_ms(),
+            body: Some(body.to_string()),
+            ..item(ItemKind::UserMessage, ItemStatus::Pending, "hi")
+        };
+        rig.d.write(|tx, _| tx.put_item(&row)).unwrap();
+        let talk = || crate::org::view(&rig.d)["talks"].to_string();
+        assert!(talk().contains("waiting"), "{}", talk());
+        rig.a.fail(&rig.d, "gone").await;
+        let talk = crate::org::view(&rig.d)["talks"].to_string();
+        assert!(talk.contains("it did not get the message"), "{talk}");
+        assert!(!talk.contains("waiting"), "{talk}");
     }
 
     /// Claude's task list is the session's, a task keeps the time it was first seen, and the

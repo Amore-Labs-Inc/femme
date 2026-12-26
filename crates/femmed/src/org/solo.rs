@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use femme_proto::rpc::Attachment;
-use femme_proto::state::{Attention, ItemStatus};
+use femme_proto::state::{Attention, ItemStatus, SessionStatus};
 use femme_proto::{OpId, Sid};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -328,16 +328,28 @@ pub(super) fn again(d: &Daemon, id: &str) -> Said {
         let old = st.talks.entry(person.clone()).or_default();
         old.retain(|t| t.id != id);
         st.add_talk(&person, t);
-        st.owe(sid, words, blobs, What::Talk { id: id.to_owned() });
+        st.owe_again(sid, words, blobs, What::Talk { id: id.to_owned() });
         Ok(sid)
     })?;
     outbox::post(d, sid);
     Ok(json!({}))
 }
 
+/// Why a message did not reach a lead whose chat gave up ([`gave_up`]).
+pub(super) const GAVE_UP: &str =
+    "it had stopped and did not start again, so it did not get the message";
+
+/// A chat whose agent ended twice in a row, or would not start: nothing runs in it until the user
+/// says a message to it again.
+pub(super) fn gave_up(d: &Daemon, sid: Sid) -> bool {
+    let s = d.session(sid);
+    s.is_ok_and(|s| s.status == SessionStatus::Failed)
+}
+
 /// Why a lead did not take a message, in words for the user.
 pub(super) fn plain(d: &Daemon, sid: Sid, e: &CoreError) -> String {
     match e {
+        CoreError::Busy | CoreError::Internal(_) if gave_up(d, sid) => GAVE_UP.to_owned(),
         CoreError::Busy => match d.session(sid).map(|s| s.attention) {
             Ok(Attention::Blocked) => {
                 "it is waiting for your answer to a question in its own chat".to_owned()
@@ -622,19 +634,20 @@ pub(super) fn hear(d: &Daemon, sid: Sid) {
     });
     let Some((person, seat)) = of else { return };
     let turns = turns(d, sid, NEWEST, u64::MAX);
+    let gone = gave_up(d, sid);
     d.org.change_if(|st| {
         let known = st.heard.contains_key(&sid);
         let since = st.since(sid, &turns);
         let before = st.talks.get(&person).cloned();
         for t in turns.iter().filter(|t| t.at >= since) {
-            take(st, &person, &seat, t);
+            take(st, &person, &seat, t, gone);
         }
         !known || st.talks.get(&person) != before.as_ref()
     });
 }
 
-/// One turn into the talks: into the one it belongs to, or a new one.
-fn take(st: &mut State, person: &str, seat: &str, t: &Turn) {
+/// One turn into the talks: into the one it belongs to, or a new one. `gone`: its chat gave up.
+fn take(st: &mut State, person: &str, seat: &str, t: &Turn, gone: bool) {
     if t.failed && outbox::is_owed(st, t.op.as_deref()) {
         return;
     }
@@ -657,6 +670,7 @@ fn take(st: &mut State, person: &str, seat: &str, t: &Turn) {
         })
         .collect();
     let (state, why) = match (&t.end, t.over) {
+        _ if t.failed && gone => (Doing::Failed, Some(GAVE_UP.to_owned())),
         _ if t.failed => (Doing::Failed, Some(t.why())),
         _ if t.read.is_none() => (Doing::Waiting, None),
         (_, false) => (Doing::Working, None),
@@ -688,6 +702,12 @@ fn take(st: &mut State, person: &str, seat: &str, t: &Turn) {
             if x.state == Doing::Failed && state == Doing::Waiting {
                 return;
             }
+            // that the chat gave up, or not, says nothing new of one that had failed before
+            let said_so = x.why.as_deref() == Some(GAVE_UP);
+            let why = match t.failed && x.state == Doing::Failed && (gone || said_so) {
+                true => x.why.take(),
+                false => why,
+            };
             (x.state, x.said, x.why, x.with) = (state, said, why, with);
         }
         return;

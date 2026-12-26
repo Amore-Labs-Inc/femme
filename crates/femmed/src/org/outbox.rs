@@ -80,6 +80,9 @@ pub(crate) struct Owed {
     /// Handing it over has begun.
     #[serde(default)]
     pub begun: bool,
+    /// The user said it again: a chat that gave up is started for it, once.
+    #[serde(default)]
+    pub again: bool,
 }
 
 impl State {
@@ -104,8 +107,17 @@ impl State {
             blobs,
             what,
             begun: false,
+            again: false,
         });
         op
+    }
+
+    /// [`State::owe`] for a message the user says again.
+    pub(super) fn owe_again(&mut self, sid: Sid, text: String, blobs: Vec<Attachment>, what: What) {
+        self.owe(sid, text, blobs, what);
+        if let Some(o) = self.owed.last_mut() {
+            o.again = true;
+        }
     }
 }
 
@@ -178,6 +190,10 @@ async fn hand_over(d: &Daemon, o: &Owed) -> Result<(), String> {
     if !owed {
         // the user went elsewhere with it while the chat was looked at
         return Err(NEVER_SENT.to_owned());
+    }
+    if o.again {
+        let started = d.start_again(o.sid).await;
+        started.map_err(|e| plain(d, o.sid, &e))?;
     }
     deliver(d, o.sid, &o.text, &o.blobs, op)
         .await

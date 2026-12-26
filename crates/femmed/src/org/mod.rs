@@ -22,6 +22,8 @@ mod restart_tests;
 mod rounds;
 mod solo;
 #[cfg(test)]
+mod stopped_tests;
+#[cfg(test)]
 mod switch_tests;
 #[cfg(test)]
 mod tests;
@@ -570,6 +572,27 @@ pub(crate) fn spoke(d: &Daemon, sid: Sid) {
             solo::hear(&d, sid);
         }
     });
+}
+
+/// A lead whose chat is `sid`, and a message to it alone that its chat was given under `op`.
+#[cfg(test)]
+pub(crate) fn seated(d: &Daemon, sid: Sid, op: &str) {
+    d.org.change(|st| {
+        let p = st.people.iter_mut().find(|p| p.seats.len() > 1).unwrap();
+        p.seats[0].sid = Some(sid);
+        let (person, seat) = (p.id.clone(), p.seats[0].key.clone());
+        let talk = json!({ "id": "t", "seat": seat, "text": "hi", "files": [], "at": 0, "state": "waiting",
+            "said": [], "op": op });
+        st.add_talk(&person, serde_json::from_value(talk).unwrap());
+    });
+}
+
+/// A chat gave up: what waited in it was not got, and nobody is thinking there any more.
+pub(crate) fn gave_up(d: &Daemon, sid: Sid) {
+    if d.org.read(|st| st.seat_of(sid).is_some()) {
+        d.org.change(|_| ());
+        rounds::turn_ended(d, sid);
+    }
 }
 
 /// The user took a message of `sid` back: its rows are gone.

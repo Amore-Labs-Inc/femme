@@ -34,6 +34,10 @@ pub(super) struct Lead {
     pub busy: Arc<Mutex<Option<usize>>>,
     /// Set: the agent takes messages and does not read them yet.
     unread: Arc<Mutex<bool>>,
+    /// Set: its chat gave up, and so many times more it does not start.
+    stopped: Arc<Mutex<Option<usize>>>,
+    /// How often its chat was started again.
+    starts: Arc<Mutex<usize>>,
 }
 
 pub(super) fn row(d: &Daemon, sid: Sid, id: &str, kind: ItemKind, body: Value) {
@@ -122,10 +126,29 @@ impl Lead {
             down: Arc::default(),
             busy: Arc::default(),
             unread: Arc::default(),
+            stopped: Arc::default(),
+            starts: Arc::default(),
         };
         let (me, got, down) = (d.me.clone(), lead.got.clone(), lead.down.clone());
         let (busy, unread) = (lead.busy.clone(), lead.unread.clone());
-        let head = Head::stand_in(move |text, echo, before| {
+        let (stopped, starts, up) = (lead.stopped.clone(), lead.starts.clone(), d.me.clone());
+        let start = move || {
+            *starts.lock().unwrap() += 1;
+            let mut stopped = stopped.lock().unwrap();
+            if let Some(n) = stopped.as_mut().filter(|n| **n > 0) {
+                *n -= 1;
+                return Err(CoreError::Busy);
+            }
+            *stopped = None;
+            let idle = |s: &mut Session| s.status = SessionStatus::Idle;
+            up.upgrade().unwrap().update(sid, idle)?;
+            Ok(())
+        };
+        let stopped = lead.stopped.clone();
+        let on = move |text, echo: Option<String>, before| {
+            if stopped.lock().unwrap().is_some() {
+                return Err(CoreError::Busy);
+            }
             if let Some(asked) = busy.lock().unwrap().as_mut() {
                 *asked += 1;
                 return Err(CoreError::Busy);
@@ -155,9 +178,26 @@ impl Lead {
             }
             got.lock().unwrap().push(Got { text, before });
             Ok(())
-        });
-        d.sessions.set_head(sid, head);
+        };
+        d.sessions.set_head(sid, Head::stand_in(on, start));
         lead
+    }
+
+    /// Its agent ended twice in a row: what it had not read is lost, and nothing runs. The next
+    /// `fails` starts do not work either.
+    pub fn gives_up(&self, fails: usize) {
+        *self.stopped.lock().unwrap() = Some(fails);
+        let settle = |tx: &mut femme_store::Tx<'_>, _, out: &mut Vec<Item>| {
+            crate::sent::settle(tx, self.sid, &crate::sent::Gone::All, out)
+        };
+        self.d.write_items(settle).unwrap();
+        let failed = |s: &mut Session| s.status = SessionStatus::Failed;
+        self.d.update(self.sid, failed).unwrap();
+        crate::org::gave_up(&self.d, self.sid);
+    }
+
+    pub fn starts(&self) -> usize {
+        *self.starts.lock().unwrap()
     }
 
     /// Not ready from now on: a message is tried again every second.
