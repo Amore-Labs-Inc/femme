@@ -169,6 +169,10 @@ pub struct TurnEnd {
     /// The model the turn ran on, when the daemon knew it (since 2026-12-20; older turns have none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Which of the chat's agent processes the turn ran in, by the daemon's own name for it (since
+    /// 2026-12-26). A message's read mark carries it too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
 }
 
 #[cfg(test)]
