@@ -564,6 +564,33 @@ impl Daemon {
 mod tests {
     use super::*;
 
+    /// The CLI takes only a uuid, and drops a message whose uuid it has seen.
+    #[test]
+    fn femmes_own_ids_are_uuids_that_do_not_repeat() {
+        let ids: Vec<String> = (0..20_000).map(|_| our_id()).collect();
+        for id in &ids {
+            let parts: Vec<&str> = id.split('-').collect();
+            assert_eq!(
+                parts.iter().map(|p| p.len()).collect::<Vec<_>>(),
+                [8, 4, 4, 4, 12]
+            );
+            assert!(
+                parts
+                    .iter()
+                    .all(|p| p.bytes().all(|b| b.is_ascii_hexdigit())),
+                "{id}"
+            );
+            assert!(
+                parts[2].starts_with('4') && "89ab".contains(&parts[3][..1]),
+                "{id}"
+            );
+            assert!(is_ours(id));
+        }
+        let all: std::collections::HashSet<&String> = ids.iter().collect();
+        assert_eq!(all.len(), ids.len());
+        assert!(!is_ours(&femme_agents::uuid_v4()));
+    }
+
     fn row(id: &str, status: ItemStatus, b: Value) -> (Item, Value) {
         let mut i = saved_item(Sid::default(), text_of(&b), None, None, 1_000);
         i.item_id = id.into();

@@ -193,7 +193,9 @@ fn unmarked_steps<'a>(items: &[&'a Item]) -> Vec<&'a str> {
     let mut steps = Vec::new();
     for (n, w) in messages.windows(3).enumerate() {
         let compacts = w[1].preview.split_whitespace().next() == Some("/compact");
-        if w[0].preview == COMPACT_EFFORT && compacts && w[2].preview.starts_with("/effort ") {
+        let old = !w.iter().any(|i| sent::is_ours(&i.item_id));
+        if old && w[0].preview == COMPACT_EFFORT && compacts && w[2].preview.starts_with("/effort ")
+        {
             let goes_on = messages.get(n + 3).filter(|i| i.preview == RESUME);
             steps.extend(w.iter().chain(goes_on).map(|i| i.item_id.as_str()));
         }

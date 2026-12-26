@@ -6628,9 +6628,9 @@ mod tests {
         for step in ["/effort xhigh", "/compact", "/effort high", RESUME] {
             assert_eq!(goes_on(&mut rig, &rx, step, "done").await, None, "{step}");
         }
-        assert_eq!(told(&mut rig, &rx, note).await, None);
         restarted(&mut rig).await;
         assert_eq!(told(&mut rig, &rx, note).await, None, "after a restart too");
+        assert_eq!(told(&mut rig, &rx, note).await, None);
         // the lines an older daemon wrote had no mark: they are known side by side
         for step in ["/effort xhigh", "/compact", "/effort high", RESUME] {
             told(&mut rig, &rx, step).await;
@@ -6649,6 +6649,30 @@ mod tests {
         assert_eq!(goes_on(&mut rig, &rx, RESUME, "done").await, finished);
         restarted(&mut rig).await;
         assert_eq!(goes_on(&mut rig, &rx, RESUME, "done").await, finished);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_compaction_the_user_typed_is_theirs() {
+        let boss = "[from FEMME chat boss01; answer with: femmed send boss01 \"<text>\"]\nfix it";
+        let note = "<task-notification>done</task-notification>";
+        let finished = Some("finished (fix-ci)".to_owned());
+        let nobodys = |_: &mut crate::org::State| {};
+        let worker = |st: &mut crate::org::State| {
+            seat(st, BOSS);
+            st.filed.insert(SID, "femme".into());
+        };
+        let own = org_rig(None, nobodys).await;
+        let of_boss = org_rig(None, worker).await;
+        for (mut rig, rx) in [own, of_boss] {
+            told(&mut rig, &rx, boss).await;
+            // FEMME's steps stand around it, and the command keeps the user's id
+            assert_eq!(goes_on(&mut rig, &rx, "/effort xhigh", "ok").await, None);
+            assert_eq!(told(&mut rig, &rx, "/compact").await, finished);
+            assert_eq!(goes_on(&mut rig, &rx, "/effort high", "ok").await, None);
+            assert_eq!(told(&mut rig, &rx, note).await, finished);
+            restarted(&mut rig).await;
+            assert_eq!(told(&mut rig, &rx, note).await, finished, "after a restart");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
