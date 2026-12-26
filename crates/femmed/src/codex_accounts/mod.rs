@@ -161,6 +161,8 @@ pub struct CodexAccounts {
     home_lock: Arc<tokio::sync::Mutex<()>>,
     /// The last refusal in the log: its rule, and how many codex processes were alive.
     refused: Mutex<Option<(&'static str, usize)>>,
+    /// Refusals of either rule since the start, whether or not they were logged.
+    refusals: std::sync::atomic::AtomicUsize,
     alive: home::Alive,
 }
 
@@ -197,6 +199,7 @@ impl CodexAccounts {
             generation: watch::channel(0).0,
             home_lock: Arc::default(),
             refused: Mutex::default(),
+            refusals: Default::default(),
             alive,
         })
     }

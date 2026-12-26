@@ -12,6 +12,7 @@ use std::fs;
 use std::future::Future;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -195,9 +196,14 @@ impl CodexAccounts {
         ))
     }
 
+    pub(super) fn count_refusal(&self) {
+        self.refusals.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// One line per refusal: the rule and a count, nobody's name. The rotation tries every minute: the
     /// same refusal is not said again until the box took a login or the count changed.
     pub(super) fn log_refusal(&self, rule: &'static str, alive: usize) {
+        self.count_refusal();
         let now = Some((rule, alive));
         if std::mem::replace(&mut *super::lock(&self.refused), now) != now {
             tracing::warn!("codex accounts: refused, {rule}: {alive} codex processes alive");

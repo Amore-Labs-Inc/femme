@@ -305,6 +305,7 @@ impl CodexAccounts {
     ) -> Result<String, String> {
         let taken = self.take_in(dir, live).await;
         if let Some(rule) = taken.as_ref().err().and_then(|e| for_good(e)) {
+            self.count_refusal();
             let accounts = self.load().book.accounts.len();
             tracing::warn!("codex accounts: refused, {rule}: {accounts} accounts stored");
         }

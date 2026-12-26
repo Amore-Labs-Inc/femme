@@ -857,6 +857,11 @@ async fn a_running_codex_never_goes_on_as_another_person_of_the_workspace() {
     f.ca.switch(3).await.unwrap();
 }
 
+/// How often this daemon refused something, also where nobody was told.
+fn refusals(f: &Fixture) -> usize {
+    f.ca.refusals.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Puts accounts into the book as a daemon from before [`store::Book::people`] left them.
 fn old_book(f: &Fixture, auths: &[Value]) {
     let mut st = f.ca.load();
@@ -884,7 +889,10 @@ async fn an_old_book_with_two_of_a_workspace_does_not_switch_between_them() {
         f.remote.usage.lock().unwrap().insert(acc.into(), answer);
     }
     f.ca.tick().await;
+    let before = refusals(&f);
     assert_eq!(f.ca.on_usage_limit("1#ws-1").await.unwrap().number, 3);
+    // bob was passed over: counted, though the box took a login after it
+    assert!(refusals(&f) > before);
     assert!(f.ca.switch(2).await.is_err());
     assert_eq!(f.active(), Some(3));
     f.alive(0);
@@ -960,7 +968,7 @@ async fn an_old_book_with_one_of_each_workspace_goes_on_with_chats_open() {
     f.ca.refresh_now(3).await.unwrap();
     on_box(&f, 3, "dan");
     assert_eq!(f.home_auth()["tokens"]["refresh_token"], "rt-dan2");
-    assert_eq!(*f.ca.refused.lock().unwrap(), None, "nothing was refused");
+    assert_eq!(refusals(&f), 0, "nothing was refused");
 }
 
 /// The very first sign-in on a box without an account, with a codex alive that has no login.
@@ -975,7 +983,7 @@ async fn the_first_sign_in_of_all_needs_no_chat_closed() {
     .await;
     assert_eq!(f.active(), Some(1));
     assert_eq!(codex_reads_again(&f, "ws-1").as_deref(), Some("ann"));
-    assert_eq!(*f.ca.refused.lock().unwrap(), None);
+    assert_eq!(refusals(&f), 0);
 }
 
 /// Answers the refresh token `old` with `new`.
