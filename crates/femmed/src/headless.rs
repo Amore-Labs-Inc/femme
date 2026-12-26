@@ -590,10 +590,15 @@ impl Daemon {
     }
 
     /// The way to the actor a message to `s` goes to. A chat that gave up under an earlier daemon
-    /// gets its actor now; a lead's does when its message is said again.
+    /// gets its actor now; a lead's does when its message is said again, and until then the answer
+    /// is the one its actor would give.
     pub(crate) async fn head_for(&self, s: &Session) -> Result<Head, CoreError> {
         match s.status {
-            SessionStatus::Failed if !crate::org::is_lead(self, s.id) => self.taken_up(s).await,
+            SessionStatus::Failed if crate::org::is_lead(self, s.id) => {
+                let stopped = || CoreError::Internal(LEAD_STOPPED.into());
+                self.sessions.head(s.id).ok_or_else(stopped)
+            }
+            SessionStatus::Failed => self.taken_up(s).await,
             _ => self.sessions.head(s.id).ok_or_else(gone),
         }
     }

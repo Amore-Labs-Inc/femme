@@ -782,7 +782,45 @@ async fn a_message_to_a_chat_that_died_twice_tries_once() {
     d.close_session(sid).await.unwrap();
 }
 
-/// The same when the daemon was restarted since, with the chat's holder still there and without it.
+/// A message typed in the own chat of a lead that gave up says why it was not taken, also when the
+/// daemon was restarted since. Only its button starts it, and then the chat takes messages again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_lead_says_so_in_its_own_chat_after_a_restart() {
+    let b = Box_::new();
+    let (d, stop) = b.start(None).await;
+    let port = port_of(&d);
+    let s = d.create_session(headless(&b.home())).await.unwrap();
+    let (sid, pane) = (s.sid, pane_of(&s));
+    wait_for(&d, sid, "idle", |s| {
+        s.is_some_and(|s| s.status == SessionStatus::Idle)
+    })
+    .await;
+    crash_twice(&d, &b, sid, &pane).await;
+    drop(stop);
+    gone(d).await;
+    // the next daemon finds the chat in a seat of the pair
+    let seat = |key: &str, sid: Option<Sid>| serde_json::json!({ "key": key, "name": key, "look": "", "color": "", "pick": "", "sid": sid });
+    let org = serde_json::json!({ "people": [{ "id": "femme", "title": "", "area": "",
+        "seats": [seat("opus", Some(sid)), seat("astra", None)] }] });
+    let file = b.config(String::new()).state_dir.join("org.json");
+    std::fs::write(file, org.to_string()).unwrap();
+    let (d, _stop) = b.start(Some(port)).await;
+    d.reconcile().await;
+    for text in ["one", "two"] {
+        let why = d.prompt(&pane, text).await.unwrap_err().to_string();
+        assert!(why.starts_with("this lead stopped"), "{why}");
+    }
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(claude_processes(&b), 0, "a message started it");
+    let said = texts_of(&items(&d, sid), ItemKind::UserMessage);
+    assert!(!said.iter().any(|t| t == "one" || t == "two"), "{said:?}");
+    d.start_again(sid).await.unwrap();
+    answers(&d, &b, sid, &pane, "three").await;
+    d.close_session(sid).await.unwrap();
+}
+
+/// A chat that gave up starts when asked, also after a daemon restart, with its holder still there
+/// and without it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_chat_that_gave_up_under_another_daemon_starts_when_asked() {
     let b = Box_::new();
