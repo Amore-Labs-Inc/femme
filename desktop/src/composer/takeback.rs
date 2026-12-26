@@ -156,10 +156,14 @@ pub fn hint(working: bool, claude: bool, newest: Newest) -> Option<&'static str>
 }
 
 /// The line shown when `req` failed with `why`: a take-back that did not happen says so in its
-/// own words (`not taken back: Claude has read it already`).
+/// own words (`not taken back: Claude has read it already`). The daemon's refusal comes as
+/// `Conflict: <its words>` (the client's `RequestError`): only the words are shown.
 pub fn failed(req: &Req, why: &str) -> String {
     match req {
-        Req::TakeBack { .. } => format!("not taken back: {why}"),
+        Req::TakeBack { .. } => {
+            let why = why.strip_prefix("Conflict: ").unwrap_or(why);
+            format!("not taken back: {why}")
+        }
         _ => format!("interrupt failed: {why}"),
     }
 }
@@ -379,6 +383,15 @@ mod tests {
     fn a_take_back_that_failed_says_so_in_its_own_words() {
         assert_eq!(
             failed(&Req::TakeBack { sid: SID }, "Claude has read it already"),
+            "not taken back: Claude has read it already"
+        );
+        // as the client hands a daemon's refusal on
+        let refused = femme_client::RequestError::Server {
+            code: femme_proto::rpc::ErrCode::Conflict,
+            msg: "Claude has read it already".into(),
+        };
+        assert_eq!(
+            failed(&Req::TakeBack { sid: SID }, &refused.to_string()),
             "not taken back: Claude has read it already"
         );
         assert_eq!(
