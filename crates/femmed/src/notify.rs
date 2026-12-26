@@ -52,8 +52,6 @@ const FINISHED: &str = "finished";
 
 /// The day's last messages, which the end of a turn the user did not begin does not take.
 const KEPT: u64 = 150;
-/// The same of the user's own turn that may have asked.
-const KEPT_UNSURE: u64 = 100;
 /// The very last ones, kept for questions alone: not even the end of the user's own turn takes them.
 const KEPT_TO_ASK: u64 = 40;
 /// How long ntfy's count of the messages left is used before it is asked again.
@@ -79,10 +77,9 @@ impl From<Ending> for Turn {
 impl Turn {
     /// How many of the day's messages must be left over for others when no sure question ended it.
     fn kept(self) -> u64 {
-        match (self.woken, self.ending) {
-            (true, _) => KEPT,
-            (false, Ending::Finished) => KEPT_TO_ASK,
-            (false, _) => KEPT_UNSURE,
+        match self.woken {
+            true => KEPT,
+            false => KEPT_TO_ASK,
         }
     }
 }
@@ -1094,9 +1091,7 @@ pub(crate) mod tests {
         let left = [
             (Some(151), "adef"),
             (Some(150), "ad"),
-            (Some(101), "ad"),
-            (Some(100), "a"),
-            (Some(41), "a"),
+            (Some(41), "ad"),
             (Some(40), ""),
             (None, "adef"),
         ];
