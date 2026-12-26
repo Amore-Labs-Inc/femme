@@ -1,6 +1,6 @@
 //! The line in the top bar that says the phone hears nothing more today: ntfy takes so many messages
 //! a day, and when the last ones are left the user has to look here. The daemon says how the day
-//! stands (`GET /api/push` through `Req::BoardApi`); one too old to know says 404, and nothing shows.
+//! stands (`GET /api/push` through `Req::BoardApi`); one too old to know refuses, and nothing shows.
 //!
 //! The daemon hears from here which chat the user has in front of them (`POST /api/push/here`): their
 //! phone is not told of a chat they are writing in.
@@ -9,9 +9,11 @@ use std::time::Duration;
 
 use femme_proto::rpc::Resp;
 use femme_proto::Sid;
-use gpui::{div, Context, Entity, IntoElement, ParentElement, Render, Task, Window};
+use gpui::{
+    div, App, Context, Entity, IntoElement, ParentElement, Render, Subscription, Task, Window,
+};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::FemmeApp;
 use crate::accounts::{api::board, clock};
@@ -56,16 +58,25 @@ fn heard(answer: Result<Resp, String>) -> Option<Day> {
     }
 }
 
+/// Sends the daemon what the window shows.
+type Tell = Box<dyn Fn(Value, &mut App)>;
+
 pub struct Pushes {
-    net: Option<Entity<Net>>,
+    /// `None` without a daemon.
+    tell: Option<Tell>,
     day: Day,
-    /// The chat the daemon was last told of, and whether the window is in front.
+    /// The chat whose transcript the window shows.
+    sid: Option<Sid>,
+    /// The window has the keyboard.
+    active: bool,
+    /// The chat the daemon was last told of, and whether it is in front.
     told: Option<(Option<Sid>, bool)>,
+    _active: Subscription,
     _poll: Option<Task<()>>,
 }
 
 impl Pushes {
-    pub fn new(net: Option<Entity<Net>>, cx: &mut Context<Self>) -> Pushes {
+    pub fn new(net: Option<Entity<Net>>, window: &mut Window, cx: &mut Context<Self>) -> Pushes {
         let poll = net.clone().map(|net| {
             cx.spawn(async move |this, cx| loop {
                 let req = board("GET", "/api/push", None);
@@ -84,32 +95,60 @@ impl Pushes {
                 cx.background_executor().timer(EVERY).await;
             })
         });
+        let tell = net.map(|net| -> Tell {
+            Box::new(move |said, cx| {
+                let req = board("POST", "/api/push/here", Some(said));
+                // an older daemon refuses it: its pushes go out as they did
+                net.update(cx, |n, cx| n.try_run(req, cx)).detach();
+            })
+        });
+        let mut t = Pushes::telling(tell, window, cx);
+        t._poll = poll;
+        t
+    }
+
+    fn telling(tell: Option<Tell>, window: &mut Window, cx: &mut Context<Self>) -> Pushes {
+        // said from here and not as the window is drawn: a hidden one draws nothing
+        let active = cx.observe_window_activation(window, |t, window, cx| {
+            t.active = window.is_window_active();
+            t.say(cx);
+        });
         Pushes {
-            net,
+            tell,
             day: Day::default(),
+            sid: None,
+            active: window.is_window_active(),
             told: None,
-            _poll: poll,
+            _active: active,
+            _poll: None,
         }
     }
 
-    /// The window shows the transcript of `sid` (`None`: something else) and is in `front` or not. The
-    /// daemon hears of it when that changed.
-    pub fn shows(&mut self, sid: Option<Sid>, front: bool, cx: &mut Context<Self>) {
-        let Some(net) = &self.net else { return };
-        if self.told == Some((sid, front)) {
-            return;
-        }
-        self.told = Some((sid, front));
-        let said = json!({ "sid": sid.map(|s| s.to_string()), "front": front });
-        let req = board("POST", "/api/push/here", Some(said));
-        // an older daemon refuses it: its pushes go out as they did
-        net.update(cx, |n, cx| n.try_run(req, cx)).detach();
+    /// The window shows the transcript of `sid` (`None`: something else).
+    pub fn shows(&mut self, sid: Option<Sid>, cx: &mut Context<Self>) {
+        self.sid = sid;
+        self.say(cx);
     }
 
     /// A new connection knows nothing of what the last one was told.
     pub fn connected(&mut self, cx: &mut Context<Self>) {
         self.told = None;
-        cx.notify();
+        self.say(cx);
+    }
+
+    /// Tells the daemon what the window shows, when that changed.
+    fn say(&mut self, cx: &mut Context<Self>) {
+        let now = (self.sid, self.active);
+        if self.told == Some(now) {
+            return;
+        }
+        let Some(tell) = &self.tell else { return };
+        let (sid, front) = now;
+        tell(
+            json!({ "sid": sid.map(|s| s.to_string()), "front": front }),
+            cx,
+        );
+        self.told = Some(now);
     }
 }
 
@@ -122,21 +161,72 @@ impl Render for Pushes {
 }
 
 impl FemmeApp {
-    /// Called as the window is drawn: the daemon hears which chat the user has in front of them.
-    pub(super) fn say_what_shows(&mut self, window: &Window, cx: &mut Context<Self>) {
+    /// Called as the window is drawn: the daemon hears which chat is open in it.
+    pub(super) fn say_what_shows(&mut self, cx: &mut Context<Self>) {
         let covered = self.board.read(cx).is_open();
         let sid = match self.centre_now(cx) {
             Centre::Transcript(sid) if !covered => Some(sid),
             _ => None,
         };
-        let front = window.is_window_active();
-        self.pushes.update(cx, |p, cx| p.shows(sid, front, cx));
+        self.pushes.update(cx, |p, cx| p.shows(sid, cx));
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use femme_proto::Id;
+    use gpui::{TestAppContext, VisualTestContext};
+
     use super::*;
+
+    type Said = Rc<RefCell<Vec<Value>>>;
+
+    /// A window in front, and what the daemon hears of it.
+    fn window(cx: &mut TestAppContext) -> (Entity<Pushes>, Said, &mut VisualTestContext) {
+        let said = Said::default();
+        let to = said.clone();
+        let (pushes, cx) = cx.add_window_view(|window, cx| {
+            let tell: Tell = Box::new(move |v, _| to.borrow_mut().push(v));
+            Pushes::telling(Some(tell), window, cx)
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        (pushes, said, cx)
+    }
+
+    fn here(sid: Sid, front: bool) -> Value {
+        json!({ "sid": sid.to_string(), "front": front })
+    }
+
+    #[gpui::test]
+    fn the_daemon_hears_what_is_in_front_of_the_user_when_it_changes(cx: &mut TestAppContext) {
+        let (pushes, said, cx) = window(cx);
+        let show = |sid, cx: &mut VisualTestContext| {
+            pushes.update(cx, |p, cx| p.shows(Some(sid), cx));
+            said.take()
+        };
+        said.take();
+        assert_eq!(show(Id(1), cx), [here(Id(1), true)]);
+        assert!(show(Id(1), cx).is_empty(), "nothing changed");
+        assert_eq!(show(Id(2), cx), [here(Id(2), true)]);
+
+        // nothing is drawn between these: a hidden window has no frames
+        cx.deactivate_window();
+        assert_eq!(
+            said.take(),
+            [here(Id(2), false)],
+            "another window has the focus"
+        );
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert_eq!(said.take(), [here(Id(2), true)]);
+
+        pushes.update(cx, |p, cx| p.connected(cx));
+        assert_eq!(said.take(), [here(Id(2), true)], "a new connection");
+    }
 
     fn day(left: u64, again: Option<i64>) -> Day {
         Day {

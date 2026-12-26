@@ -557,7 +557,6 @@ impl FemmeApp {
                 if let Some(net) = &t.net {
                     net.read(cx).set_background(!window.is_window_active());
                 }
-                cx.notify();
             }));
         }
         subs.extend(org::subscribe(&org, &org_view, &sidebar, window, cx));
@@ -579,7 +578,7 @@ impl FemmeApp {
         dictation_row(&dictation, cx);
         subs.push(cx.observe(&dictation, move |_, d, cx| dictation_row(&d, cx)));
         let meeting = cx.new(|cx| crate::meeting::Meeting::new(net.clone(), cx));
-        let pushes = cx.new(|cx| pushes::Pushes::new(net.clone(), cx));
+        let pushes = cx.new(|cx| pushes::Pushes::new(net.clone(), window, cx));
         let meetings_row = {
             let menu = menu.clone();
             move |m: &Entity<crate::meeting::Meeting>, cx: &mut App| {
@@ -1190,7 +1189,7 @@ impl Render for FemmeApp {
         self.verify_focus(window);
         self.org_tick(cx);
         self.org_away(window, cx);
-        self.say_what_shows(window, cx);
+        self.say_what_shows(cx);
         let viewport = f32::from(window.viewport_size().width);
         self.right.fit(viewport);
         self.lay_out_dock(viewport, window, cx);
