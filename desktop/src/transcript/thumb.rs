@@ -592,30 +592,4 @@ fn note(text: impl Into<SharedString>, color: gpui::Rgba) -> impl IntoElement {
 }
 
 #[cfg(test)]
-mod tests {
-    use gpui::ImageFormat;
-
-    use super::*;
-
-    fn picture(format: ImageFormat) -> Image {
-        Image::from_bytes(format, Vec::new())
-    }
-
-    #[test]
-    fn a_picture_is_copied_or_opened() {
-        for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Webp] {
-            assert_eq!(entries(&picture(format)), [Entry::Copy, Entry::Open]);
-        }
-    }
-
-    #[test]
-    fn a_vector_picture_is_only_opened() {
-        assert_eq!(entries(&picture(ImageFormat::Svg)), [Entry::Open]);
-    }
-
-    #[test]
-    fn the_rows_are_worded_for_the_user() {
-        assert_eq!(Entry::Copy.label(), "copy image");
-        assert_eq!(Entry::Open.label(), "open");
-    }
-}
+mod tests;

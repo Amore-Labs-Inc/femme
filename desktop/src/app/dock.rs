@@ -889,7 +889,9 @@ impl super::FemmeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::picture::tests::{colour, gif, pass, png, png_of, textures, trace, GREEN, RED};
     use femme_proto::Id;
+    use gpui::{size, TestAppContext, VisualTestContext};
 
     #[test]
     fn the_centre_is_measured_between_sidebar_and_strip() {
@@ -1018,6 +1020,319 @@ mod tests {
         assert!(!closes_on("enter"));
         assert!(!closes_on("space"));
         assert!(!closes_on("backspace"));
+    }
+
+    /// The app, as far as the tile sees it: it lays the centre out and draws the tile beside a chat.
+    struct Shell {
+        dock: Entity<Dock>,
+        shown: Option<Sid>,
+    }
+
+    impl Render for Shell {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let shown = self.shown;
+            self.dock
+                .update(cx, |d, cx| d.lay_out(room(WIDE, 0), shown, &[], window, cx));
+            let visible = self.dock.read(cx).visible;
+            div()
+                .size_full()
+                .flex()
+                .children(visible.then(|| self.dock.clone()))
+        }
+    }
+
+    /// Counts how often it is told that the tile changed.
+    struct Listener {
+        told: usize,
+        _dock: Option<Subscription>,
+    }
+
+    struct Stage<'a> {
+        cx: &'a mut VisualTestContext,
+        shell: Entity<Shell>,
+        dock: Entity<Dock>,
+        listener: Entity<Listener>,
+    }
+
+    const CHAT: Sid = Id(1);
+
+    /// The tile on a screen of scale `sf`, with `file` beside [`CHAT`].
+    fn stage(cx: &mut TestAppContext, sf: f32, file: Arc<Image>) -> Stage<'_> {
+        cx.update(gpui_component::init);
+        let dock = cx.update(install);
+        let listener = cx.new(|cx| Listener {
+            told: 0,
+            _dock: watch(cx),
+        });
+        cx.update(|cx| {
+            cx.observe(&listener, |l, cx| l.update(cx, |l, _| l.told += 1))
+                .detach()
+        });
+        let inner = dock.clone();
+        let (shell, cx) = cx.add_window_view(|_, cx| {
+            cx.observe(&inner, |_, _, cx| cx.notify()).detach();
+            Shell {
+                dock: inner,
+                shown: Some(CHAT),
+            }
+        });
+        cx.simulate_resize(size(px(1111.), px(777.)));
+        let window = cx.update(|window, _| {
+            window.activate_window();
+            window.window_handle()
+        });
+        cx.simulate_window_scale_factor_change(window, sf);
+        cx.run_until_parked();
+        let mut stage = Stage {
+            cx,
+            shell,
+            dock,
+            listener,
+        };
+        assert!(stage.show(1, file));
+        stage
+    }
+
+    impl Stage<'_> {
+        fn show(&mut self, n: u32, file: Arc<Image>) -> bool {
+            let shown = self.cx.update(|_, cx| {
+                let origin = Origin {
+                    sid: CHAT,
+                    path: n.to_string(),
+                };
+                let copies = Copies {
+                    source: (1, 1),
+                    moves: false,
+                    sf: 1.,
+                    boxes: Vec::new(),
+                    list: Vec::new(),
+                };
+                open(origin, "a.png", file, &copies, cx)
+            });
+            self.cx.run_until_parked();
+            // The box is measured in one frame and used in the next.
+            self.cx.update(|window, _| window.refresh());
+            self.cx.run_until_parked();
+            shown
+        }
+
+        fn picture(&self) -> Entity<Picture> {
+            self.dock.read_with(&*self.cx, |d, _| {
+                let Content::Picture { picture, .. } = &d.tile.as_ref().unwrap().content;
+                picture.clone()
+            })
+        }
+
+        fn full(&self) -> Arc<RenderImage> {
+            let picture = self.picture();
+            picture.read_with(&*self.cx, |p, _| p.full().unwrap().clone())
+        }
+
+        fn zoom(&self) -> Zoom {
+            self.dock.read_with(&*self.cx, |d, _| {
+                let Content::Picture { zoom, .. } = &d.tile.as_ref().unwrap().content;
+                *zoom
+            })
+        }
+
+        fn act(&mut self, a: Act) {
+            self.dock.update(self.cx, |d, cx| d.act(a, cx));
+            self.cx.run_until_parked();
+        }
+
+        /// The chat goes, or comes back.
+        fn chat(&mut self, shown: bool) {
+            self.shell.update(self.cx, |s, cx| {
+                s.shown = shown.then_some(CHAT);
+                cx.notify();
+            });
+            self.cx.run_until_parked();
+        }
+
+        fn told(&self) -> usize {
+            self.listener.read_with(&*self.cx, |l, _| l.told)
+        }
+
+        /// The middle of the picture's box in the window.
+        fn middle(&self) -> Point<Pixels> {
+            self.dock
+                .read_with(&*self.cx, |d, _| d.body.get().unwrap().center())
+        }
+    }
+
+    #[gpui::test]
+    fn a_zoom_or_a_pan_is_no_news_for_the_chats(cx: &mut TestAppContext) {
+        let mut s = stage(cx, 1., png(1600, 1200, RED));
+        let opened = s.told();
+        assert!(opened > 0, "opening is");
+        for a in [Act::In, Act::In, Act::Move(9., 9.), Act::Out, Act::Fit] {
+            s.act(a);
+        }
+        pass(500, s.cx);
+        assert_eq!(s.told(), opened);
+        s.show(2, png(20, 20, RED));
+        let other = s.told();
+        assert!(other > opened, "another picture is");
+        s.chat(false);
+        let hidden = s.told();
+        assert!(hidden > other, "a picture that steps aside is");
+        s.chat(true);
+        let back = s.told();
+        assert!(back > hidden, "and one that comes back");
+        s.dock.update(s.cx, |d, cx| d.close(cx));
+        s.cx.run_until_parked();
+        assert!(s.told() > back, "closing is");
+    }
+
+    #[gpui::test]
+    fn a_picture_that_steps_aside_gives_its_texture_back_and_returns_as_it_was(
+        cx: &mut TestAppContext,
+    ) {
+        // Larger than its box: it is drawn smoothed, from the whole picture's own texture.
+        let mut s = stage(cx, 1., png(1600, 1200, RED));
+        let full = s.full();
+        assert_eq!(textures(&[trace(&full)], s.cx), 1);
+        s.chat(false);
+        assert_eq!(textures(&[trace(&full)], s.cx), 0);
+        s.chat(true);
+        assert_eq!(textures(&[trace(&full)], s.cx), 1);
+        assert!(Arc::ptr_eq(&full, &s.full()), "no copy was made of it");
+    }
+
+    #[gpui::test]
+    fn pictures_that_were_replaced_or_closed_leave_no_texture(cx: &mut TestAppContext) {
+        let mut s = stage(cx, 1., png(300, 200, RED));
+        let mut seen = vec![trace(&s.full())];
+        for n in 2..8 {
+            assert!(s.show(n, png(300 + n, 200, RED)));
+            s.act(Act::In);
+            pass(500, s.cx);
+            seen.push(trace(&s.full()));
+        }
+        assert_eq!(textures(&seen, s.cx), 1, "the one on screen");
+        s.dock.update(s.cx, |d, cx| d.close(cx));
+        s.cx.run_until_parked();
+        pass(500, s.cx);
+        assert_eq!(textures(&seen, s.cx), 0);
+    }
+
+    /// A picture in which every pixel is another colour than its neighbours.
+    fn grain(w: u32, h: u32) -> image::RgbaImage {
+        image::RgbaImage::from_fn(w, h, |x, y| {
+            image::Rgba([
+                (x % 251) as u8,
+                (y % 241) as u8,
+                ((x * 7 + y * 3) % 239) as u8,
+                255,
+            ])
+        })
+    }
+
+    #[gpui::test]
+    fn a_hundred_percent_is_one_picture_pixel_per_device_pixel_on_any_screen(
+        cx: &mut TestAppContext,
+    ) {
+        let grain = grain(4000, 2500);
+        let file = png_of(&grain);
+        let mut s = stage(cx, 1., file);
+        for sf in [1., 1.25, 1.5, 1.75, 2.] {
+            let window = s.cx.update(|window, _| window.window_handle());
+            s.cx.simulate_window_scale_factor_change(window, sf);
+            s.cx.run_until_parked();
+            s.act(Act::Fit);
+            while zoom_scale(&s) < 0.999 {
+                s.act(Act::In);
+            }
+            let off = (zoom_scale(&s) - 1.).abs();
+            assert!(off < 1e-6, "a whole step stops at 100 % at {sf}");
+            // The view must stand still by the clock on the wall too.
+            std::thread::sleep(SETTLE);
+            pass(500, s.cx);
+            let (key, copy) = s.dock.read_with(&*s.cx, |d, _| {
+                let (key, copy) = d.shown.as_ref().expect("the sharp copy is there");
+                (*key, copy.clone())
+            });
+            let (w, h) = dimensions(&copy);
+            let boxed = s.dock.read_with(&*s.cx, |d, _| d.box_size().unwrap());
+            assert_eq!((w, h), (boxed.x.round() as u32, boxed.y.round() as u32));
+            let bytes = copy.as_bytes(0).unwrap();
+            for (x, y) in [(0, 0), (1, 0), (w / 2, h / 2), (w - 1, h - 1)] {
+                let px = &bytes[((y * w + x) * 4) as usize..][..4];
+                let (sx, sy) = (x as i32 - key.at.0, y as i32 - key.at.1);
+                let want = grain.get_pixel(sx as u32, sy as u32).0;
+                assert_eq!([px[2], px[1], px[0], px[3]], want, "at {x},{y}, scale {sf}");
+            }
+        }
+    }
+
+    fn zoom_scale(s: &Stage) -> f32 {
+        s.dock.read_with(&*s.cx, |d, cx| {
+            let (boxed, size, zoom) = d.frame(cx).unwrap();
+            zoom::scale_of(zoom, boxed, size)
+        })
+    }
+
+    /// Presses and lets go at `at`, as the `clicks`th of a series.
+    fn click(s: &mut Stage, at: Point<Pixels>, clicks: usize) {
+        s.cx.simulate_event(MouseDownEvent {
+            position: at,
+            button: MouseButton::Left,
+            click_count: clicks,
+            ..Default::default()
+        });
+        s.cx.simulate_event(MouseUpEvent {
+            position: at,
+            button: MouseButton::Left,
+            click_count: clicks,
+            ..Default::default()
+        });
+    }
+
+    #[gpui::test]
+    fn a_double_click_fits_though_the_hand_is_not_still(cx: &mut TestAppContext) {
+        let mut s = stage(cx, 1., png(1600, 1200, RED));
+        s.act(Act::In);
+        assert_ne!(s.zoom(), Zoom::Fit);
+        let at = s.middle();
+        click(&mut s, at, 1);
+        for d in [1., 2.] {
+            let to = at + gpui::point(px(d), px(0.));
+            s.cx.simulate_mouse_move(to, None, gpui::Modifiers::default());
+        }
+        click(&mut s, at + gpui::point(px(2.), px(0.)), 2);
+        assert_eq!(s.zoom(), Zoom::Fit);
+    }
+
+    #[gpui::test]
+    fn a_drag_pans_and_its_end_starts_no_double_click(cx: &mut TestAppContext) {
+        let mut s = stage(cx, 1., png(1600, 1200, RED));
+        s.act(Act::In);
+        s.act(Act::In);
+        let (at, before) = (s.middle(), s.zoom());
+        let to = at + gpui::point(px(50.), px(0.));
+        let left = MouseButton::Left;
+        s.cx.simulate_mouse_down(at, left, gpui::Modifiers::default());
+        s.cx.simulate_mouse_move(to, Some(left), gpui::Modifiers::default());
+        s.cx.simulate_mouse_up(to, left, gpui::Modifiers::default());
+        let panned = s.zoom();
+        assert_ne!(panned, before);
+        click(&mut s, to, 2);
+        assert_eq!(s.zoom(), panned, "not a double click: it stays where it is");
+    }
+
+    #[gpui::test]
+    fn a_gif_moves_beside_the_chat_and_rests_while_it_is_hidden(cx: &mut TestAppContext) {
+        let mut s = stage(cx, 1., gif(&[RED, GREEN], 40));
+        assert_eq!(colour(&s.full()), RED);
+        pass(45, s.cx);
+        assert_eq!(colour(&s.full()), GREEN);
+        s.chat(false);
+        let resting = s.full().id;
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(2));
+            pass(50, s.cx);
+        }
+        assert_eq!(s.full().id, resting);
     }
 
     #[test]
