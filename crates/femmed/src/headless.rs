@@ -1837,9 +1837,10 @@ impl Actor {
         }
     }
 
-    /// A sleeping chat's process starts again; nothing for one that is awake.
+    /// A sleeping chat's process starts again; nothing for one that is awake, or that gave up: that
+    /// one starts when it is asked for ([`Actor::start_again`]).
     async fn wake(&mut self, d: &Daemon) {
-        if !self.saved.asleep || self.moving.is_some() {
+        if !self.saved.asleep || self.moving.is_some() || self.failed {
             return;
         }
         tracing::info!(sid = %self.sid, "chat woken");

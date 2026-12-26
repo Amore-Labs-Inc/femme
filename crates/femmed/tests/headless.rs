@@ -743,6 +743,18 @@ async fn a_chat_that_gave_up_under_another_daemon_starts_when_asked() {
                 .count()
         };
         let before = exits();
+        // it cannot start yet: no message starts it either, also when it could by then
+        let (claude, away) = (
+            b.dir.path().join("bin/claude"),
+            b.dir.path().join("claude.away"),
+        );
+        std::fs::rename(&claude, &away).unwrap();
+        d.start_again(sid).await.unwrap_err();
+        std::fs::rename(&away, &claude).unwrap();
+        d.prompt(&pane, "too early").await.unwrap_err();
+        let s = d.store.read(|c| femme_store::sessions::get_session(c, sid));
+        assert_eq!(s.unwrap().unwrap().status, SessionStatus::Failed);
+        assert_eq!(claude_processes(&b), 0, "a message starts nothing");
         d.start_again(sid).await.unwrap();
         answers(&d, &b, sid, &pane, text).await;
         assert_eq!(
