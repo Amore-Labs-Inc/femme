@@ -218,6 +218,11 @@ fn first_task(d: &Daemon, sid: Sid) -> bool {
             .is_ok_and(|p| p.iter().all(|i| i.kind != ItemKind::TurnEnd))
 }
 
+/// Whether chat `sid` is a manager's own or a worker that has a manager.
+pub(crate) fn in_org(d: &Daemon, sid: Sid) -> bool {
+    d.org.read(|st| st.seat_of(sid).is_some()) || !managers(d, sid).is_empty()
+}
+
 /// The handles of the manager chats that worker `sid` belongs to: none for a manager's own chat, a
 /// chat that is nobody's, and one whose manager has no chat yet.
 fn managers(d: &Daemon, sid: Sid) -> Vec<String> {

@@ -45,6 +45,7 @@ use crate::config::Config;
 use crate::core::CoreError;
 use crate::daemon::{core_err, now_ms, Daemon};
 use crate::holder_client::{Holder, SpoolLines};
+use crate::notify::Turn;
 use crate::router::asks::Ending;
 use crate::scheduler::UsageSnapshot;
 use crate::sent;
@@ -2383,8 +2384,15 @@ impl Actor {
                 let done = after.attention == Attention::Done;
                 if !(done && self.no_news(d)) {
                     let who = label(&after);
+                    let turn = Turn {
+                        ending: self.ending,
+                        // the report that closes a job is what the user waits for
+                        woken: self.waiting.woken()
+                            && !self.done
+                            && crate::org::waiting::in_org(d, self.sid),
+                    };
                     d.notifier
-                        .attention_asks(self.sid, &who, asked, after.attention, self.ending);
+                        .attention_asks(self.sid, &who, asked, after.attention, turn);
                 }
             }
             Ok(_) => {}

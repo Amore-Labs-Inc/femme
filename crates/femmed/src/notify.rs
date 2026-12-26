@@ -6,7 +6,8 @@
 //! ([`Standing`]), and never twice ([`arrived`]).
 //!
 //! ntfy.sh takes 250 messages a day from one address and refuses the rest (429) until the next day.
-//! The last [`KEPT`] of them are not spent on `finished` ([`spare`]): a question still gets through.
+//! The last of them are not spent on turns that just ended ([`Turn::kept`], [`spare`]): a question
+//! still gets through.
 //!
 //! A transition goes to the box's own `NTFY_TOPIC` and to every phone that registered an ntfy
 //! topic (`Req::PushRegister`) whose rules let it through ([`wants`]). The registrations are read
@@ -49,12 +50,42 @@ const DAY_USED_UP: u64 = 42908;
 /// chat shows it and nothing waits for the user.
 const FINISHED: &str = "finished";
 
-/// The day's last messages, kept for every push that says more than `finished`.
-const KEPT: u64 = 100;
-/// The very last ones, kept for questions alone: not even an [`Ending::Unsure`] takes them.
-const KEPT_TO_ASK: u64 = 20;
+/// The day's last messages, which the end of a turn the user did not begin does not take.
+const KEPT: u64 = 150;
+/// The same of the user's own turn that may have asked.
+const KEPT_UNSURE: u64 = 100;
+/// The very last ones, kept for questions alone: not even the end of the user's own turn takes them.
+const KEPT_TO_ASK: u64 = 40;
 /// How long ntfy's count of the messages left is used before it is asked again.
 const LEFT_FOR: Duration = Duration::from_secs(60);
+
+/// A turn that ended, as far as a push goes.
+#[derive(Clone, Copy)]
+pub struct Turn {
+    pub ending: Ending,
+    /// A worker's or a manager's turn that the user did not begin.
+    pub woken: bool,
+}
+
+impl From<Ending> for Turn {
+    fn from(ending: Ending) -> Turn {
+        Turn {
+            ending,
+            woken: false,
+        }
+    }
+}
+
+impl Turn {
+    /// How many of the day's messages must be left over for others when no sure question ended it.
+    fn kept(self) -> u64 {
+        match (self.woken, self.ending) {
+            (true, _) => KEPT,
+            (false, Ending::Finished) => KEPT_TO_ASK,
+            (false, _) => KEPT_UNSURE,
+        }
+    }
+}
 
 /// ntfy's last count of the messages left today, and when it was asked. `None` in it: it did not say.
 type Left = Arc<tokio::sync::Mutex<Option<(Instant, Option<u64>)>>>;
@@ -264,10 +295,10 @@ impl Notifier {
         label: &str,
         asked: Option<&str>,
         next: Attention,
-        ending: Ending,
+        turn: impl Into<Turn>,
     ) {
         let hour = chrono::Local::now().hour() as u8;
-        self.attention_at(sid, label, asked, next, hour, ending);
+        self.attention_at(sid, label, asked, next, hour, turn);
     }
 
     /// [`Notifier::attention`] at local hour `hour`.
@@ -278,8 +309,10 @@ impl Notifier {
         asked: Option<&str>,
         next: Attention,
         hour: u8,
-        ending: Ending,
+        turn: impl Into<Turn>,
     ) {
+        let turn = turn.into();
+        let ending = turn.ending;
         let asks = ending == Ending::Asks;
         let (msg, change) = {
             let mut g = self.last.lock().unwrap();
@@ -345,7 +378,7 @@ impl Notifier {
             return;
         }
         let Some(question) = question else {
-            self.report(sid, outs, ending);
+            self.report(sid, outs, turn);
             return;
         };
         said(sid, text, outs.len());
@@ -433,10 +466,11 @@ impl Notifier {
     /// Posts the push of a turn that ended without a sure question, each in its own task: a failure
     /// is logged and touches no other push. Not sent when ntfy has no more messages left today than
     /// are kept for others.
-    fn report(&self, sid: Sid, outs: Vec<Out>, ending: Ending) {
-        let (kind, kept) = match ending {
-            Ending::Finished => (FINISHED, KEPT),
-            _ => ("unsure", KEPT_TO_ASK),
+    fn report(&self, sid: Sid, outs: Vec<Out>, turn: Turn) {
+        let kept = turn.kept();
+        let kind = match turn.ending {
+            Ending::Finished => FINISHED,
+            _ => "unsure",
         };
         let (client, base, left) = (self.client.clone(), self.base.clone(), self.left.clone());
         let task = async move {
@@ -520,7 +554,7 @@ async fn spare(client: &reqwest::Client, base: &str, left: &Left, kept: u64) -> 
             if let Some(n) = n.filter(|n| *n <= KEPT) {
                 tracing::info!(
                     left = n,
-                    "ntfy's day is nearly used up: `finished` is not sent"
+                    "ntfy's day is running out: turns that just ended are held back"
                 );
             }
             n
@@ -1015,7 +1049,21 @@ pub(crate) mod tests {
             let (base, rx) = stub_with(left);
             let n = Notifier::new(Some("owner".into())).with_base(base);
             let id = femme_proto::Id;
+            let woken = |ending| Turn {
+                ending,
+                woken: true,
+            };
             n.attention_at(id(1), "a", None, Attention::Done, 12, Ending::Finished);
+            n.attention_at(
+                id(5),
+                "e",
+                None,
+                Attention::Done,
+                12,
+                woken(Ending::Finished),
+            );
+            n.attention_at(id(6), "f", None, Attention::Done, 12, woken(Ending::Unsure));
+            n.attention_at(id(7), "g", None, Attention::Done, 12, woken(Ending::Asks));
             n.attention_at(id(2), "b", None, Attention::Done, 12, Ending::Asks);
             n.attention_at(id(3), "c", None, Attention::Blocked, 12, Ending::Finished);
             n.attention_at(id(4), "d", None, Attention::Done, 12, Ending::Unsure);
@@ -1033,28 +1081,34 @@ pub(crate) mod tests {
             said.sort();
             said
         };
-        let all = [
-            "asks you (b)",
-            "due tomorrow",
-            "finished (a)",
-            "finished (d)",
-            "needs you (c)",
+        let sent = |ended: &str| -> Vec<String> {
+            let ended = ended.chars().map(|c| format!("finished ({c})"));
+            let first = ["asks you (b)", "asks you (g)", "due tomorrow"];
+            let first = first.into_iter().map(String::from);
+            first
+                .chain(ended)
+                .chain(["needs you (c)".to_owned()])
+                .collect()
+        };
+        // a, d: the user's own turns; e, f: turns that others woke; d and f may ask
+        let left = [
+            (Some(151), "adef"),
+            (Some(150), "ad"),
+            (Some(101), "ad"),
+            (Some(100), "a"),
+            (Some(41), "a"),
+            (Some(40), ""),
+            (None, "adef"),
         ];
-        let needed = [
-            "asks you (b)",
-            "due tomorrow",
-            "finished (d)",
-            "needs you (c)",
-        ];
-        let (low, spare, silent) = tokio::join!(told(Some(KEPT)), told(Some(KEPT + 1)), told(None));
-        assert_eq!(low, needed, "nearly used up");
-        assert_eq!(spare, all, "one to spare");
-        assert_eq!(silent, all, "a server that does not say");
+        let got = futures::future::join_all(left.map(|(n, _)| told(n))).await;
+        for ((n, ended), got) in left.into_iter().zip(got) {
+            assert_eq!(got, sent(ended), "{n:?} left");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_question_goes_out_on_a_used_up_day_and_to_a_phone_without_finished() {
-        let (base, rx) = stub_with(Some(KEPT));
+        let (base, rx) = stub_with(Some(KEPT_TO_ASK));
         let n = Notifier::new(Some("owner".into())).with_base(base);
         n.set_registrations(vec![
             reg("needs-you", rules(true, false)),
@@ -1217,16 +1271,6 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn the_very_last_messages_are_for_questions_alone() {
-        for (left, sent) in [(21, 1), (20, 0)] {
-            let (base, rx) = stub_with(Some(left));
-            let n = Notifier::new(Some("owner".into())).with_base(base);
-            n.attention_at(ID, "docs", None, Attention::Done, 12, Ending::Unsure);
-            assert_eq!(drain(&rx).len(), sent, "{left} left");
-        }
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
     async fn an_ending_that_may_ask_goes_to_a_phone_that_takes_either() {
         let (base, rx) = stub();
         let n = Notifier::new(None).with_base(base);
@@ -1282,7 +1326,11 @@ pub(crate) mod tests {
         );
         n.attention_at(id(2), "docs", None, Attention::Done, 12, Ending::Asks);
         n.attention_at(id(3), "docs", None, Attention::Done, 12, Ending::Unsure);
-        n.attention_at(id(4), "docs", None, Attention::Done, 12, Ending::Finished);
+        let woken = Turn {
+            ending: Ending::Finished,
+            woken: true,
+        };
+        n.attention_at(id(4), "docs", None, Attention::Done, 12, woken);
         n.push("rent".into(), "due".into(), 3);
         n.claude_push_at(id(5), "docs", "tests green", 12)
             .await
