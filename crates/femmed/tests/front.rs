@@ -2477,6 +2477,64 @@ async fn a_prompt_names_its_uploads_to_the_agent_and_a_missing_one_is_refused() 
     .await;
 }
 
+/// A prompt whose answer got lost, sent again: under its id it is one message, under another it is
+/// two. The id stands for the whole request, how it is to go in too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prompt_sent_again_under_its_id_is_one_message() {
+    let rig = rig().await;
+    let dev = rig.enroll("laptop");
+    let mut c = rig.desktop(&dev, Cursors::default()).await;
+    let create = Req::SessionCreate {
+        effort: None,
+        parent: None,
+        cwd: rig.home().display().to_string(),
+        agent: Agent::Claude,
+        mode: Mode::Headless,
+        label: None,
+        name: None,
+        prompt: None,
+        model: None,
+        resume: None,
+        fork: false,
+    };
+    let Ok(Resp::Session(sid)) = c.call(create).await else {
+        panic!("no session")
+    };
+    within("the agent to be idle", async {
+        loop {
+            let s = rig.d.store.read(|c| sessions::get_session(c, sid));
+            if s.unwrap().is_some_and(|s| s.status == SessionStatus::Idle) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    let yes = |how| Req::Prompt {
+        sid,
+        text: "yes".into(),
+        attachments: vec![],
+        how,
+    };
+    // stored before the agent has it, so before the answer
+    let said = || {
+        let v = rig.d.store.read(|c| items::page_items(c, sid, None, 100));
+        let v = v.unwrap();
+        let of_user = v.iter().filter(|i| i.kind == ItemKind::UserMessage);
+        of_user.count()
+    };
+    let op = OpId::new();
+    assert_eq!(c.call_op(op, yes(PromptHow::Queue)).await, Ok(Resp::Ok));
+    assert_eq!(c.call_op(op, yes(PromptHow::Queue)).await, Ok(Resp::Ok));
+    assert_eq!(said(), 1);
+    let other = c.call_op(op, yes(PromptHow::Steer)).await;
+    assert_eq!(other.unwrap_err().code, ErrCode::Bad);
+    assert_eq!(said(), 1);
+    let new = OpId::new();
+    assert_eq!(c.call_op(new, yes(PromptHow::Queue)).await, Ok(Resp::Ok));
+    assert_eq!(said(), 2);
+}
+
 /// The usage log over the wire: what a device does on purpose is written under its name, a
 /// client's own report with it, and what a client asks by itself is not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
