@@ -2346,9 +2346,16 @@ impl Actor {
             && !d.manager_hour.take(self.sid, now_ms())
     }
 
+    /// Whether the turn that ended is not told to the phone.
+    fn no_news(&self, d: &Daemon) -> bool {
+        self.waiting.chore()
+            || self.ending == Ending::Finished && (self.waiting.manager() || self.woken_again(d))
+    }
+
     /// Updates the session row, and tells the notifier when its attention changed (`asked` is what
     /// a blocked agent asks, for the push). Not of a worker that finished what its manager gave it:
-    /// the manager tells the user. And of a manager that others woke, once an hour.
+    /// the manager tells the user. And of a manager that others woke, once an hour. A turn that only
+    /// set something or compacted the chat is no news: what the CLI prints then is not read as words.
     fn update(&self, d: &Daemon, asked: Option<&str>, f: impl FnOnce(&mut Session)) {
         let mut before = Attention::None;
         match d.update(self.sid, |s| {
@@ -2356,8 +2363,8 @@ impl Actor {
             f(s);
         }) {
             Ok(after) if after.attention != before => {
-                let done = after.attention == Attention::Done && self.ending == Ending::Finished;
-                if !(done && (self.waiting.manager() || self.woken_again(d))) {
+                let done = after.attention == Attention::Done;
+                if !(done && self.no_news(d)) {
                     let who = label(&after);
                     d.notifier
                         .attention_asks(self.sid, &who, asked, after.attention, self.ending);
@@ -6548,6 +6555,24 @@ mod tests {
         assert_eq!(told(&mut rig, &rx, RESUME).await, finished);
         restarted(&mut rig).await;
         assert_eq!(told(&mut rig, &rx, RESUME).await, finished);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_steps_of_a_compaction_are_no_news() {
+        let (mut rig, rx) = org_rig(None, |st| seat(st, SID)).await;
+        let finished = Some("finished (fix-ci)".to_owned());
+        assert_eq!(told(&mut rig, &rx, "and the docs?").await, finished);
+        for step in ["/effort xhigh", "/compact", "/effort high"] {
+            // a question mark: without a router, the turn may ask
+            let said = answers(&mut rig, &rx, step, "Set it. Better?").await;
+            assert_eq!(said, None, "{step}");
+        }
+        let said = answers(&mut rig, &rx, RESUME, "Shall I push it?").await;
+        assert_eq!(said, finished, "the turn that goes on may ask");
+        // nor do they use up the hour's one
+        let report =
+            "[from FEMME chat work02; answer with: femmed send work02 \"<text>\"]\nit is out";
+        assert_eq!(told(&mut rig, &rx, report).await, finished);
     }
 
     #[tokio::test(flavor = "multi_thread")]

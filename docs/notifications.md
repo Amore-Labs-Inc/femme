@@ -13,6 +13,8 @@ ntfy.sh takes 250 messages a day from one server address without an account, and
 
 A manager is often woken by a worker's report or a background result. When such a turn, which you did not start, just ends, your phone gets at most one "finished" an hour for that manager: the first at once, the others in that hour not at all. A turn you started, a question, a turn that may ask, a turn that failed and a manager's report that closes a job (it begins with `DONE:`) are not held back by this. A restart of FEMME does not start the hour again.
 
+A turn that is only `/compact`, `/effort` or `/model`, yours or FEMME's own when it compacts a chat, sends nothing unless it fails.
+
 "asks you" is a turn that ended with a question in plain text. It goes to every phone that takes "needs you" or "finished". The [router](router.md) reads the end of the answer. When it is not sure, the push says "finished" but goes to the phones that take "needs you" too, and for a manager's worker as well. When the router does not answer, a question mark or a list to pick from in the last lines counts as not sure, and anything else as a plain "finished". On a day nearly used up the plain ones stop at the last 100 messages and the unsure ones at the last 20, which are only for "needs you" and "asks you".
 
 When a question cannot be delivered (no network, ntfy is slow or down), FEMME tries four more times over about eight minutes, and stops as soon as you answer, mute the session or remove the phone. It first looks whether ntfy has the push after all, so you do not get it twice. When ntfy says the day is used up it does not try again. A failed "finished" is not repeated.
