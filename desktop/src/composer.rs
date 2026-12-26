@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use femme_client::Event;
 use femme_proto::rpc::{PromptHow, Req, Resp, Scope};
-use femme_proto::state::{Agent, Context as Xp, Row, SessionStatus};
+use femme_proto::state::{Agent, Context as Xp, Entity as Kind, Row, SessionStatus};
 use femme_proto::{OpId, Sid};
 use gpui::{
     deferred, div, prelude::FluentBuilder as _, px, relative, App, AppContext as _, ClipboardEntry,
@@ -137,8 +137,11 @@ pub struct Composer {
     stop_arm: esc::Arm,
     /// Takes the stop's line away once its time is up.
     stop_timer: Option<Task<()>>,
-    /// Per session, whether its newest row is still the user's prompt: Esc then takes it back.
+    /// Per session, what its newest message of the user's is to the turn: a prompt with no reply
+    /// yet (Esc takes it back) or a message waiting behind the turn (Up does).
     fresh: HashMap<Sid, takeback::Fresh>,
+    /// A `Req::TakeBack` is on its way: Up sends no second one until it is answered.
+    taking: bool,
     /// The last prompt sent in each session, kept so that a take-back restores it as it was.
     last_sent: HashMap<Sid, LastSent>,
     /// The router's suggestion for the draft on show ([`suggest`]): the line under the input.
@@ -243,11 +246,19 @@ impl Composer {
                                     h.item(item);
                                     changed |= fresh.item(item);
                                 }
-                                Row::Tombstone { .. } => changed |= fresh.forget(),
+                                // a message taken back, a turn rewound (`sid/item_id`)
+                                Row::Tombstone {
+                                    entity: Kind::Item,
+                                    id,
+                                    ..
+                                } => {
+                                    let id = id.split_once('/').map_or(id.as_str(), |(_, id)| id);
+                                    changed |= fresh.gone(id);
+                                }
                                 _ => {}
                             }
                         }
-                        // the placeholder says whether Esc takes the prompt back
+                        // the placeholder says whether Esc or Up takes the message back
                         if changed && this.session == Some(*sid) {
                             cx.notify();
                         }
@@ -303,6 +314,7 @@ impl Composer {
             stop_arm: esc::Arm::default(),
             stop_timer: None,
             fresh: HashMap::new(),
+            taking: false,
             last_sent: HashMap::new(),
             suggestion: None,
             pause: None,
@@ -381,20 +393,40 @@ impl Composer {
             .flatten()
     }
 
-    /// What Esc sends now: `TakeBack` while the selected Claude session works and has shown
-    /// nothing of a reply, `Interrupt` later in the turn, nothing when it does not work.
+    /// What the user's newest message in the selected session is to its turn: the prompt that
+    /// started it with no reply yet, a message waiting behind it, or neither.
+    fn newest(&self) -> takeback::Newest {
+        self.session
+            .and_then(|sid| self.fresh.get(&sid))
+            .map(takeback::Fresh::newest)
+            .unwrap_or_default()
+    }
+
+    /// Whether the selected session is a Claude one, the only kind a message is taken back from.
+    fn claude(&self, cx: &App) -> bool {
+        self.target(cx) == Target::Agent(Agent::Claude)
+    }
+
+    /// What Esc sends now: `TakeBack` while the selected Claude session works on a prompt that
+    /// started the turn and has shown nothing of a reply, `Interrupt` later in the turn or with a
+    /// message waiting behind it, nothing when it does not work.
     fn esc_req(&self, cx: &App) -> Option<Req> {
         let sid = self.session?;
-        let fresh = self.fresh.get(&sid).is_some_and(takeback::Fresh::is);
-        let claude = self.target(cx) == Target::Agent(Agent::Claude);
-        takeback::esc(sid, self.working(cx), claude, fresh)
+        takeback::esc(sid, self.working(cx), self.claude(cx), self.newest())
+    }
+
+    /// What Up on the first row sends before it browses the history: `TakeBack` while a message
+    /// waits behind the selected Claude session's running turn.
+    fn up_req(&self, cx: &App) -> Option<Req> {
+        let sid = self.session?;
+        takeback::up(sid, self.working(cx), self.claude(cx), self.newest())
     }
 
     /// The placeholder for the selected session: `message opus 5.5 · high` for a Claude one, and
-    /// while Esc would take the prompt just sent back, that.
+    /// while Esc or Up would take the message just sent back, that.
     fn hint(&self, cx: &App) -> String {
-        if matches!(self.esc_req(cx), Some(Req::TakeBack { .. })) {
-            return takeback::HINT.to_owned();
+        if let Some(hint) = takeback::hint(self.working(cx), self.claude(cx), self.newest()) {
+            return hint.to_owned();
         }
         if let Some(hint) = self.say_hint.as_ref().filter(|_| self.say.is_some()) {
             return hint.clone();
@@ -753,6 +785,8 @@ impl Composer {
     /// Up on the input's first row brings back the previous prompt sent in the session, again for
     /// older ones; Down on its last row goes forward, and past the newest gives back the draft
     /// typed before. Elsewhere in a multi-line text the keys move the caret as usual. Esc ends it.
+    /// While a message waits behind the running turn, Up on the first row takes that back first
+    /// ([`takeback::up`]), unless the history is being browsed already.
     fn history_key(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(input), Some(sid)) = (self.input.clone(), self.session) else {
             return;
@@ -764,6 +798,15 @@ impl Composer {
             return;
         }
         let (first, last) = caret_edges(input.read(cx));
+        if k.key == "up" && first && !self.browse.active() {
+            if let Some(req) = self.up_req(cx) {
+                // one at a time: the next Up waits for this one's answer
+                if !self.taking {
+                    self.send_stop(sid, req, window, cx);
+                }
+                return cx.stop_propagation();
+            }
+        }
         let list = self.history.get(&sid).map(|h| h.list()).unwrap_or_default();
         let text = match k.key.as_str() {
             "up" if first => {
@@ -1453,23 +1496,39 @@ impl Composer {
             .is_some_and(|s| s.status == SessionStatus::Working)
     }
 
-    /// Sends what Esc means now ([`Composer::esc_req`]); false when that is nothing. The daemon
-    /// answers a `TakeBack` with the prompt's text, which goes back into the input, or with a
-    /// plain `Ok` when it could only interrupt.
+    /// Sends what Esc means now ([`Composer::esc_req`]); false when that is nothing.
     fn interrupt(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let (Some(net), Some(sid)) = (self.net.clone(), self.session) else {
+        let Some((sid, req)) = self.session.zip(self.esc_req(cx)) else {
             return false;
         };
-        let Some(req) = self.esc_req(cx) else {
+        self.send_stop(sid, req, window, cx)
+    }
+
+    /// Sends `req`, a `TakeBack` or an `Interrupt` for `sid`; false without a link. The daemon
+    /// answers a `TakeBack` with the message's text, which goes back into the input, with a
+    /// plain `Ok` when it could only interrupt, or with why not (Claude has read the message).
+    fn send_stop(
+        &mut self,
+        sid: Sid,
+        req: Req,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(net) = self.net.clone() else {
             return false;
         };
-        let answer = request(&net, req, cx);
+        let taking = matches!(req, Req::TakeBack { .. });
+        self.taking |= taking;
+        let answer = request(&net, req.clone(), cx);
         cx.spawn_in(window, async move |this, cx| {
             let answer = answer.await;
-            this.update_in(cx, |this, window, cx| match answer {
-                Ok(Resp::TakenBack { text }) => this.take_back(sid, &text, window, cx),
-                Ok(_) => {}
-                Err(why) => this.notice(sid, format!("interrupt failed: {why}"), cx),
+            this.update_in(cx, |this, window, cx| {
+                this.taking &= !taking;
+                match answer {
+                    Ok(Resp::TakenBack { text }) => this.take_back(sid, &text, window, cx),
+                    Ok(_) => {}
+                    Err(why) => this.notice(sid, takeback::failed(&req, &why), cx),
+                }
             })
             .ok();
         })

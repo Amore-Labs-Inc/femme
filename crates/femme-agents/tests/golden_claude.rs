@@ -167,6 +167,9 @@ fn kinds(ev: &[AgentEvent]) -> Vec<String> {
             AgentEvent::Raw(_) => "raw".into(),
             AgentEvent::ItemRetracted { id } => format!("retracted:{id}"),
             AgentEvent::TakenBack { prompt_id, .. } => format!("taken-back:{prompt_id}"),
+            AgentEvent::TakeBackRefused { prompt_id, .. } => {
+                format!("not-taken-back:{prompt_id}")
+            }
         })
         .collect()
 }

@@ -360,6 +360,21 @@ pub enum AgentEvent {
         prompt_id: String,
         /// The prompt's text, as the agent gives it back.
         text: String,
+        /// The prompt had a turn of its own, which went with it. False for a message that only
+        /// waited (held by the driver, or behind a running turn that goes on).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        turn: bool,
+    },
+    /// A take-back the driver had accepted ([`Driver::take_back`] returned `Ok`) ended without
+    /// the prompt: the agent still has it.
+    TakeBackRefused {
+        /// The id the prompt was given with [`Driver::prompt_with_id`].
+        prompt_id: String,
+        /// Why, in words for the user or the log.
+        why: String,
+        /// The prompt's turn was interrupted on the way. False when nothing was stopped (a
+        /// message that waited behind a running turn and was read meanwhile).
+        stopped: bool,
     },
     /// The agent asks the user something and waits. Answer with [`Driver::answer`] using
     /// `q.request_id`. The daemon creates the `Question` item `item_id` as `Pending`.
