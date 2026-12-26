@@ -128,3 +128,20 @@ fn colours_and_effort_pips() {
     assert_eq!(seat("max").power(), 5);
     assert_eq!(seat("").power(), 0);
 }
+
+#[test]
+fn a_talk_answered_together_is_read_with_where_its_answer_is() {
+    let body = r#"{ "talks": { "femme": [
+        { "id": "t1", "seat": "opus", "text": "red", "files": [], "at": 1, "state": "done", "said": [],
+          "why": "it answered this together with a later message", "with": "t2" },
+        { "id": "t2", "seat": "opus", "text": "blue", "files": [], "at": 2, "state": "done",
+          "said": [{ "text": "both", "at": 3 }], "why": null, "with": null } ] } }"#;
+    let org = parse(body).unwrap();
+    let all = &org.talks["femme"];
+    assert_eq!(all[0].with.as_deref(), Some("t2"));
+    assert!(all[0].why.is_some() && all[0].said.is_empty());
+    assert_eq!(
+        (&all[1].with, all[1].said[0].text.as_str()),
+        (&None, "both")
+    );
+}
