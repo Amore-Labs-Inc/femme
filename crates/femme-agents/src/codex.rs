@@ -1500,6 +1500,11 @@ impl Driver for CodexDriver {
         self.login = Some(request);
     }
 
+    fn login_unsent(&mut self, request: u64) {
+        self.pending.remove(&request);
+        self.login.take_if(|r| *r == request);
+    }
+
     fn login_given_up(&mut self, out: &mut Out) {
         self.login = None;
         self.flush(out);

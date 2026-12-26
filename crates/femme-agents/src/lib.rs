@@ -634,6 +634,9 @@ pub trait Driver: Send {
     /// incarnation to the same process, had no answer yet. Its answer may still come.
     fn login_open(&mut self, _request: u64) {}
 
+    /// The [`Driver::set_account`] of this number was never written to the agent: no answer comes.
+    fn login_unsent(&mut self, _request: u64) {}
+
     /// The agent did not answer it in time: what waited for that goes on.
     fn login_given_up(&mut self, _out: &mut Out) {}
 

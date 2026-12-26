@@ -11,7 +11,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use chrono::DateTime;
-use femme_agents::{AgentStatus, ChatgptTokens, Error};
+use femme_agents::{AgentStatus, ChatgptTokens, Error, Out};
 use femme_proto::state::Agent;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -118,9 +118,11 @@ impl Actor {
 
     /// A process is about to start, on the login of `auth.json`, which stays as it is while the answer
     /// is kept. Whose that is counts once the process has its thread ([`Actor::account_started`]).
-    pub(super) async fn account_start(&mut self, d: &Daemon) -> Option<Starting> {
+    /// None may start before it is saved that its account is not known: the next daemon would take it
+    /// for one on the last process's account.
+    pub(super) async fn account_start(&mut self, d: &Daemon) -> Result<Option<Starting>, String> {
         if self.agent != Agent::Codex {
-            return None;
+            return Ok(None);
         }
         (self.account_late, self.account_access) = (None, None);
         self.saved.account = None;
@@ -128,11 +130,18 @@ impl Actor {
             kept: true,
             ..Default::default()
         };
-        self.save_state(d);
+        let mut tries = 1;
+        while !self.state_saved(d) {
+            if tries == 3 {
+                return Err("the chat's state could not be saved".to_owned());
+            }
+            tries += 1;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
         let starting = d.codex_accounts.starting().await;
         self.account_gen = Some(starting.login.generation);
         self.account_starts = Some(starting.login.clone());
-        Some(starting)
+        Ok(Some(starting))
     }
 
     /// The process has its thread. It runs on the login `auth.json` held all the while; if that moved
@@ -184,20 +193,28 @@ impl Actor {
     }
 
     /// Hands the process `t`. Until it answers, its account is not known and no turn starts. Saved
-    /// before it goes out: whatever happens to the daemon, the request is known of.
+    /// before it goes out: whatever happens to the daemon, the request is known of. Not saved, it does
+    /// not go out, and all is as before.
     pub(super) async fn account_give(
         &mut self,
         d: &Daemon,
         t: &AccountTokens,
     ) -> Result<(), Error> {
-        let request = self.driver.set_account(&tokens_of(t), &mut self.out)?;
-        self.saved.codex.open = Some(Open {
+        let mut out = Out::default();
+        let request = self.driver.set_account(&tokens_of(t), &mut out)?;
+        let before = self.saved.account.take();
+        let last = self.saved.codex.open.replace(Open {
             request,
             key: t.key(),
-            before: self.saved.account.take(),
+            before: before.clone(),
             late: false,
         });
-        self.save_state(d);
+        if !self.state_saved(d) {
+            self.driver.login_unsent(request);
+            (self.saved.account, self.saved.codex.open) = (before, last);
+            return Err(Error::Bad("the switch could not be saved".to_owned()));
+        }
+        self.out.stdin.append(&mut out.stdin);
         self.account_access = Some(t.access_token.clone());
         self.account_gen = Some(t.generation);
         self.account_late = Some(Instant::now() + LOGIN_WAIT);

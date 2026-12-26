@@ -1373,10 +1373,17 @@ impl Actor {
     /// Writes `agent_state` as it is now (what [`Actor::commit`] only writes when the driver's
     /// part of it changed).
     fn save_state(&self, d: &Daemon) {
+        self.state_saved(d);
+    }
+
+    /// [`Actor::save_state`] for what may only go on once it is written: whether it is.
+    fn state_saved(&self, d: &Daemon) -> bool {
         let (sid, epoch, json) = (self.sid, self.epoch, self.saved.json());
-        if let Err(e) = d.write(|tx, _| tx.set_agent_state(sid, epoch, &json)) {
+        let wrote = d.write(|tx, _| tx.set_agent_state(sid, epoch, &json));
+        if let Err(e) = &wrote {
             tracing::warn!(sid = %self.sid, %e, "agent state not saved");
         }
+        wrote.is_ok()
     }
 
     /// `/model <another engine>`: the chat's agent ends between turns and
@@ -2618,7 +2625,7 @@ impl Actor {
         let prog = sp.cmd.first().cloned().ok_or("empty command")?;
         sp.cmd[0] =
             find_on_path(&prog, &path).ok_or_else(|| format!("{prog}: not found on PATH"))?;
-        let starting = self.account_start(d).await;
+        let starting = self.account_start(d).await?;
         self.holder
             .spawn_agent(sp.cmd, sp.cwd, sp.env)
             .await
@@ -2664,7 +2671,7 @@ impl Actor {
         sp.cmd[0] =
             find_on_path(&prog, &path).ok_or_else(|| format!("{prog}: not found on PATH"))?;
         // it stays on the box's login
-        let starting = self.account_start(d).await;
+        let starting = self.account_start(d).await?;
         self.account_starts = None;
         self.holder
             .spawn_pty(MAIN, sp.cmd, sp.cwd, sp.env, COLS, ROWS)
@@ -5746,6 +5753,100 @@ mod tests {
         assert_eq!(open(&rig), None);
     }
 
+    /// The store takes no chat's state, or takes it again.
+    fn refuse_state(rig: &Rig, refuse: bool) {
+        let sql = if refuse {
+            "CREATE TRIGGER no_state BEFORE INSERT ON agent_state
+             BEGIN SELECT RAISE(ABORT, 'refused'); END"
+        } else {
+            "DROP TRIGGER no_state"
+        };
+        rig.d.write(|tx, _| Ok(tx.execute_batch(sql)?)).unwrap();
+    }
+
+    /// The next daemon finds the chat's process, with what the store has.
+    fn next_daemon(rig: &mut Rig) {
+        let row = rig.d.store.read(|c| sessions::agent_state(c, SID));
+        rig.a.saved = serde_json::from_str(&row.unwrap().unwrap().1).unwrap();
+        rig.a.driver = attached(2);
+        rig.a.out = Out::default();
+        (rig.a.account_gen, rig.a.account_late) = (None, None);
+        rig.a.account_begin(&rig.d);
+    }
+
+    /// A switch that could not be written down does not go out, not later either: the process stays on
+    /// the account it has, for this daemon and the next, and what waited goes on once.
+    #[tokio::test]
+    async fn a_switch_that_is_not_saved_is_not_sent() {
+        let mut rig = codex_rig().await;
+        rig.a.save_state(&rig.d);
+        for text in ["A", "B"] {
+            send(&mut rig, text).await;
+        }
+        codex_turn(&mut rig, "turn/started", "inProgress").await;
+        refuse_state(&rig, true);
+        limit(&mut rig).await;
+        assert!(
+            lines(&rig).contains("the account could not be switched"),
+            "{}",
+            lines(&rig)
+        );
+        assert_eq!(asked(&rig), ["A", "B"]);
+        assert_eq!(open(&rig), None);
+        assert_eq!(rig.a.saved.account.as_deref(), Some("1#acc-1"));
+        assert!(rig.a.account_late.is_none() && rig.a.recover.is_none());
+
+        next_daemon(&mut rig);
+        assert_eq!(open(&rig), None);
+        assert_eq!(rig.a.saved.account.as_deref(), Some("1#acc-1"));
+        refuse_state(&rig, false);
+        codex_turn(&mut rig, "turn/started", "inProgress").await;
+        assert_eq!(asked(&rig), [] as [&str; 0]);
+        codex_turn(&mut rig, "turn/completed", "completed").await;
+        assert_eq!(asked(&rig), ["login"], "B once, and now the switch");
+        let request = open(&rig).unwrap();
+        codex_answers(&mut rig, request, true).await;
+        assert_eq!(rig.a.saved.account.as_deref(), Some("2#acc-2"));
+        assert_eq!(asked(&rig), [] as [&str; 0]);
+    }
+
+    /// The same for an idle chat: its next message goes out at once, on the account it has.
+    #[tokio::test]
+    async fn an_idle_switch_that_is_not_saved_holds_no_message() {
+        let mut rig = codex_rig().await;
+        refuse_state(&rig, true);
+        rig.a.account_sync(&rig.d).await;
+        send(&mut rig, "A").await;
+        assert_eq!(asked(&rig), ["A"]);
+        assert_eq!(open(&rig), None);
+        assert_eq!(rig.a.saved.account.as_deref(), Some("1#acc-1"));
+    }
+
+    /// No process starts while the store still says which account the last one was on: the next daemon
+    /// would take the new one for that.
+    #[tokio::test]
+    async fn no_process_starts_under_the_last_ones_account() {
+        let mut rig = codex_rig().await;
+        std::fs::write(rig._dir.path().join("bin/codex"), "").unwrap();
+        rig.a.save_state(&rig.d);
+        let spawned = |rig: &Rig| {
+            let asked = rig.fake.asked();
+            let spawns = |r: &&HolderReq| matches!(r, HolderReq::SpawnAgent { .. });
+            asked.iter().filter(spawns).count()
+        };
+        rig.a.live = false;
+        refuse_state(&rig, true);
+        let e = rig.a.spawn_process(&rig.d, None).await.unwrap_err();
+        assert!(e.contains("could not be saved"), "{e}");
+        assert_eq!(spawned(&rig), 0);
+        assert!(!rig.a.live);
+        refuse_state(&rig, false);
+        rig.a.spawn_process(&rig.d, None).await.unwrap();
+        assert_eq!(spawned(&rig), 1);
+        next_daemon(&mut rig);
+        assert_eq!(rig.a.saved.account, None);
+    }
+
     /// A process of a daemon from before the record: it may have a login unanswered that nobody knows of.
     /// It is given none, no account is blamed for its limit, and it gets no tokens of a guessed one.
     #[tokio::test]
@@ -5849,18 +5950,18 @@ mod tests {
             std::fs::copy(rig.d.cfg.state_dir.join(of), &file).unwrap();
         };
         box_on(&rig, 2);
-        drop(rig.a.account_start(&rig.d).await);
+        drop(rig.a.account_start(&rig.d).await.unwrap());
         assert_eq!(rig.a.saved.account, None);
         rig.a.account_started(&rig.d).await;
         assert_eq!(rig.a.saved.account.as_deref(), Some("2#acc-2"));
         // moved meanwhile, as by a login in a terminal
-        drop(rig.a.account_start(&rig.d).await);
+        drop(rig.a.account_start(&rig.d).await.unwrap());
         box_on(&rig, 1);
         rig.a.account_started(&rig.d).await;
         assert_eq!(rig.a.saved.account, None);
         // no login at first, account 1's when the thread is there
         std::fs::remove_file(&file).unwrap();
-        drop(rig.a.account_start(&rig.d).await);
+        drop(rig.a.account_start(&rig.d).await.unwrap());
         box_on(&rig, 1);
         rig.a.account_started(&rig.d).await;
         assert_eq!(rig.a.saved.account, None);

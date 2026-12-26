@@ -1450,3 +1450,24 @@ fn an_open_switch_outlives_the_daemon() {
     assert!(ev.contains(&yes), "{ev:?}");
     assert_eq!(text_of(&w[0]), "A");
 }
+
+/// A switch the daemon threw away before it was written: the next message does not wait for it, and
+/// another switch may go out.
+#[test]
+fn a_switch_that_was_not_sent_holds_nothing_up() {
+    let (mut d, mut out) = (CodexDriver::new(), Out::default());
+    let attach = Attach {
+        agent_sid: Some("t1".into()),
+        epoch: 3,
+        ..Default::default()
+    };
+    d.attach(&Launch::default(), &attach, &mut out);
+    let request = d.set_account(&tokens(), &mut Out::default()).unwrap();
+    d.login_unsent(request);
+    assert!(d.at_rest());
+    let next = d.set_account(&tokens(), &mut Out::default()).unwrap();
+    assert_ne!(next, request);
+    d.login_unsent(next);
+    d.prompt("A", PromptHow::Queue, &mut out).unwrap();
+    assert_eq!(text_of(&written(&mut out)[0]), "A");
+}
