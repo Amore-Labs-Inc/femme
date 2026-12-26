@@ -42,7 +42,11 @@ fn talk(p: &Pair, text: &str) -> Value {
 fn is_with(p: &Pair, text: &str, other: &str) {
     let (t, o) = (talk(p, text), talk(p, other));
     assert_eq!((&t["state"], &t["with"]), (&json!("done"), &o["id"]), "{t}");
-    assert_eq!((&t["why"], &t["said"]), (&Value::Null, &json!([])), "{t}");
+    assert_eq!(
+        (&t["why"], &t["said"]),
+        (&json!(TOGETHER), &json!([])),
+        "{t}"
+    );
     assert_eq!(o["with"], Value::Null, "{o}");
 }
 
@@ -222,5 +226,9 @@ async fn a_message_whose_answer_the_user_took_elsewhere_says_so() {
         all.retain(|t| t.text != "blue");
     });
     let t = talk(&p, "red");
-    assert_eq!((&t["with"], &t["why"]), (&json!(""), &Value::Null), "{t}");
+    assert_eq!(
+        (&t["with"], &t["why"]),
+        (&json!(""), &json!(TOGETHER)),
+        "{t}"
+    );
 }

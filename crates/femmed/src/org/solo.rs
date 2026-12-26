@@ -662,7 +662,8 @@ fn take(st: &mut State, person: &str, seat: &str, t: &Turn) {
         (_, false) => (Doing::Working, None),
         (Some(End::Stopped), _) => (Doing::Stopped, None),
         (Some(End::Error(e)), _) => (Doing::Failed, Some(e.clone())),
-        _ if with.is_some() => (Doing::Done, None),
+        // an app from before `with` draws the reason
+        _ if with.is_some() => (Doing::Done, Some(t.why())),
         _ if said.is_empty() => (Doing::Done, Some(t.why())),
         _ => (Doing::Done, None),
     };
