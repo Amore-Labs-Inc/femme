@@ -12,6 +12,7 @@ use femme_proto::Sid;
 use gpui::Image;
 
 use super::sniff;
+use crate::org::unsure::UNANSWERED;
 
 /// Names a chip across async replies; unique for the life of the composer.
 pub type ChipId = u64;
@@ -233,6 +234,9 @@ const WAIT: &str = "still uploading: wait";
 /// ...and the end of the one for failed uploads.
 const FAILED: &str = "failed: retry or remove";
 
+/// What is safe with a message that may have arrived, while it is as it went out.
+const AGAIN: &str = "Send it again as it is: it will not arrive twice.";
+
 fn attachments(n: usize) -> String {
     match n {
         1 => "1 attachment".into(),
@@ -277,12 +281,39 @@ pub struct Draft {
     /// The words that went out last to somebody of the org and got no yes yet, until somebody
     /// touches the input: sent as they stand, they are a second try and no new message.
     pub tried: Option<String>,
+    /// The files it went out with, until the words or who hears them change: with the same files
+    /// still there, sending it again makes no second message.
+    pub same: Option<Vec<ChipId>>,
 }
 
 impl Draft {
     /// Nothing worth keeping: dropping the draft loses nothing and no reply is waiting for it.
     pub fn is_empty(&self) -> bool {
         self.text.is_empty() && self.chips.is_empty() && self.notice.is_none() && !self.sending
+    }
+
+    /// The line under the input: the notice, and with it that a message nobody answered can be sent
+    /// again, as long as that is true.
+    pub fn line(&self) -> Option<String> {
+        let line = self.notice.clone()?;
+        let files = self.chips.iter().map(|c| c.id);
+        let same = self.same.as_ref();
+        let is_same = same.is_some_and(|ids| ids.iter().copied().eq(files));
+        Some(
+            match line == UNANSWERED && self.tried.is_some() && is_same {
+                true => format!("{line} {AGAIN}"),
+                false => line,
+            },
+        )
+    }
+
+    /// The input changed to `empty` or to something: its line goes. That a message may have arrived
+    /// stays true while the user changes it.
+    pub fn edited(&mut self, empty: bool) -> bool {
+        if !empty && self.notice.as_deref() == Some(UNANSWERED) {
+            return false;
+        }
+        self.notice.take().is_some()
     }
 
     /// Attaches `data` as `name` (renamed if the draft already has that name) and starts it

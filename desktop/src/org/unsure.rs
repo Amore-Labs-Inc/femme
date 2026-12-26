@@ -115,12 +115,15 @@ impl Unsure {
     }
 }
 
+/// What is known of a message no answer came to in time. The box adds what is safe to do while that
+/// is so ([`crate::composer`]'s draft).
+pub(crate) const UNANSWERED: &str = "No answer yet, it may have arrived.";
+
 /// `why` in words for the user. A refusal says itself what is wrong. No answer in time says
-/// nothing about the message, so the words say what is known and what is safe to do.
+/// nothing about the message.
 fn plain(why: String) -> String {
     if why == RequestError::Timeout.to_string() {
-        return "No answer yet, it may have arrived. Send it again as it is: it will not arrive twice."
-            .to_owned();
+        return UNANSWERED.to_owned();
     }
     why
 }
@@ -264,9 +267,10 @@ mod tests {
             let sent = u.send(said("opus", "yes"), false, Some(&o));
             u.no(sent, e.to_owned(), Some(&o)).unwrap().why
         };
+        // what is safe to do is the box's to say: it knows whether the words still stand
         let late = why(&RequestError::Timeout.to_string());
+        assert_eq!(late, UNANSWERED);
         assert!(late.contains("may have arrived"), "{late}");
-        assert!(late.contains("not arrive twice"), "{late}");
         assert_eq!(
             why("opus: nobody on that side"),
             "opus: nobody on that side"

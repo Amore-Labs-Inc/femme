@@ -46,6 +46,10 @@ impl Composer {
     pub(crate) fn set_say_hint(&mut self, hint: String, cx: &mut Context<Self>) {
         if self.say_hint.as_ref() != Some(&hint) {
             self.say_hint = Some(hint);
+            // to somebody else it is another message
+            if let Some(draft) = self.session.and_then(|sid| self.drafts.get_mut(sid)) {
+                draft.same = None;
+            }
             cx.notify();
         }
     }
@@ -68,6 +72,7 @@ impl Composer {
         draft.sending = true;
         draft.notice = None;
         let again = draft.tried.replace(text.clone()).as_ref() == Some(&text);
+        draft.same = Some(out.ids.clone());
         let answer = say(out.text.clone(), out.attachments, again, cx);
         let pending = Pending {
             sid,
@@ -107,7 +112,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::org::{model, unsure::Unsure};
+    use crate::org::model;
+    use crate::org::unsure::{Unsure, UNANSWERED};
 
     /// A daemon that takes a message once under its id, and the app's look at it.
     #[derive(Default)]
@@ -200,6 +206,50 @@ mod tests {
             self.cx.run_until_parked();
         }
 
+        /// The user moves the switch.
+        fn turn_to(&mut self, who: &str) {
+            let hint = format!("say it to {who} only");
+            self.composer
+                .update(self.cx, |c, cx| c.set_say_hint(hint, cx));
+        }
+
+        /// The line after a send nobody answers, `meanwhile` done before the wait is over (`true`)
+        /// or after.
+        fn line_after(&mut self, early: bool, meanwhile: impl FnOnce(&mut Self)) -> Option<String> {
+            let (tell, told) = tokio::sync::oneshot::channel::<()>();
+            let mut told = Some(told);
+            let say: Say = {
+                let told = RefCell::new(told.take());
+                Rc::new(move |_, _, _, cx| {
+                    let told = told.borrow_mut().take().unwrap();
+                    cx.spawn(async move |_| {
+                        told.await.ok();
+                        let why = UNANSWERED.to_owned();
+                        let (_, came) = tokio::sync::oneshot::channel();
+                        Err(NotSent { why, came })
+                    })
+                })
+            };
+            let sid = self.sid;
+            self.composer
+                .update(self.cx, |c, cx| c.set_say(sid, say, cx));
+            self.turn_to("Opus");
+            self.write("yes");
+            self.send();
+            let mut meanwhile = Some(meanwhile);
+            if early {
+                meanwhile.take().unwrap()(self);
+            }
+            tell.send(()).ok();
+            self.cx.run_until_parked();
+            if let Some(f) = meanwhile {
+                let line = self.holds().1.unwrap();
+                assert!(line.contains("not arrive twice"), "{line}");
+                f(self);
+            }
+            self.holds().1
+        }
+
         /// The user goes to the draft of `sid`.
         fn go(&mut self, sid: Sid) {
             let composer = self.composer.clone();
@@ -239,7 +289,7 @@ mod tests {
         fn holds(&mut self) -> (String, Option<String>) {
             self.composer.read_with(self.cx, |c, cx| {
                 let text = c.input.as_ref().unwrap().read(cx).value().to_string();
-                let notice = c.drafts.get(self.sid).and_then(|d| d.notice.clone());
+                let notice = c.drafts.get(self.sid).and_then(|d| d.line());
                 (text, notice)
             })
         }
@@ -274,6 +324,60 @@ mod tests {
         r.send();
         assert_eq!(r.holds(), (String::new(), None));
         assert_eq!(r.got(), ["yes"]);
+    }
+
+    #[gpui::test]
+    fn it_will_not_arrive_twice_is_said_only_while_that_is_so(cx: &mut TestAppContext) {
+        let mut r = Rig::new(cx);
+        let whole = format!("{UNANSWERED} Send it again as it is: it will not arrive twice.");
+        assert_eq!(r.line_after(true, |_| ()), Some(whole.clone()));
+        r.write("");
+        for early in [true, false] {
+            // a letter typed and taken away
+            let edits = |r: &mut Rig| {
+                r.write("yes!");
+                r.write("yes");
+            };
+            assert_eq!(
+                r.line_after(early, edits),
+                Some(UNANSWERED.into()),
+                "{early}"
+            );
+            let moves = |r: &mut Rig| r.turn_to("Astra");
+            assert_eq!(
+                r.line_after(early, moves),
+                Some(UNANSWERED.into()),
+                "{early}"
+            );
+            // there and back
+            let back = |r: &mut Rig| {
+                r.turn_to("Astra");
+                r.turn_to("Opus");
+            };
+            assert_eq!(
+                r.line_after(early, back),
+                Some(UNANSWERED.into()),
+                "{early}"
+            );
+            let file = |r: &mut Rig| {
+                let sid = r.sid;
+                r.composer.update(r.cx, |c, _| {
+                    let draft = c.drafts.get_mut(sid).unwrap();
+                    draft.add(7, "plan.txt", vec![1]).unwrap();
+                });
+            };
+            assert_eq!(
+                r.line_after(early, file),
+                Some(UNANSWERED.into()),
+                "{early}"
+            );
+            r.composer.update(r.cx, |c, _| {
+                c.drafts.get_mut(r.sid).unwrap().remove(7).unwrap();
+            });
+        }
+        // emptied: nothing left to say it of
+        let empties = |r: &mut Rig| r.write("");
+        assert_eq!(r.line_after(false, empties), None);
     }
 
     #[gpui::test]

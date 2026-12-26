@@ -911,7 +911,7 @@ impl Composer {
                 let stale = self
                     .session
                     .and_then(|sid| self.drafts.get_mut(sid))
-                    .is_some_and(|d| d.notice.take().is_some());
+                    .is_some_and(|d| d.edited(empty));
                 if stale || empty != self.input_empty {
                     self.input_empty = empty;
                     cx.notify();
@@ -1716,7 +1716,7 @@ impl Composer {
                 }
             }
             Ok(_) => {
-                draft.tried = None;
+                (draft.tried, draft.same) = (None, None);
                 draft.notice = slash::queued_notice(working, &text);
                 let gone = draft.sent(&ids);
                 let parked = draft.text == text;
@@ -1758,7 +1758,7 @@ impl Composer {
     /// end up as they were.
     fn touched(&mut self, sid: Sid) {
         if let Some(draft) = self.drafts.get_mut(sid) {
-            draft.tried = None;
+            (draft.tried, draft.same) = (None, None);
         }
     }
 
@@ -2101,9 +2101,7 @@ impl Render for Composer {
 
         let draft = self.session.and_then(|sid| self.drafts.get(sid));
         let chips = draft.map_or(&[][..], |d| &d.chips[..]);
-        let notice = self
-            .stop_line(cx)
-            .or_else(|| draft.and_then(|d| d.notice.clone()));
+        let notice = self.stop_line(cx).or_else(|| draft.and_then(|d| d.line()));
         let suggestion = self
             .shown_suggestion(cx)
             .filter(|_| takes)
