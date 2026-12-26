@@ -498,9 +498,12 @@ impl Daemon {
 
     /// Takes back a saved message the agent was never handed (the send failed at once, and the
     /// client keeps the text to send again), unless it is waiting no longer: an echo that paired
-    /// with it meanwhile means the agent has it after all.
+    /// with it meanwhile means the agent has it after all. A chat that gave up over it has called it
+    /// missed already: with a `resend` of its own beside the client's text it could go twice.
     pub(crate) fn unsave(&self, sid: Sid, item_id: &str) {
-        self.drop_row(sid, item_id, ItemStatus::Pending);
+        if !self.drop_row(sid, item_id, ItemStatus::Pending) {
+            self.drop_row(sid, item_id, ItemStatus::Failed);
+        }
     }
 
     /// Takes away the row of a message the agent did not get, for it to be sent anew; false when an

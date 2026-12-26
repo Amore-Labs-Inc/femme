@@ -1068,6 +1068,9 @@ async fn a_quiet_chat_sleeps_until_the_next_message() {
     for text in ["lost", "lost too"] {
         let why = d.prompt(&pane, text).await.unwrap_err().to_string();
         assert!(why.contains("did not get this message"), "{why}");
+        // its sender has the text: no second one to send in the chat
+        let said = texts_of(&items(&d, sid), ItemKind::UserMessage);
+        assert!(said.iter().all(|t| !t.contains("lost")), "{said:?}");
         assert_eq!(row(&d).status, SessionStatus::Failed);
     }
     std::fs::rename(&away, &claude).unwrap();
