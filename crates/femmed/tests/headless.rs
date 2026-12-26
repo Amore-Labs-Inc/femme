@@ -1477,14 +1477,22 @@ async fn slow_turn(d: &Daemon, b: &Box_) -> (Sid, PaneRef) {
 
 /// Esc right after sending (claude 2.1.321's `rewind_conversation`): the turn stops, the text
 /// comes back, and nothing of the turn stays in the transcript. The next prompt runs as usual.
+/// The fake refuses the rewind as the CLI does until the prompt's command has ended: a driver
+/// that asks at the `result` gets no text, and the answer comes only after the 20 s wait.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_prompt_taken_back_leaves_the_transcript_and_returns_its_text() {
     let b = Box_::new();
     let (d, _stop) = b.start(None).await;
     let (sid, pane) = slow_turn(&d, &b).await;
     assert!(!items(&d, sid).is_empty());
+    let asked = Instant::now();
     let text = d.take_back(sid).await.unwrap();
     assert_eq!(text.as_deref().map(str::trim), Some("slow"));
+    assert!(
+        asked.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        asked.elapsed()
+    );
     let v = items(&d, sid);
     assert!(
         v.is_empty(),
@@ -1519,6 +1527,129 @@ async fn a_prompt_taken_back_leaves_the_transcript_and_returns_its_text() {
         ItemKind::AssistantMessage,
         "echo: again"
     ));
+}
+
+fn count(v: &[Item], kind: ItemKind) -> usize {
+    v.iter().filter(|i| i.kind == kind).count()
+}
+
+/// Up on a message that waits behind running work (claude 2.1.358's `cancel_async_message`):
+/// its text comes back and its row goes. The turn it waited behind is not stopped and finishes
+/// without it, and the end row of the turn before stays where it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_message_taken_back_leaves_the_running_turn_alone() {
+    let b = Box_::new();
+    let (d, _stop) = b.start(None).await;
+    let s = d.create_session(headless(&b.home())).await.unwrap();
+    let (sid, pane) = (s.sid, pane_of(&s));
+    wait_for(&d, sid, "idle", |s| {
+        s.is_some_and(|s| s.status == SessionStatus::Idle)
+    })
+    .await;
+    d.prompt(&pane, "first").await.unwrap();
+    wait_items(&d, sid, "the first turn's end", |v| {
+        count(v, ItemKind::TurnEnd) == 1
+    })
+    .await;
+
+    d.prompt(&pane, "wait").await.unwrap();
+    wait_items(&d, sid, "the running tool call", |v| {
+        count(v, ItemKind::ToolCall) == 1
+    })
+    .await;
+    d.prompt_attached(&pane, "also", &[], PromptHow::Steer, None)
+        .await
+        .unwrap();
+    assert!(has_text(&items(&d, sid), ItemKind::UserMessage, "also"));
+
+    let asked = Instant::now();
+    let text = d.take_back(sid).await.unwrap();
+    assert_eq!(text.as_deref().map(str::trim), Some("also"));
+    assert!(
+        asked.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        asked.elapsed()
+    );
+    let v = items(&d, sid);
+    assert_eq!(texts_of(&v, ItemKind::UserMessage), ["first", "wait"]);
+    assert_eq!(count(&v, ItemKind::TurnEnd), 1, "{:#?}", shape(&v));
+    wait_for(&d, sid, "the turn runs on", |s| {
+        s.is_some_and(|s| s.status == SessionStatus::Working)
+    })
+    .await;
+
+    let v = wait_items(&d, sid, "the turn's end", |v| {
+        count(v, ItemKind::TurnEnd) == 2
+    })
+    .await;
+    assert_eq!(texts_of(&v, ItemKind::UserMessage), ["first", "wait"]);
+    let answers = texts_of(&v, ItemKind::AssistantMessage);
+    assert_eq!(answers.len(), 2, "{:#?}", shape(&v));
+    assert_eq!(answers[1].trim(), "slept", "finished, without the message");
+    assert!(
+        !v.iter().any(|i| text_of(i).contains("interrupted")),
+        "never stopped: {:#?}",
+        shape(&v)
+    );
+    wait_for(&d, sid, "idle", |s| {
+        s.is_some_and(|s| s.status == SessionStatus::Idle)
+    })
+    .await;
+    d.close_session(sid).await.unwrap();
+}
+
+/// What the daemon logged, as text.
+#[derive(Clone, Default)]
+struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Claude keeps the prompt (`rewound:false`): the request is answered "only interrupted" when
+/// the refusal comes, not after the 20 s wait, and the log says why as a warning.
+#[tokio::test]
+async fn a_take_back_claude_refuses_is_answered_at_once_and_logged() {
+    let log = Log::default();
+    let to = log.clone();
+    let _on = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || to.clone())
+            .finish(),
+    );
+    let b = Box_::new();
+    let (d, _stop) = b.start(None).await;
+    let (sid, _pane) = slow_turn(&d, &b).await;
+    std::fs::write(b.home().join("claude.no-rewind"), "").unwrap();
+    let asked = Instant::now();
+    assert_eq!(d.take_back(sid).await, Ok(None));
+    assert!(
+        asked.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        asked.elapsed()
+    );
+    let v = items(&d, sid);
+    assert!(
+        has_text(&v, ItemKind::UserMessage, "slow"),
+        "{:#?}",
+        shape(&v)
+    );
+    let said = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let line = said.lines().find(|l| l.contains("not taken back"));
+    let line = line.unwrap_or_else(|| panic!("no such line in: {said}"));
+    assert!(
+        line.contains("WARN") && line.contains("target_not_found"),
+        "{line}"
+    );
+    d.close_session(sid).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

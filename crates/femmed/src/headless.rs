@@ -160,9 +160,9 @@ type Reply = oneshot::Sender<Result<(), CoreError>>;
 /// interrupted.
 type Taken = oneshot::Sender<Result<Option<String>, CoreError>>;
 
-/// How long a take-back waits for the agent to give the message up.
-// ponytail: an agent that refuses the rewind says nothing the driver passes on, so the request
-// is answered "only interrupted" after this; make the driver say it if the wait ever shows.
+/// How long a take-back waits for the agent to give the message up. A refusal is answered at
+/// once (`AgentEvent::TakeBackRefused`); this is for an agent that says nothing at all, and the
+/// request is then answered "only interrupted".
 const TAKE_BACK_WAIT: Duration = Duration::from_secs(20);
 
 /// Where a background task's output goes: `(tail, truncated)`.
@@ -315,7 +315,13 @@ impl Head {
             .map_err(|_| gone())?;
         match tokio::time::timeout(TAKE_BACK_WAIT, answer).await {
             Ok(r) => r.map_err(|_| gone())?,
-            Err(_) => Ok(None),
+            Err(_) => {
+                tracing::warn!(
+                    wait = ?TAKE_BACK_WAIT,
+                    "not taken back: the agent did not answer"
+                );
+                Ok(None)
+            }
         }
     }
 
@@ -1210,9 +1216,17 @@ impl Actor {
     }
 
     /// Asks the driver to take the session's newest message back; `reply` hears the text when the
-    /// agent has given it up ([`Actor::apply`]). A message that cannot be taken back (not saved
-    /// under an id of ours, not the one the agent works on, an agent that cannot) is an interrupt.
+    /// agent has given it up, or that it would not ([`Actor::apply`]). A message the driver will
+    /// not ask for (not saved under an id of ours, read in the middle of a turn, an agent that
+    /// cannot) is an interrupt. One that waits behind running work is never one: the driver asks
+    /// the agent for just that message, and a refusal leaves the turn running.
     async fn take_back(&mut self, d: &Daemon, reply: Taken) {
+        // one at a time: a second key press while the agent answers the first changes nothing
+        if self.taking.as_ref().is_some_and(|r| !r.is_closed()) {
+            tracing::debug!(sid = %self.sid, "a take-back is under way already");
+            let _ = reply.send(Ok(None));
+            return;
+        }
         let asked = self.ready().and_then(|()| {
             let newest = d.store.write(|tx| sent::newest(tx, self.sid));
             let (_, echo) = newest
@@ -1233,7 +1247,7 @@ impl Actor {
                 }
             }
             Err(e) => {
-                tracing::debug!(sid = %self.sid, %e, "not taken back: interrupting");
+                tracing::warn!(sid = %self.sid, %e, "not taken back: interrupting");
                 let r = self.interrupt().await;
                 let _ = reply.send(r.map(|()| None));
             }
@@ -2192,6 +2206,13 @@ impl Actor {
         if let Some(text) = f.taken_back {
             if let Some(reply) = self.taking.take() {
                 let _ = reply.send(Ok(Some(text)));
+            }
+        }
+        // the agent kept the message: said at once, not after `TAKE_BACK_WAIT`
+        if let Some((why, stopped)) = f.not_taken {
+            tracing::warn!(sid = %self.sid, %why, stopped, "not taken back");
+            if let Some(reply) = self.taking.take() {
+                let _ = reply.send(not_taken(why, stopped));
             }
         }
         if blocked {
@@ -3299,6 +3320,16 @@ pub(crate) async fn seed_commands(d: Weak<Daemon>) {
     }
 }
 
+/// The answer to a take-back the agent refused. With its turn stopped the request did what a
+/// plain stop does ("only interrupted"); with nothing stopped it failed, and the user reads why.
+fn not_taken(why: String, stopped: bool) -> Result<Option<String>, CoreError> {
+    if stopped {
+        Ok(None)
+    } else {
+        Err(CoreError::Conflict(why))
+    }
+}
+
 // ---- events to rows (pure) ----------------------------------------------------------------------
 
 /// What the driver's events leave behind between batches.
@@ -3378,6 +3409,8 @@ struct Folded {
     prompted: bool,
     /// The agent gave a prompt back: its text.
     taken_back: Option<String>,
+    /// A take-back the agent refused: why, and whether the message's turn was stopped on the way.
+    not_taken: Option<(String, bool)>,
 }
 
 /// The session row's share of a batch.
@@ -3520,11 +3553,19 @@ fn fold(st: &mut FoldState, sid: Sid, base: &str, events: Vec<AgentEvent>, now: 
             }
             // The driver retracts the turn's items; the turn's end row and the saved message are
             // the daemon's own.
-            AgentEvent::TakenBack { prompt_id, text } => {
+            AgentEvent::TakenBack {
+                prompt_id,
+                text,
+                turn,
+            } => {
                 f.puts.push(Put::Remove(prompt_id));
-                f.puts.extend(st.last_end.take().map(Put::Remove));
+                // a message that only waited had no turn: the end row is the turn's before it
+                if turn {
+                    f.puts.extend(st.last_end.take().map(Put::Remove));
+                }
                 f.taken_back = Some(text);
             }
+            AgentEvent::TakeBackRefused { why, stopped, .. } => f.not_taken = Some((why, stopped)),
             AgentEvent::ItemCompleted {
                 id,
                 kind,
@@ -4706,6 +4747,7 @@ mod tests {
             AgentEvent::TakenBack {
                 prompt_id: ECHO.into(),
                 text: "1 to 300".into(),
+                turn: true,
             },
             AgentEvent::ItemRetracted { id: ECHO.into() },
             AgentEvent::ItemRetracted {
@@ -4726,6 +4768,7 @@ mod tests {
         let back = AgentEvent::TakenBack {
             prompt_id: "e2".into(),
             text: "held".into(),
+            turn: false,
         };
         apply_puts(&store, sid, fold(&mut st, sid, "x1", vec![back], 4).puts);
         assert_eq!(all(&store), []);
