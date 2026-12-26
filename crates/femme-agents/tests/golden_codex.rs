@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use common::{fixture_dir, golden, replay, spool_lines};
 use femme_agents::codex::{self, CodexDriver};
 use femme_agents::{AgentEvent, AgentStatus, Driver, Error, Launch, Out, StopReason};
-use femme_agents::ChatgptTokens;
+use femme_agents::{Attach, ChatgptTokens};
 use femme_proto::rpc::{Answer, PromptHow};
 use femme_proto::state::{ItemKind, ItemStatus};
 use proptest::prelude::*;
@@ -1120,12 +1120,44 @@ fn initialize_asks_for_the_experimental_api_the_account_switch_needs() {
     );
 }
 
+/// [`inited`], with its thread.
+fn threaded() -> (CodexDriver, Out, u64) {
+    let (mut d, mut out) = (CodexDriver::new(), Out::default());
+    d.on_start(
+        &Launch {
+            cwd: "/w".into(),
+            ..Launch::default()
+        },
+        &mut out,
+    );
+    let init = written(&mut out)[0]["id"].clone();
+    let mut off = 0;
+    let (_, w) = feed(&mut d, &mut off, json!({"id": init, "result": {}}));
+    // on the login of `auth.json`: none is sent ahead of the thread, nor taken before it is there
+    assert_eq!(w[1]["method"], "thread/start");
+    assert!(d.set_account(&tokens(), &mut out).is_err());
+    let thread = json!({"id": w[1]["id"], "result": {"thread": {"id": "t1"}}});
+    feed(&mut d, &mut off, thread);
+    (d, out, off)
+}
+
+fn answer(
+    d: &mut CodexDriver,
+    off: &mut u64,
+    id: u64,
+    taken: bool,
+) -> (Vec<AgentEvent>, Vec<Value>) {
+    let mut v = json!({"id": id, "result": {"type": "chatgptAuthTokens"}});
+    if !taken {
+        v = json!({"id": id, "error": {"message": "invalid token"}});
+    }
+    feed(d, off, v)
+}
+
 #[test]
 fn a_switch_logs_the_process_in_with_the_tokens_and_a_refusal_leaves_no_token() {
-    let (mut d, mut out) = (CodexDriver::new(), Out::default());
-    assert!(d.set_account(&tokens(), &mut out).is_err(), "before initialize");
-    let (mut d, mut out, mut off) = inited();
-    d.set_account(&tokens(), &mut out).unwrap();
+    let (mut d, mut out, mut off) = threaded();
+    let request = d.set_account(&tokens(), &mut out).unwrap();
     let w = written(&mut out);
     assert_eq!(w.len(), 1, "{w:?}");
     assert_eq!(w[0]["method"], "account/login/start");
@@ -1134,43 +1166,146 @@ fn a_switch_logs_the_process_in_with_the_tokens_and_a_refusal_leaves_no_token() 
         json!({"type": "chatgptAuthTokens", "accessToken": "AT-secret",
                "chatgptAccountId": "acc-2", "chatgptPlanType": "plus"})
     );
-    let (ev, _) = feed(
-        &mut d,
-        &mut off,
-        json!({"id": w[0]["id"], "result": {"type": "chatgptAuthTokens"}}),
+    let (ev, _) = answer(&mut d, &mut off, request, true);
+    assert_eq!(
+        ev,
+        [AgentEvent::Account {
+            request,
+            taken: true
+        }]
     );
-    assert!(ev.is_empty(), "{ev:?}");
-    d.set_account(&tokens(), &mut out).unwrap();
-    let id = written(&mut out)[0]["id"].clone();
-    let (ev, _) = feed(
-        &mut d,
-        &mut off,
-        json!({"id": id, "error": {"message": "invalid token"}}),
+    let request = d.set_account(&tokens(), &mut out).unwrap();
+    let (ev, _) = answer(&mut d, &mut off, request, false);
+    assert_eq!(
+        ev[0],
+        AgentEvent::Account {
+            request,
+            taken: false
+        }
     );
-    assert!(!ev.is_empty());
+    assert_eq!(ev.len(), 2, "and a notice: {ev:?}");
     assert!(!format!("{ev:?}").contains("AT-secret"), "{ev:?}");
 }
 
+/// A message sent right after a switch (the one a usage limit stopped) waits for the login's answer,
+/// whatever that is, and not for ever.
 #[test]
-fn the_server_asks_for_tokens_and_gets_the_current_ones_or_a_refusal() {
-    let (mut d, mut out, mut off) = inited();
-    let ask = json!({"id": 77, "method": "account/chatgptAuthTokens/refresh",
-                     "params": {"reason": "unauthorized"}});
-    let (ev, w) = feed(&mut d, &mut off, ask);
-    assert!(ev.is_empty(), "{ev:?}");
-    assert_eq!(w[0]["id"], 77);
-    assert_eq!(w[0]["error"]["code"], -32001);
-    d.set_account(&tokens(), &mut out).unwrap();
+fn a_turn_waits_until_the_new_account_is_answered() {
+    for taken in [Some(true), Some(false), None] {
+        let (mut d, mut out, mut off) = threaded();
+        let request = d.set_account(&tokens(), &mut out).unwrap();
+        d.prompt("again", PromptHow::Queue, &mut out).unwrap();
+        let w = written(&mut out);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert_eq!(d.held_prompts().len(), 1);
+        let w = match taken {
+            Some(taken) => answer(&mut d, &mut off, request, taken).1,
+            None => {
+                d.login_given_up(&mut out);
+                written(&mut out)
+            }
+        };
+        assert_eq!(w[0]["method"], "turn/start");
+        if taken.is_none() {
+            let (ev, w) = answer(&mut d, &mut off, request, true);
+            assert_eq!(
+                ev,
+                [AgentEvent::Account {
+                    request,
+                    taken: true
+                }]
+            );
+            assert!(w.is_empty(), "{w:?}");
+        }
+    }
+}
+
+/// Two switches, the first given up: its late answer does not let the message go before the second's.
+#[test]
+fn a_late_answer_does_not_stand_for_the_next_switch() {
+    let (mut d, mut out, mut off) = threaded();
+    let first = d.set_account(&tokens(), &mut out).unwrap();
+    d.login_given_up(&mut out);
+    let second = d.set_account(&tokens(), &mut out).unwrap();
+    d.prompt("again", PromptHow::Queue, &mut out).unwrap();
     written(&mut out);
-    let ask = json!({"id": 78, "method": "account/chatgptAuthTokens/refresh",
-                     "params": {"reason": "unauthorized", "previousAccountId": "acc-1"}});
-    let (ev, w) = feed(&mut d, &mut off, ask);
-    assert!(ev.is_empty(), "{ev:?}");
-    assert_eq!(w[0]["id"], 78);
-    assert_eq!(
-        w[0]["result"],
-        json!({"accessToken": "AT-secret", "chatgptAccountId": "acc-2", "chatgptPlanType": "plus"})
+    let (_, w) = answer(&mut d, &mut off, first, true);
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(d.held_prompts().len(), 1);
+    let (_, w) = answer(&mut d, &mut off, second, true);
+    assert_eq!(w[0]["method"], "turn/start");
+}
+
+/// Codex says idle when a turn ends, also with the next one asked for: no rest, and no switch then.
+#[test]
+fn between_two_turns_it_is_not_at_rest() {
+    let (mut d, mut out, mut off) = threaded();
+    assert!(d.at_rest());
+    let turn = |m: &str, id: &str| json!({"method": m, "params": {"threadId": "t1", "turn": {"id": id, "status": "completed"}}});
+    feed(&mut d, &mut off, turn("turn/started", "u1"));
+    d.prompt("next", PromptHow::Queue, &mut out).unwrap();
+    let (_, w) = feed(&mut d, &mut off, turn("turn/completed", "u1"));
+    assert_eq!(w[0]["method"], "turn/start");
+    assert_eq!(d.status(), AgentStatus::Idle);
+    assert!(!d.at_rest());
+    assert!(d.set_account(&tokens(), &mut out).is_err());
+    feed(&mut d, &mut off, turn("turn/started", "u2"));
+    let id = w[0]["id"].clone();
+    feed(
+        &mut d,
+        &mut off,
+        json!({"id": id, "result": {"turn": {"id": "u2"}}}),
     );
+    feed(&mut d, &mut off, turn("turn/completed", "u2"));
+    assert!(d.at_rest());
+}
+
+/// A new daemon on a running codex: a switch reaches it although this daemon never shook its hand.
+#[test]
+fn a_switch_reaches_a_process_the_daemon_attached_to() {
+    let (mut d, mut out) = (CodexDriver::new(), Out::default());
+    let attach = Attach {
+        agent_sid: Some("t1".into()),
+        epoch: 1,
+        ..Attach::default()
+    };
+    d.attach(&Launch::default(), &attach, &mut out);
+    d.set_account(&tokens(), &mut out).unwrap();
+    assert_eq!(written(&mut out)[0]["method"], "account/login/start");
+}
+
+#[test]
+fn a_request_for_tokens_goes_to_the_daemon_and_its_answer_back() {
+    let (mut d, mut out, mut off) = inited();
+    let mut ask = |d: &mut CodexDriver, id: u64| {
+        let ask = json!({"id": id, "method": "account/chatgptAuthTokens/refresh",
+                         "params": {"reason": "unauthorized", "previousAccountId": "acc-2"}});
+        let (ev, w) = feed(d, &mut off, ask);
+        assert!(w.is_empty(), "{w:?}");
+        match &ev[..] {
+            [AgentEvent::TokensWanted { request }] => request.clone(),
+            _ => panic!("{ev:?}"),
+        }
+    };
+    let request = ask(&mut d, 77);
+    d.give_tokens(&request, None, &mut out);
+    let w = written(&mut out);
+    assert_eq!(
+        (&w[0]["id"], &w[0]["error"]["code"]),
+        (&json!(77), &json!(-32001))
+    );
+
+    let request = ask(&mut d, 78);
+    d.give_tokens(&request, Some(&tokens()), &mut out);
+    let given =
+        json!({"accessToken": "AT-secret", "chatgptAccountId": "acc-2", "chatgptPlanType": "plus"});
+    let w = written(&mut out);
+    assert_eq!((&w[0]["id"], &w[0]["result"]), (&json!(78), &given));
+
+    // no fresh ones: never the last given, which were just refused
+    let request = ask(&mut d, 79);
+    d.give_tokens(&request, None, &mut out);
+    assert_eq!(written(&mut out)[0]["error"]["code"], -32001);
 }
 
 #[test]
@@ -1186,4 +1321,132 @@ fn a_usage_limit_error_says_so_and_other_errors_do_not() {
                                       "codexErrorInfo": "internalServerError"}}});
     let (ev, _) = feed(&mut d, &mut off, other);
     assert!(!ev.contains(&AgentEvent::UsageLimit), "{ev:?}");
+}
+
+/// Runs the turn codex was just asked for (`asked`) as `id`, up to its end: well, or at a usage limit.
+fn turn(d: &mut CodexDriver, off: &mut u64, asked: &Value, id: &str, limited: bool) -> Vec<Value> {
+    assert_eq!(asked["method"], "turn/start", "{asked}");
+    let ok = json!({"id": asked["id"], "result": {"turn": {"id": id}}});
+    feed(d, off, ok);
+    let of = |status: &str| json!({"threadId": "t1", "turn": {"id": id, "status": status}});
+    feed(
+        d,
+        off,
+        json!({"method": "turn/started", "params": of("inProgress")}),
+    );
+    if limited {
+        let e = json!({"message": "usage limit reached", "codexErrorInfo": "usageLimitExceeded"});
+        let e = json!({"threadId": "t1", "turnId": id, "willRetry": false, "error": e});
+        feed(d, off, json!({"method": "error", "params": e}));
+    }
+    let end = of(if limited { "failed" } else { "completed" });
+    feed(d, off, json!({"method": "turn/completed", "params": end})).1
+}
+
+fn text_of(asked: &Value) -> &str {
+    asked["params"]["input"][0]["text"].as_str().unwrap()
+}
+
+/// A turn that ends at a usage limit: what waits is held back until the chat has decided, then the
+/// message that failed goes first, and only once more.
+#[test]
+fn a_usage_limit_holds_the_queue_back_until_the_chat_has_decided() {
+    let (mut d, mut out, mut off) = threaded();
+    d.prompt("A", PromptHow::Queue, &mut out).unwrap();
+    d.prompt("B", PromptHow::Queue, &mut out).unwrap();
+    let w = written(&mut out);
+    assert_eq!((w.len(), text_of(&w[0])), (1, "A"));
+    assert_eq!(turn(&mut d, &mut off, &w[0], "u1", true), [] as [Value; 0]);
+    // neither B nor a message that comes now goes out; a switch may
+    d.prompt("C", PromptHow::Queue, &mut out).unwrap();
+    assert!(written(&mut out).is_empty());
+    assert!(d.parked() && d.at_rest());
+    d.set_account(&tokens(), &mut out).unwrap();
+    let id = written(&mut out)[0]["id"].clone();
+    let (_, w) = feed(&mut d, &mut off, json!({"id": id, "result": {}}));
+    assert!(w.is_empty(), "{w:?}");
+    assert!(d.unpark(true, &mut out));
+    let w = written(&mut out);
+    assert_eq!((w.len(), text_of(&w[0])), (1, "A"));
+    assert!(!d.at_rest());
+    // the second limit is the last: A does not go out a third time
+    assert!(turn(&mut d, &mut off, &w[0], "u2", true).is_empty());
+    assert!(!d.unpark(true, &mut out));
+    let w = written(&mut out);
+    assert_eq!((w.len(), text_of(&w[0])), (1, "B"));
+    let w = turn(&mut d, &mut off, &w[0], "u3", false);
+    assert_eq!((w.len(), text_of(&w[0])), (1, "C"));
+    assert!(turn(&mut d, &mut off, &w[0], "u4", false).is_empty());
+    assert!(d.at_rest() && !d.parked());
+}
+
+/// Without a switch what waits goes on in its order, and the message that failed does not go again.
+#[test]
+fn a_usage_limit_without_a_switch_lets_the_queue_go_on() {
+    let (mut d, mut out, mut off) = threaded();
+    d.prompt("A", PromptHow::Queue, &mut out).unwrap();
+    d.prompt("B", PromptHow::Queue, &mut out).unwrap();
+    let w = written(&mut out);
+    turn(&mut d, &mut off, &w[0], "u1", true);
+    assert!(!d.unpark(false, &mut out));
+    assert_eq!(text_of(&written(&mut out)[0]), "B");
+    assert!(!d.unpark(true, &mut out));
+    assert!(written(&mut out).is_empty());
+}
+
+/// The process ends before the message went out again: it is first of what the next one gets.
+#[test]
+fn a_message_on_its_way_out_again_outlives_the_process() {
+    let (mut d, mut out, mut off) = threaded();
+    d.prompt("A", PromptHow::Queue, &mut out).unwrap();
+    d.prompt("B", PromptHow::Queue, &mut out).unwrap();
+    let w = written(&mut out);
+    turn(&mut d, &mut off, &w[0], "u1", true);
+    d.set_account(&tokens(), &mut out).unwrap();
+    d.unpark(true, &mut out);
+    let held: Vec<String> = d.held_prompts().into_iter().map(|h| h.text).collect();
+    assert_eq!(held, ["A", "B"]);
+    let ev = d.on_exit(Some(1));
+    let dropped = ev.iter().filter_map(|e| match e {
+        AgentEvent::PromptDropped { text, .. } => Some(text.as_str()),
+        _ => None,
+    });
+    assert_eq!(dropped.collect::<Vec<_>>(), ["A", "B"]);
+    assert!(!d.parked());
+}
+
+/// A message codex refuses to start a turn for does not count as one that runs.
+#[test]
+fn a_refused_turn_leaves_the_chat_at_rest() {
+    let (mut d, mut out, mut off) = threaded();
+    d.prompt("A", PromptHow::Queue, &mut out).unwrap();
+    assert!(!d.at_rest());
+    let id = written(&mut out)[0]["id"].clone();
+    let no = json!({"id": id, "error": {"code": -32600, "message": "no"}});
+    feed(&mut d, &mut off, no);
+    assert!(d.at_rest());
+    d.set_account(&tokens(), &mut out).unwrap();
+}
+
+/// The switch the last daemon sent and had no answer to: nothing goes out before it comes.
+#[test]
+fn an_open_switch_outlives_the_daemon() {
+    let (mut d, mut out) = (CodexDriver::new(), Out::default());
+    let attach = Attach {
+        agent_sid: Some("t1".into()),
+        epoch: 3,
+        ..Default::default()
+    };
+    d.attach(&Launch::default(), &attach, &mut out);
+    d.login_open(77);
+    d.prompt("A", PromptHow::Queue, &mut out).unwrap();
+    assert!(written(&mut out).is_empty());
+    let mut off = 0;
+    let (ev, w) = feed(&mut d, &mut off, json!({"id": 77, "result": {}}));
+    let yes = AgentEvent::Account {
+        request: 77,
+        taken: true,
+    };
+    assert!(ev.contains(&yes), "{ev:?}");
+    assert_eq!(text_of(&w[0]), "A");
 }
