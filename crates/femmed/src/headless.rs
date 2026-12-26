@@ -4057,6 +4057,20 @@ impl Daemon {
         self.task_head(sid)?.stop_task(task_id).await
     }
 
+    /// Stops the session's turn and every background agent of it: for a stop that must end the
+    /// work, not only the turn (the scheduler's pause at the usage cap). A plain stop spares the
+    /// agents. An agent that is not stopped is logged; the turn's stop is what the caller hears of.
+    pub async fn stop_with_agents(&self, sid: Sid) -> Result<(), CoreError> {
+        self.interrupt_session(sid).await?;
+        let tasks = self.session(sid)?.bg_tasks;
+        for t in tasks.iter().filter(|t| t.task_type == "local_agent") {
+            if let Err(e) = self.stop_task(sid, &t.task_id).await {
+                tracing::warn!(%sid, task = t.task_id, %e, "a background agent was not stopped");
+            }
+        }
+        Ok(())
+    }
+
     /// `Req::TaskOutput`: the end of the task's output and whether there was more before it;
     /// `NotFound` when Claude has no such shell or Monitor.
     pub async fn task_output(&self, sid: Sid, task_id: &str) -> Result<(String, bool), CoreError> {

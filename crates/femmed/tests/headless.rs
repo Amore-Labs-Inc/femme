@@ -277,68 +277,73 @@ async fn a_question_blocks_the_session_until_an_answer_and_the_first_answer_wins
     d.close_session(sid).await.unwrap();
 }
 
+/// The ids of the chat's background agents, once there are `n` of them.
+async fn agents(d: &Daemon, sid: Sid, n: usize) -> Vec<String> {
+    let t0 = Instant::now();
+    loop {
+        let row = d
+            .store
+            .read(|c| femme_store::sessions::get_session(c, sid))
+            .unwrap()
+            .unwrap();
+        let ids: Vec<String> = row
+            .bg_tasks
+            .into_iter()
+            .filter(|t| t.task_type == "local_agent")
+            .map(|t| t.task_id)
+            .collect();
+        if ids.len() == n {
+            return ids;
+        }
+        assert!(
+            t0.elapsed() < Duration::from_secs(20),
+            "{} background agents, not {n}",
+            ids.len()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// A chat with two background agents at work and a turn that streams.
+async fn two_agents_and_a_turn(b: &Box_, d: &Daemon) -> Sid {
+    let s = d.create_session(headless(&b.home())).await.unwrap();
+    let (sid, pane) = (s.sid, pane_of(&s));
+    let idle = || {
+        wait_for(d, sid, "idle", |s| {
+            s.is_some_and(|s| s.status == SessionStatus::Idle)
+        })
+    };
+    idle().await;
+    for n in 1..=2 {
+        d.prompt(&pane, "bgagent").await.unwrap();
+        agents(d, sid, n).await;
+        wait_items(d, sid, "the turn's end", |v| {
+            v.iter().filter(|i| i.kind == ItemKind::TurnEnd).count() == n
+        })
+        .await;
+        idle().await;
+    }
+    d.prompt(&pane, "slow").await.unwrap();
+    wait_for(d, sid, "working", |s| {
+        s.is_some_and(|s| s.status == SessionStatus::Working)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    sid
+}
+
 /// Claude 2.1.358, an app that says it can stop single tasks: a stop ends the turn and nothing
 /// else. The background agents work on, and `Req::TaskStop` ends the one it names.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_ends_the_turn_and_a_task_stop_ends_one_background_agent() {
     let b = Box_::new();
     let (d, _stop) = b.start(None).await;
-    let s = d.create_session(headless(&b.home())).await.unwrap();
-    let (sid, pane) = (s.sid, pane_of(&s));
+    let sid = two_agents_and_a_turn(&b, &d).await;
     let idle = || {
         wait_for(&d, sid, "idle", |s| {
             s.is_some_and(|s| s.status == SessionStatus::Idle)
         })
     };
-    // the chat's background agents, once there are `n` of them
-    let agents = |n: usize| {
-        let d = &d;
-        async move {
-            let t0 = Instant::now();
-            loop {
-                let row = d
-                    .store
-                    .read(|c| femme_store::sessions::get_session(c, sid))
-                    .unwrap()
-                    .unwrap();
-                let ids: Vec<String> = row
-                    .bg_tasks
-                    .into_iter()
-                    .filter(|t| t.task_type == "local_agent")
-                    .map(|t| t.task_id)
-                    .collect();
-                if ids.len() == n {
-                    return ids;
-                }
-                assert!(
-                    t0.elapsed() < Duration::from_secs(20),
-                    "{} background agents, not {n}",
-                    ids.len()
-                );
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        }
-    };
-    idle().await;
-    for n in 1..=2 {
-        d.prompt(&pane, "bgagent").await.unwrap();
-        agents(n).await;
-        wait_items(&d, sid, "the turn's reply", |v| {
-            v.iter()
-                .filter(|i| i.kind == ItemKind::TurnEnd && i.status == ItemStatus::Completed)
-                .count()
-                == n
-        })
-        .await;
-        idle().await;
-    }
-
-    d.prompt(&pane, "slow").await.unwrap();
-    wait_for(&d, sid, "working", |s| {
-        s.is_some_and(|s| s.status == SessionStatus::Working)
-    })
-    .await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
     d.interrupt(sid).await.unwrap();
     idle().await;
     let v = items(&d, sid);
@@ -349,13 +354,35 @@ async fn a_stop_ends_the_turn_and_a_task_stop_ends_one_background_agent() {
     assert!(!text_of(slow).contains("tick 50"), "{:#?}", shape(&v));
     // the list an agent's end would send has had its time
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let both = agents(2).await;
+    let both = agents(&d, sid, 2).await;
 
     d.stop_task(sid, &both[0]).await.unwrap();
-    assert_eq!(agents(1).await, both[1..]);
+    assert_eq!(agents(&d, sid, 1).await, both[1..]);
     let stopped = |i: &&Item| i.kind == ItemKind::Event && i.preview.ends_with(": stopped");
     let v = wait_items(&d, sid, "its row", |v| v.iter().any(|i| stopped(&i))).await;
     assert_eq!(v.iter().filter(stopped).count(), 1, "{:#?}", shape(&v));
+    d.close_session(sid).await.unwrap();
+}
+
+/// The scheduler's pause at the usage cap must end the work: the turn, and each background
+/// agent, which a stop alone leaves running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pause_for_the_cap_stops_the_turn_and_each_background_agent() {
+    let b = Box_::new();
+    let (d, _stop) = b.start(None).await;
+    let sid = two_agents_and_a_turn(&b, &d).await;
+    d.stop_with_agents(sid).await.unwrap();
+    agents(&d, sid, 0).await;
+    let stopped = |i: &&Item| i.kind == ItemKind::Event && i.preview.ends_with(": stopped");
+    let v = wait_items(&d, sid, "both rows", |v| {
+        v.iter().filter(|i| stopped(i)).count() == 2
+    })
+    .await;
+    let slow = v
+        .iter()
+        .find(|i| i.kind == ItemKind::AssistantMessage && text_of(i).contains("tick 1"))
+        .unwrap();
+    assert!(!text_of(slow).contains("tick 50"), "{:#?}", shape(&v));
     d.close_session(sid).await.unwrap();
 }
 

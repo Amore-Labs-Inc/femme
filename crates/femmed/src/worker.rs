@@ -118,10 +118,11 @@ async fn carry_out(
         } => {
             // worker.sh sent Esc; a headless agent is interrupted through its driver. One that
             // refuses (replaying, switching mode, starting) leaves the issue as it is: while the
-            // agent works over the cap the next pass plans the pause again.
+            // agent works over the cap the next pass plans the pause again. Its background agents
+            // are stopped too: a stop alone spares them, and they would go on spending.
             if let Some(s) = agent_of(issue) {
                 if s.mode == Mode::Headless {
-                    d.interrupt(s.sid).await?;
+                    d.stop_with_agents(s.sid).await?;
                 } else {
                     d.input(&pane_of(s), b"\x1b").await?;
                 }
