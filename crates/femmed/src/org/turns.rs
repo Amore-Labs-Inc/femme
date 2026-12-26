@@ -60,6 +60,16 @@ impl Asked {
     }
 }
 
+impl With {
+    /// The user does not see that message: a worker's report, or a check of their own work.
+    pub(super) fn is_unseen(&self) -> bool {
+        matches!(self.kind, Asked::Report | Asked::Checked(_))
+    }
+}
+
+/// What is said of a message whose answer stands elsewhere.
+pub(super) const TOGETHER: &str = "it answered this together with a later message";
+
 /// How a turn ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum End {
@@ -98,6 +108,22 @@ pub(super) struct Turn {
     pub end: Option<End>,
     /// Nothing more will be said to it: the turn ended, a newer message was read, or the chat rests.
     pub over: bool,
+    /// The agent process that read it, where it has a name ([`crate::sent::run_of`]).
+    run: Option<String>,
+    /// The one its turn ended in.
+    ended_in: Option<String>,
+    /// Read together with later messages, and answered in one go under the last of them.
+    pub with: Option<With>,
+    /// What it said is the answer to a message of the user's before it, and is shown there.
+    pub lent: bool,
+}
+
+/// The message that has the answer of an earlier one too.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct With {
+    pub item: String,
+    pub kind: Asked,
+    pub said: Vec<Line>,
 }
 
 impl Turn {
@@ -110,9 +136,11 @@ impl Turn {
     pub(super) fn why(&self) -> String {
         match &self.end {
             _ if self.failed => "it did not get the message".to_owned(),
+            _ if self.with.is_some() => TOGETHER.to_owned(),
             Some(End::Error(e)) => e.clone(),
             Some(End::Stopped) => "it was stopped".to_owned(),
-            _ => "it ended its turn without a word".to_owned(),
+            Some(End::Well) => "it ended its turn without a word".to_owned(),
+            None => "it read this, and no answer to it is recorded".to_owned(),
         }
     }
 
@@ -162,7 +190,7 @@ fn end_of(b: &Value) -> End {
 pub(super) fn turns(d: &Daemon, sid: Sid, want: usize, since: u64) -> Vec<Turn> {
     // newest first while reading
     let mut out: Vec<Turn> = Vec::new();
-    let (mut said, mut end) = (Vec::<Line>::new(), None);
+    let (mut said, mut end) = (Vec::<Line>::new(), None::<Ended>);
     let (mut before, mut read) = (None, 0);
     'pages: while read < LOOK {
         let page = d
@@ -191,7 +219,8 @@ pub(super) fn turns(d: &Daemon, sid: Sid, want: usize, since: u64) -> Vec<Turn> 
                 }
                 // one with something said after it is an older turn's: the chat went on by itself
                 ItemKind::TurnEnd if said.is_empty() && end.is_none() => {
-                    end = Some(end_of(&body(d, i)));
+                    let b = body(d, i);
+                    end = Some((end_of(&b), b["run"].as_str().map(str::to_owned)));
                 }
                 ItemKind::Event => {
                     let Some(row) = crate::sent::read_row(i) else {
@@ -200,7 +229,9 @@ pub(super) fn turns(d: &Daemon, sid: Sid, want: usize, since: u64) -> Vec<Turn> 
                     let row = d.store.read(|c| get_item(c, sid, &row)).ok().flatten();
                     if let Some(row) = row {
                         let taken = (std::mem::take(&mut said), end.take());
-                        out.push(turn(d, &row, Some(i.seq), taken));
+                        let mut t = turn(d, &row, Some(i.seq), taken);
+                        t.run = body(d, i)["run"].as_str().map(str::to_owned);
+                        out.push(t);
                     }
                 }
                 ItemKind::UserMessage | ItemKind::PeerMessage => {
@@ -237,16 +268,67 @@ pub(super) fn turns(d: &Daemon, sid: Sid, want: usize, since: u64) -> Vec<Turn> 
         .into_iter()
         .rev()
         .partition(|t| t.read.is_none() && !t.failed);
+    join(&mut all);
     all.extend(waiting);
     all
 }
+
+/// An agent that finds several messages waiting reads them in one go and answers them in one: the
+/// answer stands under the last, and the ones before it get what became of that one. Only where one
+/// process provably did all of it: a box that went down in between leaves the same picture, a
+/// message read and a newer one answered, and that first one nobody answered. A command has no read
+/// mark, so no process either.
+fn join(all: &mut [Turn]) {
+    let read: Vec<usize> = (0..all.len()).filter(|&i| all[i].read.is_some()).collect();
+    // from the newest on, so that the message after this one is settled already
+    for w in (1..read.len()).rev() {
+        let (a, b) = (&all[read[w - 1]], &all[read[w]]);
+        if !a.said.is_empty() || a.end.is_some() || a.run.is_none() || a.run != b.run {
+            continue;
+        }
+        // the process was still there after what it said to `b`
+        let next = read.get(w + 1).map(|&i| &all[i].run);
+        let same = b.ended_in == b.run || next == Some(&b.run);
+        let (mut over, mut with) = (true, None);
+        let mut ended = None;
+        if b.with.is_some() {
+            with = b.with.clone();
+        } else if !b.over {
+            over = false;
+        } else if same && matches!(b.end, Some(End::Stopped | End::Error(_))) || b.said.is_empty() {
+            ended = b.end.clone().filter(|_| same).map(|e| (e, b.run.clone()));
+        } else if same {
+            with = Some(With {
+                item: b.item.clone(),
+                kind: b.kind.clone(),
+                said: b.said.clone(),
+            });
+        }
+        let a = &mut all[read[w - 1]];
+        (a.over, a.with) = (over, with);
+        if let Some((end, run)) = ended {
+            (a.end, a.ended_in) = (Some(end), run);
+        }
+    }
+    let asked = all.iter().filter(|t| t.kind == Asked::User);
+    let with: Vec<With> = asked.filter_map(|t| t.with.clone()).collect();
+    for w in with.iter().filter(|w| w.is_unseen()) {
+        for t in all.iter_mut().filter(|t| t.item == w.item) {
+            t.lent = true;
+        }
+    }
+}
+
+/// How a turn ended, and the process it ended in.
+type Ended = (End, Option<String>);
 
 fn turn(
     d: &Daemon,
     i: &Item,
     read: Option<u64>,
-    (mut said, end): (Vec<Line>, Option<End>),
+    (mut said, end): (Vec<Line>, Option<Ended>),
 ) -> Turn {
+    let (end, ended_in) = end.map_or((None, None), |(end, run)| (Some(end), run));
     said.reverse();
     let b = body(d, i);
     let asked = text_in(&b, i);
@@ -266,5 +348,9 @@ fn turn(
         said,
         end,
         over: false,
+        run: None,
+        ended_in,
+        with: None,
+        lent: false,
     }
 }
