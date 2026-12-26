@@ -79,7 +79,8 @@ seat's `key`, or `fight`, the default), so it survives a restart and stays until
   its chat and nothing starts by itself. A message to it, or one still waiting there, says at once that
   it did not get it and why (a round's side too), and is kept with the button. `say it again` starts
   the lead once for that message, also after a restart of the daemon; if that does not help, the
-  message says so again and nothing more is tried until the next press.
+  message says so again and nothing more is tried until the next press. A message typed into that
+  lead's own chat does not start it: it is refused with the reason and the way to the button.
 - A lead that finds several messages waiting may read them in one go and answer them in one. The
   answer stands under the last; the ones before it say "Answered together with your next message"
   and lead there, and until then they are at work like that one. If it ends in an error, a stop or

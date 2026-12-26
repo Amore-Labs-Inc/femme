@@ -197,8 +197,9 @@ struct Pending {
     /// The request, to a chat; `None` to somebody of the org, whose messages
     /// [`crate::org::unsure`] knows again.
     req: Option<Req>,
-    /// It went out as a second try ([`draft::Lost`]): its stored message may be there already.
-    again: bool,
+    /// It went out as a second try ([`draft::Lost`]): its stored message may be there already. When
+    /// the first try got no answer: the daemon may know its id from then on.
+    again: Option<std::time::SystemTime>,
     /// Whether the session was working when the prompt went out: a `/` command sent then waits for
     /// that turn. Read at the send, not when the daemon answers, because by then the daemon has
     /// marked the session working for the command's own turn, and there is nothing to wait for.
@@ -1609,7 +1610,7 @@ impl Composer {
             how,
         };
         let took = took.filter(|_| lost.is_none());
-        let again = lost.is_some();
+        let again = lost.as_ref().map(|l| l.at);
         let (shown, req) = lost.map_or_else(|| (OpId::new(), new), |l| (l.op, l.req));
         net.update(cx, |net, cx| {
             cx.notify();
@@ -1706,7 +1707,7 @@ impl Composer {
         let unanswered = matches!(&result, Err(why) if why == UNANSWERED);
         // A `/` command is the agent's business: the daemon stores no message for it.
         let slash = pending.text.trim_start().starts_with('/');
-        if result.is_err() || slash || pending.again {
+        if result.is_err() || slash || pending.again.is_some() {
             if let Some(net) = &self.net {
                 let held = net.update(cx, |net, cx| {
                     let held = net.model.outbox.forget(pending.sid, pending.shown);
@@ -1806,7 +1807,7 @@ impl Composer {
         };
         let (came, comes) = tokio::sync::oneshot::channel();
         let op = pending.shown;
-        let at = std::time::SystemTime::now();
+        let at = pending.again.unwrap_or_else(std::time::SystemTime::now);
         draft.lost = Some(draft::Lost { op, req, at, came });
         cx.spawn_in(window, async move |this, cx| {
             if comes.await.is_ok() {

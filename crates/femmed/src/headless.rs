@@ -608,6 +608,10 @@ impl Daemon {
     }
 }
 
+/// Why a message in a lead's own chat did not reach it: only its button starts a lead that gave up.
+const LEAD_STOPPED: &str = "this lead stopped and did not start again, so it did not get this \
+    message. Send it from the org chart: \"say it again\" there starts it.";
+
 /// Why a message did not reach a chat whose process did not start.
 const NOT_STARTED: &str =
     "the chat did not start, so it did not get this message. Send it again to try once more.";
@@ -1132,7 +1136,10 @@ impl Actor {
         self.wake(d).await;
         // each message to a chat that gave up asks for one more try. Not so a lead's, which has a
         // button for it ([`Daemon::start_again`])
-        if self.gave_up(d) && self.moving.is_none() && !crate::org::is_lead(d, self.sid) {
+        if self.gave_up(d) && self.moving.is_none() {
+            if crate::org::is_lead(d, self.sid) {
+                return Err(CoreError::Internal(LEAD_STOPPED.into()));
+            }
             let _ = self.start_again(d).await;
             if self.failed {
                 return Err(CoreError::Internal(NOT_STARTED.into()));
@@ -6256,6 +6263,8 @@ mod tests {
             let failed = rig.d.session(SID).unwrap().status == SessionStatus::Failed;
             // a process can start by now
             assert_eq!((r.is_err(), failed), (lead, lead), "{r:?}");
+            let why = r.err().map(|e| e.to_string());
+            assert_eq!(why.as_deref(), lead.then_some(LEAD_STOPPED));
             assert_eq!(rig.a.saved.asleep, lead && asleep);
             assert_eq!(rig.a.failed, lead);
         }

@@ -306,3 +306,28 @@ fn after_a_day_the_daemon_does_not_know_it_again(cx: &mut TestAppContext) {
     assert_eq!(r.holds().1, Some(UNANSWERED.into()));
     assert_ne!(r.send(PromptHow::Queue), first);
 }
+
+/// The daemon counts its day from the first try, so a second one that gets no answer either does
+/// not make the promise last longer.
+#[gpui::test]
+fn a_second_try_does_not_make_the_day_longer(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.write("yes");
+    let first = r.send(PromptHow::Queue);
+    r.times_out();
+    let sid = r.sid;
+    let half = draft::KNOWN / 2 + std::time::Duration::from_secs(1);
+    let older = |r: &mut Rig| {
+        r.composer.update(r.cx, |c, _| {
+            let lost = c.drafts.get_mut(sid).unwrap().lost.as_mut().unwrap();
+            lost.at -= half;
+        });
+    };
+    older(&mut r);
+    assert_eq!(r.send(PromptHow::Queue), first);
+    r.times_out();
+    assert_ne!(r.holds().1, Some(UNANSWERED.into()), "still the same one");
+    older(&mut r);
+    assert_eq!(r.holds().1, Some(UNANSWERED.into()));
+    assert_ne!(r.send(PromptHow::Queue), first);
+}

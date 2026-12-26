@@ -130,7 +130,7 @@ pub(crate) fn plain(why: String) -> String {
 
 /// A chat that takes no message now, for which the daemon has only a code.
 const NOT_NOW: &str =
-    "The chat takes no message right now: it is starting, or waits for your answer to a question.";
+    "The chat takes no message right now: it is starting or switching, or waits for your answer to a question.";
 
 /// The daemon's refusal in its words: the code before them is for programs.
 pub(crate) fn refused(why: &RequestError) -> String {

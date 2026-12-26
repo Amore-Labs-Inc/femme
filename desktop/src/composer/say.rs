@@ -77,7 +77,7 @@ impl Composer {
             ids: out.ids,
             shown: OpId::new(),
             req: None,
-            again: false,
+            again: None,
             working: false,
         };
         cx.spawn_in(window, async move |this, cx| {

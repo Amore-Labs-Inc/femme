@@ -305,7 +305,7 @@ impl Lost {
 pub struct Lost {
     pub op: OpId,
     pub req: Req,
-    /// When no answer had come.
+    /// When no answer had come to the first try: a later one does not make the daemon know it longer.
     pub at: SystemTime,
     /// Told when its stored message comes after all.
     pub came: oneshot::Sender<()>,
