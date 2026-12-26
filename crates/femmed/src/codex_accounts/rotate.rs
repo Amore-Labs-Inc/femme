@@ -97,6 +97,7 @@ impl CodexAccounts {
         let Ok(rt) = tokio::runtime::Handle::try_current() else {
             return;
         };
+        tracing::info!("codex accounts: {}", self.logins_that_name_their_user());
         let weak = Arc::downgrade(self);
         rt.spawn(async move {
             loop {

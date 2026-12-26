@@ -30,6 +30,22 @@ pub fn expires_soon(access: &str, now: i64) -> bool {
     }
 }
 
+/// The ChatGPT user a login is of, as its tokens say. An empty name is no name.
+pub(super) fn user_of(t: &store::Tokens) -> Option<String> {
+    let of = |jwt: &str| {
+        let auth = claims(jwt)?["https://api.openai.com/auth"].take();
+        ["chatgpt_user_id", "user_id"]
+            .iter()
+            .filter_map(|k| auth[k].as_str())
+            .find(|id| !id.trim().is_empty())
+            .map(str::to_owned)
+    };
+    t.id_token
+        .as_deref()
+        .and_then(of)
+        .or_else(|| of(&t.access_token))
+}
+
 /// The email and plan of an id token: `email`, and `chatgpt_plan_type` under the OpenAI auth claim.
 pub fn identity(id_token: &str) -> (Option<String>, Option<String>) {
     let c = claims(id_token).unwrap_or(Value::Null);
@@ -162,5 +178,31 @@ impl CodexAccounts {
         if self.load().book.active == Some(n) {
             self.bump();
         }
+    }
+}
+
+impl CodexAccounts {
+    /// How many stored logins there are, how many of them name their ChatGPT user, and whether the
+    /// box's own does. Counts only, for the log at the daemon's start: never whose they are.
+    pub(super) fn logins_that_name_their_user(&self) -> String {
+        let names = |auth: &Value| store::tokens_of(auth).is_some_and(|t| user_of(&t).is_some());
+        let numbers: Vec<u32> = {
+            let st = self.load();
+            st.book.accounts.iter().map(|a| a.number).collect()
+        };
+        let named = numbers
+            .iter()
+            .filter_map(|n| store::read_auth(&store::auth_path(&self.root, *n)).ok())
+            .filter(&names)
+            .count();
+        let own = match store::read_home_auth(&self.home) {
+            None => "there is no login on the box",
+            Some(auth) if names(&auth) => "the box's login names its user",
+            Some(_) => "the box's login does not name its user",
+        };
+        format!(
+            "{} stored accounts, {named} name their user; {own}",
+            numbers.len()
+        )
     }
 }

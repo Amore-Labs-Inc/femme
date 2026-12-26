@@ -698,3 +698,37 @@ async fn a_hold_ends_when_its_account_is_out() {
     let v = f.ca.view();
     assert!(v["hold"].is_null() && v["hold_ended"].is_null());
 }
+
+/// The line in the log at the start: how many logins name their user, in numbers, and nothing of theirs.
+#[test]
+fn the_start_says_in_numbers_how_many_logins_name_their_user() {
+    let f = fixture();
+    assert_eq!(
+        f.ca.logins_that_name_their_user(),
+        "0 stored accounts, 0 name their user; there is no login on the box"
+    );
+    let f = fixture();
+    let of = |claims: Value| {
+        let mut a = login("acc-a", "r-a", 0, "a@example.com", "2026-01-01T00:00:00Z");
+        a["tokens"]["id_token"] = json!(jwt(json!({"https://api.openai.com/auth": claims})));
+        a
+    };
+    // Account 1 is the box's own login, adopted at the first look: it names nobody.
+    f.put_home(&of(json!({"chatgpt_user_id": "", "user_id": ""})));
+    assert_eq!(
+        f.ca.logins_that_name_their_user(),
+        "1 stored accounts, 0 name their user; the box's login does not name its user"
+    );
+    for named in [
+        json!({"chatgpt_user_id": "user-x"}),
+        json!({"user_id": "user-x"}),
+        json!({"chatgpt_user_id": "", "user_id": "user-x"}),
+    ] {
+        f.put_home(&of(named));
+        store::write_private(&store::auth_path(&f.root, 1), &pretty(&f.home_auth())).unwrap();
+        assert_eq!(
+            f.ca.logins_that_name_their_user(),
+            "1 stored accounts, 1 name their user; the box's login names its user"
+        );
+    }
+}
