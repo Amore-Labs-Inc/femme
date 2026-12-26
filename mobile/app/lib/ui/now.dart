@@ -10,6 +10,7 @@ import 'chat/media.dart' show ChatScope;
 import 'chat/question.dart' show QuestionBody;
 import 'femme.dart';
 import 'new_chat.dart';
+import 'pushes_line.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -386,6 +387,7 @@ class _NowTabState extends State<NowTab> {
         child: const Icon(CupertinoIcons.add, semanticLabel: 'New chat'),
       ),
       slivers: [
+        const SliverToBoxAdapter(child: PushesLine()),
         if (nothingWaits)
           SliverToBoxAdapter(
             child: Padding(
