@@ -1719,7 +1719,8 @@ impl Composer {
                 draft.tried = None;
                 draft.notice = slash::queued_notice(working, &text);
                 let gone = draft.sent(&ids);
-                if draft.text == text {
+                let parked = draft.text == text;
+                if parked {
                     draft.text.clear();
                 }
                 // Kept until the next prompt goes: Esc may take this one back, chips and all.
@@ -1732,6 +1733,10 @@ impl Composer {
                     for chip in &old.chips {
                         self.previews.borrow_mut().forget(chip.id);
                     }
+                }
+                // Not on show: the copy on disk goes here, or it is back in the input on return.
+                if parked && (self.session != Some(sid) || self.reload) {
+                    self.keep(sid, "");
                 }
                 // Only what was sent goes: text typed while the prompt was on its way stays.
                 if let (true, Some(input)) = (self.session == Some(sid), &self.input) {

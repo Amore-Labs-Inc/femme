@@ -198,6 +198,19 @@ mod tests {
             self.cx.run_until_parked();
         }
 
+        /// The user goes to the draft of `sid`.
+        fn go(&mut self, sid: Sid) {
+            let composer = self.composer.clone();
+            self.cx.update(|window, cx| {
+                composer.update(cx, |c, cx| {
+                    c.set_session(Some(sid), cx);
+                    let input = c.input.clone().unwrap();
+                    c.sync_input(&input, window, cx);
+                })
+            });
+            self.cx.run_until_parked();
+        }
+
         /// The user presses Enter.
         fn send(&mut self) {
             let (sid, composer) = (self.sid, self.composer.clone());
@@ -259,6 +272,37 @@ mod tests {
         r.send();
         assert_eq!(r.holds(), (String::new(), None));
         assert_eq!(r.got(), ["yes"]);
+    }
+
+    #[gpui::test]
+    fn a_look_into_another_chat_does_not_make_it_a_new_message(cx: &mut TestAppContext) {
+        let mut r = Rig::new(cx);
+        r.far.borrow_mut().mute = true;
+        r.write("yes");
+        r.send();
+        r.go(Sid::new());
+        assert_eq!(r.holds().0, "");
+        r.go(r.sid);
+        assert_eq!(r.holds().0, "yes");
+        r.far.borrow_mut().mute = false;
+        r.send();
+        assert_eq!(r.got(), ["yes"]);
+    }
+
+    #[gpui::test]
+    fn a_message_that_shows_while_another_chat_is_open_is_gone_on_return(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("femme-say-{}", Sid::new()));
+        let mut r = Rig::new(cx);
+        r.composer.update(r.cx, |c, _| c.disk = Some(dir.clone()));
+        r.far.borrow_mut().mute = true;
+        r.write("yes");
+        r.send();
+        r.go(Sid::new());
+        r.poll();
+        r.go(r.sid);
+        let held = r.holds();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(held, (String::new(), None));
     }
 
     #[gpui::test]
