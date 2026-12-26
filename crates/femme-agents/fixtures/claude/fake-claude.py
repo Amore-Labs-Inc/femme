@@ -11,7 +11,16 @@
 #   bgtask headless only: a Bash call run as a foreground task (`task_started`) for 5 s; a
 #          `background_tasks` control request moves it to the background (claude 2.1.319): the
 #          result says so, the turn ends, and 1 s later the task's notification starts a turn
-#   (a `rewind_conversation` control request answers `rewound` with the named message's text)
+#   wait   headless only: a Bash call for 2 s. A user message written meanwhile waits behind it as
+#          in the CLI (claude 2.1.358): `queued` at once, read at the tool boundary (echoed with
+#          isReplay, `started`, "echo: <it>" in the reply, its uuid in the result). Until then a
+#          `cancel_async_message` control request takes it out: `cancelled` for its command, then
+#          `{"cancelled":true}`; for a message that was read or is unknown `{"cancelled":false}`.
+#          An interrupt ends the turn and the waiting messages run at once, as a turn of their own
+#   (a `rewind_conversation` control request answers `rewound` with the named message's text, but
+#   only between turns: while one runs, and after an interrupted turn's `result` until that
+#   prompt's `cancelled` is out 50 ms later, it answers `rewound:false`, `turn_running`. With
+#   `$HOME/claude.no-rewind` there it never rewinds: `target_not_found`)
 #   quit   exits 0 mid-turn        crash   exits 1 with text on stderr
 #   refuse  headless only: after 1 s our PreCompact hook refuses the CLI's own compaction, then
 #          50 lines 200 ms apart (the daemon interrupts them)
@@ -207,6 +216,9 @@ def usage(n):
 
 
 FOLDED = []  # uuids of the messages folded into the running turn (`stream(fold=True)`)
+RUNNING = False  # a turn runs: from its `started` until its command's last lifecycle line
+WAITING = []  # the user messages that wait behind the running tool call (`wait`), in order
+QUEUED = set()  # uuids reported `queued` while they waited: not reported again when they run
 
 
 def result(u, ok=True, n=4):
@@ -226,8 +238,13 @@ def result(u, ok=True, n=4):
     else:
         r.update(stop_reason=None, terminal_reason="aborted_streaming", duration_ms=0, duration_api_ms=0, result="")
         out(r)
+        # the CLI closes the turn only with the command's end, 2 to 83 ms after the result: a
+        # rewind asked in between is refused
+        pause(0.05, False)
         for x in us:
             lifecycle(x, "cancelled")
+    global RUNNING
+    RUNNING = False
     system("session_state_changed", state="idle", sdk_host_only=True)
 
 
@@ -310,11 +327,26 @@ def control(v):
         elif sub == "rewind_conversation":
             # claude 2.1.321: the conversation goes back to before that message, whose text returns
             target = req.get("target_message_uuid")
-            if target in PROMPTS:
+            if RUNNING:
+                control_ok(rid, {"rewound": False, "prefillText": None, "precedingAssistantUuid": None,
+                                 "error": "turn running", "reason": "turn_running"})
+            elif os.path.exists(os.path.join(HOME, "claude.no-rewind")):
+                control_ok(rid, {"rewound": False, "reason": "target_not_found"})
+            elif target in PROMPTS:
                 control_ok(rid, {"rewound": True, "targetMessageUuid": target, "prefillText": PROMPTS[target],
                                  "precedingAssistantUuid": None})
             else:
                 control_ok(rid, {"rewound": False, "reason": "target_not_found"})
+        elif sub == "cancel_async_message":
+            # claude 2.1.358: only a message that still waits; the command's end comes first
+            u = req.get("message_uuid")
+            hit = next((m for m in WAITING if m.get("uuid") == u), None)
+            if hit:
+                WAITING.remove(hit)
+                lifecycle(u, "cancelled")
+                control_ok(rid, {"cancelled": True, "message_uuid": u})
+            else:
+                control_ok(rid, {"cancelled": False})
         else:
             out({"type": "control_response", "response": {"subtype": "error", "request_id": rid, "error": f"unknown subtype {sub}"}})
         return sub
@@ -406,9 +438,46 @@ def bgtask(u):
     return None
 
 
+def text_of(v):
+    return "".join(b.get("text", "") for b in v.get("message", {}).get("content", []) if b.get("type") == "text")
+
+
+def wait(u):
+    """A Bash call for 2 s; the user messages written meanwhile wait until it is over (see the header)."""
+    tid = f"toolu_{uid()[:8]}"
+    out({"type": "assistant", "message": {"model": MODEL, "id": f"msg_{uid()[:8]}", "type": "message", "role": "assistant",
+         "content": [{"type": "tool_use", "id": tid, "name": "Bash", "input": {"command": "sleep 2", "description": "Sleep"}}],
+         "stop_reason": None, "usage": usage(7)}, "parent_tool_use_id": None, "session_id": SID, "uuid": uid(),
+         "user_message_uuid": u, "user_message_uuids": [u]})
+    end = time.monotonic() + 2
+    while time.monotonic() < end:
+        v = read_line(end - time.monotonic(), queued=False)
+        if v is None:
+            break
+        if v.get("type") == "user":
+            v.setdefault("uuid", uid())
+            lifecycle(v["uuid"], "queued")
+            QUEUED.add(v["uuid"])
+            WAITING.append(v)
+        elif control(v) == "interrupt":
+            user_text("[Request interrupted by user]")
+            return False
+    tool_result(tid, "")
+    texts = ["slept\n"]
+    while WAITING:
+        m = WAITING.pop(0)
+        PROMPTS[m["uuid"]] = text_of(m)
+        user_text(text_of(m), m["uuid"], replay=True)
+        lifecycle(m["uuid"], "started")
+        FOLDED.append(m["uuid"])
+        texts.append(f"echo: {text_of(m)}\n")
+    return stream(f"msg_{uid()[:8]}", texts, 0.0, True, u)
+
+
 def turn(v):
+    global RUNNING
     u = v.get("uuid") or uid()
-    text = "".join(b.get("text", "") for b in v.get("message", {}).get("content", []) if b.get("type") == "text")
+    text = text_of(v)
     PROMPTS[u] = text
     if OTHER_OWNER:
         # nothing is sent, so no turn begins: the one result, and the process ends
@@ -416,9 +485,12 @@ def turn(v):
              "result": REFUSAL, "stop_reason": None, "session_id": SID, "total_cost_usd": 0, "usage": usage(0), "uuid": uid()})
         sys.exit(1)
     word = text.split("\n", 1)[0].strip()  # the daemon appends standing orders: the first line is the cue
-    lifecycle(u, "queued")
+    if u not in QUEUED:
+        lifecycle(u, "queued")
+    QUEUED.discard(u)
     system("session_state_changed", state="running", sdk_host_only=True)
     lifecycle(u, "started")
+    RUNNING = True
     init()
     user_text(text, u, replay=True)
     if word == "quit":
@@ -454,6 +526,8 @@ def turn(v):
         ok = stream(f"msg_{uid()[:8]}", ["echo: ", text], slash_secs(), True, u)
     elif word == "slow":
         ok = stream(f"msg_{uid()[:8]}", [f"tick {i}\n" for i in range(1, 51)], 0.2, True, u, fold=True)
+    elif word == "wait":
+        ok = wait(u)
     elif word == "bgtask":
         ok = bgtask(u)
         if ok is None:
@@ -471,6 +545,9 @@ def turn(v):
         out({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "resetsAt": 1793617200, "rateLimitType": "five_hour",
              "unifiedWindows": {"five_hour": {"utilization": 0.31, "resetsAt": 1793617200}}}, "uuid": uid(), "session_id": SID})
     result(u, ok)
+    # the turn was stopped: what waited behind it is read now
+    inbox[0:0] = WAITING
+    WAITING.clear()
     if word == "stranded":
         # after its last line: the daemon that watches now sees nothing of it
         MODEL = "claude-haiku-5-5"
