@@ -713,7 +713,10 @@ fn handshake_interrupt_and_set_model_match_the_capture() {
     let mut d = ClaudeDriver::new();
     let mut out = Out::default();
     d.on_start(&launch(), &mut out);
-    assert_eq!(written(&out), [stdin_lines("ok")[0].clone()], "initialize");
+    // the capture is older than the one field we add (2.1.358: we can stop single tasks)
+    let mut init = stdin_lines("ok")[0].clone();
+    init["request"]["perTaskStopAffordance"] = true.into();
+    assert_eq!(written(&out), [init], "initialize");
     assert!(
         d.agent_session_id().is_some(),
         "known from on_start with --session-id"
