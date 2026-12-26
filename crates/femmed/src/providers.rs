@@ -5,7 +5,7 @@
 //! |---|---|
 //! | `GET /api/providers` | every provider: `{id, name, used_for, how, signed_in, who}`, the sign-in in progress, and for Codex its `usage` |
 //! | `POST /api/providers/<id>/key` `{"key": ".."}` | stores an API key where that tool reads it |
-//! | `POST /api/providers/<id>/login` | starts a browser sign-in on the box: answers the link (and Codex's code) |
+//! | `POST /api/providers/<id>/login` | starts a browser sign-in on the box: answers the link (and Codex's code). Codex's is the accounts' own ([`CodexAccounts::login_start`]) |
 //! | `POST /api/providers/<id>/code` `{"code": ".."}` | the code Google shows after an Antigravity sign-in |
 //!
 //! Keys stay on this machine: in the tool's own file (`~/.config/opengateway/key`, opencode's
@@ -20,6 +20,8 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, Command};
+
+use crate::codex_accounts::CodexAccounts;
 
 const PREFIX: &str = "/api/providers";
 /// How long a status command or the wait for a sign-in link may take.
@@ -108,11 +110,10 @@ const PROVIDERS: &[Provider] = &[
     },
 ];
 
-/// A browser sign-in started from the card: its link, Codex's code, where it got to.
+/// A browser sign-in started from the card: its link and where it got to (Codex's is the accounts').
 #[derive(Default)]
 struct Flow {
     url: String,
-    code: Option<String>,
     /// `waiting`, `done` or `failed`.
     state: &'static str,
     message: String,
@@ -130,11 +131,19 @@ fn flows() -> Flows {
         .clone()
 }
 
-pub(crate) async fn call(home: &Path, method: &str, path: &str, body: &str) -> (u16, String) {
+pub(crate) async fn call(
+    home: &Path,
+    codex: &Arc<CodexAccounts>,
+    method: &str,
+    path: &str,
+    body: &str,
+) -> (u16, String) {
     let rest = path.strip_prefix(PREFIX).unwrap_or("");
     let get = method.eq_ignore_ascii_case("GET");
     match (get, rest.trim_matches('/').split_once('/')) {
-        (true, None) if rest.trim_matches('/').is_empty() => (200, list(home).await.to_string()),
+        (true, None) if rest.trim_matches('/').is_empty() => {
+            (200, list(home, codex).await.to_string())
+        }
         (false, Some((id, action))) => {
             let Some(p) = PROVIDERS.iter().find(|p| p.id == id) else {
                 return (404, format!("no provider {id}"));
@@ -150,6 +159,15 @@ pub(crate) async fn call(home: &Path, method: &str, path: &str, body: &str) -> (
                     (Some(s), Some(k)) => put_key(home, s, &k),
                     (None, _) => Err(format!("{} signs in in the browser", p.name)),
                     (_, None) => Err("no key given".into()),
+                },
+                // A login written straight to ~/.codex is lost at the accounts' next switch or token
+                // refresh, so this one ends as an account.
+                "login" if p.id == "codex" => match codex.login_start().await {
+                    Ok(()) => {
+                        let flow = codex.view()["login"].take();
+                        Ok(json!({"url": flow["url"], "code": flow["code"]}))
+                    }
+                    Err(e) => Err(e.message().to_owned()),
                 },
                 "login" if p.how == How::Browser => login(p.id).await,
                 "code" => match arg("code") {
@@ -174,18 +192,22 @@ pub(crate) async fn call(home: &Path, method: &str, path: &str, body: &str) -> (
 }
 
 /// Every provider and whether it is signed in, with the sign-ins in progress.
-async fn list(home: &Path) -> Value {
+async fn list(home: &Path, codex: &CodexAccounts) -> Value {
     let checks = PROVIDERS.iter().map(|p| who(home, p));
-    let (found, codex_usage) = tokio::join!(futures::future::join_all(checks), codex_usage());
+    let (found, codex_usage) = tokio::join!(futures::future::join_all(checks), codex_usage(codex));
     let flows = flows();
     let flows = flows.lock().await;
     let rows: Vec<Value> = PROVIDERS
         .iter()
         .zip(found)
         .map(|(p, (signed_in, who))| {
-            let flow = flows.get(p.id).map(
-                |f| json!({"url": f.url, "code": f.code, "state": f.state, "message": f.message}),
-            );
+            let flow = match p.id {
+                "codex" => codex.view()["login"].take(),
+                id => flows.get(id).map_or(
+                    Value::Null,
+                    |f| json!({"url": f.url, "code": null, "state": f.state, "message": f.message}),
+                ),
+            };
             let usage = (p.id == "codex" && signed_in)
                 .then(|| codex_usage.clone())
                 .flatten();
@@ -266,7 +288,7 @@ const USAGE_WAIT: Duration = Duration::from_secs(15);
 /// Codex's usage windows, `{plan, windows: [{label, used_percent, window_minutes, resets_at}]}`
 /// (`resets_at` in unix seconds), asked of `codex app-server` at most once a minute. `None` when
 /// it is signed out, is not installed or did not answer: the list goes on without it.
-async fn codex_usage() -> Option<Value> {
+async fn codex_usage(codex: &CodexAccounts) -> Option<Value> {
     type Cached = Option<(std::time::Instant, Option<Value>)>;
     static CACHE: tokio::sync::Mutex<Cached> = tokio::sync::Mutex::const_new(None);
     // Held across the read, so a burst of list calls starts one process.
@@ -276,7 +298,7 @@ async fn codex_usage() -> Option<Value> {
             return v.clone();
         }
     }
-    let got = match tokio::time::timeout(USAGE_WAIT, read_rate_limits()).await {
+    let got = match tokio::time::timeout(USAGE_WAIT, read_rate_limits(codex)).await {
         Ok(Ok(v)) => usage_of(&v),
         Ok(Err(e)) => {
             tracing::debug!("providers: codex usage: {e}");
@@ -294,7 +316,9 @@ async fn codex_usage() -> Option<Value> {
 /// Starts `codex app-server`, asks `account/rateLimits/read` and answers its result. The process
 /// is killed when this returns (or is dropped by the timeout). Only reads: nothing here signs in
 /// or out.
-async fn read_rate_limits() -> Result<Value, String> {
+async fn read_rate_limits(codex: &CodexAccounts) -> Result<Value, String> {
+    // the box's login stays as it is until this one is there
+    let starting = codex.starting().await;
     let mut child = Command::new("codex")
         .arg("app-server")
         .stdin(Stdio::piped())
@@ -303,6 +327,7 @@ async fn read_rate_limits() -> Result<Value, String> {
         .kill_on_drop(true)
         .spawn()
         .map_err(|e| format!("could not start codex: {e}"))?;
+    drop(starting);
     let mut stdin = child.stdin.take().ok_or("no stdin")?;
     let mut lines = BufReader::new(child.stdout.take().ok_or("no stdout")?).lines();
     let send = |v: Value| format!("{v}\n");
@@ -437,7 +462,6 @@ fn put_key(home: &Path, s: Store, key: &str) -> Result<Value, String> {
 /// The command of a browser sign-in that prints its link instead of opening a browser.
 fn login_argv(id: &str) -> Option<&'static [&'static str]> {
     match id {
-        "codex" => Some(&["codex", "login", "--device-auth"]),
         "antigravity" => Some(&["agy", "login", "--no-browser"]),
         _ => None,
     }
@@ -459,7 +483,7 @@ pub(crate) fn code_in(line: &str) -> Option<String> {
     ok.then(|| t.to_owned())
 }
 
-/// Starts `id`'s sign-in: runs its command, answers once the link (and for Codex the code) is
+/// Starts `id`'s sign-in: runs its command, answers once the link is
 /// out, and keeps the command running until it ends; its end is the flow's state.
 async fn login(id: &'static str) -> Result<Value, String> {
     let argv = login_argv(id).ok_or("no browser sign-in for this one")?;
@@ -496,15 +520,11 @@ async fn login(id: &'static str) -> Result<Value, String> {
         });
     }
     drop(tx);
-    let (mut url, mut code) = (None, None);
-    let wants_code = id == "codex";
+    let mut url = None;
     let got = tokio::time::timeout(WAIT, async {
         while let Some(l) = rx.recv().await {
             url = url.take().or_else(|| link_in(&l));
-            if url.is_some() && wants_code {
-                code = code.take().or_else(|| code_in(&l));
-            }
-            if url.is_some() && (code.is_some() || !wants_code) {
+            if url.is_some() {
                 return true;
             }
         }
@@ -520,14 +540,12 @@ async fn login(id: &'static str) -> Result<Value, String> {
         id,
         Flow {
             url: url.clone(),
-            code: code.clone(),
             state: "waiting",
             message: String::new(),
             stdin,
         },
     );
-    // The command waits for the browser (Codex) or for the pasted code (Antigravity), up to
-    // Codex's 15 minutes; its exit says how it went.
+    // The command waits for the pasted code; its exit says how it went.
     tokio::spawn(async move {
         let mut tail = Vec::new();
         let ended = tokio::time::timeout(Duration::from_secs(16 * 60), async {
@@ -563,7 +581,7 @@ async fn login(id: &'static str) -> Result<Value, String> {
             if ok { "done" } else { "failed" }
         );
     });
-    Ok(json!({"url": url, "code": code}))
+    Ok(json!({"url": url, "code": null}))
 }
 
 /// Gives a waiting Antigravity sign-in the code (or callback URL) Google showed.

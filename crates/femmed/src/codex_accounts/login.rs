@@ -13,8 +13,9 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot};
 
-use super::refresh::identity;
-use super::{lock, pretty, store, CodexAccounts, CodexError, State};
+use super::home::NAMELESS;
+use super::refresh::{identity, user_of};
+use super::{lock, pretty, refresh, store, CodexAccounts, CodexError, State};
 use crate::providers::{code_in, link_in, strip_ansi};
 
 /// How long the link and code may take to print.
@@ -45,6 +46,21 @@ pub(super) fn view(st: &State) -> Value {
             "message": f.message,
         }),
         None => Value::Null,
+    }
+}
+
+/// Why another person's sign-in is refused: a workspace has one person here ([`super::home`]).
+pub(super) const OTHER_PERSON: &str = "this ChatGPT workspace has an account here already, and this \
+    sign-in is another person's, or that account does not say whose it is. Nothing was changed. To use \
+    this one instead: close the Codex chats, and any codex in a terminal, remove that account (if it \
+    shows no `remove`, update the FEMME app first), then sign in again";
+
+/// The rule a sign-in was refused by for good; one that was is not kept to be tried once more.
+fn for_good(e: &str) -> Option<&'static str> {
+    match e {
+        OTHER_PERSON => Some("a sign-in of another person or beside a nameless account"),
+        NAMELESS => Some("a sign-in that names no user"),
+        _ => None,
     }
 }
 
@@ -99,24 +115,88 @@ impl CodexAccounts {
         Ok(())
     }
 
-    /// Ends the sign-in in progress (its process is killed and its folder removed), or does nothing.
+    /// Ends the sign-in in progress (its process is killed and its folder removed, unless it was
+    /// done), or does nothing.
     pub fn login_cancel(&self) {
         let flow = lock(&self.state).login.take();
-        if let Some(mut f) = flow {
-            if let Some(tx) = f.cancel.take() {
-                let _ = tx.send(());
-            }
-            let _ = std::fs::remove_dir_all(&f.dir);
+        if let Some(tx) = flow.and_then(|mut f| f.cancel.take()) {
+            let _ = tx.send(());
         }
     }
 
-    /// Removes pending folders a crash left behind (no sign-in is running when this is called).
+    /// The folders with a finished sign-in that is not stored, and its login. Not the one a sign-in
+    /// that is running now writes to.
+    pub(super) fn left(&self) -> Vec<(PathBuf, store::Tokens)> {
+        let running = lock(&self.state).login.as_ref().map(|f| f.dir.clone());
+        let dirs = std::fs::read_dir(&self.root).into_iter().flatten();
+        dirs.flatten()
+            .filter(|e| {
+                let name = e.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with("pending-") || name.starts_with("signed-")
+            })
+            .map(|e| e.path())
+            .filter(|dir| Some(dir) != running.as_ref())
+            .filter_map(|dir| signed_in(&dir).map(|t| (dir, t)))
+            .collect()
+    }
+
+    /// The folders of [`CodexAccounts::left`] that are account `n`'s.
+    pub(super) fn left_of(&self, n: u32) -> Vec<PathBuf> {
+        let mut left = self.left();
+        left.retain(|(_, t)| self.is_login_of(n, t));
+        left.into_iter().map(|(dir, _)| dir).collect()
+    }
+
+    /// Takes the sign-ins that were done when the daemon ended, before it had them (once, at start).
+    pub(super) async fn adopt_finished(&self) {
+        for (dir, _) in self.left() {
+            match self.capture(&dir, &|| false).await {
+                Ok(_) => {
+                    tracing::info!("codex accounts: a sign-in the last daemon left is settled");
+                    let _ = std::fs::remove_dir_all(&dir);
+                }
+                Err(e) if for_good(&e).is_some() => {
+                    let _ = std::fs::remove_dir_all(&dir);
+                }
+                Err(e) => tracing::warn!("codex accounts: a sign-in left behind stays: {e}"),
+            }
+        }
+    }
+
+    /// Whether account `n` takes the login `auth`; `false` when it has a newer one. `live`: the
+    /// user signed in just now. One found later may have been taken before, its refresh token used up
+    /// since: without two times that say which is newer that cannot be told, and is an error.
+    fn takes(&self, n: u32, auth: &Value, live: bool) -> Result<bool, String> {
+        let ours = store::read_auth(&store::auth_path(&self.root, n)).ok();
+        let Some(tokens) = ours.as_ref().and_then(store::tokens_of) else {
+            return Ok(true);
+        };
+        let revoked = self.load().revoked.contains(&n);
+        let ours_at = ours.as_ref().and_then(refresh::refreshed_at);
+        let theirs_at = refresh::refreshed_at(auth);
+        if store::tokens_of(auth).is_some_and(|t| t.refresh_token == tokens.refresh_token) {
+            // the same: once more, as the first time may have ended before the box's login
+            return Ok(ours_at <= theirs_at);
+        }
+        match (ours_at, theirs_at) {
+            (Some(ours), Some(theirs)) if theirs > ours => Ok(true),
+            (Some(ours), Some(theirs)) if theirs < ours => Ok(live && revoked),
+            _ if live => Ok(true),
+            _ => Err(format!("account {n}: it does not say which login is newer")),
+        }
+    }
+
+    /// Removes pending folders a crash left behind (no sign-in is running when this is called). One
+    /// with a login in it is left to [`CodexAccounts::adopt_finished`].
     fn clear_pending(&self) {
         let Ok(entries) = std::fs::read_dir(&self.root) else {
             return;
         };
         for e in entries.flatten() {
-            if e.file_name().to_string_lossy().starts_with("pending-") {
+            if e.file_name().to_string_lossy().starts_with("pending-")
+                && !e.path().join("auth.json").exists()
+            {
                 let _ = std::fs::remove_dir_all(e.path());
             }
         }
@@ -135,30 +215,61 @@ impl CodexAccounts {
             r = tokio::time::timeout(SIGN_IN, child.wait()) => Some(r),
         };
         let outcome = match waited {
-            // Cancelled: the page already dropped the flow; only the folder is left to remove.
+            // the page already dropped the flow
             None => {
-                let _ = child.start_kill();
-                let _ = std::fs::remove_dir_all(&dir);
-                return;
+                let _ = child.kill().await;
+                Err("cancelled".to_string())
             }
-            Some(Ok(Ok(status))) if status.success() => self.capture(&dir).await,
+            Some(Ok(Ok(status))) if status.success() => Ok(String::new()),
             Some(Ok(Ok(_))) | Some(Ok(Err(_))) => {
                 Err("codex did not finish the sign-in; start it again".to_string())
             }
             Some(Err(_)) => {
-                let _ = child.start_kill();
+                let _ = child.kill().await;
                 Err("the sign-in timed out; start it again".to_string())
             }
         };
         drop(stdin);
-        let _ = std::fs::remove_dir_all(&dir);
+        // however codex ended: a login it left is a finished sign-in, and is not removed before it is
+        // stored. What cannot be stored now is taken at the next start.
+        let outcome = match (outcome, signed_in(&dir)) {
+            (outcome, None) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                outcome.and(Err("the sign-in left no login".to_string()))
+            }
+            (_, Some(_)) => {
+                // under a name that a new sign-in, which removes this one's folder, does not know
+                let id = ulid::Ulid::generate();
+                let kept = self.root.join(format!("signed-{id}"));
+                let from = match std::fs::rename(&dir, &kept) {
+                    Ok(()) => &kept,
+                    Err(_) => &dir,
+                };
+                // cancelled, or another sign-in was started since: not what the user did last
+                let live = || {
+                    lock(&self.state)
+                        .login
+                        .as_ref()
+                        .is_some_and(|f| f.dir == dir)
+                };
+                let taken = self.capture(from, &live).await;
+                // refused: the card says so, and nobody else has the login
+                if taken
+                    .as_ref()
+                    .map_or_else(|e| for_good(e).is_some(), |_| true)
+                {
+                    let _ = std::fs::remove_dir_all(from);
+                }
+                taken
+            }
+        };
         let mut st = lock(&self.state);
         if let Some(flow) = st.login.as_mut().filter(|f| f.dir == dir) {
             flow.cancel = None;
             match outcome {
-                Ok(()) => {
+                Ok(message) => {
                     flow.state = "done";
-                    flow.message = "signed in".into();
+                    flow.message = message;
                 }
                 Err(e) => {
                     flow.state = "failed";
@@ -169,30 +280,69 @@ impl CodexAccounts {
     }
 
     /// Takes the login a sign-in left in `dir` as an account: a new one, or the account of the same
-    /// ChatGPT account with its login replaced. Then its usage is read, so the page has it at once.
-    pub(super) async fn capture(&self, dir: &Path) -> Result<(), String> {
+    /// ChatGPT account with its login replaced, unless that has a newer one ([`CodexAccounts::takes`]).
+    /// `live`, asked once nothing else is under way: whether this is the sign-in the user waits for now.
+    /// Then its usage is read, so the page has it at once. Answers what the card says.
+    pub(super) async fn capture(
+        &self,
+        dir: &Path,
+        live: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<String, String> {
+        let taken = self.take_in(dir, live).await;
+        if let Some(rule) = taken.as_ref().err().and_then(|e| for_good(e)) {
+            let accounts = self.load().book.accounts.len();
+            tracing::warn!("codex accounts: refused, {rule}: {accounts} accounts stored");
+        }
+        taken
+    }
+
+    async fn take_in(
+        &self,
+        dir: &Path,
+        live: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<String, String> {
+        let done = || Ok("signed in".to_owned());
         let op = self.ops.lock().await;
+        let live = live();
         let auth = store::read_auth(&dir.join("auth.json"))
             .map_err(|_| "the sign-in left no login".to_string())?;
         let t = store::tokens_of(&auth).ok_or("the sign-in gave no tokens")?;
+        user_of(&t).ok_or(NAMELESS)?;
+        let was = self.load().book.active;
         let n = match self.account_of(&t) {
+            Some(n) if !self.takes(n, &auth, live)? => return done(),
             Some(n) => {
                 self.replace_login(n, &auth, t.id_token.as_deref())?;
                 n
             }
             None => {
+                let same = |a: &store::Account| a.account_id == t.account_id;
                 let mut st = self.load();
+                if st.book.accounts.iter().any(same) {
+                    return Err(OTHER_PERSON.to_string());
+                }
                 self.adopt_new(&mut st, &auth)?
             }
         };
         let active = self.load().book.active == Some(n);
+        let mut says = done();
         if active {
-            self.put_on_box(&auth).await?;
+            if let Err(e) = self.put_on_box(&auth).await {
+                // stored all the same; the box's login stays as it was
+                says = Ok(format!(
+                    "signed in, but the box does not run on it yet: {e}"
+                ));
+                if was.is_none() {
+                    // the rotation or the user's switch puts it there
+                    self.set_active(None)?;
+                }
+            }
             self.bump();
         }
+        lock(&self.state).usage_failed.remove(&n);
         drop(op);
         let _ = self.usage_of(n).await;
-        Ok(())
+        says
     }
 
     /// Puts a new login into account `n` (the same ChatGPT account), its identity from the id token,
@@ -201,6 +351,7 @@ impl CodexAccounts {
         store::write_private(&store::auth_path(&self.root, n), &pretty(auth))?;
         let mut st = self.load();
         st.revoked.remove(&n);
+        *st.signed.entry(n).or_default() += 1;
         if let (Some(id), Some(a)) = (id, st.book.find_mut(n)) {
             let (email, plan) = identity(id);
             if email.is_some() {
@@ -212,6 +363,11 @@ impl CodexAccounts {
         }
         self.persist(&st)
     }
+}
+
+/// The login a sign-in left in `dir`, when it was done.
+fn signed_in(dir: &Path) -> Option<store::Tokens> {
+    store::tokens_of(&store::read_auth(&dir.join("auth.json")).ok()?)
 }
 
 /// The lines codex prints, both streams, without colour codes. Read until the pipes close.

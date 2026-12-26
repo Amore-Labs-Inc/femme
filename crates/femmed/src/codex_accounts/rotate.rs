@@ -105,6 +105,9 @@ impl CodexAccounts {
         tracing::info!("codex accounts: {}", self.logins_that_name_their_user());
         let weak = Arc::downgrade(self);
         rt.spawn(async move {
+            if let Some(me) = weak.upgrade() {
+                me.adopt_finished().await;
+            }
             loop {
                 let Some(me) = weak.upgrade() else { return };
                 me.tick().await;

@@ -529,6 +529,8 @@ impl CodexAccounts {
         if active {
             self.leave(n).await.map_err(CodexError::Conflict)?;
         }
+        // its sign-ins that could not be stored go with it, or the next start brings it back
+        let left = self.left_of(n);
         {
             let mut st = self.load();
             // a book from before the field
@@ -538,6 +540,9 @@ impl CodexAccounts {
             st.revoked.remove(&n);
             st.usage.remove(&n);
             self.persist(&st).map_err(CodexError::Upstream)?;
+        }
+        for dir in left {
+            let _ = std::fs::remove_dir_all(dir);
         }
         store::remove_account_dir(&self.root, n).map_err(CodexError::Upstream)
     }
