@@ -358,6 +358,13 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
                 crate::providers::call(&d.cfg.home, &d.codex_accounts, &method, &path, &body).await;
             Ok(Resp::BoardApi { status, body })
         }
+        // How the phone's pushes stand today.
+        Req::BoardApi { method, path, .. }
+            if path == crate::notify::API && method.eq_ignore_ascii_case("GET") =>
+        {
+            let body = d.notifier.day().await.to_string();
+            Ok(Resp::BoardApi { status: 200, body })
+        }
         // Exposure's team board, asked with the key this machine keeps.
         Req::BoardApi { method, path, body } if crate::team::is_ours(&path) => {
             let (status, body) = crate::team::call(&d.cfg.home, &method, &path, &body).await;

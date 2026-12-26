@@ -91,8 +91,19 @@ impl Turn {
     }
 }
 
-/// ntfy's last count of the messages left today, and when it was asked. `None` in it: it did not say.
-type Left = Arc<tokio::sync::Mutex<Option<(Instant, Option<u64>)>>>;
+/// What ntfy says of the day's messages from this address.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Day {
+    left: u64,
+    /// When it starts a new count, in unix seconds.
+    again: Option<i64>,
+}
+
+/// ntfy's last word on the day, and when it was asked. `None` in it: it did not say.
+type Left = Arc<tokio::sync::Mutex<Option<(Instant, Option<Day>)>>>;
+
+/// The apps ask here how the phone's pushes stand ([`Notifier::day`]).
+pub(crate) const API: &str = "/api/push";
 
 /// What to say for a transition, if anything. Pure.
 pub fn decide(prev: Attention, next: Attention) -> Option<(&'static str, u8)> {
@@ -467,6 +478,24 @@ impl Notifier {
         tokio::spawn(async move { post(&client, &base, out.body()).await });
     }
 
+    /// What the apps show of the day's messages: how many are `left`, whether they are nearly or all
+    /// used up (`low`: fewer than the last ones, which are for questions alone), and when ntfy starts
+    /// `again` (unix seconds). All null when no push goes anywhere or the server does not count.
+    pub(crate) async fn day(&self) -> serde_json::Value {
+        self.reload();
+        let ntfy = |r: &Push| r.platform == PushPlatform::Ntfy;
+        let pushes = self.topic.is_some() || self.regs.lock().unwrap().iter().any(ntfy);
+        let day = match pushes {
+            true => day(&self.client, &self.base, &self.left).await,
+            false => None,
+        };
+        serde_json::json!({
+            "left": day.map(|d| d.left),
+            "low": day.map(|d| d.left < KEPT_TO_ASK),
+            "again": day.and_then(|d| d.again),
+        })
+    }
+
     /// Posts the push of a turn that ended without a sure question, each in its own task: a failure
     /// is logged and touches no other push. Not sent when ntfy has no more messages left today than
     /// are kept for others.
@@ -549,29 +578,35 @@ fn said(sid: Sid, kind: &str, topics: usize) {
 /// Whether ntfy has more than `kept` messages left today. A server that does not
 /// say how many are left (a user's own) has them.
 async fn spare(client: &reqwest::Client, base: &str, left: &Left, kept: u64) -> bool {
-    let mut known = left.lock().await;
-    let n = match *known {
-        Some((at, n)) if at.elapsed() < LEFT_FOR => n,
-        _ => {
-            let n = messages_left(client, base).await;
-            *known = Some((Instant::now(), n));
-            if let Some(n) = n.filter(|n| *n <= KEPT) {
-                tracing::info!(
-                    left = n,
-                    "ntfy's day is running out: turns that just ended are held back"
-                );
-            }
-            n
-        }
-    };
-    n.is_none_or(|n| n > kept)
+    let day = day(client, base, left).await;
+    day.is_none_or(|d| d.left > kept)
 }
 
-/// How many messages ntfy still takes from this address today.
-async fn messages_left(client: &reqwest::Client, base: &str) -> Option<u64> {
+/// ntfy's word on the day, asked once a minute at most.
+async fn day(client: &reqwest::Client, base: &str, left: &Left) -> Option<Day> {
+    let mut known = left.lock().await;
+    if let Some((_, day)) = known.filter(|(at, _)| at.elapsed() < LEFT_FOR) {
+        return day;
+    }
+    let day = ask_day(client, base).await;
+    *known = Some((Instant::now(), day));
+    if let Some(d) = day.filter(|d| d.left <= KEPT) {
+        tracing::info!(
+            left = d.left,
+            "ntfy's day is running out: turns that just ended are held back"
+        );
+    }
+    day
+}
+
+async fn ask_day(client: &reqwest::Client, base: &str) -> Option<Day> {
     let answer = client.get(format!("{base}v1/account")).send().await.ok()?;
     let account: serde_json::Value = answer.json().await.ok()?;
-    account["stats"]["messages_remaining"].as_u64()
+    let stats = &account["stats"];
+    Some(Day {
+        left: stats["messages_remaining"].as_u64()?,
+        again: stats["reset_at"].as_i64(),
+    })
 }
 
 /// `text` in at most `max` bytes, ending in an ellipsis when something was cut.
@@ -1113,6 +1148,33 @@ pub(crate) mod tests {
         for ((n, ended), got) in left.into_iter().zip(got) {
             assert_eq!(got, sent(ended), "{n:?} left");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_apps_hear_that_the_day_is_nearly_used_up_and_when_it_starts_again() {
+        let day = |left: u64| {
+            stub_by(move |first, _| {
+                assert!(first.starts_with("GET /v1/account "), "{first}");
+                let stats =
+                    serde_json::json!({"messages_remaining": left, "reset_at": 1_800_000_000});
+                Some((200, serde_json::json!({ "stats": stats }).to_string()))
+            })
+        };
+        let of = |left| Notifier::new(Some("owner".into())).with_base(day(left));
+        for (left, low) in [(0, true), (19, true), (20, false), (250, false)] {
+            let want = serde_json::json!({"left": left, "low": low, "again": 1_800_000_000});
+            assert_eq!(of(left).day().await, want);
+        }
+        let nothing = serde_json::json!({"left": null, "low": null, "again": null});
+        // a server that does not count, and a box that pushes nowhere: nobody is asked
+        let (base, _rx) = stub();
+        let n = Notifier::new(Some("owner".into())).with_base(base);
+        assert_eq!(n.day().await, nothing);
+        let n = Notifier::new(None).with_base(day(0));
+        assert_eq!(n.day().await, nothing);
+        // a phone alone is reason enough
+        n.set_registrations(vec![reg("phone", rules(true, true))]);
+        assert_eq!(n.day().await["left"], 0);
     }
 
     #[tokio::test(flavor = "multi_thread")]
