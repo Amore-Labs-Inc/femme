@@ -34,7 +34,8 @@ pub(crate) const MAX_SIDE: u32 = 8192;
 const MAX_PIXELS: u64 = 50_000_000;
 
 /// The most pixels of one frame of a moving picture (a 4K screen has 8.3 million): three frames are
-/// in memory while it moves. A larger one is shown as a still.
+/// in memory while it moves, about 100 MB at most. A larger one is shown as a still, with a word
+/// that says so.
 const MAX_FRAME: u64 = 9_000_000;
 
 /// The most bytes a picture may take while it is read, before it is scaled down. One over this is
@@ -540,22 +541,70 @@ fn moves(image: &Image) -> bool {
     }
 }
 
+/// Whether a frame of this size is small enough to be played.
+fn plays((w, h): (u32, u32)) -> bool {
+    u64::from(w) * u64::from(h) <= MAX_FRAME && w.max(h) <= MAX_SIDE
+}
+
+/// Whether `image` would move if its frames were not too large for it.
+fn too_large_to_play(image: &Image) -> bool {
+    let bytes = Cursor::new(image.bytes());
+    match image.format {
+        ImageFormat::Gif => GifDecoder::new(bytes)
+            .is_ok_and(|gif| !plays(gif.dimensions()) && gif_moves(image.bytes()).is_some()),
+        ImageFormat::Webp => WebPDecoder::new(bytes)
+            .is_ok_and(|webp| webp.has_animation() && !plays(webp.dimensions())),
+        _ => false,
+    }
+}
+
+/// `Some` when a GIF has a second frame. Its blocks are walked over and nothing is decoded: at this
+/// size one frame takes tens of megabytes.
+fn gif_moves(gif: &[u8]) -> Option<()> {
+    // The colour table that a byte of flags announces.
+    let table = |flags: u8| match flags & 0x80 {
+        0 => 0,
+        _ => 3 << ((flags & 7) + 1),
+    };
+    let mut at = 13 + table(*gif.get(10)?);
+    let mut frames = 0;
+    loop {
+        match *gif.get(at)? {
+            0x21 => at += 2,
+            0x2C => {
+                frames += 1;
+                if frames == 2 {
+                    return Some(());
+                }
+                at += 11 + table(*gif.get(at + 9)?);
+            }
+            _ => return None,
+        }
+        // The data, in pieces that each say their length; an empty one ends it.
+        loop {
+            let piece = usize::from(*gif.get(at)?);
+            at += 1 + piece;
+            if piece == 0 {
+                break;
+            }
+        }
+    }
+}
+
 /// The frames of an animation, from its first to its last; `None` when `bytes` are none, or when
 /// one frame is over the limits (its first is then shown, scaled down).
 fn animation<'a>(
     format: ImageFormat,
     bytes: impl BufRead + Seek + 'a,
 ) -> Option<image::Frames<'a>> {
-    let fits =
-        |(w, h): (u32, u32)| u64::from(w) * u64::from(h) <= MAX_FRAME && w.max(h) <= MAX_SIDE;
     match format {
         ImageFormat::Gif => {
             let decoder = GifDecoder::new(bytes).ok()?;
-            fits(decoder.dimensions()).then(|| decoder.into_frames())
+            plays(decoder.dimensions()).then(|| decoder.into_frames())
         }
         ImageFormat::Webp => {
             let mut decoder = WebPDecoder::new(bytes).ok()?;
-            if !decoder.has_animation() || !fits(decoder.dimensions()) {
+            if !decoder.has_animation() || !plays(decoder.dimensions()) {
                 return None;
             }
             // As browsers do: the background is the page's, not the file's.
@@ -584,6 +633,8 @@ struct Full {
     image: Arc<RenderImage>,
     source: (u32, u32),
     moving: Option<Moving>,
+    /// It would move, but its frames are too large for that.
+    too_large_to_play: bool,
 }
 
 fn full(image: &Arc<Image>, svg: &SvgRenderer) -> Result<Full, String> {
@@ -592,6 +643,7 @@ fn full(image: &Arc<Image>, svg: &SvgRenderer) -> Result<Full, String> {
             source: dimensions(&first),
             image: first,
             moving: Some(moving),
+            too_large_to_play: false,
         });
     }
     let src = read(image, svg)?;
@@ -599,6 +651,7 @@ fn full(image: &Arc<Image>, svg: &SvgRenderer) -> Result<Full, String> {
         source: src.source,
         image: src.into_image(),
         moving: None,
+        too_large_to_play: too_large_to_play(image),
     })
 }
 
@@ -721,15 +774,22 @@ impl Picture {
         }
     }
 
-    /// A word on the picture, when there is one: that it is still being read (`opening`), or that it
-    /// is not shown in its own size.
+    /// A word on the picture, when there is one: that it is still being read (`opening`), that it
+    /// stands still because it is too large to play, or that it is not shown in its own size.
     pub(crate) fn word(&self) -> Option<String> {
         match &self.state {
             State::Reading if self.slow => Some("opening…".into()),
             State::Ready(full) if self.has_pixels() => {
                 let (at, of) = (dimensions(&full.image), full.source);
-                let word = || format!("shown at {}×{} of {}×{}", at.0, at.1, of.0, of.1);
-                (at != of).then(word)
+                let still = full
+                    .too_large_to_play
+                    .then(|| "too large to play".to_owned());
+                let small =
+                    (at != of).then(|| format!("shown at {}×{} of {}×{}", at.0, at.1, of.0, of.1));
+                match (still, small) {
+                    (Some(still), Some(small)) => Some(format!("{still}, {small}")),
+                    (still, small) => still.or(small),
+                }
             }
             _ => None,
         }

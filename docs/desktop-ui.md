@@ -563,8 +563,8 @@ Keep it current: when your module's public API changes, edit your section in the
   window's thread too, and freed when it is closed or replaced; until it is there the small copy
   stands in its place, enlarged. An animated GIF or WebP moves in both of those (not while another
   window is the active one, the system asks for less motion or the app runs in low power) and stands
-  still in the chat, under a `GIF` tag; its frames are decoded one at a time and not kept (one over 9 megapixels a frame
-  is shown as a still). A picture
+  still in the chat, under a `GIF` tag; its frames are decoded one at a time and not kept (one over
+  9 megapixels a frame shows its first and the title says `too large to play`). A picture
   over 8192 px a side or 50 megapixels is scaled down and the title says so (`shown at … of …`); one
   that would take more than 512 MB to read is not read and says that it is too large. Never draw a picture of the user's with
   `img(Arc<Image>)`: gpui keeps it, decoded and as a texture, until the app closes.

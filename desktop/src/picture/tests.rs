@@ -51,13 +51,17 @@ fn turned_photo(w: u32, h: u32) -> Arc<Image> {
 
 /// A GIF of one frame per colour, each staying `ms`.
 pub(crate) fn gif(colours: &[[u8; 4]], ms: u32) -> Arc<Image> {
+    gif_of((40, 30), colours, ms)
+}
+
+fn gif_of((w, h): (u32, u32), colours: &[[u8; 4]], ms: u32) -> Arc<Image> {
     let mut bytes = Vec::new();
     {
         let mut encoder = GifEncoder::new(&mut bytes);
         encoder
             .encode_frames(colours.iter().map(|c| {
                 let delay = Delay::from_numer_denom_ms(ms, 1);
-                Frame::from_parts(plain(40, 30, *c), 0, 0, delay)
+                Frame::from_parts(plain(w, h, *c), 0, 0, delay)
             }))
             .unwrap();
     }
@@ -274,6 +278,24 @@ fn a_still_of_a_kind_that_can_move_stands_still() {
     let still = Arc::new(Image::from_bytes(ImageFormat::Webp, still));
     assert!(Moving::start(&still).is_none());
     assert!(Moving::start(&png(4, 4, RED)).is_none());
+}
+
+/// A frame of 9.06 megapixels, just over the limit: three of them would take 109 MB.
+#[gpui::test]
+fn a_moving_picture_too_large_to_play_stands_still_and_says_so(cx: &mut TestAppContext) {
+    let word = |file: &Arc<Image>, cx: &mut TestAppContext| {
+        assert!(Moving::start(file).is_none());
+        let picture = cx.update(|cx| Picture::open(file.clone(), None, cx));
+        cx.run_until_parked();
+        picture.read_with(cx, |p, _| {
+            assert_eq!(colour(p.full().expect("its first frame shows")), RED);
+            p.word()
+        })
+    };
+    let large = (3020, 3000);
+    let said = word(&gif_of(large, &[RED, GREEN], 50), cx);
+    assert_eq!(said.as_deref(), Some("too large to play"));
+    assert_eq!(word(&gif_of(large, &[RED], 50), cx), None, "a still GIF");
 }
 
 #[test]
