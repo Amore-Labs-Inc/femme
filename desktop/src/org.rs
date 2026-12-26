@@ -18,7 +18,7 @@ mod turned;
 mod unsure;
 pub mod view;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use femme_proto::Sid;
 use gpui::{Context, Entity, Task};
@@ -88,6 +88,7 @@ impl Org {
                 reset::on_our_clock(&mut org);
                 self.turned
                     .show(&mut org, self.data.as_ref().map_or(0, |d| d.rev));
+                self.unsure.look(&org);
                 let same = self.data.as_ref().is_some_and(|d| *d == org);
                 if same {
                     return match self.source {
@@ -157,14 +158,28 @@ impl Org {
 
     /// Sends a message, under an id the daemon takes it once by ([`unsure`]).
     pub fn say(&mut self, body: Value, cx: &mut Context<Self>) -> Task<Result<Value, String>> {
-        let id = self.unsure.id_for(&body);
-        let mut whole = body.clone();
-        whole["id"] = json!(id);
-        let sent = self.post("say", whole, cx);
+        let sent = self.unsure.send(body, self.data.as_ref(), Instant::now());
+        let mut whole = sent.body.clone();
+        whole["id"] = json!(sent.id);
+        let asked = self.post("say", whole, cx);
         cx.spawn(async move |this, cx| {
-            let answer = sent.await;
-            if answer.is_err() {
-                this.update(cx, |t, _| t.unsure.keep(body, id)).ok();
+            let answer = asked.await;
+            let there = this.update(cx, |t, cx| match &answer {
+                Ok(v) => {
+                    t.unsure.yes(v);
+                    false
+                }
+                Err(_) => {
+                    let there = t.unsure.no(sent, t.data.as_ref(), Instant::now());
+                    if there && t.trouble.take().is_some() {
+                        cx.notify();
+                    }
+                    there
+                }
+            });
+            // the answer got lost, not the message: it stands among what was said
+            if there.unwrap_or(false) {
+                return Ok(json!({}));
             }
             answer
         })
