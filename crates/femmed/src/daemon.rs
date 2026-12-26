@@ -2,7 +2,7 @@
 //! the [`Hub`]; sessions run in holders ([`crate::session`]), headless agents are driven by an
 //! actor per session ([`crate::headless`]), the scheduler loops in [`crate::worker`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -52,8 +52,8 @@ pub struct Daemon {
     pub(crate) org: crate::org::Org,
     /// Which managers the phone heard of within the hour.
     pub(crate) manager_hour: Hour,
-    /// The handles of the chats that sent another chat something in the turn they are at.
-    pub(crate) wrote: Mutex<HashSet<String>>,
+    /// To whom each chat (by its handle) sent something in the turn it is at.
+    pub(crate) wrote: Mutex<HashMap<String, Vec<Sid>>>,
 }
 
 impl Daemon {

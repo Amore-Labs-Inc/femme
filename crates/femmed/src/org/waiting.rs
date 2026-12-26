@@ -1,7 +1,7 @@
 //! Who waits for what a worker is doing: the user, or its manager, who gave it the work and tells
 //! the user what came of it. While it is the manager, the worker's `finished` is no news for the
 //! user's phone, nor is a turn that may have asked. Its sure questions still are, unless the turn
-//! wrote to another chat, and so is a turn that failed: a chat that hit a limit cannot tell its
+//! wrote to its manager, and so is a turn that failed: a chat that hit a limit cannot tell its
 //! manager.
 
 use femme_proto::state::{Item, ItemKind, ItemStatus};
@@ -163,12 +163,21 @@ fn sender(text: &str) -> Option<&str> {
     named.split([' ', ';', ']']).next()
 }
 
-/// A chat got `text`: when another chat sent it, that one's turn has told somebody
+/// Chat `to` got `text`: when another chat sent it, that one's turn has told it something
 /// ([`Daemon::wrote`]).
-pub(crate) fn wrote(d: &Daemon, text: &str) {
+pub(crate) fn wrote(d: &Daemon, text: &str, to: Sid) {
     if let Some(handle) = sender(text) {
-        d.wrote.lock().unwrap().insert(handle.to_owned());
+        let mut wrote = d.wrote.lock().unwrap();
+        wrote.entry(handle.to_owned()).or_default().push(to);
     }
+}
+
+/// Whether worker `sid` sent one of its managers something in its last turn.
+pub(crate) fn told_manager(d: &Daemon, sid: Sid) -> bool {
+    let Ok(s) = d.session(sid) else { return false };
+    let to = d.wrote.lock().unwrap().get(&s.handle).cloned();
+    let managers = managers(d, sid);
+    to.is_some_and(|to| to.iter().any(|t| managers.contains(t)))
 }
 
 /// Whether `text` is a lead's closing report of a job (the briefs ask for this start).
@@ -230,11 +239,12 @@ fn whose(d: &Daemon, sid: Sid, text: &str, peer: bool, task: impl FnOnce() -> bo
         return Whose::User;
     }
     let managers = managers(d, sid);
+    let handle = |s: &Sid| d.session(*s).ok().map(|s| s.handle);
     match sender {
         // started by a chat: that chat's task is the work, and the user hears from the manager
         None if managers.is_empty() => Whose::User,
         None => Whose::Manager,
-        Some(handle) if managers.iter().any(|m| m == handle) => Whose::Manager,
+        Some(from) if managers.iter().filter_map(handle).any(|m| m == from) => Whose::Manager,
         Some(_) => Whose::Other,
     }
 }
@@ -255,9 +265,9 @@ pub(crate) fn in_org(d: &Daemon, sid: Sid) -> bool {
     d.org.read(|st| st.seat_of(sid).is_some()) || !managers(d, sid).is_empty()
 }
 
-/// The handles of the manager chats that worker `sid` belongs to: none for a manager's own chat, a
+/// The manager chats that worker `sid` belongs to: none for a manager's own chat, a
 /// chat that is nobody's, and one whose manager has no chat yet.
-fn managers(d: &Daemon, sid: Sid) -> Vec<String> {
+fn managers(d: &Daemon, sid: Sid) -> Vec<Sid> {
     let parent = |s: Sid| d.session(s).ok().and_then(|s| s.parent);
     let seats = |st: &State| -> Vec<Sid> {
         if st.seat_of(sid).is_some() {
@@ -268,9 +278,8 @@ fn managers(d: &Daemon, sid: Sid) -> Vec<String> {
             p.seats.iter().filter_map(|s| s.sid).collect()
         })
     };
-    let seats = d.org.read(seats);
-    let handle = |s: Sid| d.session(s).ok().map(|s| s.handle);
-    seats.into_iter().filter_map(handle).collect()
+    let there = |s: &Sid| d.session(*s).is_ok();
+    d.org.read(seats).into_iter().filter(there).collect()
 }
 
 #[cfg(test)]

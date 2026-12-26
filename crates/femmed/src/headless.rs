@@ -2363,20 +2363,14 @@ impl Actor {
             Ending::Unsure => manager,
             // it may be a question for sure, and nobody knows
             Ending::Unread => false,
-            // the one it asked is a chat
-            Ending::Asks => manager && self.wrote(d),
+            // the one it asked is its manager
+            Ending::Asks => manager && crate::org::waiting::told_manager(d, self.sid),
         }
-    }
-
-    /// Whether the chat sent another chat something in its last turn.
-    fn wrote(&self, d: &Daemon) -> bool {
-        d.session(self.sid)
-            .is_ok_and(|s| d.wrote.lock().unwrap().contains(&s.handle))
     }
 
     /// Updates the session row, and tells the notifier when its attention changed (`asked` is what
     /// a blocked agent asks, for the push). Not of a worker at what its manager gave it, unless it
-    /// surely asks and told no chat: the manager tells the user. And of a manager that others woke, once an hour. A turn that only
+    /// surely asks and did not write to the manager: the manager tells the user. And of a manager that others woke, once an hour. A turn that only
     /// set something or compacted the chat is no news: what the CLI prints then is not read as words.
     fn update(&self, d: &Daemon, asked: Option<&str>, f: impl FnOnce(&mut Session)) {
         let mut before = Attention::None;
@@ -6428,12 +6422,12 @@ mod tests {
             .update(&rig.d, None, |s| s.attention = Attention::Done);
         assert_eq!(pushed(&rx).as_deref(), Some("asks you (fix-ci)"));
 
-        // not a turn that may have asked, nor a question of a turn that wrote to a chat
-        let mut ends = |ending, wrote: Option<&str>| {
+        // not a turn that may have asked, nor a question of a turn that wrote to its manager
+        let mut ends = |ending, wrote: Option<(&str, Sid)>| {
             rig.a
                 .update(&rig.d, None, |s| s.attention = Attention::None);
             if let Some(from) = wrote {
-                crate::org::waiting::wrote(&rig.d, from);
+                crate::org::waiting::wrote(&rig.d, from.0, from.1);
             }
             rig.a.ending = ending;
             rig.a
@@ -6447,16 +6441,22 @@ mod tests {
             "the router was silent"
         );
         let asks = Some("asks you (fix-ci)".to_owned());
-        assert_eq!(ends(Ending::Asks, Some(peer)), asks, "another chat's");
+        assert_eq!(
+            ends(Ending::Asks, Some((peer, BOSS))),
+            asks,
+            "another chat's"
+        );
         let own = "[from FEMME chat work01 \"fix-ci\"; answer with: femmed send work01 \"<text>\"]\nA or B?";
-        assert_eq!(ends(Ending::Asks, Some(own)), None);
+        let to_peer = ends(Ending::Asks, Some((own, Id(77))));
+        assert_eq!(to_peer, asks, "to a chat that is not its manager");
+        assert_eq!(ends(Ending::Asks, Some((own, BOSS))), None);
 
         // the next turn wrote to nobody, and in the user's own work both go out
         assert_eq!(told(&mut rig, &rx, boss).await, None);
-        assert!(!rig.d.wrote.lock().unwrap().contains("work01"));
+        assert!(!rig.d.wrote.lock().unwrap().contains_key("work01"));
         let own_work = answers(&mut rig, &rx, "and the docs?", "Shall I push it?").await;
         assert_eq!(own_work, finished, "it may ask");
-        crate::org::waiting::wrote(&rig.d, own);
+        crate::org::waiting::wrote(&rig.d, own, BOSS);
         rig.a
             .update(&rig.d, None, |s| s.attention = Attention::None);
         rig.a.ending = Ending::Asks;
