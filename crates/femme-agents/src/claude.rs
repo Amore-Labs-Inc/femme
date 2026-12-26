@@ -69,13 +69,24 @@
 //!   [`crate::Attach::answers`]) are applied to the replayed `can_use_tool`. A request whose answer
 //!   is complete is not asked again (no `QuestionAsked`, never `Blocked`), one that is part way
 //!   (several questions, some answered) asks only the rest.
-//! * Taking a prompt back ([`Driver::take_back`], Esc right after sending in the TUI): the turn is
-//!   interrupted, and after its `result` a `rewind_conversation` control request names the
-//!   prompt's uuid. `{"rewound":true,"prefillText":..}` (checked on 2.1.321) is
-//!   [`AgentEvent::TakenBack`] and the retraction of every item the turn made; `rewound:false`
-//!   (`target_not_found`) or an error leaves the turn interrupted. A mirror sees the TUI's own
-//!   take-back as a typed line with the `parentUuid` of the typed line before it and no assistant
-//!   line between: the earlier one is retracted.
+//! * Taking a prompt back ([`Driver::take_back`]), two ways (checked on 2.1.321 to 2.1.358).
+//!   The prompt that started the turn (Esc right after sending in the TUI): the turn is
+//!   interrupted, and a `rewind_conversation` control request names the prompt's uuid. It is
+//!   written when the turn is over and the prompt's own `command_lifecycle` has ended
+//!   (`cancelled`, some ms after the `result`): asked at the `result` the CLI answers
+//!   `rewound:false`, `reason:"turn_running"`. Not at `idle` either, which does not come while a
+//!   background agent runs. `{"rewound":true,"prefillText":..}` is [`AgentEvent::TakenBack`] and
+//!   the retraction of every item the turn made; `prefillText` is null when the interrupt came
+//!   before the CLI recorded the prompt, and the text is then the one written here.
+//!   `turn_running` is asked again with the next line ([`REWIND_ASKS`] times at most); any other
+//!   `rewound:false` (`target_not_found`), an error, or a new turn before the answer leaves the
+//!   turn interrupted and is [`AgentEvent::TakeBackRefused`].
+//!   A message that waits behind running work (Up in the TUI's input): `cancel_async_message`
+//!   with its uuid. The CLI ends the command (`cancelled`) and answers `{"cancelled":true}`: the
+//!   message is `TakenBack` and the turn goes on, nothing is retracted. `{"cancelled":false}` is
+//!   a message Claude has read meanwhile: `TakeBackRefused`, nothing is stopped.
+//!   A mirror sees the TUI's own take-back as a typed line with the `parentUuid` of the typed
+//!   line before it and no assistant line between: the earlier one is retracted.
 //! * Outcomes of a question item: `Answered` with the user's own answer (also a deliberate
 //!   Cancel, Deny or "Keep planning"), or `Failed` with a `reason` when it was never answered
 //!   because the turn was interrupted, the process exited or the CLI withdrew the request. A
@@ -203,6 +214,11 @@ struct Cmd {
     /// The CLI reported the command (`queued`/`started`), so it will report its end too. A message
     /// of ours the CLI has not mentioned yet is in flight and is never cleared as stale.
     acked: bool,
+    /// The CLI started it (`started`): it waits no longer.
+    started: bool,
+    /// The text of a prompt of ours, until the command ends (`ours` goes when it starts): what a
+    /// rewind that names no text gives back.
+    text: Option<String>,
 }
 
 /// A prompt being taken back ([`Driver::take_back`]).
@@ -211,17 +227,52 @@ struct Take {
     /// The prompt's uuid.
     id: String,
     stage: TakeStage,
+    /// The prompt as it was written, when this driver wrote it.
+    text: Option<String>,
+    /// The interrupted turn is over (its `result` came).
+    over: bool,
+    /// The CLI ended the prompt's command (its last `command_lifecycle` line, or `idle`): from
+    /// here on it can rewind.
+    ended: bool,
+    /// How often the rewind was answered `turn_running`.
+    refused: u8,
+    /// The line just read was such an answer: the next question goes out with the next line.
+    wait: bool,
+    /// The items of the prompt's turn, set aside when the rewind is asked: a turn that starts
+    /// before the answer has its own.
+    items: BTreeSet<String>,
+}
+
+impl Take {
+    fn new(id: &str, text: Option<String>) -> Self {
+        Take {
+            id: id.to_owned(),
+            stage: TakeStage::Wanted,
+            text,
+            over: false,
+            ended: false,
+            refused: 0,
+            wait: false,
+            items: BTreeSet::new(),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum TakeStage {
     /// The CLI has the message and has not started its turn: an interrupt would hit nothing.
     Wanted,
-    /// The interrupt is written; the turn's `result` has not come.
+    /// The interrupt is written; the rewind waits for the turn's `result` and the end of the
+    /// prompt's command.
     Interrupted,
     /// `rewind_conversation` is written under this request id.
     Asked(String),
 }
+
+/// How often a `rewind_conversation` is asked before a `turn_running` answer is final.
+const REWIND_ASKS: u8 = 5;
+/// What the user reads when the message they wanted back was read meanwhile.
+const READ_ALREADY: &str = "Claude has read it already";
 
 /// One `can_use_tool` control request waiting for the user.
 #[derive(Debug)]
@@ -273,6 +324,9 @@ pub struct ClaudeDriver {
     cmd_n: u64,
     /// Prompts held back until the turn ends or the handshake finishes.
     queue: VecDeque<HeldPrompt>,
+    /// Our `cancel_async_message` requests the CLI has not answered: request id to the waiting
+    /// message, which is out of its [`Cmd`] meanwhile.
+    cancels: BTreeMap<String, HeldPrompt>,
     /// Answers the daemon persisted before a restart, applied when the question is replayed.
     restored: BTreeMap<String, Answer>,
     msg: Option<String>,
@@ -381,6 +435,7 @@ impl ClaudeDriver {
             cmds: BTreeMap::new(),
             cmd_n: 0,
             queue: VecDeque::new(),
+            cancels: BTreeMap::new(),
             restored: BTreeMap::new(),
             msg: None,
             blocks: BTreeMap::new(),
@@ -560,7 +615,9 @@ impl ClaudeDriver {
     fn user_line(&mut self, h: HeldPrompt) -> Value {
         let uuid = h.id.clone().unwrap_or_else(uuid_v4);
         let line = json!({"type":"user","message":{"role":"user","content":[{"type":"text","text":h.text}]},"uuid":uuid});
-        self.cmd(&uuid).ours = Some(h);
+        let c = self.cmd(&uuid);
+        c.text = Some(h.text.clone());
+        c.ours = Some(h);
         line
     }
 
@@ -642,35 +699,123 @@ impl ClaudeDriver {
     }
 
     /// The next step of a take-back, when the CLI is ready for it: the interrupt once the
-    /// prompt's turn runs, the rewind once that turn is over. Called after every stdout line.
-    fn take_step(&mut self, out: &mut Out) {
-        let Some(t) = &self.take else {
+    /// prompt's turn runs, the rewind once that turn is over and the CLI has ended the prompt's
+    /// command (at the `result` alone it still answers `turn_running`). Called after every
+    /// stdout line.
+    fn take_step(&mut self, out: &mut Out, ev: &mut Vec<AgentEvent>) {
+        let turn = self.turn;
+        let Some(t) = &mut self.take else {
             return;
         };
-        let id = t.id.clone();
+        if std::mem::take(&mut t.wait) {
+            return;
+        }
         match t.stage {
             // the CLI dropped the message before it ran: nothing to take back
-            TakeStage::Wanted if !self.turn && !self.cmds.contains_key(&id) => self.take = None,
-            TakeStage::Wanted if self.turn => {
-                self.control("int", json!({"subtype":"interrupt"}), out);
-                self.take = Some(Take {
-                    id,
-                    stage: TakeStage::Interrupted,
-                });
+            TakeStage::Wanted if !turn && !self.cmds.contains_key(&t.id) => {
+                self.take_refused("claude dropped it", false, ev);
             }
-            TakeStage::Interrupted if !self.turn => {
-                let rid = self.control(
-                    "rewind",
-                    json!({"subtype":"rewind_conversation","target_message_uuid":id}),
-                    out,
-                );
-                self.take = Some(Take {
-                    id,
-                    stage: TakeStage::Asked(rid),
-                });
+            TakeStage::Wanted if turn => {
+                t.stage = TakeStage::Interrupted;
+                self.control("int", json!({"subtype":"interrupt"}), out);
+            }
+            TakeStage::Interrupted => {
+                t.over |= !turn;
+                if !(t.over && t.ended) {
+                    return;
+                }
+                if turn {
+                    // a rewind now would take that turn with it
+                    self.take_refused("another turn started first", true, ev);
+                    return;
+                }
+                t.items.append(&mut self.turn_items);
+                let request = json!({"subtype":"rewind_conversation","target_message_uuid":t.id});
+                let rid = self.control("rewind", request, out);
+                if let Some(t) = &mut self.take {
+                    t.stage = TakeStage::Asked(rid);
+                }
             }
             _ => {}
         }
+    }
+
+    /// The take-back under way ends without the prompt (`stopped`: its turn was interrupted).
+    fn take_refused(&mut self, why: &str, stopped: bool, ev: &mut Vec<AgentEvent>) {
+        if let Some(t) = self.take.take() {
+            ev.push(AgentEvent::TakeBackRefused {
+                prompt_id: t.id,
+                why: why.to_owned(),
+                stopped,
+            });
+        }
+    }
+
+    /// The answer to the take-back's `rewind_conversation`.
+    fn rewound(&mut self, r: &Value, out: &mut Out, ev: &mut Vec<AgentEvent>) {
+        let Some(mut t) = self.take.take() else {
+            return;
+        };
+        let resp = &r["response"];
+        if r["subtype"] == "success" && resp["rewound"] == true {
+            // no `prefillText` when the interrupt came before the CLI recorded the prompt
+            let text = resp["prefillText"].as_str().map(str::to_owned).or(t.text);
+            ev.push(AgentEvent::TakenBack {
+                prompt_id: t.id,
+                text: text.unwrap_or_default(),
+                turn: true,
+            });
+            ev.extend(
+                t.items
+                    .into_iter()
+                    .map(|id| AgentEvent::ItemRetracted { id }),
+            );
+            return;
+        }
+        let why = resp["reason"]
+            .as_str()
+            .or(resp["error"].as_str())
+            .or(r["error"].as_str())
+            .unwrap_or("no reason given")
+            .to_owned();
+        t.refused += 1;
+        let again = why == "turn_running" && t.refused < REWIND_ASKS && !self.turn;
+        self.take = Some(t);
+        if again {
+            // the CLI has not closed the turn yet: once more with its next line, which the
+            // question makes sure there is
+            if let Some(t) = &mut self.take {
+                t.stage = TakeStage::Interrupted;
+                t.wait = true;
+            }
+            self.ask_context(out);
+        } else {
+            self.take_refused(&format!("claude refused the rewind: {why}"), true, ev);
+        }
+    }
+
+    /// The answer to a `cancel_async_message` for the waiting message `h`.
+    fn cancelled(&mut self, h: HeldPrompt, r: &Value, ev: &mut Vec<AgentEvent>) {
+        let prompt_id = h.id.clone().unwrap_or_default();
+        if r["subtype"] == "success" && r["response"]["cancelled"] == true {
+            // the turn goes on: nothing of it is retracted
+            ev.push(AgentEvent::TakenBack {
+                prompt_id,
+                text: h.text,
+                turn: false,
+            });
+            return;
+        }
+        let why = r["error"].as_str().unwrap_or(READ_ALREADY).to_owned();
+        // still waiting after all: a dead process or a discarded command takes it along again
+        if let Some(c) = self.cmds.get_mut(&prompt_id).filter(|c| !c.started) {
+            c.ours = Some(h);
+        }
+        ev.push(AgentEvent::TakeBackRefused {
+            prompt_id,
+            why,
+            stopped: false,
+        });
     }
 
     /// Notes the ids of the items a line's events made, while a turn runs (`was`: it ran when
@@ -731,7 +876,8 @@ impl ClaudeDriver {
     /// starting, running a turn, or holding a message of ours it has not finished yet (between
     /// our write and its `started` frame there is no turn, but there is a `cmds` entry).
     fn busy(&self) -> bool {
-        self.awaiting_init || self.turn || !self.cmds.is_empty()
+        // a prompt written before the rewind of a take-back would run first and be rewound too
+        self.awaiting_init || self.turn || !self.cmds.is_empty() || self.take.is_some()
     }
 
     /// Write the next held-back prompt if nothing is running. Called after every stdout line.
@@ -899,6 +1045,9 @@ impl ClaudeDriver {
                 // ended (it has no terminal frame, or ours was dropped silently) would keep `busy()`
                 // true forever
                 if state == "idle" {
+                    if let Some(t) = &mut self.take {
+                        t.ended = true;
+                    }
                     self.end_cmds(
                         true,
                         Some(DropReason::Refused(
@@ -1796,6 +1945,7 @@ impl ClaudeDriver {
             Some("started") => {
                 let c = self.cmd(u);
                 c.acked = true;
+                c.started = true;
                 c.ours = None; // running now; its echo becomes the UserMessage item
                 self.off.item_close(&cmd_anchor(u)); // the turn that opens here holds the offset from now on
 
@@ -1811,7 +1961,11 @@ impl ClaudeDriver {
             Some(s @ ("cancelled" | "discarded" | "refused")) => {
                 self.cmd_end(u, Some(DropReason::Refused(format!("claude {s} it"))), ev)
             }
-            _ => {}
+            _ => return,
+        }
+        // the prompt being taken back is over for the CLI: it can rewind now
+        if let Some(t) = self.take.as_mut().filter(|t| t.id == u) {
+            t.ended = true;
         }
     }
 
@@ -2173,7 +2327,13 @@ impl ClaudeDriver {
         }
     }
 
-    fn control_response(&mut self, offset: u64, v: &Value, ev: &mut Vec<AgentEvent>) {
+    fn control_response(
+        &mut self,
+        offset: u64,
+        v: &Value,
+        out: &mut Out,
+        ev: &mut Vec<AgentEvent>,
+    ) {
         let r = &v["response"];
         let rid = r["request_id"].as_str().unwrap_or("");
         if rid == INIT_ID {
@@ -2185,19 +2345,9 @@ impl ClaudeDriver {
         {
             // the answer to our `rewind_conversation`: anything but `rewound` leaves the turn as
             // the interrupt left it
-            let Some(t) = self.take.take() else { return };
-            let resp = &r["response"];
-            if r["subtype"] == "success" && resp["rewound"] == true {
-                ev.push(AgentEvent::TakenBack {
-                    prompt_id: t.id,
-                    text: resp["prefillText"].as_str().unwrap_or("").to_owned(),
-                });
-                ev.extend(
-                    std::mem::take(&mut self.turn_items)
-                        .into_iter()
-                        .map(|id| AgentEvent::ItemRetracted { id }),
-                );
-            }
+            self.rewound(r, out, ev);
+        } else if let Some(h) = self.cancels.remove(rid) {
+            self.cancelled(h, r, ev);
         } else if let Some(p) = self.pending.get_mut(rid) {
             // `--replay-user-messages` echoes our answer: a replay (no `answer()` call in this
             // incarnation) learns what the user chose from it, so the outcome is the same one
@@ -2438,7 +2588,7 @@ impl Driver for ClaudeDriver {
             "control_cancel_request" => {
                 self.withdraw(v["request_id"].as_str().unwrap_or(""), &mut ev)
             }
-            "control_response" => self.control_response(offset, &v, &mut ev),
+            "control_response" => self.control_response(offset, &v, out, &mut ev),
             "keep_alive"
             | "tool_progress"
             | "transcript_mirror"
@@ -2449,7 +2599,7 @@ impl Driver for ClaudeDriver {
             _ => ev.push(AgentEvent::Raw(v)),
         }
         self.track(was, &ev);
-        self.take_step(out);
+        self.take_step(out, &mut ev);
         self.mcp_hear(&ev);
         self.mcp_step(out);
         if asks {
@@ -2508,22 +2658,39 @@ impl Driver for ClaudeDriver {
             return Ok(vec![AgentEvent::TakenBack {
                 prompt_id: prompt_id.to_owned(),
                 text: h.text,
+                turn: false,
             }]);
+        }
+        // It waits behind running work (the CLI has not started it): the CLI gives up that one
+        // message and the turn goes on. `ours` leaves the command, or the `cancelled` line the
+        // CLI writes before its answer would announce the message as dropped.
+        let waits = |c: &&mut Cmd| !c.started && c.ours.is_some();
+        if self.turn && !self.awaiting_init {
+            if let Some(h) = self
+                .cmds
+                .get_mut(prompt_id)
+                .filter(waits)
+                .and_then(|c| c.ours.take())
+            {
+                let request = json!({"subtype":"cancel_async_message","message_uuid":prompt_id});
+                let rid = self.control("cancel", request, out);
+                self.cancels.insert(rid, h);
+                return Ok(Vec::new());
+            }
         }
         if self.take.is_some() {
             return Err(Error::State("a prompt is being taken back already"));
         }
-        // ponytail: only the one message the CLI works on. One steered into a turn shares that
-        // turn's items with the message before it, so retracting them would take both.
+        // ponytail: only the one message the CLI works on. One steered into a turn and read
+        // shares that turn's items with the message before it, so retracting them would take both.
         if self.cmds.len() != 1 || !self.cmds.contains_key(prompt_id) {
             return Err(Error::State("that prompt is not the one claude works on"));
         }
-        self.take = Some(Take {
-            id: prompt_id.to_owned(),
-            stage: TakeStage::Wanted,
-        });
-        self.take_step(out);
-        Ok(Vec::new())
+        let text = self.cmds.get(prompt_id).and_then(|c| c.text.clone());
+        self.take = Some(Take::new(prompt_id, text));
+        let mut ev = Vec::new();
+        self.take_step(out, &mut ev);
+        Ok(ev)
     }
 
     fn background(&mut self, tool_use_id: Option<&str>, out: &mut Out) -> Result<(), Error> {
@@ -2657,6 +2824,17 @@ impl Driver for ClaudeDriver {
         let mut ev = Vec::new();
         self.exited = true;
         self.take = None;
+        // a message whose cancellation was never answered is lost with the process like the others
+        for h in std::mem::take(&mut self.cancels).into_values() {
+            let waits = |c: &&mut Cmd| !c.started;
+            if let Some(c) =
+                h.id.as_ref()
+                    .and_then(|u| self.cmds.get_mut(u))
+                    .filter(waits)
+            {
+                c.ours = Some(h);
+            }
+        }
         for p in self.subs.keys().cloned().collect::<Vec<_>>() {
             self.close_sub(&p, "claude exited first", &mut ev);
         }
@@ -4435,8 +4613,9 @@ mod tests {
             .collect()
     }
 
-    /// The lines claude 2.1.321 writes for a turn interrupted before any reply: the prompt's
-    /// echo, the marker, the result, the command's end.
+    /// The lines claude 2.1.321 to 2.1.358 writes for a turn interrupted before any reply: the
+    /// prompt's echo, the marker, the result, the command's end. No `idle` follows here, as
+    /// when a background agent still runs: the rewind must not wait for one.
     fn interrupted_turn(d: &mut ClaudeDriver, at: &mut u64, out: &mut Out) {
         feed(
             d,
@@ -4452,19 +4631,39 @@ mod tests {
             json!({"type":"user","message":{"role":"user","content":[{"type":"text",
             "text":"[Request interrupted by user]"}]},"parent_tool_use_id":null,"uuid":"marker"}),
         );
-        assert_eq!(requests(out).len(), 1, "the rewind waits for the result");
         feed(
             d,
             at,
             out,
             json!({"type":"result","subtype":"error_during_execution","is_error":false,"num_turns":1,
-            "stop_reason":null,"uuid":"r"}),
+            "stop_reason":null,"uuid":"r","user_message_uuids":[P]}),
+        );
+        assert_eq!(
+            requests(out).len(),
+            1,
+            "asked at the result claude answers turn_running"
+        );
+        feed(
+            d,
+            at,
+            out,
+            json!({"type":"command_lifecycle","command_uuid":P,"state":"cancelled","idle":true,"uuid":"c"}),
         );
     }
 
-    /// Esc right after sending (2.1.321): the interrupt at once, the `rewind_conversation` with
-    /// the prompt's uuid after the turn's result; `rewound` gives the text back and retracts the
-    /// prompt's bubble and the interrupt marker.
+    /// The driver's answer-less `rewind_conversation` requests so far.
+    fn rewinds(out: &Out) -> Vec<Value> {
+        let asked = |v: &Value| v["request"]["subtype"] == "rewind_conversation";
+        requests(out).into_iter().filter(asked).collect()
+    }
+
+    fn rewind_answer(rid: &Value, response: Value) -> Value {
+        json!({"type":"control_response","response":{"subtype":"success","request_id":rid,"response":response}})
+    }
+
+    /// Esc right after sending: the interrupt at once, the `rewind_conversation` with the
+    /// prompt's uuid when the prompt's command has ended after the turn's result; `rewound` gives
+    /// the text back and retracts the prompt's bubble and the interrupt marker.
     #[test]
     fn a_prompt_taken_back_is_interrupted_rewound_and_retracted() {
         let (mut d, mut out, mut at) = sent_prompt();
@@ -4499,7 +4698,8 @@ mod tests {
             ev[0],
             AgentEvent::TakenBack {
                 prompt_id: P.into(),
-                text: "x".into()
+                text: "x".into(),
+                turn: true,
             }
         );
         let mut gone: Vec<&str> = ev[1..]
@@ -4537,9 +4737,252 @@ mod tests {
                 &mut out,
                 json!({"type":"control_response","response":resp}),
             );
-            assert!(ev.is_empty(), "{ev:?}");
+            assert!(
+                matches!(&ev[..], [AgentEvent::TakeBackRefused { prompt_id, stopped: true, .. }] if prompt_id == P),
+                "{ev:?}"
+            );
             assert!(d.take.is_none());
         }
+    }
+
+    /// An interrupt that lands before the CLI recorded the prompt (seen on 2.1.358): no echo, and
+    /// the rewind names no text. The one the driver wrote comes back.
+    #[test]
+    fn a_rewind_without_text_gives_back_what_was_written() {
+        let (mut d, mut out, mut at) = sent_prompt();
+        d.take_back(P, &mut out).unwrap();
+        for line in [
+            json!({"type":"result","subtype":"error_during_execution","is_error":false,"num_turns":1,
+            "stop_reason":null,"uuid":"r","user_message_uuids":[P]}),
+            json!({"type":"command_lifecycle","command_uuid":P,"state":"cancelled","idle":true,"uuid":"c"}),
+        ] {
+            feed(&mut d, &mut at, &mut out, line);
+        }
+        let rid = rewinds(&out)[0]["request_id"].clone();
+        let answer = rewind_answer(&rid, json!({"rewound":true,"prefillText":null}));
+        let ev = feed(&mut d, &mut at, &mut out, answer);
+        assert_eq!(
+            ev,
+            [AgentEvent::TakenBack {
+                prompt_id: P.into(),
+                text: "x".into(),
+                turn: true,
+            }]
+        );
+    }
+
+    /// `turn_running` is the CLI not done closing the turn: the rewind is asked again with its
+    /// next line, and the fifth such answer ends the take-back with the reason.
+    #[test]
+    fn a_rewind_refused_for_a_running_turn_is_asked_again() {
+        let (mut d, mut out, mut at) = sent_prompt();
+        d.take_back(P, &mut out).unwrap();
+        interrupted_turn(&mut d, &mut at, &mut out);
+        let running = json!({"rewound":false,"prefillText":null,"error":"turn running","reason":"turn_running"});
+        for asked in 1..REWIND_ASKS {
+            let reqs = rewinds(&out);
+            assert_eq!(reqs.len(), usize::from(asked));
+            let rid = reqs.last().unwrap()["request_id"].clone();
+            let ev = feed(
+                &mut d,
+                &mut at,
+                &mut out,
+                rewind_answer(&rid, running.clone()),
+            );
+            assert!(ev.is_empty(), "{ev:?}");
+            assert_eq!(
+                rewinds(&out).len(),
+                usize::from(asked),
+                "not with the same line"
+            );
+            feed(&mut d, &mut at, &mut out, json!({"type":"keep_alive"}));
+        }
+        let reqs = rewinds(&out);
+        assert_eq!(reqs.len(), usize::from(REWIND_ASKS));
+        let rid = reqs.last().unwrap()["request_id"].clone();
+        let ev = feed(&mut d, &mut at, &mut out, rewind_answer(&rid, running));
+        assert_eq!(
+            ev,
+            [AgentEvent::TakeBackRefused {
+                prompt_id: P.into(),
+                why: "claude refused the rewind: turn_running".into(),
+                stopped: true,
+            }]
+        );
+        feed(&mut d, &mut at, &mut out, json!({"type":"keep_alive"}));
+        assert_eq!(rewinds(&out).len(), usize::from(REWIND_ASKS), "no sixth");
+
+        // the second question is answered: the prompt is back
+        let (mut d, mut out, mut at) = sent_prompt();
+        d.take_back(P, &mut out).unwrap();
+        interrupted_turn(&mut d, &mut at, &mut out);
+        let rid = rewinds(&out)[0]["request_id"].clone();
+        feed(
+            &mut d,
+            &mut at,
+            &mut out,
+            rewind_answer(&rid, running_again()),
+        );
+        feed(&mut d, &mut at, &mut out, json!({"type":"keep_alive"}));
+        let rid = rewinds(&out)[1]["request_id"].clone();
+        let answer = rewind_answer(&rid, json!({"rewound":true,"prefillText":"x"}));
+        let ev = feed(&mut d, &mut at, &mut out, answer);
+        assert!(
+            matches!(&ev[0], AgentEvent::TakenBack { text, turn: true, .. } if text == "x"),
+            "{ev:?}"
+        );
+        assert_eq!(ev.len(), 3, "the echo and the marker go: {ev:?}");
+    }
+
+    fn running_again() -> Value {
+        json!({"rewound":false,"prefillText":null,"error":"turn running","reason":"turn_running"})
+    }
+
+    /// A turn that starts before the rewind is answered is not the prompt's: the take-back ends
+    /// instead of rewinding over it. A prompt held back meanwhile waits for the rewind.
+    #[test]
+    fn a_take_back_holds_the_next_prompt_and_gives_way_to_a_new_turn() {
+        let (mut d, mut out, mut at) = sent_prompt();
+        d.take_back(P, &mut out).unwrap();
+        d.prompt_with_id("p2", "y", PromptHow::Queue, &mut out)
+            .unwrap();
+        interrupted_turn(&mut d, &mut at, &mut out);
+        let written = |out: &Out| String::from_utf8_lossy(&out.stdin).contains("\"uuid\":\"p2\"");
+        assert!(!written(&out), "it would run before the rewind");
+        let rid = rewinds(&out)[0]["request_id"].clone();
+        let answer = rewind_answer(&rid, json!({"rewound":true,"prefillText":"x"}));
+        feed(&mut d, &mut at, &mut out, answer);
+        assert!(written(&out));
+
+        let (mut d, mut out, mut at) = sent_prompt();
+        d.take_back(P, &mut out).unwrap();
+        interrupted_turn(&mut d, &mut at, &mut out);
+        let rid = rewinds(&out)[0]["request_id"].clone();
+        // a background task's notification starts a turn of its own
+        let ev = feed(
+            &mut d,
+            &mut at,
+            &mut out,
+            json!({"type":"assistant","message":{"id":"m9","role":"assistant","content":[{"type":"text","text":"done"}]},
+            "parent_tool_use_id":null,"uuid":"a9"}),
+        );
+        assert!(ev.contains(&AgentEvent::TurnStarted), "{ev:?}");
+        let ev = feed(
+            &mut d,
+            &mut at,
+            &mut out,
+            rewind_answer(&rid, running_again()),
+        );
+        assert_eq!(
+            ev,
+            [AgentEvent::TakeBackRefused {
+                prompt_id: P.into(),
+                why: "claude refused the rewind: turn_running".into(),
+                stopped: true,
+            }]
+        );
+    }
+
+    const W: &str = "5f0c5a3e-2f0b-4a55-9d5c-0d3a6c1f7b21";
+
+    /// A turn runs (`P`'s) and `W` was written into it: the CLI has queued it and not started it.
+    fn waiting_message() -> (ClaudeDriver, Out, u64) {
+        let (mut d, mut out, mut at) = sent_prompt();
+        d.prompt_with_id(W, "also", PromptHow::Steer, &mut out)
+            .unwrap();
+        feed(
+            &mut d,
+            &mut at,
+            &mut out,
+            json!({"type":"command_lifecycle","command_uuid":W,"state":"queued","uuid":"wq"}),
+        );
+        (d, out, at)
+    }
+
+    fn cancel_answer(out: &Out, cancelled: bool) -> Value {
+        let reqs = requests(out);
+        assert_eq!(reqs.len(), 1, "no interrupt: {reqs:?}");
+        assert_eq!(
+            reqs[0]["request"],
+            json!({"subtype":"cancel_async_message","message_uuid":W})
+        );
+        let mut response = json!({ "cancelled": cancelled });
+        if cancelled {
+            response["message_uuid"] = W.into();
+        }
+        json!({"type":"control_response","response":{"subtype":"success",
+            "request_id":reqs[0]["request_id"],"response":response}})
+    }
+
+    /// Up on a message that waits behind running work (2.1.358): `cancel_async_message` with its
+    /// uuid. The CLI ends the command first, then confirms: the text is back, the turn is not
+    /// interrupted, nothing of it is retracted and the message is not announced as dropped.
+    #[test]
+    fn a_waiting_message_is_taken_back_and_the_turn_goes_on() {
+        let (mut d, mut out, mut at) = waiting_message();
+        assert_eq!(d.take_back(W, &mut out), Ok(Vec::new()));
+        let answer = cancel_answer(&out, true);
+        let ev = feed(
+            &mut d,
+            &mut at,
+            &mut out,
+            json!({"type":"command_lifecycle","command_uuid":W,"state":"cancelled","uuid":"wc"}),
+        );
+        assert!(ev.is_empty(), "not dropped: {ev:?}");
+        let ev = feed(&mut d, &mut at, &mut out, answer);
+        assert_eq!(
+            ev,
+            [AgentEvent::TakenBack {
+                prompt_id: W.into(),
+                text: "also".into(),
+                turn: false,
+            }]
+        );
+        assert!(d.turn && d.take.is_none(), "the turn runs on");
+        assert_eq!(requests(&out).len(), 1, "nothing more is written");
+    }
+
+    /// Claude read the message before the request arrived: `cancelled:false`. Nothing is stopped
+    /// and the user is told why.
+    #[test]
+    fn a_waiting_message_claude_has_read_is_not_taken_back() {
+        let (mut d, mut out, mut at) = waiting_message();
+        assert_eq!(d.take_back(W, &mut out), Ok(Vec::new()));
+        let answer = cancel_answer(&out, false);
+        for line in [
+            json!({"type":"user","message":{"role":"user","content":[{"type":"text","text":"also"}]},
+            "parent_tool_use_id":null,"uuid":W,"isReplay":true}),
+            json!({"type":"command_lifecycle","command_uuid":W,"state":"started","uuid":"ws"}),
+        ] {
+            feed(&mut d, &mut at, &mut out, line);
+        }
+        let ev = feed(&mut d, &mut at, &mut out, answer);
+        assert_eq!(
+            ev,
+            [AgentEvent::TakeBackRefused {
+                prompt_id: W.into(),
+                why: READ_ALREADY.into(),
+                stopped: false,
+            }]
+        );
+        assert_eq!(requests(&out).len(), 1, "no interrupt");
+        assert!(d.turn);
+
+        // read already when asked: the prompt that started the turn before it is not touched
+        assert!(matches!(d.take_back(W, &mut out), Err(Error::State(_))));
+        assert_eq!(requests(&out).len(), 1);
+
+        // refused while it still waits: a dead process takes it along as before
+        let (mut d, mut out, mut at) = waiting_message();
+        d.take_back(W, &mut out).unwrap();
+        let answer = cancel_answer(&out, false);
+        feed(&mut d, &mut at, &mut out, answer);
+        let ev = d.on_exit(Some(1));
+        assert!(
+            ev.iter()
+                .any(|e| matches!(e, AgentEvent::PromptDropped { id: Some(id), .. } if id == W)),
+            "{ev:?}"
+        );
     }
 
     /// A message written to the CLI that has not started: the interrupt waits for its turn. One
@@ -4555,7 +4998,8 @@ mod tests {
             d.take_back(P, &mut out),
             Ok(vec![AgentEvent::TakenBack {
                 prompt_id: P.into(),
-                text: "x".into()
+                text: "x".into(),
+                turn: false,
             }])
         );
         assert!(d.held_prompts().is_empty());
