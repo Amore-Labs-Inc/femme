@@ -2972,9 +2972,11 @@ fn cut(s: &str, max: usize) -> &str {
     &s[..end]
 }
 
-/// Claude Code's Artifact tool (a page on claude.ai) is off in `claude -p` unless the environment
-/// asks for it. A Claude chat gets it; the DeepSeek gateway route cannot use claude.ai, Codex and
-/// Pi have no such tool. The box has no display, so the CLI never opens a browser itself.
+/// Claude Code's artifact tools (a page on claude.ai: the built-in MCP server `claude-artifacts`
+/// with `publish_files`, `edit_version` and the rest, before about 2.1.337 the one tool `Artifact`)
+/// are off in `claude -p` unless the environment asks for them. A Claude chat gets them; the
+/// DeepSeek gateway route cannot use claude.ai, Codex and Pi have no such tools. The box has no
+/// display, so the CLI never opens a browser itself.
 pub(crate) fn artifact_env(agent: Agent, model: Option<&str>) -> Vec<(String, String)> {
     if agent != Agent::Claude || is_gateway(model) {
         return Vec::new();

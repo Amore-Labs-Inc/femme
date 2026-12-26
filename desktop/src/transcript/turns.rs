@@ -1154,6 +1154,66 @@ mod tests {
         assert_eq!((line.name.as_str(), line.link), ("Artifact", None));
     }
 
+    /// Claude Code's `claude-artifacts` MCP tools: the row comes from the result's link, whatever
+    /// the tool is called.
+    #[test]
+    fn a_claude_artifacts_call_reads_as_an_artifact_row() {
+        const PUBLISH: &str = "mcp__claude-artifacts__publish_files";
+        let mut b = Build::new();
+        b.user("u");
+        let publish = |b: &mut Build, id: &str, link: serde_json::Value| {
+            b.add(
+                ItemKind::ToolCall,
+                ItemStatus::Completed,
+                id,
+                json!({"name":PUBLISH,"input":{"files":[{"path":"/tmp/x/page.html"}]},"call_id":id}),
+            );
+            b.add(
+                ItemKind::ToolResult,
+                ItemStatus::Completed,
+                &format!("{id}:result"),
+                json!({"call_id":id,"is_error":false,"link":link,
+                    "output":"{\"seq\":1,\"url\":\"https://claude.ai/artifact/AbC123\"}\nWhen you tell the user, ..."}),
+            );
+        };
+        publish(
+            &mut b,
+            "t1",
+            json!({"url":"https://claude.ai/artifact/AbC123","title":"FEMME artifact test","version":1}),
+        );
+        b.say("note");
+        publish(
+            &mut b,
+            "t2",
+            json!({"url":"https://claude.ai/artifact/AbC123","title":"FEMME artifact test","version":2,"updated":true}),
+        );
+        let line = tool_line(&b.items, b.items.get(2).unwrap());
+        assert_eq!(
+            (
+                line.name.as_str(),
+                line.hint.as_str(),
+                line.result.as_deref(),
+                line.link.as_deref()
+            ),
+            (
+                "artifact",
+                "· FEMME artifact test ↗",
+                None,
+                Some("https://claude.ai/artifact/AbC123")
+            )
+        );
+        let line = tool_line(&b.items, b.items.get(5).unwrap());
+        assert_eq!(
+            (line.name.as_str(), line.result.as_deref()),
+            ("artifact", Some("updated · v2"))
+        );
+
+        // the turn still runs: the line of the run of calls counts it as an artifact call
+        b.call("t3");
+        let l = layout(&b.items, None, &none(), &HashMap::new());
+        assert_eq!(l.folds[&(RUN | 2)].label(), "1 artifact call");
+    }
+
     #[test]
     fn a_call_without_answer_is_running_and_a_failed_result_marks_the_line() {
         let mut b = Build::new();
