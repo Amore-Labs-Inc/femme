@@ -75,6 +75,14 @@ seat's `key`, or `fight`, the default), so it survives a restart and stays until
 - A lead that cannot answer (its limit is reached, or the turn failed) says so in the view with the
   reason and a `say it again` button, and the switch stays where it is. The message is never passed to
   the other lead and never lost.
+- A lead that finds several messages waiting may read them in one go and answer them in one. The
+  answer stands under the last; the ones before it say "Answered together with your next message"
+  and lead there, and until then they are at work like that one. If it ends in an error, a stop or
+  without a word, so do they. A reply shared with a worker's report stands under the user's message.
+  In a round, such an answer counts when it has the form asked for; else that side has none.
+  This is said only when one agent process read both messages and was still there after the answer:
+  every process has a name (`run`), which its read marks and the ends of its turns carry. A box that
+  went down in between leaves a message read and never answered, and that one says so.
 - A restart of the daemon (every deploy is one) loses no message. What is still to be handed to a
   lead's chat is on a list in the state (`owed`: talks, a round's and a fight's messages, a run, a
   check and what it found) from the moment it is taken until the chat has it, and the next daemon
@@ -159,7 +167,7 @@ A round:
 
 | Call | Body | Does |
 |---|---|---|
-| `POST /api/org/say` | `{person, text, files: [{name, blob}], to?, id?}` | co-leads: starts a round, or with the switch on one of them, a talk to that one; one seat: prompts it. `to` is what the switch showed. A message sent twice under one `id` is taken once. The app sends a failed message under the same id again only while its words stand untouched in the box; edited, emptied or typed anew they are a new message. When the message shows among the talks or rounds after all, the box lets go of it and of the error. Text or a file is enough. Answers `{round}`, `{talk}` or `{sid}` |
+| `POST /api/org/say` | `{person, text, files: [{name, blob}], to?, id?}` | co-leads: starts a round, or with the switch on one of them, a talk to that one; one seat: prompts it. `to` is what the switch showed. A message sent twice under one `id` is taken once. The app sends a failed message under the same id again only while its words stand untouched in the box; edited, emptied or typed anew they are a new message. When the message shows among the talks or rounds after all, the box lets go of it and of the error. Without an answer in time the box says that the message may have arrived, and that sending it again as it is does no harm. Text or a file is enough. Answers `{round}`, `{talk}` or `{sid}` |
 | `POST /api/org/talk` | `{person, to}` | moves the switch: a seat's `key`, or `fight`. Wakes nobody. Answers `{to, rev}`: the switch stands there from that `rev` on |
 | `POST /api/org/again` | `{talk}` | says a failed or stopped talk again, to the same lead |
 | `POST /api/org/keep` | `{round, line, on}` | puts a line in the plan, or takes it out |
@@ -174,7 +182,8 @@ A file is `{name, blob}` with the blob's hash in hex, uploaded first (`Req::Blob
 the box as a string. An offer's `from` may be either seat of a pair of co-leads.
 
 A talk, in `talks` per person: `{ "id", "seat", "text", "files", "at", "state":
-"waiting|working|done|stopped|failed", "said": [{ "text", "at" }], "why" }`. A person's `to` is the
+"waiting|working|done|stopped|failed", "said": [{ "text", "at" }], "why", "with" }`.
+`with` is the talk whose answer is the one to this too (empty when that one is not on show). A person's `to` is the
 switch (`fight` or a seat's `key`).
 
 An error is `{ "error": "words for the user" }` with a 4xx status.
