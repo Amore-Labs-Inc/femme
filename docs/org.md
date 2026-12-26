@@ -82,7 +82,10 @@ seat's `key`, or `fight`, the default), so it survives a restart and stays until
   with, which tells whether it had arrived. A row the agent never got (the daemon stopped between
   the two) is replaced and sent, once the chat is back and the agent has not read it for 3 seconds.
   Where the chat does not say (nothing for 10 seconds after it is back, or not back after 2 minutes)
-  the message is not sent again by itself: it stands as failed, with the button.
+  the message is not sent again by itself: it stands as failed, with the button. So it does after ten
+  minutes in which the chat stayed at work, and after the 10 seconds in one that waits for an answer: the
+  messages after it are not held up. A chat that was still starting is asked five seconds after its
+  first word, over a second restart too.
   A `/` command leaves no row: one that was on its way is not sent again by itself but stands as
   failed, with the button.
 - A message taken back in the lead's own chat (Esc right after sending) ends as stopped in the talk,
