@@ -630,10 +630,6 @@ async fn an_agent_that_dies_is_restarted_once_with_resume_and_fails_on_the_secon
     );
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert_eq!(claude_processes(&b), 0, "no third attempt");
-    assert!(
-        d.prompt(&pane, "hi").await.is_err(),
-        "a failed session takes no prompt"
-    );
     d.close_session(sid).await.unwrap();
 }
 
@@ -700,6 +696,89 @@ async fn a_chat_that_gave_up_starts_once_when_asked_and_not_by_itself() {
     assert_eq!(claude_processes(&b), 0, "not started by itself");
     d.start_again(sid).await.unwrap();
     answers(&d, &b, sid, &pane, "two").await;
+    d.close_session(sid).await.unwrap();
+}
+
+/// Each message to a chat that died twice tries once more, and says so when the chat does not
+/// start; also when the daemon was restarted since, and when two come at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_to_a_chat_that_died_twice_tries_once() {
+    let b = Box_::new();
+    let (mut d, mut stop) = b.start(None).await;
+    let port = port_of(&d);
+    let s = d.create_session(headless(&b.home())).await.unwrap();
+    let (sid, pane) = (s.sid, pane_of(&s));
+    wait_for(&d, sid, "idle", |s| {
+        s.is_some_and(|s| s.status == SessionStatus::Idle)
+    })
+    .await;
+    d.prompt(&pane, "hello").await.unwrap();
+    wait_items(&d, sid, "a turn", |v| {
+        has_text(v, ItemKind::AssistantMessage, "echo: hello")
+    })
+    .await;
+    let (claude, away) = (
+        b.dir.path().join("bin/claude"),
+        b.dir.path().join("claude.away"),
+    );
+    crash_twice(&d, &b, sid, &pane).await;
+    for case in ["here", "restarted", "resent"] {
+        if case != "here" {
+            // the start on a message was the second in a row
+            d.prompt(&pane, "crash").await.unwrap();
+            wait_for(&d, sid, "failed", |s| {
+                s.is_some_and(|s| s.status == SessionStatus::Failed)
+            })
+            .await;
+            drop(stop);
+            gone(d).await;
+            (d, stop) = b.start(Some(port)).await;
+            d.reconcile().await;
+        }
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert_eq!(claude_processes(&b), 0, "started by itself");
+        if case == "resent" {
+            // the chat's own `resend` of a message it did not get
+            let row = Item {
+                sid,
+                item_id: "missed".into(),
+                seq: 0,
+                rev: 0,
+                kind: ItemKind::UserMessage,
+                status: ItemStatus::Failed,
+                preview: "missed".into(),
+                body: Some(serde_json::json!({ "text": "missed" }).to_string()),
+                blob_hash: None,
+                parent: None,
+                ts: 1,
+            };
+            d.store.write(|tx| tx.put_item(&row)).unwrap();
+            d.resend(sid, "missed").await.unwrap();
+            wait_items(&d, sid, "its answer", |v| {
+                has_text(v, ItemKind::AssistantMessage, "echo: missed")
+            })
+            .await;
+            break;
+        }
+        std::fs::rename(&claude, &away).unwrap();
+        let lost = format!("lost {case}");
+        let why = d.prompt(&pane, &lost).await.unwrap_err().to_string();
+        assert!(why.contains("did not get this message"), "{why}");
+        std::fs::rename(&away, &claude).unwrap();
+        let (one, two) = (format!("one {case}"), format!("two {case}"));
+        let (r, q) = tokio::join!(d.prompt(&pane, &one), d.prompt(&pane, &two));
+        r.unwrap();
+        q.unwrap();
+        for text in [one, two] {
+            wait_items(&d, sid, "its answer", |v| {
+                has_text(v, ItemKind::AssistantMessage, &format!("echo: {text}"))
+            })
+            .await;
+        }
+        assert_eq!(claude_processes(&b), 1);
+        let said = texts_of(&items(&d, sid), ItemKind::UserMessage);
+        assert!(said.iter().all(|t| !t.contains("lost")), "{said:?}");
+    }
     d.close_session(sid).await.unwrap();
 }
 

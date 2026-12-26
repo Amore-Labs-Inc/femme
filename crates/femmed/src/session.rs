@@ -70,6 +70,8 @@ pub struct Sessions {
     live: Mutex<HashMap<Sid, Arc<Live>>>,
     /// The actors of headless sessions ([`crate::headless`]).
     heads: Mutex<HashMap<Sid, Head>>,
+    /// Held while a chat that gave up under an earlier daemon gets its actor.
+    pub(crate) taking_up: tokio::sync::Mutex<()>,
 }
 
 impl Sessions {
@@ -93,6 +95,7 @@ impl Sessions {
             hooks_dir: cfg.state_dir.join("hooks"),
             live: Mutex::default(),
             heads: Mutex::default(),
+            taking_up: tokio::sync::Mutex::default(),
         }
     }
 
@@ -587,7 +590,7 @@ impl Daemon {
                     .flatten()
                     .is_some();
             if managed && s.status == SessionStatus::Failed {
-                continue; // nothing runs; closing it is the user's
+                continue; // nothing runs until the next message to it
             }
             match Holder::connect(&self.sessions.dirs, s.id).await {
                 Ok(h) if managed => match headless::reattach(self, &s, h).await {
@@ -1035,7 +1038,7 @@ impl Daemon {
             }
         }
         if s.mode == Mode::Headless {
-            let head = self.sessions.head(s.id).ok_or_else(gone)?;
+            let head = self.head_for(&s).await?;
             let saved = self.save_prompt(&s, text, op)?;
             let echo = saved.as_ref().and_then(|v| v.echo.clone());
             let r = head.prompt_as(text, how, echo, before).await;

@@ -30,7 +30,7 @@ use ulid::Ulid;
 
 use crate::core::CoreError;
 use crate::daemon::Daemon;
-use crate::session::{agent_label, gone};
+use crate::session::agent_label;
 
 /// A row saved by [`Daemon::save_prompt`].
 #[derive(Debug, Clone, PartialEq)]
@@ -532,9 +532,9 @@ impl Daemon {
 
     /// `Req::Resend`: the message `item_id` the agent did not get waits again and goes to it
     /// again, after the turn that runs. `Conflict` for any other item.
-    pub(crate) async fn resend(&self, sid: Sid, item_id: &str) -> Result<(), CoreError> {
+    pub async fn resend(&self, sid: Sid, item_id: &str) -> Result<(), CoreError> {
         let s = self.session(sid)?;
-        let head = self.sessions.head(sid).ok_or_else(gone)?;
+        let head = self.head_for(&s).await?;
         let echo = echo_for(&s);
         let flip = |status: ItemStatus, echo: Option<&str>| {
             self.write_items(|tx, now, published| {

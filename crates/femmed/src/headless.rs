@@ -586,16 +586,30 @@ impl Daemon {
         if s.status != SessionStatus::Failed {
             return Ok(());
         }
-        if self.sessions.head(sid).is_none() {
-            pick_up(self, &s).await?;
+        self.taken_up(&s).await?.start_again().await
+    }
+
+    /// The way to the actor a message to `s` goes to. A chat that gave up under an earlier daemon
+    /// gets its actor now; a lead's does when its message is said again.
+    pub(crate) async fn head_for(&self, s: &Session) -> Result<Head, CoreError> {
+        match s.status {
+            SessionStatus::Failed if !crate::org::is_lead(self, s.id) => self.taken_up(s).await,
+            _ => self.sessions.head(s.id).ok_or_else(gone),
         }
-        let head = self.sessions.head(sid).ok_or_else(gone)?;
-        head.start_again().await
+    }
+
+    async fn taken_up(&self, s: &Session) -> Result<Head, CoreError> {
+        // two messages at once take it up once
+        let _one = self.sessions.taking_up.lock().await;
+        if self.sessions.head(s.id).is_none() {
+            pick_up(self, s).await?;
+        }
+        self.sessions.head(s.id).ok_or_else(gone)
     }
 }
 
-/// Why a message did not reach a sleeping chat whose process did not start.
-const NOT_WOKEN: &str =
+/// Why a message did not reach a chat whose process did not start.
+const NOT_STARTED: &str =
     "the chat did not start, so it did not get this message. Send it again to try once more.";
 
 /// An actor for a chat that gave up under a daemon that is gone: `reconcile` leaves such a chat
@@ -686,8 +700,8 @@ struct Actor {
     /// Where the conversation's transcript on disk ended, and when, as the TUI started: the
     /// backfill after it reads from there (`None`: the TUI was running when this daemon started).
     tui_from: Option<(u64, std::time::SystemTime)>,
-    /// The agent died twice or would not start: nothing runs until the user asks for it once more
-    /// ([`Daemon::start_again`]) or closes the session.
+    /// The agent died twice or would not start: nothing runs until the next message to the chat, or
+    /// for a lead until one is said again ([`Daemon::start_again`]).
     failed: bool,
     /// The agent was stopped to start again on another provider's model.
     switching: bool,
@@ -1116,8 +1130,13 @@ impl Actor {
             return Ok(());
         }
         self.wake(d).await;
-        if self.failed && self.saved.asleep && !crate::org::is_lead(d, self.sid) {
-            return Err(CoreError::Internal(NOT_WOKEN.into()));
+        // each message to a chat that gave up asks for one more try. Not so a lead's, which has a
+        // button for it ([`Daemon::start_again`])
+        if self.gave_up(d) && self.moving.is_none() && !crate::org::is_lead(d, self.sid) {
+            let _ = self.start_again(d).await;
+            if self.failed {
+                return Err(CoreError::Internal(NOT_STARTED.into()));
+            }
         }
         self.ready()?;
         let row = d.session(self.sid)?;
@@ -1844,17 +1863,17 @@ impl Actor {
         }
     }
 
-    /// A sleeping chat's process starts again; nothing for one that is awake. One that gave up, its
-    /// start having failed, is tried once more: each message to it asks for that. Not so a lead,
-    /// whose message has a button for it ([`Daemon::start_again`]).
+    /// The agent died twice or would not start, under this daemon or an earlier one.
+    fn gave_up(&self, d: &Daemon) -> bool {
+        self.failed
+            || d.session(self.sid)
+                .is_ok_and(|s| s.status == SessionStatus::Failed)
+    }
+
+    /// A sleeping chat's process starts again; nothing for one that is awake, or that gave up: only
+    /// a message starts that one.
     async fn wake(&mut self, d: &Daemon) {
-        if !self.saved.asleep || self.moving.is_some() {
-            return;
-        }
-        if self.failed {
-            if !crate::org::is_lead(d, self.sid) {
-                let _ = self.start_again(d).await;
-            }
+        if !self.saved.asleep || self.moving.is_some() || self.gave_up(d) {
             return;
         }
         tracing::info!(sid = %self.sid, "chat woken");
@@ -2941,7 +2960,7 @@ impl Actor {
         }
     }
 
-    /// Gives up: the session is `Failed` and says why; closing it is the user's.
+    /// Gives up: the session is `Failed` and says why; the next message to it tries once more.
     async fn fail(&mut self, d: &Daemon, text: &str) {
         self.failed = true;
         self.restart_at = None;
@@ -6219,23 +6238,25 @@ mod tests {
         assert!(!talk.contains("waiting"), "{talk}");
     }
 
-    /// A sleeping chat that did not start is tried once more by a message, a lead's is not: its
-    /// message has a button for that.
+    /// A chat that gave up, asleep or awake, is tried once more by a message, a lead's is not: its
+    /// message has a button for that. Nothing else tries.
     #[tokio::test]
-    async fn a_message_to_a_lead_that_did_not_start_does_not_try_again() {
-        for lead in [false, true] {
+    async fn a_message_to_a_lead_that_gave_up_does_not_try_again() {
+        for (lead, asleep) in [(false, false), (false, true), (true, false), (true, true)] {
             let mut rig = Rig::new(Mode::Headless).await;
             rig.row();
             if lead {
                 crate::org::seated(&rig.d, SID, "op");
             }
-            rig.a.saved.asleep = true;
+            rig.a.saved.asleep = asleep;
             rig.a.fail(&rig.d, "it did not start").await;
+            rig.a.wake(&rig.d).await;
+            assert!(rig.a.failed, "only a message tries");
             let r = rig.a.prompt(&rig.d, "hi", PromptHow::Queue, None).await;
             let failed = rig.d.session(SID).unwrap().status == SessionStatus::Failed;
             // a process can start by now
             assert_eq!((r.is_err(), failed), (lead, lead), "{r:?}");
-            assert_eq!(rig.a.saved.asleep, lead);
+            assert_eq!(rig.a.saved.asleep, lead && asleep);
             assert_eq!(rig.a.failed, lead);
         }
     }
