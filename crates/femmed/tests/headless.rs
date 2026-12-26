@@ -86,24 +86,28 @@ fn has_text(v: &[Item], kind: ItemKind, text: &str) -> bool {
 }
 
 /// Live `claude` processes of this box (the fake, headless or TUI), by their command line.
+///
+/// One that such a process is the parent of does not count: a stand-in runs its hooks as children, and
+/// a child shows its parent's command line until it has started the hook (3 ms, on a busy box 100).
 fn claude_processes(b: &Box_) -> usize {
     let needle = format!("{}/bin/claude", b.dir.path().display());
-    std::fs::read_dir("/proc")
+    // pid and parent
+    let found: Vec<(u32, u32)> = std::fs::read_dir("/proc")
         .unwrap()
         .flatten()
-        .filter(|e| {
-            e.file_name()
-                .to_string_lossy()
-                .chars()
-                .all(|c| c.is_ascii_digit())
+        .filter_map(|e| {
+            let pid = e.file_name().to_string_lossy().parse().ok()?;
+            let cmd = std::fs::read(e.path().join("cmdline")).ok()?;
+            let stat = std::fs::read_to_string(e.path().join("stat")).ok()?;
+            let mut after_name = stat.rsplit(") ").next()?.split(' ');
+            let zombie = after_name.next()? == "Z";
+            let parent = after_name.next()?.parse().ok()?;
+            let ours = String::from_utf8_lossy(&cmd).contains(&needle);
+            (ours && !zombie).then_some((pid, parent))
         })
-        .filter(|e| {
-            let cmd = std::fs::read(e.path().join("cmdline")).unwrap_or_default();
-            let stat = std::fs::read_to_string(e.path().join("stat")).unwrap_or_default();
-            let zombie = stat.rsplit(") ").next().is_some_and(|s| s.starts_with('Z'));
-            String::from_utf8_lossy(&cmd).contains(&needle) && !zombie
-        })
-        .count()
+        .collect();
+    let is_one = |p: u32| found.iter().any(|(pid, _)| *pid == p);
+    found.iter().filter(|(_, parent)| !is_one(*parent)).count()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
