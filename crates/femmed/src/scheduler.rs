@@ -39,7 +39,7 @@ use crate::config::Config;
 use crate::core::{agent_status, SessionInfo};
 
 /// What a paused agent is told when it wakes (worker.sh's text).
-pub const RESUME_PROMPT: &str = "The usage window has reset. Continue where you left off.";
+pub const RESUME_PROMPT: &str = "(FEMME: the usage window has reset. Continue where you left off.)";
 /// A failed start's note when the session did not take [`issue_prompt`] (worker.sh's text).
 pub const NOTE_PROMPT_REFUSED: &str =
     "Claude did not take the prompt; open the workspace to see why";

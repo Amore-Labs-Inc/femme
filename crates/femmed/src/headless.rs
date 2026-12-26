@@ -39,8 +39,8 @@ use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::Instant;
 
-pub(crate) use self::recompact::RESUME;
 use self::recompact::{is_compact, own_effort, Recompact, Step};
+pub(crate) use self::recompact::{COMPACT_EFFORT, RESUME};
 use crate::config::Config;
 use crate::core::CoreError;
 use crate::daemon::{core_err, now_ms, Daemon};
@@ -2016,10 +2016,11 @@ impl Actor {
                 ItemKind::UserMessage => {
                     let text = body["text"].as_str().unwrap_or(&item.preview);
                     self.asked.echoed(text);
-                    self.waiting.heard(d, self.sid, text, false);
+                    self.waiting.heard(d, self.sid, &item.item_id, text, false);
                 }
                 ItemKind::PeerMessage => {
-                    self.waiting.heard(d, self.sid, &item.preview, true);
+                    let id = &item.item_id;
+                    self.waiting.heard(d, self.sid, id, &item.preview, true);
                 }
                 // a long one's body is a blob: the question, if any, is at its end, not in the
                 // preview, so nothing is read
@@ -5715,6 +5716,9 @@ mod tests {
         rig.a.recompact_step(&rig.d).await;
         assert!(rig.a.recompact.is_none());
         assert_eq!(held(&rig), ["/effort xhigh", "/compact", RESUME, "hello"]);
+        let ours = |h: &HeldPrompt| h.id.as_deref().is_some_and(sent::is_ours);
+        let marks: Vec<bool> = rig.a.driver.held_prompts().iter().map(ours).collect();
+        assert_eq!(marks, [true, true, true, false], "FEMME's own words say so");
         // a turn that ends with no compaction running sends nothing
         rig.a.recompact_step(&rig.d).await;
         assert_eq!(held(&rig).len(), 4);
@@ -6336,9 +6340,30 @@ mod tests {
         asked: &str,
         answer: &str,
     ) -> Option<String> {
+        let uuid = format!("u{}", rig.a.recv_end);
+        reads(rig, rx, &uuid, asked, answer).await
+    }
+
+    /// The chat reads `asked`, which FEMME wrote itself, and answers `answer`.
+    async fn goes_on(
+        rig: &mut Rig,
+        rx: &std::sync::mpsc::Receiver<Value>,
+        asked: &str,
+        answer: &str,
+    ) -> Option<String> {
+        reads(rig, rx, &sent::our_id(), asked, answer).await
+    }
+
+    async fn reads(
+        rig: &mut Rig,
+        rx: &std::sync::mpsc::Receiver<Value>,
+        uuid: &str,
+        asked: &str,
+        answer: &str,
+    ) -> Option<String> {
         let at = rig.a.recv_end;
         let id = format!("m{at}");
-        let read = json!({"type": "user", "isReplay": true, "uuid": format!("u{at}"),
+        let read = json!({"type": "user", "isReplay": true, "uuid": uuid,
             "message": {"role": "user", "content": asked}});
         let lines = format!("{read}\n{}", turn_lines(&id, answer));
         rig.a.ingest(&rig.d, at, Bytes::from(lines)).await;
@@ -6405,7 +6430,7 @@ mod tests {
             rig.a
                 .update(&rig.d, None, |s| s.attention = Attention::None);
             if let Some(from) = wrote {
-                crate::org::waiting::sent(&rig.d, from);
+                crate::org::waiting::wrote(&rig.d, from);
             }
             rig.a.ending = ending;
             rig.a
@@ -6428,7 +6453,7 @@ mod tests {
         assert!(!rig.d.wrote.lock().unwrap().contains("work01"));
         let own_work = answers(&mut rig, &rx, "and the docs?", "Shall I push it?").await;
         assert_eq!(own_work, finished, "it may ask");
-        crate::org::waiting::sent(&rig.d, own);
+        crate::org::waiting::wrote(&rig.d, own);
         rig.a
             .update(&rig.d, None, |s| s.attention = Attention::None);
         rig.a.ending = Ending::Asks;
@@ -6600,17 +6625,30 @@ mod tests {
         };
         let (mut rig, rx) = org_rig(None, worker).await;
         assert_eq!(told(&mut rig, &rx, boss).await, None);
-        assert_eq!(told(&mut rig, &rx, RESUME).await, None);
+        for step in ["/effort xhigh", "/compact", "/effort high", RESUME] {
+            assert_eq!(goes_on(&mut rig, &rx, step, "done").await, None, "{step}");
+        }
         assert_eq!(told(&mut rig, &rx, note).await, None);
         restarted(&mut rig).await;
         assert_eq!(told(&mut rig, &rx, note).await, None, "after a restart too");
+        // the lines an older daemon wrote had no mark: they are known side by side
+        for step in ["/effort xhigh", "/compact", "/effort high", RESUME] {
+            told(&mut rig, &rx, step).await;
+        }
+        restarted(&mut rig).await;
+        assert_eq!(told(&mut rig, &rx, note).await, None, "unmarked ones");
+        // the user can type each of them
+        let typed = Some("finished (fix-ci)".to_owned());
+        assert_eq!(told(&mut rig, &rx, RESUME).await, typed);
+        restarted(&mut rig).await;
+        assert_eq!(told(&mut rig, &rx, note).await, typed, "their work now");
 
         // what the user asked for stays theirs over a compaction
         let finished = Some("finished (fix-ci)".to_owned());
         assert_eq!(told(&mut rig, &rx, "and the docs?").await, finished);
-        assert_eq!(told(&mut rig, &rx, RESUME).await, finished);
+        assert_eq!(goes_on(&mut rig, &rx, RESUME, "done").await, finished);
         restarted(&mut rig).await;
-        assert_eq!(told(&mut rig, &rx, RESUME).await, finished);
+        assert_eq!(goes_on(&mut rig, &rx, RESUME, "done").await, finished);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -6620,10 +6658,10 @@ mod tests {
         assert_eq!(told(&mut rig, &rx, "and the docs?").await, finished);
         for step in ["/effort xhigh", "/compact", "/effort high"] {
             // a question mark: without a router, the turn may ask
-            let said = answers(&mut rig, &rx, step, "Set it. Better?").await;
+            let said = goes_on(&mut rig, &rx, step, "Set it. Better?").await;
             assert_eq!(said, None, "{step}");
         }
-        let said = answers(&mut rig, &rx, RESUME, "Shall I push it?").await;
+        let said = goes_on(&mut rig, &rx, RESUME, "Shall I push it?").await;
         assert_eq!(said, finished, "the turn that goes on may ask");
         // nor do they use up the hour's one
         let report =

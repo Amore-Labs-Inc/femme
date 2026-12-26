@@ -198,7 +198,7 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
                 .prompt_attached(&pane, &text, &attachments, how, Some(op))
                 .await;
             if sent.is_ok() {
-                crate::org::waiting::sent(d, &text);
+                crate::org::waiting::wrote(d, &text);
             }
             done(sent)
         }

@@ -119,7 +119,10 @@ fn first_words(d: &Daemon, sid: Sid) -> String {
         .read(|c| femme_store::items::page_items(c, sid, None, 400))
         .unwrap_or_default();
     let said = items.iter().rev().filter(|i| {
-        i.kind == ItemKind::UserMessage && i.parent.is_none() && !i.preview.starts_with('/')
+        i.kind == ItemKind::UserMessage
+            && i.parent.is_none()
+            && !i.preview.starts_with('/')
+            && !crate::sent::is_ours(&i.item_id)
     });
     let mut out = String::new();
     for i in said.take(4) {
@@ -418,6 +421,7 @@ fn last_words(d: &Daemon, sid: Sid) -> String {
     let text = items
         .iter()
         .filter(|i| i.kind == ItemKind::UserMessage && i.parent.is_none())
+        .filter(|i| !crate::sent::is_ours(&i.item_id))
         .map(|i| text_of(d, i))
         .find(|t| !t.starts_with("(FEMME:") && !t.starts_with("[from FEMME chat"))
         .unwrap_or_default();

@@ -17,10 +17,11 @@ use serde::{Deserialize, Serialize};
 
 use super::{as_id, backfill, is_gateway, known_effort, Actor, HeldPrompt, Phase, Put};
 use crate::daemon::Daemon;
+use crate::sent;
 
 /// The model a Claude chat is compacted on: it writes a summary about twice as fast as the others.
 const COMPACT_MODEL: &str = "haiku";
-const COMPACT_EFFORT: &str = "/effort xhigh";
+pub(crate) const COMPACT_EFFORT: &str = "/effort xhigh";
 
 /// What the chat is told once it is compacted: the turn the compaction stopped goes on.
 pub(crate) const RESUME: &str = "Continue from where you left off.";
@@ -63,8 +64,10 @@ impl Recompact {
     /// Whether `h` is one of the steps' own commands, not a message to the chat.
     fn sent(&self, h: &HeldPrompt) -> bool {
         let back = self.effort.as_ref().map(|e| format!("/effort {e}"));
-        (h.id.is_none() && (h.text == COMPACT_EFFORT || Some(&h.text) == back.as_ref()))
-            || (h.id == self.id && h.text == self.command)
+        // an older daemon wrote them without an id
+        let ours = h.id.as_deref().is_none_or(sent::is_ours);
+        (ours && (h.text == COMPACT_EFFORT || Some(&h.text) == back.as_ref()))
+            || ((h.id == self.id || self.id.is_none() && ours) && h.text == self.command)
     }
 }
 
@@ -148,19 +151,20 @@ impl Actor {
         let Some(mut r) = self.recompact.take() else {
             return;
         };
-        let out = &mut self.out;
         let sent = match r.step {
             Step::Stopping if r.compacted => Ok(None),
             Step::Stopping => self
                 .driver
-                .set_model(COMPACT_MODEL, out)
-                .and_then(|()| self.driver.prompt(COMPACT_EFFORT, PromptHow::Queue, out))
+                .set_model(COMPACT_MODEL, &mut self.out)
+                .and_then(|()| self.own_prompt(COMPACT_EFFORT))
                 .map(|()| Some(Step::Effort)),
             Step::Effort => match &r.id {
-                Some(id) => self
-                    .driver
-                    .prompt_with_id(id, &r.command, PromptHow::Queue, out),
-                None => self.driver.prompt(&r.command, PromptHow::Queue, out),
+                Some(id) => {
+                    let out = &mut self.out;
+                    self.driver
+                        .prompt_with_id(id, &r.command, PromptHow::Queue, out)
+                }
+                None => self.own_prompt(&r.command),
             }
             .map(|()| Some(Step::Compacting)),
             Step::Compacting => self.send_back(&r),
@@ -185,7 +189,7 @@ impl Actor {
             r.step = step;
             self.recompact = Some(r);
         } else if r.resume {
-            match self.driver.prompt(RESUME, PromptHow::Queue, &mut self.out) {
+            match self.own_prompt(RESUME) {
                 Ok(()) => busy = true,
                 Err(e) => {
                     tracing::warn!(sid = %self.sid, %e, "the turn was not resumed after its compaction")
@@ -214,10 +218,14 @@ impl Actor {
             self.driver.set_model(m, &mut self.out)?;
         }
         let Some(e) = &r.effort else { return Ok(None) };
-        let effort = format!("/effort {e}");
-        self.driver
-            .prompt(&effort, PromptHow::Queue, &mut self.out)?;
+        self.own_prompt(&format!("/effort {e}"))?;
         Ok(Some(Step::Restoring))
+    }
+
+    /// Gives the agent `text` as FEMME's own words ([`sent::is_ours`]).
+    fn own_prompt(&mut self, text: &str) -> Result<(), femme_agents::Error> {
+        let (id, how) = (sent::our_id(), PromptHow::Queue);
+        self.driver.prompt_with_id(&id, text, how, &mut self.out)
     }
 
     /// The agent is on Haiku and nobody asked for it: back to the row's model and effort, as the

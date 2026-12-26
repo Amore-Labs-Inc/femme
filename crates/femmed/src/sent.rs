@@ -46,6 +46,20 @@ fn echo_for(s: &Session) -> Option<String> {
     (s.agent == Agent::Claude).then(femme_agents::uuid_v4)
 }
 
+/// How the uuid begins of a message FEMME writes into a Claude chat by itself. The CLI echoes it
+/// under that uuid, so it is the item's id, and says for good that the words are not the user's.
+const OURS: &str = "fe33ed00-";
+
+/// A fresh id for such a message.
+pub(crate) fn our_id() -> String {
+    format!("{OURS}{}", &femme_agents::uuid_v4()[OURS.len()..])
+}
+
+/// Whether the item (or held message) `id` is one of FEMME's own ([`our_id`]).
+pub(crate) fn is_ours(id: &str) -> bool {
+    id.starts_with(OURS)
+}
+
 /// Whether a prompt is saved first: a headless session's message. A `/` command is the agent's
 /// business (its echo, if any, is an event), and an empty text has nothing to show.
 pub(crate) fn saves(d: &Daemon, s: &Session, text: &str) -> bool {

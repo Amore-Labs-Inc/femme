@@ -252,6 +252,7 @@ fn turn(
     let asked = text_in(&b, i);
     let kind = match crate::sent::is_command(d, &asked) {
         true => Asked::Command,
+        false if crate::sent::is_ours(&i.item_id) => Asked::Report,
         false => Asked::of(&asked, i.kind == ItemKind::PeerMessage),
     };
     Turn {

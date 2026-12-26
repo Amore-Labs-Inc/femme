@@ -4,14 +4,16 @@
 //! wrote to another chat, and so is a turn that failed: a chat that hit a limit cannot tell its
 //! manager.
 
-use femme_proto::state::{ItemKind, ItemStatus};
+use femme_proto::state::{Item, ItemKind, ItemStatus};
 use femme_proto::Sid;
 use serde_json::Value;
 
 use super::filing::STAYS;
 use super::State;
 use crate::daemon::Daemon;
-use crate::headless::RESUME;
+use crate::headless::{COMPACT_EFFORT, RESUME};
+use crate::scheduler::RESUME_PROMPT;
+use crate::sent;
 
 /// Whose a message is, as far as the work goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,14 +24,11 @@ enum Whose {
     /// Another chat, a background task's result, a note of FEMME's: the work in hand goes on, for
     /// whoever waited for it.
     Other,
-    /// A setting or a compaction ([`CHORES`]), typed or FEMME's own: no work at all.
+    /// A step of a compaction FEMME runs: no work at all.
     Chore,
-    /// FEMME has the turn go on that a compaction stopped ([`RESUME`]).
+    /// FEMME has the turn go on that a compaction or a usage limit stopped.
     Resume,
 }
-
-/// The commands that give a chat no work.
-const CHORES: [&str; 3] = ["/effort", "/compact", "/model"];
 
 /// How many of a chat's newest messages and turn ends tell who gave it the work it is at.
 const BACK: usize = 200;
@@ -73,11 +72,11 @@ impl Waiting {
         // many are not through yet, and whether one of the user's may be among them.
         let (mut queued, mut users) = (0_usize, false);
         let mut silent = true;
-        for i in items.iter().rev() {
-            // one that still waits is read later
-            if i.parent.is_some() || i.status != ItemStatus::Completed {
-                continue;
-            }
+        // one that still waits is read later
+        let read = |i: &&Item| i.parent.is_none() && i.status == ItemStatus::Completed;
+        let items: Vec<&Item> = items.iter().rev().filter(read).collect();
+        let steps = unmarked_steps(&items);
+        for i in items {
             if i.kind == ItemKind::TurnEnd {
                 let body = i.body.as_deref().unwrap_or_default();
                 let body: Value = serde_json::from_str(body).unwrap_or_default();
@@ -88,7 +87,10 @@ impl Waiting {
                 task = false;
             } else {
                 let peer = i.kind == ItemKind::PeerMessage;
-                let whose = whose(d, sid, &i.preview, peer, || task && !w.begun);
+                let whose = match sent::is_ours(&i.item_id) || steps.contains(&i.item_id.as_str()) {
+                    true => own(&i.preview),
+                    false => whose(d, sid, &i.preview, peer, || task && !w.begun),
+                };
                 queued += 1;
                 silent = false;
                 w.read(whose);
@@ -102,11 +104,13 @@ impl Waiting {
         w
     }
 
-    /// Chat `sid` read `text`. `peer`: another Claude session sent it itself.
-    pub(crate) fn heard(&mut self, d: &Daemon, sid: Sid, text: &str, peer: bool) {
-        self.read(whose(d, sid, text, peer, || {
-            !self.begun && first_task(d, sid)
-        }));
+    /// Chat `sid` read `text`, saved as item `id`. `peer`: another Claude session sent it itself.
+    pub(crate) fn heard(&mut self, d: &Daemon, sid: Sid, id: &str, text: &str, peer: bool) {
+        let task = || !self.begun && first_task(d, sid);
+        self.read(match sent::is_ours(id) {
+            true => own(text),
+            false => whose(d, sid, text, peer, task),
+        });
     }
 
     fn read(&mut self, whose: Whose) {
@@ -159,7 +163,7 @@ fn sender(text: &str) -> Option<&str> {
 
 /// A chat got `text`: when another chat sent it, that one's turn has told somebody
 /// ([`Daemon::wrote`]).
-pub(crate) fn sent(d: &Daemon, text: &str) {
+pub(crate) fn wrote(d: &Daemon, text: &str) {
     if let Some(handle) = sender(text) {
         d.wrote.lock().unwrap().insert(handle.to_owned());
     }
@@ -170,6 +174,33 @@ pub(crate) fn closes(text: &str) -> bool {
     text.trim_start().starts_with("DONE:")
 }
 
+/// What the message `text` is that FEMME wrote around a compaction.
+fn own(text: &str) -> Whose {
+    match text == RESUME {
+        true => Whose::Resume,
+        false => Whose::Chore,
+    }
+}
+
+/// The ids of FEMME's steps around a compaction from before they had a mark ([`sent::is_ours`]).
+/// The user can type each of them, so they are known only by standing one right after the other.
+fn unmarked_steps<'a>(items: &[&'a Item]) -> Vec<&'a str> {
+    let messages: Vec<&Item> = items
+        .iter()
+        .copied()
+        .filter(|i| i.kind != ItemKind::TurnEnd)
+        .collect();
+    let mut steps = Vec::new();
+    for (n, w) in messages.windows(3).enumerate() {
+        let compacts = w[1].preview.split_whitespace().next() == Some("/compact");
+        if w[0].preview == COMPACT_EFFORT && compacts && w[2].preview.starts_with("/effort ") {
+            let goes_on = messages.get(n + 3).filter(|i| i.preview == RESUME);
+            steps.extend(w.iter().chain(goes_on).map(|i| i.item_id.as_str()));
+        }
+    }
+    steps
+}
+
 /// Whose the message `text` is that chat `sid` reads; `task`: it may be the task another chat
 /// started it with. Only a worker's messages can be its manager's: a seat's chat is where the user
 /// gets the news.
@@ -178,11 +209,8 @@ fn whose(d: &Daemon, sid: Sid, text: &str, peer: bool, task: impl FnOnce() -> bo
     if text.starts_with(STAYS) {
         return Whose::User;
     }
-    if text == RESUME {
+    if text == RESUME_PROMPT {
         return Whose::Resume;
-    }
-    if CHORES.contains(&text.split_whitespace().next().unwrap_or_default()) {
-        return Whose::Chore;
     }
     // a compaction's summary is no message
     let notes = [
