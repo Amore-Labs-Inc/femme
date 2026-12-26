@@ -11,6 +11,12 @@
 #   bgtask headless only: a Bash call run as a foreground task (`task_started`) for 5 s; a
 #          `background_tasks` control request moves it to the background (claude 2.1.319): the
 #          result says so, the turn ends, and 1 s later the task's notification starts a turn
+#   bgagent  headless only: an Agent call launched in the background (a `local_agent` task that
+#          runs `$HOME/claude.agent-secs` seconds, 30 without the file), then "started". As in
+#          claude 2.1.358: while an agent runs no `session_state_changed idle` comes; when it ends
+#          (by itself: `completed`; by a `stop_task` control request: `stopped`) the list is sent
+#          again and a turn nobody asked for reports it. An `interrupt` leaves the agents running
+#          when `initialize` said `perTaskStopAffordance`; without it every agent is stopped
 #   (a `rewind_conversation` control request answers `rewound` with the named message's text)
 #   quit   exits 0 mid-turn        crash   exits 1 with text on stderr
 #   refuse  headless only: after 1 s our PreCompact hook refuses the CLI's own compaction, then
@@ -228,7 +234,8 @@ def result(u, ok=True, n=4):
         out(r)
         for x in us:
             lifecycle(x, "cancelled")
-    system("session_state_changed", state="idle", sdk_host_only=True)
+    if not AGENTS:  # the CLI stays `running` while a background agent works
+        system("session_state_changed", state="idle", sdk_host_only=True)
 
 
 def stream(mid, texts, gap, interruptible, u, fold=False):
@@ -290,6 +297,65 @@ def pause(secs, interruptible):
 
 
 PROMPTS = {}  # the user messages taken, by uuid: what `rewind_conversation` gives back
+PER_TASK_STOP = False  # `initialize` said the app can stop single tasks
+AGENTS = {}  # the background agents at work, by task id: {"tid": its call, "end": monotonic}
+ENDED = []  # agents that ended and are not reported yet: a turn of the CLI's own says each
+
+
+def agent_secs():
+    try:
+        with open(os.path.join(HOME, "claude.agent-secs")) as f:
+            return float(f.read())
+    except OSError:
+        return 30
+
+
+def agent_list():
+    system("background_tasks_changed", tasks=[{"task_id": t, "run_id": f"run-{t}", "task_type": "local_agent",
+                                               "subagent_type": "general-purpose", "description": "Sleep then write"}
+                                              for t in AGENTS])
+
+
+def agent_end(task, status):
+    """The agent `task` ends: `completed` by itself, `stopped` when killed."""
+    a = AGENTS.pop(task)
+    system("task_updated", task_id=task, run_id=f"run-{task}",
+           patch={"status": "killed" if status == "stopped" else status})
+    system("task_notification", task_id=task, run_id=f"run-{task}", tool_use_id=a["tid"], status=status,
+           output_file=f"/tmp/{task}.output", summary="Sleep then write")
+    agent_list()
+    ENDED.append(status)
+
+
+def bgagent(u):
+    tid, task = f"toolu_{uid()[:8]}", f"a{uuid.uuid4().hex[:16]}"
+    out({"type": "assistant", "message": {"model": MODEL, "id": f"msg_{uid()[:8]}", "type": "message", "role": "assistant",
+         "content": [{"type": "tool_use", "id": tid, "name": "Agent", "input": {
+             "description": "Sleep then write", "subagent_type": "general-purpose", "run_in_background": True,
+             "prompt": "sleep, then write done to a.txt"}}],
+         "stop_reason": None, "usage": usage(7)}, "parent_tool_use_id": None, "session_id": SID, "uuid": uid(),
+         "user_message_uuid": u, "user_message_uuids": [u]})
+    AGENTS[task] = {"tid": tid, "end": time.monotonic() + agent_secs()}
+    agent_list()
+    system("task_started", task_id=task, run_id=f"run-{task}", tool_use_id=tid, description="Sleep then write",
+           subagent_type="general-purpose", is_backgrounded=True, task_type="local_agent")
+    tool_result(tid, "Async agent launched successfully. (This tool result is internal metadata.)\n"
+                     f"agentId: {task} (internal ID - do not mention to user.)\n"
+                     "The agent is working in the background.")
+    return stream(f"msg_{uid()[:8]}", ["started"], 0.0, True, u)
+
+
+def reports():
+    """Between turns: the agents whose time is up end, and each ended agent gets its turn."""
+    for task in [t for t, a in AGENTS.items() if a["end"] <= time.monotonic()]:
+        agent_end(task, "completed")
+    while ENDED:
+        status = ENDED.pop(0)
+        with open(os.path.join(HOME, "claude.ran"), "a") as ran:
+            ran.write(f"{MODEL}\tagent {status}\n")
+        system("session_state_changed", state="running", sdk_host_only=True)
+        u = uid()
+        result(u, stream(f"msg_{uid()[:8]}", [f"the agent {status}"], 0.0, True, u))
 
 
 def control(v):
@@ -298,10 +364,24 @@ def control(v):
         rid, req = v.get("request_id", ""), v.get("request", {})
         sub = req.get("subtype")
         if sub == "initialize":
+            global PER_TASK_STOP
+            PER_TASK_STOP = req.get("perTaskStopAffordance") is True
             control_ok(rid, {"session_state": "idle", "claude_code_version": "2.1.302", "current_permission_mode": "bypassPermissions"})
             init()
         elif sub == "interrupt":
             control_ok(rid, {"still_queued": []})
+            if not PER_TASK_STOP:  # fails closed: an app that cannot stop one task loses them all
+                for task in list(AGENTS):
+                    agent_end(task, "stopped")
+                ENDED.clear()
+        elif sub == "stop_task":
+            task = req.get("task_id")
+            if task in AGENTS:
+                agent_end(task, "stopped")
+                control_ok(rid)
+            else:
+                out({"type": "control_response", "response": {"subtype": "error", "request_id": rid,
+                                                              "error": f"No task found with ID: {task}"}})
         elif sub == "set_model":
             global MODEL
             MODEL = req.get("model", MODEL)
@@ -454,6 +534,8 @@ def turn(v):
         ok = stream(f"msg_{uid()[:8]}", ["echo: ", text], slash_secs(), True, u)
     elif word == "slow":
         ok = stream(f"msg_{uid()[:8]}", [f"tick {i}\n" for i in range(1, 51)], 0.2, True, u, fold=True)
+    elif word == "bgagent":
+        ok = bgagent(u)
     elif word == "bgtask":
         ok = bgtask(u)
         if ok is None:
@@ -493,7 +575,11 @@ def unprompted():
 
 def headless():
     while True:
-        v = read_line(None)
+        reports()
+        ends = [a["end"] for a in AGENTS.values()]
+        v = read_line(max(0, min(ends) - time.monotonic()) if ends else None)
+        if v is None:
+            continue
         if v.get("type") == "user":
             turn(v)
         else:
