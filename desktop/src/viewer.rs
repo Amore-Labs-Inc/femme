@@ -20,6 +20,8 @@ mod kind;
 mod pdf;
 mod text;
 
+pub(crate) use bitmap::decode_svg;
+
 use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
@@ -38,7 +40,7 @@ const HEX_BYTES: usize = 256;
 /// Runs `f`, turning a panic inside a decoder into an error message, so that one hostile file does
 /// not take the window down. (The release profile has `panic = "abort"`, where a panic still ends
 /// the process: the guard is for dev builds and tests.)
-fn guarded<T>(what: &str, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+pub(crate) fn guarded<T>(what: &str, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     catch_unwind(AssertUnwindSafe(f))
         .unwrap_or_else(|_| Err(format!("{what} crashed on this file")))
 }

@@ -16,10 +16,11 @@ use hayro::hayro_syntax::{LoadPdfError, Pdf};
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
 
-use super::bitmap::{bgra_image, MAX_SIDE};
+use super::bitmap::bgra_image;
 use super::chrome::{self, Seen};
 use super::guarded;
 use super::hex::human_size;
+use crate::picture::MAX_SIDE;
 use crate::theme::{self, panel, paper};
 use crate::ui;
 

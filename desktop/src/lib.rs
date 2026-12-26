@@ -25,6 +25,7 @@ pub mod menu;
 pub mod motion;
 pub mod net;
 pub mod org;
+pub mod picture;
 pub mod power;
 pub mod projects;
 pub mod prs;

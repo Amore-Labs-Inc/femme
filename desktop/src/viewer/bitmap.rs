@@ -14,17 +14,14 @@ use gpui::{
 };
 use image::codecs::gif::GifDecoder;
 use image::codecs::webp::WebPDecoder;
-use image::imageops::FilterType;
-use image::{AnimationDecoder, DynamicImage, Frame, ImageBuffer, ImageDecoder, ImageReader};
+use image::{AnimationDecoder, Frame, ImageBuffer, ImageDecoder};
 
 use super::chrome;
 use super::guarded;
 use super::hex::human_size;
 use super::kind::{Kind, Raster};
+use crate::picture::{still, MAX_SIDE};
 use crate::theme::panel;
-
-/// The longest side a decoded raster keeps; bigger pictures are scaled down while decoding.
-pub(crate) const MAX_SIDE: u32 = 8192;
 
 /// An animation keeps at most this many frames...
 const MAX_FRAMES: usize = 400;
@@ -61,7 +58,7 @@ pub(crate) fn bgra_image(width: u32, height: u32, mut rgba: Vec<u8>) -> Option<A
 }
 
 /// Decodes a raster file. Animated GIF and WebP keep their frames; anything with a side over
-/// [`MAX_SIDE`] is scaled down to it; the EXIF orientation is applied.
+/// [`MAX_SIDE`], or too many pixels, is scaled down; the EXIF orientation is applied.
 pub(crate) fn decode_raster(data: &[u8], raster: Raster) -> Result<Decoded, String> {
     if let Some(mut frames) = animation(data, raster) {
         let (w, h) = frames[0].buffer().dimensions();
@@ -79,19 +76,11 @@ pub(crate) fn decode_raster(data: &[u8], raster: Raster) -> Result<Decoded, Stri
             vector: false,
         });
     }
-    let fail = |e: image::ImageError| format!("could not decode the {}: {e}", raster.name());
-    let mut decoder = ImageReader::with_format(Cursor::new(data), raster.format())
-        .into_decoder()
-        .map_err(fail)?;
-    let orientation = decoder.orientation().map_err(fail)?;
-    let mut picture = DynamicImage::from_decoder(decoder).map_err(fail)?;
-    picture.apply_orientation(orientation);
-    let source = (picture.width(), picture.height());
-    if source.0.max(source.1) > MAX_SIDE {
-        picture = picture.resize(MAX_SIDE, MAX_SIDE, FilterType::Triangle);
-    }
-    let shown = (picture.width(), picture.height());
-    let image = bgra_image(shown.0, shown.1, picture.into_rgba8().into_raw())
+    let fail = |e: String| format!("could not decode the {}: {e}", raster.name());
+    let raw = still(data, Some(raster.format())).map_err(fail)?;
+    let source = raw.source;
+    let shown = raw.buffer.dimensions();
+    let image = bgra_image(shown.0, shown.1, raw.buffer.into_raw())
         .ok_or_else(|| "decoded buffer does not match its size".to_string())?;
     Ok(Decoded {
         image,
