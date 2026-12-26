@@ -12,6 +12,7 @@ use femme_proto::state::{Attention, Context, Item, ItemKind, ItemStatus, Mode, S
 use femme_proto::Sid;
 use femmed::core::{Core, CoreError, CreateSession, PaneRef};
 use femmed::daemon::Daemon;
+use femmed::holder_client::{Dirs, Holder};
 use serde_json::Value;
 
 /// The session's transcript, oldest first.
@@ -633,6 +634,130 @@ async fn an_agent_that_dies_is_restarted_once_with_resume_and_fails_on_the_secon
         d.prompt(&pane, "hi").await.is_err(),
         "a failed session takes no prompt"
     );
+    d.close_session(sid).await.unwrap();
+}
+
+/// Lets the chat's process die twice in a row: the chat gives up.
+async fn crash_twice(d: &Daemon, b: &Box_, sid: Sid, pane: &PaneRef) {
+    crash_and_resume(d, b, sid, pane).await;
+    d.prompt(pane, "crash").await.unwrap();
+    wait_for(d, sid, "failed", |s| {
+        s.is_some_and(|s| s.status == SessionStatus::Failed)
+    })
+    .await;
+}
+
+/// The one process of the chat goes on with the conversation and answers.
+async fn answers(d: &Daemon, b: &Box_, sid: Sid, pane: &PaneRef, text: &str) {
+    let t0 = Instant::now();
+    while let Err(e) = d.prompt(pane, text).await {
+        assert!(t0.elapsed() < Duration::from_secs(10), "{e}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let echo = format!("echo: {text}");
+    let v = wait_items(d, sid, "a turn after the start", |v| {
+        has_text(v, ItemKind::AssistantMessage, &echo)
+    })
+    .await;
+    let said = v.iter().filter(|i| i.kind == ItemKind::AssistantMessage);
+    assert_eq!(said.filter(|i| text_of(i) == echo).count(), 1);
+    assert_eq!(claude_processes(b), 1);
+    let args = b.claude_args();
+    assert!(args.iter().any(|a| a.starts_with("--resume=")), "{args:?}");
+}
+
+/// A chat that gave up starts once more when it is asked to, and when that process dies too it is
+/// not started by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_that_gave_up_starts_once_when_asked_and_not_by_itself() {
+    let b = Box_::new();
+    let (d, _stop) = b.start(None).await;
+    let s = d.create_session(headless(&b.home())).await.unwrap();
+    let (sid, pane) = (s.sid, pane_of(&s));
+    wait_for(&d, sid, "idle", |s| {
+        s.is_some_and(|s| s.status == SessionStatus::Idle)
+    })
+    .await;
+    let pid = b.claude_pid();
+    d.start_again(sid).await.unwrap();
+    assert_eq!(b.claude_pid(), pid, "one that runs is left alone");
+    d.prompt(&pane, "hello").await.unwrap();
+    wait_items(&d, sid, "a turn", |v| {
+        has_text(v, ItemKind::AssistantMessage, "echo: hello")
+    })
+    .await;
+
+    crash_twice(&d, &b, sid, &pane).await;
+    d.start_again(sid).await.unwrap();
+    answers(&d, &b, sid, &pane, "one").await;
+
+    d.prompt(&pane, "crash").await.unwrap();
+    wait_for(&d, sid, "failed again", |s| {
+        s.is_some_and(|s| s.status == SessionStatus::Failed)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(claude_processes(&b), 0, "not started by itself");
+    d.start_again(sid).await.unwrap();
+    answers(&d, &b, sid, &pane, "two").await;
+    d.close_session(sid).await.unwrap();
+}
+
+/// The same when the daemon was restarted since, with the chat's holder still there and without it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_that_gave_up_under_another_daemon_starts_when_asked() {
+    let b = Box_::new();
+    let (mut d, mut stop) = b.start(None).await;
+    let port = port_of(&d);
+    let s = d.create_session(headless(&b.home())).await.unwrap();
+    let (sid, pane) = (s.sid, pane_of(&s));
+    wait_for(&d, sid, "idle", |s| {
+        s.is_some_and(|s| s.status == SessionStatus::Idle)
+    })
+    .await;
+    d.prompt(&pane, "hello").await.unwrap();
+    wait_items(&d, sid, "a turn", |v| {
+        has_text(v, ItemKind::AssistantMessage, "echo: hello")
+    })
+    .await;
+    crash_twice(&d, &b, sid, &pane).await;
+    for (holder_stays, text) in [(true, "one"), (false, "two")] {
+        drop(stop);
+        gone(d).await;
+        if !holder_stays {
+            let dirs = Dirs {
+                runtime: b.socket(sid).ancestors().nth(2).unwrap().to_owned(),
+                state: b.config(String::new()).state_dir,
+            };
+            let h = Holder::connect(&dirs, sid).await;
+            h.unwrap().shutdown().await.unwrap();
+        }
+        (d, stop) = b.start(Some(port)).await;
+        d.reconcile().await;
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert_eq!(claude_processes(&b), 0, "a restart starts nothing");
+        let exits = || {
+            let all = items(&d, sid);
+            all.iter()
+                .filter(|i| text_of(i).contains(" exited ("))
+                .count()
+        };
+        let before = exits();
+        d.start_again(sid).await.unwrap();
+        answers(&d, &b, sid, &pane, text).await;
+        assert_eq!(
+            exits(),
+            before,
+            "the old exit is no news, and restarts nothing"
+        );
+        if holder_stays {
+            d.prompt(&pane, "crash").await.unwrap();
+            wait_for(&d, sid, "failed", |s| {
+                s.is_some_and(|s| s.status == SessionStatus::Failed)
+            })
+            .await;
+        }
+    }
     d.close_session(sid).await.unwrap();
 }
 
