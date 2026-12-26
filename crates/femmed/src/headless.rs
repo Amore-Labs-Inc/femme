@@ -142,6 +142,12 @@ pub(crate) struct Saved {
     /// The process has not been judged since it started ([`Young`]).
     #[serde(default)]
     young: Option<Young>,
+    /// Codex: the key of the account the process runs on. A usage limit is that account's, whichever
+    /// one is active by then.
+    #[serde(default)]
+    account: Option<String>,
+    #[serde(default)]
+    codex: codex_account::Logins,
 }
 
 /// A process that was starting when the last daemon ended. An engine takes a message before it reads
@@ -602,15 +608,17 @@ struct Actor {
     restart_at: Option<Instant>,
     restarted_at: Option<Instant>,
     tick_at: Option<Instant>,
-    /// Codex chats: the account the process runs on (the daemon's generation it last took), the
-    /// account's id, the daemon's accounts' changes, the chat's last message (sent again after a
-    /// usage limit, once), and whether a usage limit waits for the turn to end.
+    /// Codex chats: the generation of the daemon's accounts the process last took, the access token it
+    /// was given (the account itself is `saved.account`), and the accounts' changes.
     account_gen: Option<u64>,
-    account_id: Option<String>,
+    account_access: Option<String>,
     account_rx: Option<tokio::sync::watch::Receiver<u64>>,
-    last_prompt: Option<(String, PromptHow)>,
-    limit_retry: bool,
-    limit_pending: bool,
+    /// The box's login as the process was started, until it has its thread; when the login it was given
+    /// is given up; the token request a replay ended on; and the account a usage limit moves it to.
+    account_starts: Option<crate::codex_accounts::BoxLogin>,
+    account_late: Option<Instant>,
+    account_asked: Option<String>,
+    recover: Option<u32>,
     /// The agent's stderr tail from its last exit.
     stderr: String,
     takeover_reply: Option<Reply>,
@@ -750,11 +758,12 @@ impl Actor {
             restarted_at: None,
             tick_at: None,
             account_gen: None,
-            account_id: None,
+            account_access: None,
             account_rx: None,
-            last_prompt: None,
-            limit_retry: false,
-            limit_pending: false,
+            account_starts: None,
+            account_late: None,
+            account_asked: None,
+            recover: None,
             stderr: String::new(),
             takeover_reply: None,
             tui_from: None,
@@ -811,6 +820,7 @@ impl Actor {
         }
         while !self.stop {
             let wake = [
+                self.account_late,
                 self.restart_at,
                 self.tick_at,
                 self.upgrade_at,
@@ -1121,7 +1131,6 @@ impl Actor {
             .filter(|_| !sent::is_command(d, text))
             .map(|c| format!("{c}{text}"));
         let given = carried.as_deref().unwrap_or(text);
-        self.account_prompted(text, how);
         self.account_sync(d).await;
         self.stopped |= how == PromptHow::InterruptThenSend;
         match id {
@@ -1659,6 +1668,9 @@ impl Actor {
 
     async fn on_timer(&mut self, d: &Daemon) {
         let now = Instant::now();
+        if self.account_late.is_some_and(|t| t <= now) {
+            self.account_overdue(d).await;
+        }
         if self.restart_at.is_some_and(|t| t <= now) {
             self.restart_at = None;
             self.restart(d).await;
@@ -1954,6 +1966,12 @@ impl Actor {
                 };
             }
         });
+        // asked while no daemon was there; answered twice does no harm
+        if let Some(request) = self.account_asked.take() {
+            if ds == AgentStatus::Working {
+                self.account_tokens_wanted(d, &request).await;
+            }
+        }
         // before anything goes out: what the agent was just given is held by nobody until its echo
         match (ds, self.young) {
             (AgentStatus::Idle, None) => self.never_handed_over(d).await,
@@ -1966,6 +1984,8 @@ impl Actor {
         if self.recompact.is_none() {
             self.send_held(d).await;
         }
+        // an idle one gets its account now, so that it is known
+        self.account_sync(d).await;
         self.commit(d, Vec::new()).await;
     }
 
@@ -2098,11 +2118,31 @@ impl Actor {
     /// when it is done (a client that hears `done` finds the whole answer).
     async fn apply(&mut self, d: &Daemon, src: Src, mut events: Vec<AgentEvent>) {
         let replay = self.replay_until.is_some();
+        for e in &events {
+            match e {
+                AgentEvent::TurnStarted => self.account_turn(d, replay),
+                AgentEvent::Account { request, taken } => {
+                    self.account_answered(d, *request, *taken).await
+                }
+                _ => {}
+            }
+        }
         if !replay {
-            if events.iter().any(|e| matches!(e, AgentEvent::UsageLimit)) {
-                self.account_limit_seen();
+            for e in &events {
+                match e {
+                    AgentEvent::Started { .. } => self.account_started(d).await,
+                    AgentEvent::TokensWanted { request } => {
+                        self.account_tokens_wanted(d, request).await
+                    }
+                    _ => {}
+                }
             }
             self.account_sync(d).await;
+        } else if let Some(AgentEvent::TokensWanted { request }) = events
+            .iter()
+            .rfind(|e| matches!(e, AgentEvent::TokensWanted { .. }))
+        {
+            self.account_asked = Some(request.clone());
         }
         let live_line = !replay && matches!(src, Src::Line(_));
         if live_line {
@@ -2428,6 +2468,8 @@ impl Actor {
             carry: self.saved.carry.clone(),
             recompact: self.recompact.clone(),
             young: self.young,
+            account: self.saved.account.clone(),
+            codex: self.saved.codex.clone(),
         };
         // not while replaying: the driver has not seen the questions it holds answers for yet
         let state = (self.replay_until.is_none() && saved != self.saved).then(|| saved.json());
@@ -2576,10 +2618,12 @@ impl Actor {
         let prog = sp.cmd.first().cloned().ok_or("empty command")?;
         sp.cmd[0] =
             find_on_path(&prog, &path).ok_or_else(|| format!("{prog}: not found on PATH"))?;
+        let starting = self.account_start(d).await;
         self.holder
             .spawn_agent(sp.cmd, sp.cwd, sp.env)
             .await
             .map_err(|e| e.to_string())?;
+        drop(starting);
         self.driver.on_start(&launch, &mut self.out);
         self.flush().await;
         self.live = true;
@@ -2619,10 +2663,14 @@ impl Actor {
         let prog = sp.cmd.first().cloned().ok_or("empty command")?;
         sp.cmd[0] =
             find_on_path(&prog, &path).ok_or_else(|| format!("{prog}: not found on PATH"))?;
+        // it stays on the box's login
+        let starting = self.account_start(d).await;
+        self.account_starts = None;
         self.holder
             .spawn_pty(MAIN, sp.cmd, sp.cwd, sp.env, COLS, ROWS)
             .await
             .map_err(|e| e.to_string())?;
+        drop(starting);
         d.view(&self.holder, self.sid)
             .await
             .map_err(|e| e.to_string())
@@ -2650,6 +2698,7 @@ impl Actor {
             return;
         }
         self.live = false;
+        self.account_ended(d);
         let dozing = self.dozing.take().is_some();
         let before = d.session(self.sid).ok().map(|s| (s.status, s.attention));
         // the next process starts on the row's model and effort
@@ -3722,7 +3771,9 @@ fn fold(st: &mut FoldState, sid: Sid, base: &str, events: Vec<AgentEvent>, now: 
                 f.model = Some(m);
             }
             // the account switch that follows it is made by `apply`, not folded here
-            AgentEvent::UsageLimit => {}
+            AgentEvent::UsageLimit
+            | AgentEvent::TokensWanted { .. }
+            | AgentEvent::Account { .. } => {}
             AgentEvent::Commands(c) => f.commands = Some(c),
             AgentEvent::PermissionMode(m) => f.permission = Some(m),
             AgentEvent::Status(AgentStatus::Working) => {

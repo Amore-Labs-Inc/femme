@@ -304,9 +304,17 @@ pub struct CodexDriver {
     open: BTreeMap<String, Open>,
     /// Last `(percent, resets_at)` per rate-limit kind: updates repeat after every model call.
     limits: BTreeMap<String, (f32, Option<i64>)>,
-    /// The account the process runs on (the last [`Driver::set_account`]): what the server's
-    /// `account/chatgptAuthTokens/refresh` is answered with.
-    account: Option<ChatgptTokens>,
+    /// The message the running turn is for, and whether it goes out for the second time.
+    running: Option<(HeldPrompt, bool)>,
+    /// Codex said that the running turn is at the account's usage limit.
+    limited: bool,
+    /// That turn failed: nothing goes out until [`Driver::unpark`]. Its message, if it may go again.
+    parked: Option<Option<HeldPrompt>>,
+    /// That message, on its way out once more.
+    again: Option<HeldPrompt>,
+    /// The `account/login/start` codex has not answered. A turn it is asked for before that is
+    /// refused (0.178.0: `application network permission was revoked`), so it waits.
+    login: Option<u64>,
     status: AgentStatus,
 }
 
@@ -345,7 +353,7 @@ impl CodexDriver {
         (u64::from(self.epoch & 0x7fff_ffff) << 32) + id
     }
 
-    fn send(&mut self, out: &mut Out, method: &str, params: Option<Value>, p: Pending) {
+    fn send(&mut self, out: &mut Out, method: &str, params: Option<Value>, p: Pending) -> u64 {
         let id = self.alloc();
         let mut m = Map::new();
         m.insert("id".into(), id.into());
@@ -355,6 +363,7 @@ impl CodexDriver {
         }
         out.line(&Value::Object(m));
         self.pending.insert(id, p);
+        id
     }
 
     fn busy(&self) -> bool {
@@ -400,13 +409,17 @@ impl CodexDriver {
 
     /// Send the next buffered prompt when the session is ready and idle.
     fn flush(&mut self, out: &mut Out) {
-        if self.handshake || self.busy() {
+        if self.handshake || self.login.is_some() || self.parked.is_some() || self.busy() {
             return;
         }
         let Some(thread) = self.thread_id.clone() else {
             return;
         };
-        if let Some(h) = self.retry.pop_front().or_else(|| self.queue.pop_front()) {
+        if let Some(h) = self.again.take() {
+            self.running = Some((h.clone(), true));
+            self.start_turn(&thread, h, out);
+        } else if let Some(h) = self.retry.pop_front().or_else(|| self.queue.pop_front()) {
+            self.running = Some((h.clone(), false));
             self.start_turn(&thread, h, out);
         }
     }
@@ -415,6 +428,11 @@ impl CodexDriver {
     fn after_init(&mut self, out: &mut Out) {
         self.inited = true;
         out.line(&json!({"method": "initialized"}));
+        self.open_thread(out);
+    }
+
+    /// The thread: a new one, the one to go on with, or a copy.
+    fn open_thread(&mut self, out: &mut Out) {
         let mut p = self.thread_params();
         let method = match (self.launch.fork_from.clone(), self.launch.resume.clone()) {
             // A copy of another thread, which goes on untouched. Codex gives the copy an id of
@@ -442,20 +460,9 @@ impl CodexDriver {
         }
     }
 
-    /// Answers `account/chatgptAuthTokens/refresh` with the account's tokens, or refuses when this
-    /// chat was never given one.
-    fn answer_tokens(&self, out: &mut Out, rpc_id: &Value) {
-        let reply = match &self.account {
-            Some(t) => json!({"id": rpc_id, "result": {
-                "accessToken": t.access_token,
-                "chatgptAccountId": t.account_id,
-                "chatgptPlanType": t.plan,
-            }}),
-            None => json!({"id": rpc_id, "error": {
-                "code": -32001, "message": "femme has no account for this chat",
-            }}),
-        };
-        out.line(&reply);
+    /// Whether codex has its thread. A process this daemon attached to was `inited` by an earlier one.
+    fn takes_login(&self) -> bool {
+        !self.handshake && self.thread_id.is_some()
     }
 
     /// Answer a server request we do not serve, so the agent does not wait for it forever.
@@ -541,7 +548,18 @@ impl CodexDriver {
     }
 
     fn on_response(&mut self, offset: u64, v: &Value, out: &mut Out, ev: &mut Vec<AgentEvent>) {
-        let req = v["id"].as_u64().and_then(|id| self.pending.remove(&id));
+        let id = v["id"].as_u64();
+        let req = id.and_then(|id| self.pending.remove(&id));
+        if let (Some(Pending::Account), Some(request)) = (&req, id) {
+            ev.push(AgentEvent::Account {
+                request,
+                taken: v.get("error").is_none(),
+            });
+            if self.login == Some(request) {
+                self.login = None;
+                self.flush(out);
+            }
+        }
         if let Some(err) = v.get("error") {
             let msg = err["message"].as_str().unwrap_or("error").to_owned();
             match req {
@@ -571,6 +589,9 @@ impl CodexDriver {
                 ),
                 Some(Pending::TurnStart { held, .. }) => {
                     self.turn_start_inflight = false;
+                    if !self.turn_running {
+                        self.running = None;
+                    }
                     Self::notice(
                         format!("o{offset}"),
                         true,
@@ -723,9 +744,10 @@ impl CodexDriver {
         let p = &v["params"];
         let rpc_id = v["id"].clone();
         if method == "account/chatgptAuthTokens/refresh" {
-            // The tokens the daemon gave last (`set_account`), answered at once: the server
-            // allows a few seconds. The daemon pushes fresh ones whenever they change.
-            self.answer_tokens(out, &rpc_id);
+            // answered by [`Driver::give_tokens`]: the ones codex has are what the server just refused
+            ev.push(AgentEvent::TokensWanted {
+                request: rpc_id.to_string(),
+            });
             return;
         }
         if self.asks.iter().any(|a| a.rpc_id == rpc_id) {
@@ -1026,6 +1048,11 @@ impl CodexDriver {
             ),
             other => StopReason::Other(other.to_owned()),
         };
+        let message = self.running.take();
+        let limited = std::mem::take(&mut self.limited) || usage_limit(&turn["error"]);
+        if limited && matches!(stop, StopReason::Error(_)) {
+            self.parked = Some(message.and_then(|(h, again)| (!again).then_some(h)));
+        }
         self.close_open(ev);
         self.resolve_all(ev);
         let usage = self.usage.take();
@@ -1073,6 +1100,9 @@ impl CodexDriver {
                 }
                 self.turn_running = true;
                 self.turn_start_inflight = false;
+                // seen while the daemon was away: its chat had decided about the turn before
+                self.parked = None;
+                self.limited = false;
                 self.usage = None;
                 self.last_turn = None;
                 self.off.turn_begin(offset);
@@ -1179,6 +1209,7 @@ impl CodexDriver {
                         msg.to_owned()
                     };
                     if usage_limit(&p["error"]) {
+                        self.limited = true;
                         ev.push(AgentEvent::UsageLimit);
                     }
                     Self::notice(format!("o{offset}"), !retry, text, ev);
@@ -1418,23 +1449,74 @@ impl Driver for CodexDriver {
     }
 
     /// `account/login/start` with the tokens: the process carries on under that account from its
-    /// next request, no restart. The reply is accepted silently; a refusal is a notice.
-    fn set_account(&mut self, t: &ChatgptTokens, out: &mut Out) -> Result<(), Error> {
+    /// next request, no restart. A refusal is a notice too.
+    fn set_account(&mut self, t: &ChatgptTokens, out: &mut Out) -> Result<u64, Error> {
         if self.exited {
             return Err(Error::State("codex has exited"));
         }
-        if !self.inited {
-            return Err(Error::State("codex has not answered initialize yet"));
+        if !self.takes_login() {
+            return Err(Error::State("codex has no thread yet"));
         }
-        self.account = Some(t.clone());
+        if self.busy() {
+            return Err(Error::State("a turn runs or was asked for"));
+        }
         let params = json!({
             "type": "chatgptAuthTokens",
             "accessToken": t.access_token,
             "chatgptAccountId": t.account_id,
             "chatgptPlanType": t.plan,
         });
-        self.send(out, "account/login/start", Some(params), Pending::Account);
-        Ok(())
+        let id = self.send(out, "account/login/start", Some(params), Pending::Account);
+        self.login = Some(id);
+        Ok(id)
+    }
+
+    fn at_rest(&self) -> bool {
+        let waits = self
+            .again
+            .iter()
+            .chain(&self.retry)
+            .chain(&self.queue)
+            .next();
+        !self.busy() && !self.handshake && (self.parked.is_some() || waits.is_none())
+    }
+
+    fn parked(&self) -> bool {
+        self.parked.is_some()
+    }
+
+    fn unpark(&mut self, again: bool, out: &mut Out) -> bool {
+        let Some(message) = self.parked.take() else {
+            return false;
+        };
+        self.again = message.filter(|_| again);
+        let goes = self.again.is_some();
+        self.flush(out);
+        goes
+    }
+
+    fn login_open(&mut self, request: u64) {
+        self.pending.insert(request, Pending::Account);
+        self.login = Some(request);
+    }
+
+    fn login_given_up(&mut self, out: &mut Out) {
+        self.login = None;
+        self.flush(out);
+    }
+
+    fn give_tokens(&mut self, request: &str, t: Option<&ChatgptTokens>, out: &mut Out) {
+        let id: Value = serde_json::from_str(request).unwrap_or(Value::Null);
+        out.line(&match t {
+            Some(t) => json!({"id": id, "result": {
+                "accessToken": t.access_token,
+                "chatgptAccountId": t.account_id,
+                "chatgptPlanType": t.plan,
+            }}),
+            None => json!({"id": id, "error": {
+                "code": -32001, "message": "femme has no fresh tokens for this chat now",
+            }}),
+        });
     }
 
     fn resume_offset(&self) -> u64 {
@@ -1442,7 +1524,8 @@ impl Driver for CodexDriver {
     }
 
     fn held_prompts(&self) -> Vec<HeldPrompt> {
-        self.retry.iter().chain(&self.queue).cloned().collect()
+        let waits = self.again.iter().chain(&self.retry).chain(&self.queue);
+        waits.cloned().collect()
     }
 
     fn pending_answers(&self) -> Vec<(String, Answer)> {
@@ -1491,6 +1574,10 @@ impl Driver for CodexDriver {
                     id: h.id,
                 });
             }
+        }
+        (self.running, self.limited, self.parked, self.login) = (None, false, None, None);
+        if let Some(h) = self.again.take() {
+            self.retry.push_front(h);
         }
         drop_held(&mut self.retry, &DropReason::Exited, &mut ev);
         drop_held(&mut self.queue, &DropReason::Exited, &mut ev);

@@ -402,6 +402,12 @@ pub enum AgentEvent {
     /// The turn failed because the account is out of usage (Codex's `usageLimitExceeded`). The
     /// failure text comes as its own notice; the daemon decides what to switch to.
     UsageLimit,
+    /// The agent needs fresh tokens for its account in the middle of a turn (Codex's
+    /// `account/chatgptAuthTokens/refresh`; it waits 10 s). `request` is for
+    /// [`Driver::give_tokens`].
+    TokensWanted { request: String },
+    /// The agent answered [`Driver::set_account`] number `request`: whether it runs on that account.
+    Account { request: u64, taken: bool },
     /// The `/` commands the agent takes (names without the `/`), as it started.
     Commands(Vec<String>),
     /// The permission mode the agent is in now (Claude's `bypassPermissions`, `plan`, ...).
@@ -598,11 +604,41 @@ pub trait Driver: Send {
     fn set_model(&mut self, model: &str, out: &mut Out) -> Result<(), Error>;
 
     /// Make `t` the account the running process uses from now on (Codex: `account/login/start`
-    /// with the tokens; no restart). The caller never sends it during a running turn. Agents
-    /// without accounts of their own refuse.
-    fn set_account(&mut self, _t: &ChatgptTokens, _out: &mut Out) -> Result<(), Error> {
+    /// with the tokens; no restart). The caller never sends it during a running turn. No turn starts
+    /// before it is answered: [`AgentEvent::Account`] with the number given back here says how.
+    /// Agents without accounts of their own refuse.
+    fn set_account(&mut self, _t: &ChatgptTokens, _out: &mut Out) -> Result<u64, Error> {
         Err(Error::Unsupported("switching accounts"))
     }
+
+    /// Whether nothing runs and nothing is about to: no turn that was asked for and has not begun, no
+    /// message that waits. [`Driver::status`] says idle in the gap between two turns. Messages that
+    /// are [parked](Driver::parked) do not count.
+    fn at_rest(&self) -> bool {
+        self.status() == AgentStatus::Idle && self.held_prompts().is_empty()
+    }
+
+    /// Whether the last turn ended at a usage limit ([`AgentEvent::UsageLimit`]) and what waits is held
+    /// back until [`Driver::unpark`].
+    fn parked(&self) -> bool {
+        false
+    }
+
+    /// What waits goes on, in its order. With `again` the message whose turn the limit stopped goes
+    /// first, unless that turn was its second already; answers whether it does.
+    fn unpark(&mut self, _again: bool, _out: &mut Out) -> bool {
+        false
+    }
+
+    /// After [`Driver::attach`]: the [`Driver::set_account`] of this number, sent by the previous
+    /// incarnation to the same process, had no answer yet. Its answer may still come.
+    fn login_open(&mut self, _request: u64) {}
+
+    /// The agent did not answer it in time: what waited for that goes on.
+    fn login_given_up(&mut self, _out: &mut Out) {}
+
+    /// Answers [`AgentEvent::TokensWanted`]: with `t`, or that there are no fresh ones now.
+    fn give_tokens(&mut self, _request: &str, _t: Option<&ChatgptTokens>, _out: &mut Out) {}
 
     /// Switch the reasoning effort for the following turns, where the agent takes it per turn
     /// (Codex); the others start again on a new effort, or take it as a command.

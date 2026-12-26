@@ -1,17 +1,24 @@
 //! A Codex chat's account. Its process takes the account the daemon has made active, live, with
 //! `account/login/start` (never during a running turn): when the daemon's accounts change, when the
-//! turn ends, and before the chat's next message. A usage limit moves the chat to an account that
-//! has room and sends its last message once more; when every account is out the chat says which
-//! one resets first, and when. The chat never waits for a reset while an account has room.
+//! turn ends, and before the chat's next message. One login is open at a time: until the process has
+//! answered it no other goes out, and "switched" is said after its yes.
+//!
+//! A turn that ends at a usage limit holds back what waits. The chat moves to an account that has room
+//! and sends the message that failed once more, then the waiting ones in their order; when every
+//! account is out it says which one resets first, and when. It never waits for a reset.
+
+use std::future::Future;
+use std::time::Duration;
 
 use chrono::DateTime;
 use femme_agents::{AgentStatus, ChatgptTokens, Error};
-use femme_proto::rpc::PromptHow;
 use femme_proto::state::Agent;
+use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 use super::{Actor, Daemon};
-use crate::codex_accounts::AccountTokens;
+use crate::codex_accounts::{AccountTokens, Starting};
 
 /// The process's tokens, as the driver takes them.
 fn tokens_of(t: &AccountTokens) -> ChatgptTokens {
@@ -19,6 +26,61 @@ fn tokens_of(t: &AccountTokens) -> ChatgptTokens {
         access_token: t.access_token.clone(),
         account_id: t.account_id.clone(),
         plan: t.plan.clone(),
+    }
+}
+
+/// How long a process may take to answer a login (0.178.0: under a second).
+const LOGIN_WAIT: Duration = Duration::from_secs(10);
+
+/// What is known of the process's logins beside the account it is on. Saved with the chat: a new daemon
+/// finds the same process, and cannot ask it.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Logins {
+    /// The process was started by a daemon that keeps this. Another may have a login unanswered that
+    /// nobody knows of: it is given none.
+    kept: bool,
+    /// The login the process was given and has not answered. No second one goes out before that.
+    open: Option<Open>,
+    /// The account the running turn, or the last one, began on; `None` when that is not certain.
+    turn: Option<String>,
+}
+
+#[cfg(test)]
+impl Logins {
+    /// Of a process a daemon that keeps this started.
+    pub(super) fn kept() -> Logins {
+        Logins {
+            kept: true,
+            ..Default::default()
+        }
+    }
+
+    /// The unanswered login's number.
+    pub(super) fn request(&self) -> Option<u64> {
+        self.open.as_ref().map(|o| o.request)
+    }
+}
+
+/// A login the process was given: the driver's number for it, the account's key, and the account the
+/// process was on before.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Open {
+    request: u64,
+    key: String,
+    before: Option<String>,
+    /// It was not answered in time: the chat goes on without it, on an account that is not known.
+    late: bool,
+}
+
+/// `work` with an answer within 8 s: Codex gives up after 10. It runs on by itself after that, since
+/// a refresh cut short would lose the refresh token it was just given.
+async fn soon<T: Send + 'static>(
+    work: impl Future<Output = Result<T, String>> + Send + 'static,
+) -> Result<T, String> {
+    match tokio::time::timeout(Duration::from_secs(8), tokio::spawn(work)).await {
+        Ok(Ok(got)) => got,
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err("no answer within 8 s".to_owned()),
     }
 }
 
@@ -32,109 +94,313 @@ pub(super) async fn account_changed(rx: &mut Option<watch::Receiver<u64>>) -> bo
 }
 
 impl Actor {
-    /// The process was started on the account the daemon had active at this moment (it reads
-    /// `auth.json`), so the generation seen now is the one it is on.
+    /// Follows the daemon's accounts. A process found running is as the last daemon wrote it down.
     pub(super) fn account_begin(&mut self, d: &Daemon) {
         if self.driver.agent() != Agent::Codex {
             return;
         }
-        let rx = d.codex_accounts.generation();
-        self.account_gen = Some(*rx.borrow());
-        self.account_rx = Some(rx);
+        self.account_rx = Some(d.codex_accounts.generation());
+        if !self.live {
+            return;
+        }
+        if !self.saved.codex.kept {
+            self.account_known(d, None);
+        }
+        if let Some(open) = &self.saved.codex.open {
+            self.driver.login_open(open.request);
+            if open.late {
+                self.driver.login_given_up(&mut self.out);
+            } else {
+                self.account_late = Some(Instant::now() + LOGIN_WAIT);
+            }
+        }
+    }
+
+    /// A process is about to start, on the login of `auth.json`, which stays as it is while the answer
+    /// is kept. Whose that is counts once the process has its thread ([`Actor::account_started`]).
+    pub(super) async fn account_start(&mut self, d: &Daemon) -> Option<Starting> {
+        if self.agent != Agent::Codex {
+            return None;
+        }
+        (self.account_late, self.account_access) = (None, None);
+        self.saved.account = None;
+        self.saved.codex = Logins {
+            kept: true,
+            ..Default::default()
+        };
+        self.save_state(d);
+        let starting = d.codex_accounts.starting().await;
+        self.account_gen = Some(starting.login.generation);
+        self.account_starts = Some(starting.login.clone());
+        Some(starting)
+    }
+
+    /// The process has its thread. It runs on the login `auth.json` held all the while; if that moved
+    /// meanwhile nobody knows which of the two codex read, and it stays unknown until the process says
+    /// yes to one of ours.
+    pub(super) async fn account_started(&mut self, d: &Daemon) {
+        let Some(before) = self.account_starts.take() else {
+            return;
+        };
+        if d.codex_accounts.box_login().await == before {
+            self.account_known(d, before.key);
+        } else {
+            // so that the next idle moment gives it one
+            self.account_gen = None;
+        }
+    }
+
+    /// The process ended. A usage limit it was to be moved off is not followed up in the next one.
+    pub(super) fn account_ended(&mut self, d: &Daemon) {
+        self.account_late = None;
+        if self.recover.take().is_some() {
+            let text =
+                "usage limit reached; Codex ended before the account was switched: send the \
+                        message again";
+            self.event(d, text);
+        }
+    }
+
+    /// Which account the process runs on, or that it is not known. Saved, since a new daemon cannot
+    /// ask the process.
+    fn account_known(&mut self, d: &Daemon, key: Option<String>) {
+        if self.saved.account != key {
+            self.saved.account = key;
+            self.save_state(d);
+        }
+    }
+
+    /// A turn begins: a usage limit in it is that of the account the process is on now. `replay`: it
+    /// began while no daemon was there, and nobody knows.
+    pub(super) fn account_turn(&mut self, d: &Daemon, replay: bool) {
+        if self.agent != Agent::Codex {
+            return;
+        }
+        let on = self.saved.account.clone().filter(|_| !replay);
+        if self.saved.codex.turn != on {
+            self.saved.codex.turn = on;
+            self.save_state(d);
+        }
+    }
+
+    /// Hands the process `t`. Until it answers, its account is not known and no turn starts. Saved
+    /// before it goes out: whatever happens to the daemon, the request is known of.
+    pub(super) async fn account_give(
+        &mut self,
+        d: &Daemon,
+        t: &AccountTokens,
+    ) -> Result<(), Error> {
+        let request = self.driver.set_account(&tokens_of(t), &mut self.out)?;
+        self.saved.codex.open = Some(Open {
+            request,
+            key: t.key(),
+            before: self.saved.account.take(),
+            late: false,
+        });
+        self.save_state(d);
+        self.account_access = Some(t.access_token.clone());
+        self.account_gen = Some(t.generation);
+        self.account_late = Some(Instant::now() + LOGIN_WAIT);
+        self.flush().await;
+        Ok(())
+    }
+
+    /// The process answered the login `request`, perhaps after it was given up, or while no daemon was
+    /// there. A yes puts it on that account from then on: a turn that runs keeps the one it began on.
+    pub(super) async fn account_answered(&mut self, d: &Daemon, request: u64, taken: bool) {
+        let open = &mut self.saved.codex.open;
+        let Some(o) = open.take_if(|o| o.request == request) else {
+            return;
+        };
+        self.account_late = None;
+        if taken {
+            self.saved.account = Some(o.key);
+        } else {
+            tracing::warn!(sid = %self.sid, "codex account: the process refused its login");
+            // it stays on the one it had
+            self.saved.account = o.before;
+            self.account_access = None;
+        }
+        self.save_state(d);
+        let Some(number) = self.recover.take() else {
+            return;
+        };
+        let again = self.account_release(taken).await;
+        let text = match (taken, again) {
+            (true, true) => format!("usage limit reached: switched to account {number}; retrying"),
+            (true, false) => format!(
+                "usage limit reached: switched to account {number}; the message was not sent again"
+            ),
+            (false, _) => format!(
+                "usage limit reached: Codex refused the switch to account {number}, and the message \
+                 was not sent again"
+            ),
+        };
+        self.event(d, &text);
+    }
+
+    /// The chat has decided about a turn that ended at a usage limit: what waited goes on in its order,
+    /// after the message that failed when that may go `again`. Answers whether it does.
+    async fn account_release(&mut self, again: bool) -> bool {
+        let goes = self.driver.unpark(again, &mut self.out);
+        self.flush().await;
+        goes
+    }
+
+    /// The process did not answer a login in time. What waited for that goes on; its account stays
+    /// unknown, and it gets no other login, until it answers or is started anew.
+    pub(super) async fn account_overdue(&mut self, d: &Daemon) {
+        if self.replay_until.is_some() {
+            // the answer may be in what is still to be read
+            self.account_late = Some(Instant::now() + Duration::from_secs(1));
+            return;
+        }
+        tracing::warn!(sid = %self.sid, "codex account: the process did not answer its login");
+        self.account_late = None;
+        if let Some(open) = &mut self.saved.codex.open {
+            open.late = true;
+        }
+        self.save_state(d);
+        let text = match self.recover.take() {
+            Some(_) => {
+                "usage limit reached: Codex did not answer the account switch, and the message was not \
+                 sent again"
+            }
+            None => "Codex did not answer the account switch; the chat goes on without it",
+        };
+        self.event(d, text);
+        self.driver.login_given_up(&mut self.out);
+        self.account_release(false).await;
+    }
+
+    /// The process asks for new tokens in the middle of a turn: its own account's, also when the
+    /// box has moved on. It waits 10 s; when its account is not known, or there are none by then, it
+    /// is told so.
+    pub(super) async fn account_tokens_wanted(&mut self, d: &Daemon, request: &str) {
+        let got = match self.saved.account.clone() {
+            Some(id) => {
+                let (ca, refused) = (d.codex_accounts.clone(), self.account_access.clone());
+                soon(async move { ca.tokens_after(&id, refused.as_deref()).await }).await
+            }
+            None => Err("the chat's account is not known".to_owned()),
+        };
+        match &got {
+            Ok(t) => self.account_access = Some(t.access_token.clone()),
+            Err(e) => {
+                tracing::warn!(sid = %self.sid, %e, "codex account: no fresh tokens in a turn")
+            }
+        }
+        let t = got.ok().as_ref().map(tokens_of);
+        self.driver.give_tokens(request, t.as_ref(), &mut self.out);
+        self.flush().await;
     }
 
     /// Brings the process onto the daemon's active account when that moved since it last took
-    /// one, and handles a usage limit that was waiting for the turn to end. Nothing happens while
-    /// a turn runs; the turn's end calls this again.
+    /// one, and handles a turn that ended at a usage limit. Nothing happens while a turn runs or is on
+    /// its way, a message waits or a login is unanswered; the end of each calls this again.
     pub(super) async fn account_sync(&mut self, d: &Daemon) {
         // a sleeping chat takes the account when it wakes
         if self.saved.asleep
+            || !self.live
+            || self.replay_until.is_some()
             || self.driver.agent() != Agent::Codex
             || self.driver.status() != AgentStatus::Idle
+            || !self.driver.at_rest()
         {
             return;
         }
-        if std::mem::take(&mut self.limit_pending) {
-            self.account_limit(d).await;
+        if self.driver.parked() {
+            // else on its way to another account, perhaps since before this daemon
+            if self.saved.codex.open.as_ref().is_none_or(|o| o.late) {
+                self.account_limit(d).await;
+            }
+            return;
+        }
+        if !self.account_may_switch() {
+            return;
         }
         let gen = *d.codex_accounts.generation().borrow();
         if self.account_gen == Some(gen) {
             return;
         }
-        let t = match d.codex_accounts.active_tokens().await {
+        if d.codex_accounts.active_key().is_none() {
+            self.account_gen = Some(gen);
+            return;
+        }
+        // a message may be waiting behind this: in time, or it goes out on the account it has
+        let ca = d.codex_accounts.clone();
+        let t = match soon(async move { ca.active_tokens().await }).await {
             Ok(t) => t,
             Err(e) => {
                 tracing::warn!(sid = %self.sid, %e, "codex account: no tokens to give");
                 return;
             }
         };
-        match self.driver.set_account(&tokens_of(&t), &mut self.out) {
-            Ok(()) => {
-                self.account_gen = Some(gen);
-                self.account_id = Some(t.account_id);
-                self.flush().await;
-            }
-            // not initialized yet: the next call tries again
-            Err(Error::State(_)) => {}
+        match self.account_give(d, &t).await {
+            // no thread yet: the next call tries again
+            Ok(()) | Err(Error::State(_)) => {}
             Err(e) => tracing::warn!(sid = %self.sid, %e, "codex account not switched"),
         }
     }
 
-    /// The turn failed on its account's usage limit: move to an account that has room and send
-    /// the chat's last message once more, or say which account resets first when none has room.
+    /// Whether the process may be given a login: every one it was given is answered.
+    fn account_may_switch(&self) -> bool {
+        self.saved.codex.kept && self.saved.codex.open.is_none()
+    }
+
+    /// The turn ended at its account's usage limit: move to an account that has room, and once the
+    /// process says yes send that message once more. Else the chat says why not, and what waits goes on.
     async fn account_limit(&mut self, d: &Daemon) {
-        let from = match self.account_id.clone() {
-            Some(a) => a,
-            None => match d.codex_accounts.active_tokens().await {
-                Ok(t) => t.account_id,
-                Err(_) => return,
-            },
+        let text = match self.account_move(d).await {
+            Ok(number) => {
+                self.recover = Some(number);
+                return;
+            }
+            Err(text) => text,
         };
-        let text = match d.codex_accounts.on_usage_limit(&from).await {
-            Some(t) => match self.driver.set_account(&tokens_of(&t), &mut self.out) {
-                Ok(()) => {
-                    self.account_gen = Some(*d.codex_accounts.generation().borrow());
-                    self.account_id = Some(t.account_id.clone());
-                    let mut text = format!(
-                        "usage limit reached: switched to account {}; retrying",
-                        t.number
-                    );
-                    if !self.limit_retry {
-                        if let Some((last, _)) = self.last_prompt.clone() {
-                            self.limit_retry = true;
-                            if let Err(e) =
-                                self.driver.prompt(&last, PromptHow::Queue, &mut self.out)
-                            {
-                                text =
-                                    format!("usage limit reached: the retry did not start ({e})");
-                            }
-                        }
-                    }
-                    self.flush().await;
-                    text
-                }
-                Err(e) => format!("usage limit reached; the account could not be switched ({e})"),
-            },
-            None => match d.codex_accounts.soonest_reset() {
+        self.event(d, &text);
+        self.account_release(false).await;
+    }
+
+    /// Asks the process to take an account that has room: its number, or what the chat says instead.
+    async fn account_move(&mut self, d: &Daemon) -> Result<u32, String> {
+        // Not known: nobody is blamed, and a limit on the active account is that account's.
+        let from = self.saved.codex.turn.clone();
+        let may = self.account_may_switch();
+        let ca = d.codex_accounts.clone();
+        let moved = match from {
+            Some(id) => soon(async move { Ok(ca.on_usage_limit(&id).await) }).await,
+            None if may => soon(async move { Ok(ca.active_tokens().await.ok()) }).await,
+            None => Ok(None),
+        };
+        if !may {
+            return Err(
+                "usage limit reached. Codex has not answered an earlier account switch, or \
+                        was started by an older FEMME: this chat changes its account when Codex \
+                        starts anew (after the chat has slept). The message was not sent again"
+                    .to_owned(),
+            );
+        }
+        let t = moved.map_err(|e| {
+            tracing::warn!(sid = %self.sid, %e, "codex account: a usage limit was not handled");
+            // the move itself goes on, and the chat follows it
+            "usage limit reached; switching the account takes long: send the message again in a moment"
+        })?;
+        let Some(t) = t else {
+            return Err(match d.codex_accounts.soonest_reset() {
                 Some((n, at)) => format!(
                     "every account is out of usage: account {n} resets first, {}",
                     when(at)
                 ),
                 None => "every account is out of usage".to_owned(),
-            },
+            });
         };
-        self.event(d, &text);
-    }
-
-    /// Notices that a usage limit was reached while a turn runs; handled once the turn is over.
-    pub(super) fn account_limit_seen(&mut self) {
-        self.limit_pending = true;
-    }
-
-    /// A message is about to start a turn: it is what a usage-limit retry sends again.
-    pub(super) fn account_prompted(&mut self, text: &str, how: PromptHow) {
-        self.last_prompt = Some((text.to_owned(), how));
-        self.limit_retry = false;
+        match self.account_give(d, &t).await {
+            Ok(()) => Ok(t.number),
+            Err(e) => Err(format!(
+                "usage limit reached; the account could not be switched ({e})"
+            )),
+        }
     }
 }
 
