@@ -159,7 +159,7 @@ A round:
 
 | Call | Body | Does |
 |---|---|---|
-| `POST /api/org/say` | `{person, text, files: [{name, blob}], to?, id?}` | co-leads: starts a round, or with the switch on one of them, a talk to that one; one seat: prompts it. `to` is what the switch showed. A message sent twice under one `id` is taken once. Text or a file is enough. Answers `{round}`, `{talk}` or `{sid}` |
+| `POST /api/org/say` | `{person, text, files: [{name, blob}], to?, id?}` | co-leads: starts a round, or with the switch on one of them, a talk to that one; one seat: prompts it. `to` is what the switch showed. A message sent twice under one `id` is taken once. The app keeps the id of a message that got no answer until the message shows among the talks or rounds, two minutes at most: after that the same words are a new message. Text or a file is enough. Answers `{round}`, `{talk}` or `{sid}` |
 | `POST /api/org/talk` | `{person, to}` | moves the switch: a seat's `key`, or `fight`. Wakes nobody. Answers `{to, rev}`: the switch stands there from that `rev` on |
 | `POST /api/org/again` | `{talk}` | says a failed or stopped talk again, to the same lead |
 | `POST /api/org/keep` | `{round, line, on}` | puts a line in the plan, or takes it out |
