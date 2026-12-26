@@ -26,6 +26,8 @@ pub struct Sent {
     pub id: String,
     /// The talks and rounds that were there before it was first sent.
     before: HashSet<String>,
+    /// Those that were there when it was last sent.
+    there: HashSet<String>,
 }
 
 #[derive(Debug, Default)]
@@ -39,24 +41,33 @@ pub struct Unsure {
 impl Unsure {
     /// `body` as it goes out: under a new id, unless it is the message that got no yes.
     pub fn send(&mut self, body: Value, org: Option<&Org>, now: Instant) -> Sent {
+        let there: HashSet<String> = org
+            .map(|o| all(o, &body).map(|e| e.0).collect())
+            .unwrap_or_default();
         match self.last.take() {
-            Some((sent, at)) if sent.body == body && now < at + KEPT => sent,
+            Some((sent, at)) if sent.body == body && now < at + KEPT => Sent { there, ..sent },
             _ => Sent {
-                before: org
-                    .map(|o| all(o, &body).map(|e| e.0).collect())
-                    .unwrap_or_default(),
+                before: there.clone(),
+                there,
                 id: OpId::new().to_string(),
                 body,
             },
         }
     }
 
-    /// The daemon said yes to a message, with the talk or the round it made of it.
-    pub fn yes(&mut self, answer: &Value) {
+    /// The daemon said yes to `sent`, with the talk or the round it made of it. False when that
+    /// one was on show already as the user sent this: the daemon took it for the older one, and
+    /// the lead does not get it.
+    #[must_use]
+    pub fn yes(&mut self, sent: &Sent, answer: &Value) -> bool {
         let made = answer["talk"].as_str().or(answer["round"].as_str());
+        if made.is_some_and(|m| sent.there.contains(m)) {
+            return false;
+        }
         self.answered.extend(made.map(str::to_owned));
         let over = self.answered.len().saturating_sub(ANSWERED);
         self.answered.drain(..over);
+        true
     }
 
     /// `sent` got no yes. True when it shows in `org` all the same: then the daemon has it, and
@@ -200,7 +211,7 @@ mod tests {
     fn a_message_that_got_its_yes_is_not_taken_for_the_next_one() {
         let (mut u, now, none) = (Unsure::default(), Instant::now(), org(&[], &[]));
         let first = u.send(said("opus", "go on"), Some(&none), now);
-        u.yes(&json!({ "talk": "t1" }));
+        assert!(u.yes(&first, &json!({ "talk": "t1" })));
         // said again before the first one shows, and this one gets no answer
         let second = u.send(said("opus", "go on"), Some(&none), now);
         assert_ne!(second.id, first.id);
@@ -210,6 +221,28 @@ mod tests {
             "that is the first one"
         );
         assert_eq!(u.send(said("opus", "go on"), Some(&one), now).id, second.id);
+    }
+
+    #[test]
+    fn a_yes_that_names_an_older_message_on_show_is_none() {
+        let (mut u, now, none) = (Unsure::default(), Instant::now(), org(&[], &[]));
+        let first = u.send(said("opus", "go on"), Some(&none), now);
+        assert!(!u.no(first.clone(), Some(&none), now));
+        // it shows, but in other words than were sent, so it is not known for the same one
+        let there = org(&[("t1", "opus", "Go on.")], &[]);
+        u.look(&there);
+        let again = u.send(said("opus", "go on"), Some(&there), now);
+        assert_eq!(again.id, first.id);
+        assert!(!u.yes(&again, &json!({ "talk": "t1" })), "taken before");
+        let anew = u.send(said("opus", "go on"), Some(&there), now);
+        assert_ne!(anew.id, first.id);
+        assert!(u.yes(&anew, &json!({ "talk": "t2" })));
+
+        // sent again before anything shows: the daemon has it once, and that is this one
+        let first = u.send(said("opus", "yes"), Some(&there), now);
+        assert!(!u.no(first, Some(&there), now));
+        let again = u.send(said("opus", "yes"), Some(&there), now);
+        assert!(u.yes(&again, &json!({ "talk": "t3" })));
     }
 
     #[test]

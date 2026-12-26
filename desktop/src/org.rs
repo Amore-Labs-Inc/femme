@@ -164,24 +164,24 @@ impl Org {
         let asked = self.post("say", whole, cx);
         cx.spawn(async move |this, cx| {
             let answer = asked.await;
-            let there = this.update(cx, |t, cx| match &answer {
-                Ok(v) => {
-                    t.unsure.yes(v);
-                    false
-                }
+            let next = this.update(cx, |t, cx| match &answer {
+                Ok(v) if t.unsure.yes(&sent, v) => None,
+                // taken for an older message: it goes out as the new one it is
+                Ok(_) => Some(t.say(sent.body, cx)),
                 Err(_) => {
                     let there = t.unsure.no(sent, t.data.as_ref(), Instant::now());
-                    if there && t.trouble.take().is_some() {
+                    // the answer got lost, not the message: it stands among what was said
+                    there.then(|| {
+                        t.trouble = None;
                         cx.notify();
-                    }
-                    there
+                        Task::ready(Ok(json!({})))
+                    })
                 }
             });
-            // the answer got lost, not the message: it stands among what was said
-            if there.unwrap_or(false) {
-                return Ok(json!({}));
+            match next {
+                Ok(Some(next)) => next.await,
+                _ => answer,
             }
-            answer
         })
     }
 
