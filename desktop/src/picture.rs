@@ -845,3 +845,6 @@ fn sweep(cx: &mut App) -> usize {
     }
     left
 }
+
+#[cfg(test)]
+pub(crate) mod tests;
