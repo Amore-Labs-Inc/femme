@@ -743,7 +743,7 @@ async fn a_chat_that_gave_up_under_another_daemon_starts_when_asked() {
                 .count()
         };
         let before = exits();
-        // it cannot start yet: no message starts it either, also when it could by then
+        // it cannot start yet
         let (claude, away) = (
             b.dir.path().join("bin/claude"),
             b.dir.path().join("claude.away"),
@@ -751,10 +751,11 @@ async fn a_chat_that_gave_up_under_another_daemon_starts_when_asked() {
         std::fs::rename(&claude, &away).unwrap();
         d.start_again(sid).await.unwrap_err();
         std::fs::rename(&away, &claude).unwrap();
-        d.prompt(&pane, "too early").await.unwrap_err();
-        let s = d.store.read(|c| femme_store::sessions::get_session(c, sid));
-        assert_eq!(s.unwrap().unwrap().status, SessionStatus::Failed);
-        assert_eq!(claude_processes(&b), 0, "a message starts nothing");
+        wait_for(&d, sid, "failed", |s| {
+            s.is_some_and(|s| s.status == SessionStatus::Failed)
+        })
+        .await;
+        assert_eq!(claude_processes(&b), 0);
         d.start_again(sid).await.unwrap();
         answers(&d, &b, sid, &pane, text).await;
         assert_eq!(
@@ -1057,13 +1058,36 @@ async fn a_quiet_chat_sleeps_until_the_next_message() {
     assert_eq!(claude_processes(&b), 0, "a daemon restart woke it");
     assert_eq!(row(&d).status, SessionStatus::Idle);
 
+    // it cannot start: the message says so, and the next one tries anew
     let conv = row(&d).agent_sid.unwrap();
+    let (claude, away) = (
+        b.dir.path().join("bin/claude"),
+        b.dir.path().join("claude.away"),
+    );
+    std::fs::rename(&claude, &away).unwrap();
+    for text in ["lost", "lost too"] {
+        let why = d.prompt(&pane, text).await.unwrap_err().to_string();
+        assert!(why.contains("did not get this message"), "{why}");
+        assert_eq!(row(&d).status, SessionStatus::Failed);
+    }
+    std::fs::rename(&away, &claude).unwrap();
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(claude_processes(&b), 0, "started by itself");
     d.prompt(&pane, "again").await.unwrap();
     wait_items(&d, sid, "a turn after the sleep", |v| {
         has_text(v, ItemKind::AssistantMessage, "echo: again")
     })
     .await;
     assert!(b.claude_args().contains(&format!("--resume={conv}")));
+    assert_eq!(claude_processes(&b), 1);
+    let said = texts_of(&items(&d, sid), ItemKind::AssistantMessage);
+    assert!(said.iter().all(|t| !t.contains("lost")), "{said:?}");
+    // it is no dead end
+    d.prompt(&pane, "more").await.unwrap();
+    wait_items(&d, sid, "a second turn", |v| {
+        has_text(v, ItemKind::AssistantMessage, "echo: more")
+    })
+    .await;
     // and it sleeps again
     gone(&b);
     d.close_session(sid).await.unwrap();

@@ -587,6 +587,12 @@ pub(crate) fn seated(d: &Daemon, sid: Sid, op: &str) {
     });
 }
 
+/// Whether `sid` is the chat of one of two co-leads.
+pub(crate) fn is_lead(d: &Daemon, sid: Sid) -> bool {
+    d.org
+        .read(|st| st.seat_of(sid).is_some_and(|(p, _)| p.seats.len() > 1))
+}
+
 /// A chat gave up: what waited in it was not got, and nobody is thinking there any more.
 pub(crate) fn gave_up(d: &Daemon, sid: Sid) {
     if d.org.read(|st| st.seat_of(sid).is_some()) {

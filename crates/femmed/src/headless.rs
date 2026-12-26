@@ -594,6 +594,10 @@ impl Daemon {
     }
 }
 
+/// Why a message did not reach a sleeping chat whose process did not start.
+const NOT_WOKEN: &str =
+    "the chat did not start, so it did not get this message. Send it again to try once more.";
+
 /// An actor for a chat that gave up under a daemon that is gone: `reconcile` leaves such a chat
 /// alone. It is taken over as one asleep, so that nothing starts by itself.
 async fn pick_up(d: &Daemon, s: &Session) -> Result<(), CoreError> {
@@ -1112,6 +1116,9 @@ impl Actor {
             return Ok(());
         }
         self.wake(d).await;
+        if self.failed && self.saved.asleep && !crate::org::is_lead(d, self.sid) {
+            return Err(CoreError::Internal(NOT_WOKEN.into()));
+        }
         self.ready()?;
         let row = d.session(self.sid)?;
         // a message sent while the chat moves is the new engine's
@@ -1837,10 +1844,17 @@ impl Actor {
         }
     }
 
-    /// A sleeping chat's process starts again; nothing for one that is awake, or that gave up: that
-    /// one starts when it is asked for ([`Actor::start_again`]).
+    /// A sleeping chat's process starts again; nothing for one that is awake. One that gave up, its
+    /// start having failed, is tried once more: each message to it asks for that. Not so a lead,
+    /// whose message has a button for it ([`Daemon::start_again`]).
     async fn wake(&mut self, d: &Daemon) {
-        if !self.saved.asleep || self.moving.is_some() || self.failed {
+        if !self.saved.asleep || self.moving.is_some() {
+            return;
+        }
+        if self.failed {
+            if !crate::org::is_lead(d, self.sid) {
+                let _ = self.start_again(d).await;
+            }
             return;
         }
         tracing::info!(sid = %self.sid, "chat woken");
@@ -6203,6 +6217,27 @@ mod tests {
         let talk = crate::org::view(&rig.d)["talks"].to_string();
         assert!(talk.contains("it did not get the message"), "{talk}");
         assert!(!talk.contains("waiting"), "{talk}");
+    }
+
+    /// A sleeping chat that did not start is tried once more by a message, a lead's is not: its
+    /// message has a button for that.
+    #[tokio::test]
+    async fn a_message_to_a_lead_that_did_not_start_does_not_try_again() {
+        for lead in [false, true] {
+            let mut rig = Rig::new(Mode::Headless).await;
+            rig.row();
+            if lead {
+                crate::org::seated(&rig.d, SID, "op");
+            }
+            rig.a.saved.asleep = true;
+            rig.a.fail(&rig.d, "it did not start").await;
+            let r = rig.a.prompt(&rig.d, "hi", PromptHow::Queue, None).await;
+            let failed = rig.d.session(SID).unwrap().status == SessionStatus::Failed;
+            // a process can start by now
+            assert_eq!((r.is_err(), failed), (lead, lead), "{r:?}");
+            assert_eq!(rig.a.saved.asleep, lead);
+            assert_eq!(rig.a.failed, lead);
+        }
     }
 
     /// Claude's task list is the session's, a task keeps the time it was first seen, and the

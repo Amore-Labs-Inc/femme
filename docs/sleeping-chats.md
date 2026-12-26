@@ -5,6 +5,10 @@ sidebar with its whole transcript; the next message (from an app, `femmed send`,
 agent again on the same conversation, a few seconds later. Nothing is written in the chat about it.
 Only the chat's `femme-holder`, a small process, stays.
 
+If the agent does not start, the message is refused with "the chat did not start, so it did not get
+this message. Send it again to try once more." Each message tries once; nothing is tried by itself. A
+co-lead that did not start is tried again by `say it again` instead (`docs/org.md`).
+
 `FEMME_IDLE_SLEEP_SECS` in the daemon's environment sets the time (default 1800; 0 = never).
 
 A chat stays awake while any of these holds (`Actor::restartable`, `crates/femmed/src/headless.rs`):
