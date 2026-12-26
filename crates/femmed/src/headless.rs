@@ -2359,6 +2359,8 @@ impl Actor {
         match self.ending {
             Ending::Finished => manager || self.woken_again(d),
             Ending::Unsure => manager,
+            // it may be a question for sure, and nobody knows
+            Ending::Unread => false,
             // the one it asked is a chat
             Ending::Asks => manager && self.wrote(d),
         }
@@ -6411,6 +6413,11 @@ mod tests {
             pushed(&rx)
         };
         assert_eq!(ends(Ending::Unsure, None), None);
+        assert_eq!(
+            ends(Ending::Unread, None),
+            finished,
+            "the router was silent"
+        );
         let asks = Some("asks you (fix-ci)".to_owned());
         assert_eq!(ends(Ending::Asks, Some(peer)), asks, "another chat's");
         let own = "[from FEMME chat work01 \"fix-ci\"; answer with: femmed send work01 \"<text>\"]\nA or B?";
@@ -6477,7 +6484,7 @@ mod tests {
         assert_eq!(told(&mut rig, &rx, boss).await, None);
         assert_eq!(while_away(&mut rig, &rx, peer, "done").await, None);
         let asks = while_away(&mut rig, &rx, peer, "Shall I push it?").await;
-        assert_eq!(asks, None, "it may ask, and the manager has it");
+        assert_eq!(asks, finished, "no router: it may ask");
         assert!(rig.a.waiting.manager());
         let own = while_away(&mut rig, &rx, "and the docs?", "done").await;
         assert!(!rig.a.waiting.manager());
@@ -6553,7 +6560,11 @@ mod tests {
         restarted(&mut rig).await;
         assert_eq!(told(&mut rig, &rx, peer).await, None, "the manager's work");
 
-        // a turn that fails still comes through
+        // what may be a question still comes through while the router is silent, and so does a turn
+        // that fails
+        restarted(&mut rig).await;
+        let asks = answers(&mut rig, &rx, peer, "Shall I push it?").await;
+        assert_eq!(asks, finished, "it may ask");
         restarted(&mut rig).await;
         let failed = json!({"type": "result", "subtype": "error_during_execution",
             "is_error": true, "result": "it broke", "duration_ms": 5});

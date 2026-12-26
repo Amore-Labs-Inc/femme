@@ -15,7 +15,7 @@ A manager is often woken by a worker's report or a background result. When such 
 
 A turn that is only `/compact`, `/effort` or `/model`, yours or FEMME's own when it compacts a chat, sends nothing unless it fails.
 
-"asks you" is a turn that ended with a question in plain text. It goes to every phone that takes "needs you" or "finished". The [router](router.md) reads the end of the answer. When it is not sure, the push says "finished" but goes to the phones that take "needs you" too. For a worker at its manager's work an ending that is not sure is not sent at all. When the router does not answer, a question mark or a list to pick from in the last lines counts as not sure, and anything else as a plain "finished". The last 40 messages of a day are only for "needs you" and "asks you".
+"asks you" is a turn that ended with a question in plain text. It goes to every phone that takes "needs you" or "finished". The [router](router.md) reads the end of the answer. When it is not sure, the push says "finished" but goes to the phones that take "needs you" too. For a worker at its manager's work an ending the router is not sure of is not sent at all. When the router does not answer, a question mark or a list to pick from in the last lines counts as not sure, and anything else as a plain "finished"; the first is then sent for a worker too. The last 40 messages of a day are only for "needs you" and "asks you".
 
 When a question cannot be delivered (no network, ntfy is slow or down), FEMME tries four more times over about eight minutes, and stops as soon as you answer, mute the session or remove the phone. It first looks whether ntfy has the push after all, so you do not get it twice. When ntfy says the day is used up it does not try again. A failed "finished" is not repeated.
 
@@ -23,7 +23,7 @@ Known limits:
 
 - Of a manager's "finished" within an hour only the first is sent, so a later report without `DONE:` is only in the chat.
 - The hour counts from that first one, also when your phone was in quiet hours or the day's messages were nearly used up.
-- While the router is down, no plain-text question is sure: from a worker at its manager's work none is sent, and one without a question mark or a list is taken for "finished", so from a manager it may be silent within the hour.
+- While the router is down, a question without a question mark or a list is taken for "finished": from a manager it may then be silent within the hour, and from a worker it is not sent.
 - A worker that wrote to one chat and asked you something else in the same turn is not pushed; the question is in its chat.
 - A restart of the daemon forgets the tries that are left.
 - Now and then a report is taken for a question ("let me know if anything looks off") and comes as "asks you", at the higher priority.

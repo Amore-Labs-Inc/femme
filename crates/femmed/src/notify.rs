@@ -346,7 +346,7 @@ impl Notifier {
             last: self.last.clone(),
             store: self.store.clone(),
         });
-        let may_ask = question.is_some() || ending == Ending::Unsure;
+        let may_ask = question.is_some() || ending != Ending::Finished;
         self.reload();
         let phones: Vec<String> = self
             .regs

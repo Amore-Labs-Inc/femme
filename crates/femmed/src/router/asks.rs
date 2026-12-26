@@ -50,6 +50,8 @@ pub enum Ending {
     Finished,
     /// It may ask the user something: pushed as `finished`, and held back less.
     Unsure,
+    /// The same, by the look of it: the router did not say.
+    Unread,
     /// It waits for the user's answer.
     Asks,
 }
@@ -105,8 +107,9 @@ fn read(p: Option<f64>, said: &str) -> Ending {
     match p {
         Some(p) if p >= ASKS => Ending::Asks,
         Some(p) if p < REPORTS => Ending::Finished,
-        None if !may_ask(said) => Ending::Finished,
-        _ => Ending::Unsure,
+        Some(_) => Ending::Unsure,
+        None if may_ask(said) => Ending::Unread,
+        None => Ending::Finished,
     }
 }
 
@@ -173,7 +176,7 @@ mod tests {
             "Three ways:\n\n1. keep\n2. drop\n\nI would take 2.",
             "Seçenekler:\nA) iade\nB) yenisi",
         ] {
-            assert_eq!(read(None, asks), Ending::Unsure, "{asks}");
+            assert_eq!(read(None, asks), Ending::Unread, "{asks}");
         }
         let long_ago = format!("Why did it fail?\n{}", "It was full.\n".repeat(12));
         for reports in [
@@ -242,6 +245,7 @@ mod tests {
         assert_eq!(of("asks"), [32, 0, 0]);
         assert_eq!(of("reports"), [3, 3, 20]);
         // the router is off: the signs alone
+        let all = [Ending::Asks, Ending::Unread, Ending::Finished];
         let of = |kind| all.map(|e| count(kind, e, false));
         assert_eq!(of("asks"), [0, 18, 14]);
         assert_eq!(of("reports"), [0, 5, 21]);
