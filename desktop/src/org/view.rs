@@ -250,10 +250,7 @@ impl OrgView {
             if let Some(p) = person.filter(|p| p.has_switch()) {
                 body["to"] = json!(p.to);
             }
-            org.update(cx, |o, cx| {
-                let sent = o.say(body, cx);
-                cx.spawn(async move |_, _| sent.await.map(|_| ()))
-            })
+            org.update(cx, |o, cx| o.say(body, cx))
         });
         let dictation = self.dictation.clone();
         composer.update(cx, |c, cx| {

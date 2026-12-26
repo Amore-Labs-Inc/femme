@@ -11,9 +11,11 @@ use gpui::{App, Context, Entity, Task, Window};
 use super::draft::Outgoing;
 use super::{Composer, Pending};
 use crate::net::{BoxId, Net};
+use crate::org::unsure::NotSent;
 
-/// Takes a message, its text and its uploaded files, and answers once it has been handed over.
-pub(crate) type Say = Rc<dyn Fn(String, Vec<Attachment>, &mut App) -> Task<Result<(), String>>>;
+/// Takes a message, its text and its uploaded files, and answers once it has been handed over, or
+/// with why nobody said yes to it.
+pub(crate) type Say = Rc<dyn Fn(String, Vec<Attachment>, &mut App) -> Task<Result<(), NotSent>>>;
 
 /// `{"name", "blob"}` as the org's API takes a file: the blob is the hash of its upload, in hex.
 pub(crate) fn file_json(file: &Attachment) -> serde_json::Value {
@@ -47,7 +49,8 @@ impl Composer {
     }
 
     /// Hands a message that may go out to the [`Say`]; the input is cleared once it is taken, and a
-    /// refusal shows under it.
+    /// refusal shows under it. One that got there after all is cleared then: words left under an
+    /// error would be sent twice.
     pub(super) fn send_said(
         &mut self,
         sid: Sid,
@@ -72,9 +75,18 @@ impl Composer {
             working: false,
         };
         cx.spawn_in(window, async move |this, cx| {
-            let result = answer.await.map(|()| Resp::Ok);
+            if let Err(NotSent { why, came }) = answer.await {
+                let pending = pending.clone();
+                this.update_in(cx, |this, window, cx| {
+                    this.prompt_answered(pending, Err(why), window, cx)
+                })
+                .ok();
+                if came.await.is_err() {
+                    return;
+                }
+            }
             this.update_in(cx, |this, window, cx| {
-                this.prompt_answered(pending, result, window, cx)
+                this.prompt_answered(pending, Ok(Resp::Ok), window, cx)
             })
             .ok();
         })
@@ -85,7 +97,67 @@ impl Composer {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
+    use gpui::{AppContext as _, TestAppContext};
+    use tokio::sync::oneshot;
+
     use super::*;
+
+    /// Sends "go on" to somebody who does not answer, writes `then` into the box, and has the
+    /// message show after all; what the box holds under the error and at the end.
+    fn shows_late(then: Option<&str>, cx: &mut TestAppContext) -> [(String, Option<String>); 2] {
+        let cx = cx.add_empty_window();
+        let sid = Sid::new();
+        let (tell, came) = oneshot::channel();
+        let lost = RefCell::new(Some(NotSent {
+            why: "no answer".into(),
+            came,
+        }));
+        let say: Say = Rc::new(move |_, _, _| Task::ready(Err(lost.take().unwrap())));
+        let composer = cx.update(|_, cx| cx.new(|cx| Composer::new(None, cx)));
+        let holds = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            composer.read_with(cx, |c, _| {
+                let d = c.drafts.get(sid).unwrap();
+                assert!(!d.sending);
+                (d.text.clone(), d.notice.clone())
+            })
+        };
+        cx.update(|window, cx| {
+            composer.update(cx, |c, cx| {
+                c.say = Some(say);
+                c.drafts.entry(sid).text = "go on ".into();
+                let out = Outgoing {
+                    text: "go on".into(),
+                    attachments: Vec::new(),
+                    ids: Vec::new(),
+                };
+                c.send_said(sid, "go on ".into(), out, window, cx);
+            })
+        });
+        let failed = holds(cx);
+        if let Some(then) = then {
+            cx.update(|_, cx| {
+                composer.update(cx, |c, _| c.drafts.entry(sid).text = then.to_owned())
+            });
+        }
+        tell.send(()).unwrap();
+        [failed, holds(cx)]
+    }
+
+    #[gpui::test]
+    fn a_message_that_shows_after_its_error_leaves_the_box(cx: &mut TestAppContext) {
+        let [failed, end] = shows_late(None, cx);
+        assert_eq!(failed, ("go on ".into(), Some("no answer".into())));
+        assert_eq!(end, (String::new(), None));
+    }
+
+    #[gpui::test]
+    fn words_written_since_the_error_stay(cx: &mut TestAppContext) {
+        let [_, end] = shows_late(Some("go on with the roof"), cx);
+        assert_eq!(end, ("go on with the roof".into(), None));
+    }
 
     #[test]
     fn a_file_goes_by_its_name_and_the_hash_of_its_upload() {

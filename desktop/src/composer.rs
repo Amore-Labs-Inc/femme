@@ -177,6 +177,7 @@ struct LastSent {
 }
 
 /// A prompt on its way: what to clear once the daemon has it.
+#[derive(Clone)]
 struct Pending {
     sid: Sid,
     /// What goes out, trimmed ([`Outgoing::text`]).

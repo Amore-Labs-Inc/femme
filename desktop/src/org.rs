@@ -15,7 +15,7 @@ mod reset;
 pub mod scene;
 pub mod source;
 mod turned;
-mod unsure;
+pub mod unsure;
 pub mod view;
 
 use std::time::{Duration, Instant};
@@ -27,6 +27,7 @@ use serde_json::{json, Value};
 use crate::net::Net;
 use model::LineId;
 use source::{Fetched, Source};
+use unsure::NotSent;
 
 /// How long to leave a daemon that has no org alone: it may be deployed anew meanwhile.
 const LOOK_AGAIN: Duration = Duration::from_secs(60);
@@ -88,7 +89,9 @@ impl Org {
                 reset::on_our_clock(&mut org);
                 self.turned
                     .show(&mut org, self.data.as_ref().map_or(0, |d| d.rev));
-                self.unsure.look(&org);
+                if let Some(why) = self.unsure.look(&org) {
+                    self.trouble.take_if(|t| *t == why);
+                }
                 let same = self.data.as_ref().is_some_and(|d| *d == org);
                 if same {
                     return match self.source {
@@ -157,30 +160,30 @@ impl Org {
     }
 
     /// Sends a message, under an id the daemon takes it once by ([`unsure`]).
-    pub fn say(&mut self, body: Value, cx: &mut Context<Self>) -> Task<Result<Value, String>> {
+    pub fn say(&mut self, body: Value, cx: &mut Context<Self>) -> Task<Result<(), NotSent>> {
         let sent = self.unsure.send(body, self.data.as_ref(), Instant::now());
         let mut whole = sent.body.clone();
         whole["id"] = json!(sent.id);
         let asked = self.post("say", whole, cx);
         cx.spawn(async move |this, cx| {
             let answer = asked.await;
-            let next = this.update(cx, |t, cx| match &answer {
-                Ok(v) if t.unsure.yes(&sent, v) => None,
+            let next = this.update(cx, |t, cx| match answer {
+                Ok(v) if t.unsure.yes(&sent, &v) => Task::ready(Ok(())),
                 // taken for an older message: it goes out as the new one it is
-                Ok(_) => Some(t.say(sent.body, cx)),
-                Err(_) => {
-                    let there = t.unsure.no(sent, t.data.as_ref(), Instant::now());
-                    // the answer got lost, not the message: it stands among what was said
-                    there.then(|| {
+                Ok(_) => t.say(sent.body, cx),
+                Err(why) => {
+                    let lost = t.unsure.no(sent, why, t.data.as_ref(), Instant::now());
+                    if lost.is_none() {
+                        // the answer got lost, not the message: it stands among what was said
                         t.trouble = None;
                         cx.notify();
-                        Task::ready(Ok(json!({})))
-                    })
+                    }
+                    Task::ready(lost.map_or(Ok(()), Err))
                 }
             });
             match next {
-                Ok(Some(next)) => next.await,
-                _ => answer,
+                Ok(next) => next.await,
+                Err(_) => Ok(()), // the app is closing
             }
         })
     }
