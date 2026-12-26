@@ -107,12 +107,15 @@ impl Waiting {
     }
 
     /// Chat `sid` read `text`, saved as item `id`. `peer`: another Claude session sent it itself.
-    pub(crate) fn heard(&mut self, d: &Daemon, sid: Sid, id: &str, text: &str, peer: bool) {
+    /// Whether it was the user who wrote it.
+    pub(crate) fn heard(&mut self, d: &Daemon, sid: Sid, id: &str, text: &str, peer: bool) -> bool {
         let task = || !self.begun && first_task(d, sid);
-        self.read(match sent::is_ours(id) {
+        let whose = match sent::is_ours(id) {
             true => own(text),
             false => whose(d, sid, text, peer, task),
-        });
+        };
+        self.read(whose);
+        whose == Whose::User
     }
 
     fn read(&mut self, whose: Whose) {
@@ -161,6 +164,11 @@ impl Waiting {
 fn sender(text: &str) -> Option<&str> {
     let named = text.strip_prefix("[from FEMME chat ")?;
     named.split([' ', ';', ']']).next()
+}
+
+/// Whether another chat sent `text`.
+pub(crate) fn from_chat(text: &str) -> bool {
+    sender(text).is_some()
 }
 
 /// Chat `to` got `text`: when another chat sent it, that one's turn has told it something

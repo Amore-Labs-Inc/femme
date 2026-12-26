@@ -2181,7 +2181,9 @@ impl Actor {
                 ItemKind::UserMessage => {
                     let text = body["text"].as_str().unwrap_or(&item.preview);
                     self.asked.echoed(text);
-                    self.waiting.heard(d, self.sid, &item.item_id, text, false);
+                    if self.waiting.heard(d, self.sid, &item.item_id, text, false) {
+                        d.notifier.answered(self.sid);
+                    }
                 }
                 ItemKind::PeerMessage => {
                     let id = &item.item_id;
@@ -7370,6 +7372,28 @@ mod tests {
         assert_eq!(told(&mut rig, &rx, "Build the thing.").await, None);
         restarted(&mut rig).await;
         assert_eq!(told(&mut rig, &rx, peer).await, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_question_that_waits_is_answered_by_the_users_words_alone() {
+        let peer = "[from FEMME chat peer01; answer with: femmed send peer01 \"<text>\"]\nnews";
+        for (text, goes_out) in [("yes, push it", false), (peer, true)] {
+            let (mut rig, rx) = org_rig(None, |_| {}).await;
+            let here = &rig.d.notifier.here;
+            let now = std::time::Instant::now();
+            let shows = json!({"sid": SID.to_string(), "front": true});
+            here.says(7, serde_json::from_value(shows).unwrap(), now);
+            here.wrote(7, SID, now);
+            rig.a.ending = Ending::Asks;
+            rig.a
+                .update(&rig.d, None, |s| s.attention = Attention::Done);
+            assert_eq!(pushed(&rx), None, "it waits");
+            told(&mut rig, &rx, text).await;
+            // they leave
+            rig.d.notifier.here.gone(7);
+            let said = rx.recv_timeout(Duration::from_secs(3)).is_ok();
+            assert_eq!(said, goes_out, "{text}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

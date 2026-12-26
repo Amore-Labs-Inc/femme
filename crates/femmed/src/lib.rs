@@ -24,6 +24,7 @@ pub mod front;
 mod gateway;
 mod google;
 mod headless;
+mod here;
 pub mod keys;
 pub mod holder_client;
 pub mod hub;

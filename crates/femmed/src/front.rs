@@ -495,6 +495,7 @@ struct Registered {
 impl Drop for Registered {
     fn drop(&mut self) {
         self.daemon.hub.remove_client(self.id);
+        self.daemon.notifier.here.gone(self.id);
     }
 }
 

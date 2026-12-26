@@ -3,6 +3,7 @@
 //! `Busy` and `Conflict` are 409, `Bad` is 400, `Internal` is 502.
 
 use std::path::Path;
+use std::time::Instant;
 
 use femme_proto::rpc::{
     Err as WireErr, ErrCode, GoogleOp, IssueField, KeyOp, PushPlatform, PushRules, Req, Resp,
@@ -61,6 +62,8 @@ pub(crate) fn mutates(req: &Req) -> bool {
         // The answer to a reveal is a secret's value: it is never kept, so a retry asks again.
         return !method.eq_ignore_ascii_case("GET")
             && !crate::apps::shows_a_value(path)
+            // it holds for this connection alone
+            && path != crate::here::API
             && !crate::meetings::is_ours(path);
     }
     !matches!(
@@ -199,6 +202,9 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
                 .await;
             if sent.is_ok() {
                 crate::org::waiting::wrote(d, &text, sid);
+                if !crate::org::waiting::from_chat(&text) {
+                    d.notifier.here.wrote(ctx.client, sid, Instant::now());
+                }
             }
             done(sent)
         }
@@ -364,6 +370,18 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
         {
             let body = d.notifier.day().await.to_string();
             Ok(Resp::BoardApi { status: 200, body })
+        }
+        // What the user has in front of them in this app.
+        Req::BoardApi { path, body, .. } if path == crate::here::API => {
+            let status = match serde_json::from_str(&body) {
+                Ok(shows) => {
+                    d.notifier.here.says(ctx.client, shows, Instant::now());
+                    200
+                }
+                Err(_) => 400,
+            };
+            let body = "{}".to_owned();
+            Ok(Resp::BoardApi { status, body })
         }
         // Exposure's team board, asked with the key this machine keeps.
         Req::BoardApi { method, path, body } if crate::team::is_ours(&path) => {

@@ -14,13 +14,18 @@
 //! from the store again before each fan-out: `femmed devices revoke` runs in another process, and
 //! a revoked phone must stop getting pushes at once.
 //!
+//! A chat the user sits in ([`Here`]) needs no push: its `finished` is dropped, and its `asks you`
+//! waits ([`Late`]) until they answer (no push), leave, or five minutes are over.
+//!
 //! Claude's own words go the same way ([`Notifier::claude_push`]): Claude Code's `PushNotification`
 //! tool only delivers through Remote Control, which a FEMME chat does not have.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::here::Here;
 use crate::router::asks::Ending;
 use chrono::Timelike;
 use femme_proto::rpc::{PushPlatform, PushRules};
@@ -43,12 +48,20 @@ const AGAIN: [Duration; 4] = [
     Duration::from_secs(120),
     Duration::from_secs(240),
 ];
+/// How long a question of a chat the user sits in waits for their answer before the phone hears of it.
+const LATE: Duration = Duration::from_secs(5 * 60);
+/// The questions that wait, for the next daemon.
+pub(crate) const LATE_FILE: &str = "push-late.json";
+
 /// ntfy's code for a day that is used up; its other 429s pass.
 const DAY_USED_UP: u64 = 42908;
 
 /// What is said of a turn that ended and asks nothing: the one push that can be missed, since the
 /// chat shows it and nothing waits for the user.
 const FINISHED: &str = "finished";
+/// What is said of one that asks in plain text, and its priority.
+const ASKS: &str = "asks you";
+const ASKS_AT: u8 = 5;
 
 /// The day's last messages, which a turn does not take that others began and that only finished.
 const KEPT: u64 = 150;
@@ -122,7 +135,7 @@ pub fn decide(prev: Attention, next: Attention) -> Option<(&'static str, u8)> {
 /// same. Pure.
 pub fn decide_asks(prev: Attention, next: Attention, asks: bool) -> Option<(&'static str, u8)> {
     match decide(prev, next) {
-        Some((FINISHED, _)) if asks => Some(("asks you", 5)),
+        Some((FINISHED, _)) if asks => Some((ASKS, ASKS_AT)),
         said => said,
     }
 }
@@ -220,6 +233,58 @@ impl Standing {
     }
 }
 
+/// The questions whose push waits because the user sits in the chat: each with the chat's label.
+#[derive(Default)]
+struct Late {
+    /// What tells one wait from the next of the same chat.
+    waits: BTreeMap<Sid, (u64, String)>,
+    count: u64,
+    /// Kept here, so that a restart loses none.
+    file: Option<PathBuf>,
+}
+
+impl Late {
+    /// Chat `sid` waits; `None` when it did already.
+    fn add(&mut self, sid: Sid, label: &str) -> Option<u64> {
+        if self.waits.contains_key(&sid) {
+            return None;
+        }
+        self.count += 1;
+        self.waits.insert(sid, (self.count, label.to_owned()));
+        self.save();
+        Some(self.count)
+    }
+
+    /// Ends the wait `n` of chat `sid`, or whichever it has. Whether there was one.
+    fn end(&mut self, sid: Sid, n: Option<u64>) -> bool {
+        let there = self.has(sid, n);
+        if there {
+            self.waits.remove(&sid);
+            self.save();
+        }
+        there
+    }
+
+    fn has(&self, sid: Sid, n: Option<u64>) -> bool {
+        let wait = self.waits.get(&sid);
+        wait.is_some_and(|(m, _)| n.is_none_or(|n| n == *m))
+    }
+
+    fn save(&self) {
+        let Some(file) = &self.file else { return };
+        let all: BTreeMap<String, &String> = self
+            .waits
+            .iter()
+            .map(|(sid, (_, label))| (sid.to_string(), label))
+            .collect();
+        let tmp = file.with_extension("json.tmp");
+        let text = serde_json::to_vec(&all).unwrap_or_default();
+        if let Err(e) = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, file)) {
+            tracing::warn!(%e, "the questions that wait for the user are not saved");
+        }
+    }
+}
+
 /// One push to one topic.
 struct Out {
     topic: String,
@@ -230,6 +295,7 @@ struct Out {
     click: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct Notifier {
     topic: Option<String>,
     /// The ntfy server, ending in `/`.
@@ -239,8 +305,13 @@ pub struct Notifier {
     last: Last,
     again: Vec<Duration>,
     /// The phones' registrations, as last read from `store`.
-    regs: Mutex<Vec<Push>>,
+    regs: Arc<Mutex<Vec<Push>>>,
     store: Option<Arc<Store>>,
+    /// What the user has in front of them.
+    pub(crate) here: Arc<Here>,
+    late: Arc<Mutex<Late>>,
+    /// [`LATE`], and how often a wait looks whether the user is still there.
+    late_for: (Duration, Duration),
 }
 
 impl Notifier {
@@ -257,8 +328,11 @@ impl Notifier {
             left: Left::default(),
             last: Last::default(),
             again: AGAIN.to_vec(),
-            regs: Mutex::new(Vec::new()),
+            regs: Arc::default(),
             store: None,
+            here: Arc::default(),
+            late: Arc::default(),
+            late_for: (LATE, Duration::from_secs(1)),
         }
     }
 
@@ -276,6 +350,87 @@ impl Notifier {
         self.store = Some(store);
         self.reload();
         self
+    }
+
+    /// Keeps the questions that wait for the user in `file`.
+    pub(crate) fn with_late(self, file: PathBuf) -> Notifier {
+        self.late.lock().unwrap().file = Some(file);
+        self
+    }
+
+    /// Sends the questions that waited when the last daemon ended: nobody knows whether the user is
+    /// still there.
+    pub(crate) fn send_late(&self) {
+        let file = self.late.lock().unwrap().file.clone();
+        let Some(text) = file.and_then(|f| std::fs::read(f).ok()) else {
+            return;
+        };
+        let waits: BTreeMap<String, String> = serde_json::from_slice(&text).unwrap_or_default();
+        self.late.lock().unwrap().save();
+        for (sid, label) in waits {
+            if let Ok(sid) = sid.parse() {
+                self.late_now(sid, &label);
+            }
+        }
+    }
+
+    /// The user wrote in chat `sid`: what it asked is answered.
+    pub(crate) fn answered(&self, sid: Sid) {
+        self.late.lock().unwrap().end(sid, None);
+    }
+
+    /// The question of chat `sid`, which the user has in front of them, waits for their answer.
+    fn wait(&self, sid: Sid, label: &str) {
+        let Some(n) = self.late.lock().unwrap().add(sid, label) else {
+            return;
+        };
+        tracing::info!(%sid, "push waits: the user is in the chat");
+        let (me, label) = (self.clone(), label.to_owned());
+        tokio::spawn(async move {
+            let (most, tick) = me.late_for;
+            let began = Instant::now();
+            while began.elapsed() < most && me.here.shown(sid, Instant::now()) {
+                tokio::time::sleep(tick).await;
+                if !me.late.lock().unwrap().has(sid, Some(n)) {
+                    return;
+                }
+            }
+            if me.late.lock().unwrap().end(sid, Some(n)) {
+                me.late_now(sid, &label);
+            }
+        });
+    }
+
+    /// Sends a question that waited, unless its chat is closed.
+    fn late_now(&self, sid: Sid, label: &str) {
+        let row = self.store.as_ref().and_then(|s| {
+            let row = s.read(|c| get_session(c, sid)).ok()?;
+            Some(row.filter(|s| s.closed.is_none()))
+        });
+        if row == Some(None) {
+            return;
+        }
+        // seen in the app it is no longer marked, and still not answered
+        let marked = row.flatten().map_or(Attention::Done, |s| s.attention);
+        let told = self.last.lock().unwrap().get(&sid).copied();
+        let question = Standing {
+            sid,
+            attention: marked,
+            change: told.map_or(0, |t| t.change),
+            last: self.last.clone(),
+            store: self.store.clone(),
+        };
+        let hour = chrono::Local::now().hour() as u8;
+        let text = format!("{ASKS} ({label})");
+        let say = (label.to_owned(), text, ASKS_AT);
+        self.send(
+            sid,
+            say,
+            Attention::Done,
+            hour,
+            Ending::Asks.into(),
+            Some((ASKS, question)),
+        );
     }
 
     /// Reads the registrations again (after a register or an unregister). A failed read keeps
@@ -327,8 +482,7 @@ impl Notifier {
         turn: impl Into<Turn>,
     ) {
         let turn = turn.into();
-        let ending = turn.ending;
-        let asks = ending == Ending::Asks;
+        let asks = turn.ending == Ending::Asks;
         let (msg, change) = {
             let mut g = self.last.lock().unwrap();
             let now = Instant::now();
@@ -350,6 +504,13 @@ impl Notifier {
             (msg, change)
         };
         let Some((text, priority)) = msg else { return };
+        if next == Attention::Done && self.here.writing(sid, Instant::now()) {
+            match asks {
+                true => self.wait(sid, label),
+                false => tracing::info!(%sid, "push held back: the user is in the chat"),
+            }
+            return;
+        }
         let (title, message) = match asked {
             Some(q) => (format!("{label}: {q}"), format!("{text}: {q}")),
             None => (label.to_string(), format!("{text} ({label})")),
@@ -361,7 +522,22 @@ impl Notifier {
             last: self.last.clone(),
             store: self.store.clone(),
         });
-        let may_ask = question.is_some() || ending != Ending::Finished;
+        let say = (title, message, priority);
+        self.send(sid, say, next, hour, turn, question.map(|q| (text, q)));
+    }
+
+    /// Sends a title, a message and its priority to everyone who wants it. `question`: what it is
+    /// called, and what it asks.
+    fn send(
+        &self,
+        sid: Sid,
+        (title, message, priority): (String, String, u8),
+        next: Attention,
+        hour: u8,
+        turn: Turn,
+        question: Option<(&str, Standing)>,
+    ) {
+        let may_ask = question.is_some() || turn.ending != Ending::Finished;
         self.reload();
         let phones: Vec<String> = self
             .regs
@@ -392,7 +568,7 @@ impl Notifier {
         if outs.is_empty() {
             return;
         }
-        let Some(question) = question else {
+        let Some((text, question)) = question else {
             self.report(sid, outs, turn);
             return;
         };
@@ -1357,6 +1533,115 @@ pub(crate) mod tests {
         assert_eq!(topics, ["done-only", "needs-you"]);
         assert_eq!(got["needs-you"]["message"], "finished (docs)");
         assert_eq!(got["needs-you"]["priority"], 3);
+    }
+
+    /// A notifier whose waits are short, and the user writing in chat [`ID`] with app 7.
+    fn in_the_chat(base: String) -> Notifier {
+        let mut n = Notifier::new(Some("owner".into())).with_base(base);
+        n.late_for = (Duration::from_secs(3), Duration::from_millis(20));
+        n.here.says(7, shows(ID, true), Instant::now());
+        n.here.wrote(7, ID, Instant::now());
+        n
+    }
+
+    fn shows(sid: Sid, front: bool) -> crate::here::Shows {
+        let said = serde_json::json!({"sid": sid.to_string(), "front": front});
+        serde_json::from_value(said).unwrap()
+    }
+
+    fn done(n: &Notifier, sid: Sid, ending: Ending) {
+        n.attention_at(sid, "docs", None, Attention::Done, 12, ending);
+    }
+
+    /// The next message posted within `most`.
+    fn within(rx: &mpsc::Receiver<serde_json::Value>, most: Duration) -> Option<String> {
+        let got = rx.recv_timeout(most).ok()?;
+        Some(got["message"].as_str().unwrap().to_owned())
+    }
+
+    const SOON: Duration = Duration::from_millis(1500);
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_chat_the_user_is_writing_in_does_not_push_that_it_finished() {
+        for ending in [Ending::Finished, Ending::Unsure] {
+            let (base, rx) = stub();
+            let n = in_the_chat(base);
+            done(&n, ID, ending);
+            assert_eq!(within(&rx, SOON), None, "{ending:?}");
+            // another chat does, and one that needs them always does
+            done(&n, femme_proto::Id(2), ending);
+            assert_eq!(within(&rx, SOON).as_deref(), Some("finished (docs)"));
+            n.attention_at(ID, "docs", None, Attention::None, 12, Ending::Finished);
+            blocked(&n);
+            assert_eq!(within(&rx, SOON).as_deref(), Some("needs you (docs)"));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_question_waits_for_the_user_who_is_there_and_goes_out_when_they_are_not() {
+        let asks = Some("asks you (docs)".to_owned());
+        // they do not answer
+        let (base, rx) = stub();
+        let n = in_the_chat(base);
+        done(&n, ID, Ending::Asks);
+        assert_eq!(within(&rx, SOON), None, "it waits");
+        assert_eq!(within(&rx, Duration::from_secs(4)), asks, "long enough");
+        assert_eq!(within(&rx, SOON), None, "once");
+
+        // they answer
+        let (base, rx) = stub();
+        let n = in_the_chat(base);
+        done(&n, ID, Ending::Asks);
+        n.answered(ID);
+        assert_eq!(within(&rx, Duration::from_secs(4)), None);
+
+        // they go to another chat, or the app is gone
+        let leaves: [fn(&Notifier); 2] = [
+            |n| {
+                n.here
+                    .says(7, shows(femme_proto::Id(2), true), Instant::now())
+            },
+            |n| n.here.gone(7),
+        ];
+        for leave in leaves {
+            let (base, rx) = stub();
+            let n = in_the_chat(base);
+            done(&n, ID, Ending::Asks);
+            leave(&n);
+            assert_eq!(within(&rx, SOON), asks);
+        }
+
+        // the window loses the focus for a moment
+        let (base, rx) = stub();
+        let n = in_the_chat(base);
+        done(&n, ID, Ending::Asks);
+        n.here.says(7, shows(ID, false), Instant::now());
+        assert_eq!(within(&rx, SOON), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_question_that_waits_outlives_the_daemon() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(LATE_FILE);
+        let (base, rx) = stub();
+        let mut n = in_the_chat(base.clone()).with_late(file.clone());
+        n.late_for.0 = Duration::from_secs(600);
+        done(&n, ID, Ending::Asks);
+        assert_eq!(within(&rx, SOON), None);
+
+        let next = || Notifier::new(Some("owner".into())).with_base(base.clone());
+        next().with_late(file.clone()).send_late();
+        assert_eq!(within(&rx, SOON).as_deref(), Some("asks you (docs)"));
+        next().with_late(file.clone()).send_late();
+        assert_eq!(within(&rx, SOON), None, "once");
+
+        // an answered one is not in the file any more
+        n.answered(ID);
+        n.attention_at(ID, "docs", None, Attention::None, 12, Ending::Finished);
+        done(&n, ID, Ending::Asks);
+        n.answered(ID);
+        next().with_late(file).send_late();
+        assert_eq!(within(&rx, SOON), None);
     }
 
     /// What is logged, for a test that runs on one thread.

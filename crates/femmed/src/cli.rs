@@ -624,6 +624,7 @@ async fn serve_daemon() -> anyhow::Result<()> {
     }
     daemon.reconcile().await;
     crate::org::started(&daemon);
+    daemon.notifier.send_late();
     // Before the worker starts anything: a port that is taken must stop the daemon, not half-start it.
     // Held to the end of `serve`; dropping it closes the listeners and removes the socket.
     let front = crate::front::serve_front(daemon.clone()).await?;
@@ -695,6 +696,7 @@ async fn serve_local(state: Option<std::path::PathBuf>) -> anyhow::Result<()> {
     let daemon = crate::daemon::Daemon::open(cfg)?;
     daemon.reconcile().await;
     crate::org::started(&daemon);
+    daemon.notifier.send_late();
     let app = crate::compat::hook_router(daemon.clone())
         .into_make_service_with_connect_info::<std::net::SocketAddr>();
     let http = tokio::spawn(async move { axum::serve(hooks, app).await });
@@ -1275,7 +1277,9 @@ pub async fn run(cli: Cli) -> ExitCode {
             let since = chrono::Utc::now().timestamp_millis() - days as i64 * 86_400_000;
             match crate::throughput::read(&cfg.state_dir.join("femme.db"), since) {
                 Ok(turns) => {
-                    println!("\nEvery model, by median output speed over model time ({days} days):");
+                    println!(
+                        "\nEvery model, by median output speed over model time ({days} days):"
+                    );
                     for l in crate::throughput::lines(&crate::throughput::board(&turns)) {
                         println!("{l}");
                     }

@@ -77,7 +77,8 @@ impl Daemon {
         sessions.write_hook_files()?;
         let notifier = Notifier::new(Some(cfg.ntfy_topic.clone()))
             .with_base(cfg.ntfy_url.clone())
-            .with_store(store.clone());
+            .with_store(store.clone())
+            .with_late(cfg.state_path(crate::notify::LATE_FILE));
         let codex_accounts = CodexAccounts::new(cfg.home.clone(), cfg.state_dir.clone());
         let manager_hour = Hour::load(cfg.state_path(hour::FILE));
         let org = crate::org::Org::load(&cfg.state_dir, &cfg.home);

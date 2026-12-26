@@ -17,6 +17,8 @@ The steps FEMME runs to compact a chat (`/effort`, `/compact`) send nothing unle
 
 "asks you" is a turn that ended with a question in plain text. It goes to every phone that takes "needs you" or "finished". The [router](router.md) reads the end of the answer. When it is not sure, the push says "finished" but goes to the phones that take "needs you" too. For a worker at its manager's work an ending the router is not sure of is not sent at all. When the router does not answer, a question mark or a list to pick from in the last lines counts as not sure, and anything else as a plain "finished"; the first is then sent for a worker too. The last 20 messages of a day are only for "needs you" and "asks you".
 
+A chat you are writing in does not ring your phone: you sent it a message within the last five minutes, and the app you sent it with still has that chat in front of you. Its "finished" is then not sent. Its "asks you" waits: it goes out when you do not answer within five minutes, and at once when you open another chat, close the app, or the window is not in front for 30 seconds. Your next message in the chat is the answer, and nothing is sent. "needs you" is always sent at once. An app that does not say what it shows (a desktop or phone app from before this) changes nothing: the push goes out. A restart of FEMME sends the questions that waited.
+
 When a question cannot be delivered (no network, ntfy is slow or down), FEMME tries four more times over about eight minutes, and stops as soon as you answer, mute the session or remove the phone. It first looks whether ntfy has the push after all, so you do not get it twice. When ntfy says the day is used up it does not try again. A failed "finished" is not repeated.
 
 Known limits:
@@ -31,6 +33,8 @@ Known limits:
 - Now and then a report is taken for a question ("let me know if anything looks off") and comes as "asks you", at the higher priority.
 - When ntfy gives no clear answer and does not show its messages either, the push is not repeated: rather lost than sent twice.
 - An ntfy server of your own that keeps no messages (its cache is off) can send one twice.
+
+When fewer than 20 messages are left, the desktop's top bar and the phone app's home tab say so, with the time ntfy starts a new count. Until then look in FEMME for chats that wait for you.
 
 To see what used up a day: every push is one line in the daemon's log, with its kind, the chat's id and to how many topics it went, never its text. `journalctl --user -u femmed -o cat | grep push` lists them.
 

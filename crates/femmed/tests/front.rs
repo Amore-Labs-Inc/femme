@@ -2570,6 +2570,37 @@ async fn uses_are_written_under_the_devices_name_and_a_client_reports_its_own() 
     );
 }
 
+/// What an app says it shows is its connection's own word, and how the pushes stand is a read: both
+/// answered by the daemon itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_app_says_what_it_shows_and_hears_how_the_pushes_stand() {
+    let rig = rig().await;
+    let dev = rig.enroll("laptop");
+    let mut c = rig.desktop(&dev, Cursors::default()).await;
+    let call = |method: &str, path: &str, body: &str| Req::BoardApi {
+        method: method.into(),
+        path: path.into(),
+        body: body.into(),
+    };
+    let answer = |status, body: &str| {
+        Ok(Resp::BoardApi {
+            status,
+            body: body.into(),
+        })
+    };
+    let here = |body: &str| call("POST", "/api/push/here", body);
+    let sid = femme_proto::Id(5).to_string();
+    let shows = format!(r#"{{"sid":"{sid}","front":true}}"#);
+    assert_eq!(c.call(here(&shows)).await, answer(200, "{}"));
+    let nothing = r#"{"sid":null,"front":false}"#;
+    assert_eq!(c.call(here(nothing)).await, answer(200, "{}"));
+    assert_eq!(c.call(here("no")).await, answer(400, "{}"));
+    // this box pushes nowhere
+    let day = r#"{"again":null,"left":null,"low":null}"#;
+    let got = c.call(call("GET", "/api/push", "")).await;
+    assert_eq!(got, answer(200, day));
+}
+
 /// `GET /api/models` over the wire: the newest model of each Claude family, from the state
 /// directory's `claude-models.json` or built in. The daemon answers it itself (no board, no owner
 /// token); anything below or beside it is still refused.
