@@ -147,7 +147,7 @@ impl Waiting {
     }
 
     /// Whether the turn that ended only set something or compacted the chat: no news for anyone.
-    pub(crate) fn chore(&self) -> bool {
+    pub(crate) fn chore_done(&self) -> bool {
         self.chore_done
     }
 
@@ -339,11 +339,11 @@ mod tests {
             for _ in 0..3 {
                 w.read(Chore);
                 w.turn_ended(true);
-                assert!(w.chore(), "a step of its own");
+                assert!(w.chore_done(), "a step of its own");
             }
             w.read(Resume);
             w.turn_ended(true);
-            assert!(!w.chore());
+            assert!(!w.chore_done());
             assert_eq!((w.manager(), w.woken()), (manager, woken), "{from:?}");
         }
         // a command that is read beside a message, or fails, is not all there was
@@ -351,10 +351,10 @@ mod tests {
         w.read(Chore);
         w.read(User);
         w.turn_ended(true);
-        assert!(!w.chore());
+        assert!(!w.chore_done());
         w.read(Chore);
         w.turn_ended(false);
-        assert!(!w.chore());
+        assert!(!w.chore_done());
     }
 
     #[test]

@@ -2354,7 +2354,7 @@ impl Actor {
 
     /// Whether the turn that ended is not told to the phone.
     fn no_news(&self, d: &Daemon) -> bool {
-        if self.waiting.chore() {
+        if self.waiting.chore_done() {
             return true;
         }
         let manager = self.waiting.manager();
