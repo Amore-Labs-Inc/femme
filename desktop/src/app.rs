@@ -65,6 +65,7 @@ use crate::ui::{self, ruled, DotGrid};
 mod apps;
 pub(crate) mod btw;
 mod diffs;
+mod pushes;
 mod org;
 mod right;
 mod screen;
@@ -396,6 +397,8 @@ pub struct FemmeApp {
     dictation: Entity<crate::dictation::Dictation>,
     /// The meeting recorder, in the top bar.
     meeting: Entity<crate::meeting::Meeting>,
+    /// Says in the top bar that the phone's notifications are used up.
+    pushes: Entity<pushes::Pushes>,
     /// The local models switch of the menu, and the llama.cpp server it runs.
     local_models: Entity<crate::local_models::LocalModels>,
     /// The chats open beside the selected one (`app/split.rs`).
@@ -554,6 +557,7 @@ impl FemmeApp {
                 if let Some(net) = &t.net {
                     net.read(cx).set_background(!window.is_window_active());
                 }
+                cx.notify();
             }));
         }
         subs.extend(org::subscribe(&org, &org_view, &sidebar, window, cx));
@@ -575,6 +579,7 @@ impl FemmeApp {
         dictation_row(&dictation, cx);
         subs.push(cx.observe(&dictation, move |_, d, cx| dictation_row(&d, cx)));
         let meeting = cx.new(|cx| crate::meeting::Meeting::new(net.clone(), cx));
+        let pushes = cx.new(|cx| pushes::Pushes::new(net.clone(), cx));
         let meetings_row = {
             let menu = menu.clone();
             move |m: &Entity<crate::meeting::Meeting>, cx: &mut App| {
@@ -647,6 +652,7 @@ impl FemmeApp {
             eyecare,
             dictation,
             meeting,
+            pushes,
             local_models,
             splits: Vec::new(),
             panes,
@@ -671,6 +677,8 @@ impl FemmeApp {
         if matches!((&ev.0, ev.1), (Event::Connected { .. }, BoxId::Remote)) {
             session::open_at_start(net, cx);
             self.menu.update(cx, |m, cx| m.check_updates(cx));
+            self.pushes.update(cx, |p, cx| p.connected(cx));
+            cx.notify();
         }
     }
 
@@ -1032,6 +1040,7 @@ impl FemmeApp {
                 .min_w_0()
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
         )
+        .child(div().flex_none().child(self.pushes.clone()))
         .child(self.meeting.clone())
         .children(self.eyecare.indicator(cx))
     }
@@ -1181,6 +1190,7 @@ impl Render for FemmeApp {
         self.verify_focus(window);
         self.org_tick(cx);
         self.org_away(window, cx);
+        self.say_what_shows(window, cx);
         let viewport = f32::from(window.viewport_size().width);
         self.right.fit(viewport);
         self.lay_out_dock(viewport, window, cx);

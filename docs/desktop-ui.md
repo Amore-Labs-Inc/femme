@@ -47,6 +47,10 @@ Keep it current: when your module's public API changes, edit your section in the
   The sidebar's `+` menu offers `this laptop` as the place of a claude or deepseek chat. Every
   request goes to the box of its session; the phone never sees local sessions (it cannot reach the
   laptop). Design: docs/plan-local.md.
+- **Phone notifications used up**: ntfy takes a limited number of messages a day. With fewer than 20 left
+  the top bar says `Phone notifications are nearly used up until about 22:20`, and `are used up` when
+  none is left: until that time look here for chats that wait. The phone app says the same on its home
+  tab. Nothing shows when your own ntfy server gives no count (docs/notifications.md).
 - **Left**: sessions only (live ones), newest first, current one marked, grouped by folder (with an
   org, first by person: **Org chart** below) under a header that says the folder's way from home (`~/Documents/Web_Apps/Platform`). A row is named
   by its chat's title: Claude Code's own for a conversation that ran in its TUI (`ai-title` in the
