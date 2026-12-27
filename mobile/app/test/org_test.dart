@@ -16,6 +16,9 @@ class _Box extends Link {
   int rev = 1;
   Object? people = const <Object?>[];
   int status = 200;
+
+  /// A box from before the managers: its daemon refuses the path itself.
+  bool refuses = false;
   bool online = true;
   final asked = <String>[];
   final _held = <Completer<Resp>>[];
@@ -54,6 +57,13 @@ class _Box extends Link {
   }) async {
     final path = ((req as Map)['BoardApi'] as Map)['path'] as String;
     asked.add(path);
+    if (refuses) {
+      // the frame such a daemon answers with, as it comes off the wire
+      throw FemmeError.fromJson(const {
+        'code': 'Bad',
+        'msg': 'path must be under /api/accounts, /api/keys, /api/meta or /api/subscriptions',
+      });
+    }
     if (!path.contains('since=$rev&')) return _now();
     final held = Completer<Resp>();
     _held.add(held);
@@ -242,7 +252,7 @@ void main() {
         'rev': 1,
         'people': [
           _personJson('desk', [_seatJson('opus', sid: 'a')]),
-          _personJson('cola', [_seatJson('opus', sid: 'c')]),
+          _personJson('stand', [_seatJson('opus', sid: 'c')]),
         ],
         'filed': {'b': 'desk', 'gone': 'nobody-there'},
       }),
@@ -361,9 +371,9 @@ void main() {
       expect(box.asked, ['/api/org/small', '/api/org/small?since=1&wait=25']);
       expect(told, 1);
 
-      box.set([_personJson('desk', []), _personJson('cola', [])]);
+      box.set([_personJson('desk', []), _personJson('stand', [])]);
       await pumpEventQueue();
-      expect(watch.org?.people.map((p) => p.id), ['desk', 'cola']);
+      expect(watch.org?.people.map((p) => p.id), ['desk', 'stand']);
       expect(told, 2);
       watch.dispose();
     });
@@ -387,6 +397,16 @@ void main() {
       await pumpEventQueue();
       expect(watch.unknown, isFalse);
       expect(watch.org, isNotNull);
+      watch.dispose();
+    });
+
+    test('a box whose daemon refuses the path: no org either', () async {
+      final box = _Box()..refuses = true;
+      final watch = OrgWatch(box)..watch(#home, true);
+      await Future<void>.delayed(const Duration(milliseconds: 1100));
+      expect(watch.unknown, isTrue, reason: 'else the home box stays off');
+      expect(watch.org, isNull);
+      expect(box.asked.length, 1, reason: 'it does not ask again and again');
       watch.dispose();
     });
 

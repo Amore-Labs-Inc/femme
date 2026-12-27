@@ -408,7 +408,8 @@ class OrgWatch extends ChangeNotifier {
         }
       } on FemmeError catch (e) {
         if (run != _run) return;
-        if (const {'Http404', 'Http405', 'Http501'}.contains(e.code)) {
+        // an older box has no such route (404 and its like), or refuses the path outright ('Bad')
+        if (const {'Http404', 'Http405', 'Http501', 'Bad'}.contains(e.code)) {
           _unknown = true;
           _asking = false;
           if (org != null) org = null;
