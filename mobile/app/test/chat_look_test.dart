@@ -224,7 +224,7 @@ void main() {
     await tester.tap(
       find.descendant(
         of: find.byType(CupertinoNavigationBar),
-        matching: find.text('lovable-lesson'),
+        matching: find.text(sessionJson()['label'] as String),
       ),
     );
     await tester.pumpAndSettle();
@@ -263,7 +263,7 @@ void main() {
     await tester.tap(
       find.descendant(
         of: find.byType(CupertinoNavigationBar),
-        matching: find.text('lovable-lesson'),
+        matching: find.text(sessionJson()['label'] as String),
       ),
     );
     await tester.pumpAndSettle();
