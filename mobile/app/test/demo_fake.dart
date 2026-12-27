@@ -340,9 +340,10 @@ Made made({
           'text': 'How did the winter market go, in numbers?',
         }),
       },
+      {'Item': item('s1', 2, 'TurnStart', <String, Object>{})},
       {
         'Item': {
-          ...item('t1', 2, 'ToolCall', {
+          ...item('t1', 3, 'ToolCall', {
             'name': 'Read',
             'input': {'file_path': 'market/takings.csv'},
           }),
@@ -351,7 +352,7 @@ Made made({
       },
       {
         'Item': {
-          ...item('t2', 3, 'ToolCall', {
+          ...item('t2', 4, 'ToolCall', {
             'name': 'Bash',
             'input': {'command': 'python3 sum.py market/takings.csv'},
           }),
@@ -359,7 +360,14 @@ Made made({
         },
       },
       {
-        'Item': item('a1', 4, 'AssistantMessage', {'text': answer}),
+        'Item': item('a1', 5, 'AssistantMessage', {'text': answer}),
+      },
+      // the turn is over, as it is when he reads it: its tool lines fold into one
+      {
+        'Item': item('e1', 6, 'TurnEnd', {
+          'stop': 'EndTurn',
+          'duration_ms': 12000,
+        }),
       },
     ];
   }

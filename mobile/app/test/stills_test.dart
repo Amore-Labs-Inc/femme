@@ -90,6 +90,8 @@ void main() {
     ChatController.resetCaches();
     final prefs = await Prefs.load();
     await t.runAsync(_fonts);
+    // a test draws shadows as hard shapes; a still shows them as the phone does
+    debugDisableShadows = false;
     await t.pumpWidget(
       RepaintBoundary(
         key: shot,
@@ -161,6 +163,7 @@ void main() {
       ..createSync(recursive: true)
       ..writeAsBytesSync(png!);
     await t.pumpWidget(const SizedBox());
+    debugDisableShadows = true;
   }
 
   testWidgets('1 home, empty', skip: skip, (t) async {
