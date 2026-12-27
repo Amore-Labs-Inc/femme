@@ -1,0 +1,266 @@
+import 'package:flutter/cupertino.dart';
+
+import '../../net/models.dart' hide Row;
+import '../../state/org.dart';
+import '../femme.dart';
+import '../theme.dart';
+import '../widgets.dart';
+import 'figure.dart';
+
+/// What was picked in the menu: a manager to talk to, or a chat to open.
+typedef MenuPick = ({Manager? manager, String? sid});
+
+/// The menu slides in from the left over the screen: search, the managers with how each does,
+/// then the newest chats. A tap beside it, or a swipe back, closes it.
+Future<MenuPick?> openMenu(BuildContext context) {
+  final still = MediaQuery.disableAnimationsOf(context);
+  return Navigator.of(context, rootNavigator: true).push(
+    PageRouteBuilder<MenuPick>(
+      opaque: false,
+      barrierDismissible: true,
+      barrierLabel: 'Close the menu',
+      barrierColor: const Color(0x33000000),
+      transitionDuration: still
+          ? Duration.zero
+          : const Duration(milliseconds: 220),
+      reverseTransitionDuration: still
+          ? Duration.zero
+          : const Duration(milliseconds: 180),
+      pageBuilder: (context, _, _) => const Align(
+        alignment: Alignment.centerLeft,
+        child: FractionallySizedBox(widthFactor: 0.84, child: MenuPanel()),
+      ),
+      transitionsBuilder: (context, a, _, child) => SlideTransition(
+        position: Tween(begin: const Offset(-1, 0), end: Offset.zero).animate(
+          CurvedAnimation(parent: a, curve: const Cubic(0.32, 0.72, 0, 1)),
+        ),
+        child: child,
+      ),
+    ),
+  );
+}
+
+/// A manager's state in one quiet word; nothing for one that simply idles.
+String menuWord(FloorState s) => switch (s) {
+  FloorState.waiting => 'asks',
+  FloorState.working => 'working',
+  FloorState.failed => 'failed',
+  FloorState.crashed => 'crashed',
+  FloorState.interrupted => 'stopped',
+  FloorState.paused => 'paused',
+  FloorState.done => 'done',
+  FloorState.asleep => 'asleep',
+  FloorState.idle || FloorState.none => '',
+};
+
+/// The menu's own page.
+class MenuPanel extends StatefulWidget {
+  const MenuPanel({super.key});
+
+  @override
+  State<MenuPanel> createState() => _MenuPanelState();
+}
+
+class _MenuPanelState extends State<MenuPanel> {
+  final _search = TextEditingController();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final f = Femme.of(context);
+    final org = f.org?.org;
+    final ink = FemmeColors.inkC.resolveFrom(context);
+    final muted = FemmeColors.mutedC.resolveFrom(context);
+    final paper = FemmeColors.paperC.resolveFrom(context);
+    final q = _search.text.trim().toLowerCase();
+    bool has(String t) => q.isEmpty || t.toLowerCase().contains(q);
+
+    final people = [
+      for (final m in org?.people ?? const <Manager>[])
+        if (has(m.title)) m,
+    ];
+    // The newest chats first; a manager's own chat is its line above, not a chat here.
+    final own = {
+      for (final m in org?.people ?? const <Manager>[])
+        for (final s in m.seats) ?s.sid,
+    };
+    final chats = [
+      for (final s in f.store.live)
+        if (!own.contains(s.id) && has(s.title)) s,
+    ]..sort((a, b) => b.rev.compareTo(a.rev));
+
+    Widget head(String t) => Padding(
+      padding: const EdgeInsets.fromLTRB(20, 18, 20, 4),
+      child: Text(
+        t,
+        style: TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: muted,
+        ),
+      ),
+    );
+
+    Widget line({
+      required Key key,
+      required String title,
+      required VoidCallback onTap,
+      Widget? leading,
+      String word = '',
+      bool loud = false,
+      bool dot = false,
+      String? spoken,
+    }) => Semantics(
+      button: true,
+      label: spoken ?? title,
+      excludeSemantics: true,
+      onTap: onTap,
+      child: CupertinoButton(
+        key: key,
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        minimumSize: const Size(44, 48),
+        onPressed: onTap,
+        child: Row(
+          children: [
+            if (leading != null) ...[
+              SizedBox(width: 32, child: Center(child: leading)),
+              const SizedBox(width: 12),
+            ],
+            Expanded(
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 17, color: ink),
+              ),
+            ),
+            if (word.isNotEmpty)
+              Text(
+                word,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: loud ? FontWeight.w600 : FontWeight.w400,
+                  color: loud ? ink : muted,
+                ),
+              ),
+            if (dot)
+              Padding(
+                padding: const EdgeInsets.only(left: 8),
+                child: Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(color: ink, shape: BoxShape.circle),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+
+    return ColoredBox(
+      color: paper,
+      child: SafeArea(
+        right: false,
+        child: CustomScrollView(
+          slivers: [
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                child: CupertinoSearchTextField(
+                  controller: _search,
+                  placeholder: 'Search',
+                  borderRadius: BorderRadius.circular(22),
+                  backgroundColor: FemmeColors.panelC.resolveFrom(context),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 11,
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
+              ),
+            ),
+            if (people.isNotEmpty) SliverToBoxAdapter(child: head('Managers')),
+            SliverList.list(
+              children: [
+                for (final m in people)
+                  () {
+                    final floor = floorOf(
+                      m,
+                      org!,
+                      f.store.session,
+                      live: f.store.live,
+                    );
+                    final word = menuWord(floor.state);
+                    final seat = seatFor(m);
+                    return line(
+                      key: ValueKey('menu-${m.id}'),
+                      title: m.title,
+                      leading: Figure(
+                        look: seat?.look,
+                        color: seat?.color,
+                        size: 30,
+                      ),
+                      // finished and not looked at yet: a dot; anything else in a word
+                      word: floor.state == FloorState.done ? '' : word,
+                      loud: floor.state == FloorState.waiting,
+                      dot: floor.state == FloorState.done,
+                      spoken: word.isEmpty ? m.title : '${m.title}, $word',
+                      onTap: () =>
+                          Navigator.of(context).pop((manager: m, sid: null)),
+                    );
+                  }(),
+              ],
+            ),
+            if (chats.isNotEmpty) SliverToBoxAdapter(child: head('Chats')),
+            SliverList.builder(
+              itemCount: chats.length,
+              itemBuilder: (context, i) {
+                final s = chats[i];
+                final unread = !s.needsYou && s.attention == Attention.done;
+                final word = s.needsYou
+                    ? 'asks'
+                    : s.status == SessionStatus.working
+                    ? 'working'
+                    : '';
+                return SessionActions(
+                  session: s,
+                  color: paper,
+                  child: line(
+                    key: ValueKey('menu-chat-${s.id}'),
+                    title: s.title,
+                    word: word,
+                    loud: s.needsYou,
+                    dot: unread,
+                    spoken: unread
+                        ? '${s.title}, done'
+                        : word.isEmpty
+                        ? s.title
+                        : '${s.title}, $word',
+                    onTap: () =>
+                        Navigator.of(context).pop((manager: null, sid: s.id)),
+                  ),
+                );
+              },
+            ),
+            if (people.isEmpty && chats.isEmpty)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Text(
+                    q.isEmpty ? 'No chats yet.' : 'Nothing called that.',
+                    style: TextStyle(fontSize: 16, color: muted),
+                  ),
+                ),
+              ),
+            const SliverPadding(padding: EdgeInsets.only(bottom: 24)),
+          ],
+        ),
+      ),
+    );
+  }
+}
