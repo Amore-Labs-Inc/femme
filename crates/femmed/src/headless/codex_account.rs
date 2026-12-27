@@ -5,7 +5,9 @@
 //!
 //! A turn that ends at a usage limit holds back what waits. The chat moves to an account that has room
 //! and sends the message that failed once more, then the waiting ones in their order; when every
-//! account is out it says which one resets first, and when. It never waits for a reset.
+//! account is out it says which one resets first, and when, and keeps what waits, over a daemon restart
+//! too. Once an account has room, however that came, it all goes out in its order. A new message of the
+//! user is tried at once meanwhile; one from another chat waits with the others.
 
 use std::future::Future;
 use std::time::Duration;
@@ -17,8 +19,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use super::{Actor, Daemon};
+use super::{event_item, put, Actor, Daemon, Id, Put};
 use crate::codex_accounts::{AccountTokens, Starting};
+use crate::daemon::now_ms;
 
 /// The process's tokens, as the driver takes them.
 fn tokens_of(t: &AccountTokens) -> ChatgptTokens {
@@ -32,6 +35,58 @@ fn tokens_of(t: &AccountTokens) -> ChatgptTokens {
 /// How long a process may take to answer a login (0.178.0: under a second).
 const LOGIN_WAIT: Duration = Duration::from_secs(10);
 
+/// How often a chat whose messages wait looks whether an account has room, beside every change of the
+/// accounts.
+const LOOK: Duration = Duration::from_secs(60);
+
+/// How the line about waiting messages begins; [`wait_line`] is the whole.
+const WAITS: &str = "every account is out of usage: ";
+
+/// What the line says once they wait no more.
+const WAITED: &str = "every account was out of usage, and messages waited for one";
+
+/// `n` messages wait for an account, `until` the reset that is known to come first.
+fn wait_line(n: usize, until: Option<i64>, now: i64) -> String {
+    let (what, wait) = if n == 1 {
+        ("message", "waits")
+    } else {
+        ("messages", "wait")
+    };
+    match until {
+        Some(at) => format!(
+            "{WAITS}{n} {what} {wait} until {}, {}",
+            when(at),
+            distance(at - now)
+        ),
+        None => format!("{WAITS}{n} {what} {wait} until one has room"),
+    }
+}
+
+/// How far away a time is, for who does not count in UTC: `in about 4 hours`.
+fn distance(secs: i64) -> String {
+    let (n, unit) = match (secs + 30) / 60 {
+        ..=1 => return "in a minute".to_owned(),
+        m @ 2..=59 => (m, "minutes"),
+        m @ 60..=2849 => ((m + 30) / 60, "hours"),
+        m => ((m + 720) / 1440, "days"),
+    };
+    let unit = if n == 1 { "hour" } else { unit };
+    format!("in about {n} {unit}")
+}
+
+/// Whether an event's text says that messages wait.
+pub(crate) fn is_wait_line(text: &str) -> bool {
+    text.starts_with(WAITS)
+}
+
+/// The chat's messages wait until an account has room.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Waits {
+    /// The item that says so, and what it says.
+    line: String,
+    text: String,
+}
+
 /// What is known of the process's logins beside the account it is on. Saved with the chat: a new daemon
 /// finds the same process, and cannot ask it.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -43,6 +98,8 @@ pub(super) struct Logins {
     open: Option<Open>,
     /// The account the running turn, or the last one, began on; `None` when that is not certain.
     turn: Option<String>,
+    /// Messages wait for an account. The next process keeps this.
+    waits: Option<Waits>,
 }
 
 #[cfg(test)]
@@ -93,6 +150,14 @@ pub(super) async fn account_changed(rx: &mut Option<watch::Receiver<u64>>) -> bo
     }
 }
 
+/// Why a chat at its limit is not moved.
+enum Stays {
+    /// Every account is out.
+    Out,
+    /// What the chat says.
+    Why(String),
+}
+
 impl Actor {
     /// Follows the daemon's accounts. A process found running is as the last daemon wrote it down.
     pub(super) fn account_begin(&mut self, d: &Daemon) {
@@ -100,6 +165,9 @@ impl Actor {
             return;
         }
         self.account_rx = Some(d.codex_accounts.generation());
+        if self.saved.codex.waits.is_some() {
+            self.account_keeps();
+        }
         if !self.live {
             return;
         }
@@ -128,6 +196,7 @@ impl Actor {
         self.saved.account = None;
         self.saved.codex = Logins {
             kept: true,
+            waits: self.saved.codex.waits.take(),
             ..Default::default()
         };
         let mut tries = 1;
@@ -242,6 +311,14 @@ impl Actor {
         let Some(number) = self.recover.take() else {
             return;
         };
+        if self.saved.codex.waits.is_some() {
+            // refused: they wait on, and another try comes with the next look
+            self.driver.wait();
+            if taken {
+                self.account_goes_on(d).await;
+            }
+            return;
+        }
         let again = self.account_release(taken).await;
         let text = match (taken, again) {
             (true, true) => format!("usage limit reached: switched to account {number}; retrying"),
@@ -278,7 +355,8 @@ impl Actor {
             open.late = true;
         }
         self.save_state(d);
-        let text = match self.recover.take() {
+        let waits = self.saved.codex.waits.is_some();
+        let text = match self.recover.take().filter(|_| !waits) {
             Some(_) => {
                 "usage limit reached: Codex did not answer the account switch, and the message was not \
                  sent again"
@@ -287,6 +365,11 @@ impl Actor {
         };
         self.event(d, text);
         self.driver.login_given_up(&mut self.out);
+        if self.saved.codex.waits.is_some() {
+            // no account can be given to this process any more: they go on the one it has
+            self.driver.wait();
+            self.account_goes_on(d).await;
+        }
         self.account_release(false).await;
     }
 
@@ -333,6 +416,10 @@ impl Actor {
             }
             return;
         }
+        if self.saved.codex.waits.is_some() {
+            self.account_look(d).await;
+            return;
+        }
         if !self.account_may_switch() {
             return;
         }
@@ -373,14 +460,139 @@ impl Actor {
                 self.recover = Some(number);
                 return;
             }
-            Err(text) => text,
+            Err(Stays::Out) => {
+                self.account_tried = false;
+                self.account_keeps();
+                self.account_says(d);
+                return;
+            }
+            Err(Stays::Why(text)) => text,
         };
         self.event(d, &text);
+        if self.saved.codex.waits.is_some() {
+            self.account_tried = false;
+            self.account_keeps();
+            return;
+        }
         self.account_release(false).await;
     }
 
-    /// Asks the process to take an account that has room: its number, or what the chat says instead.
-    async fn account_move(&mut self, d: &Daemon) -> Result<u32, String> {
+    /// What waits in the driver stays there, and the next look for an account is due in a while.
+    pub(super) fn account_keeps(&mut self) {
+        self.driver.wait();
+        self.account_look = Some(Instant::now() + LOOK);
+    }
+
+    /// Says how many messages wait and until when, in one line that is kept up to date, and saves it
+    /// together with them: the next daemon keeps them as well.
+    fn account_says(&mut self, d: &Daemon) {
+        let until = d.codex_accounts.soonest_reset().map(|(_, at)| at);
+        let mut held = self.driver.held_prompts();
+        held.extend(self.resend.iter().cloned());
+        let text = wait_line(held.len(), until, now_ms() / 1000);
+        let was = self.saved.codex.waits.as_ref();
+        if was.is_some_and(|w| w.text == text) && held == self.saved.held {
+            return;
+        }
+        let line = was.map_or_else(|| format!("x{}", Id::new()), |w| w.line.clone());
+        self.saved.codex.waits = Some(Waits {
+            line: line.clone(),
+            text: text.clone(),
+        });
+        self.saved.held = held;
+        self.save_state(d);
+        self.account_line(d, line, &text);
+    }
+
+    fn account_line(&self, d: &Daemon, id: String, text: &str) {
+        let item = event_item(self.sid, id, text, now_ms());
+        let wrote =
+            d.write_items(|tx, _, published| put(tx, self.sid, &Put::Done(item), published));
+        if let Err(e) = wrote {
+            tracing::warn!(sid = %self.sid, %e, "codex account: the line about waiting messages");
+        }
+    }
+
+    /// Nothing waits for an account any more: the line about it is of the past.
+    pub(super) fn account_waited(&mut self, d: &Daemon) {
+        self.account_look = None;
+        self.account_tried = false;
+        if let Some(w) = self.saved.codex.waits.take() {
+            self.save_state(d);
+            self.account_line(d, w.line, WAITED);
+        }
+    }
+
+    /// A process was started. What waits for an account goes on waiting in it; another engine needs none.
+    pub(super) fn account_spawned(&mut self, d: &Daemon) {
+        if self.agent != Agent::Codex {
+            self.account_waited(d);
+        } else if self.saved.codex.waits.is_some() {
+            self.account_keeps();
+        }
+    }
+
+    /// A message was just given while others wait. The user's own is tried at once, one from another chat
+    /// waits: answers whether it goes out.
+    pub(super) async fn account_new_message(&mut self, d: &Daemon, text: &str) -> bool {
+        if !self.driver.waits() {
+            return true;
+        }
+        if !crate::org::waiting::from_chat(text) && self.driver.try_last(&mut self.out) {
+            self.account_tried = true;
+            return true;
+        }
+        self.account_says(d);
+        self.commit(d, Vec::new()).await;
+        false
+    }
+
+    /// Messages wait: once an account has room the process moves to it, and they go on. A message that was
+    /// tried meanwhile and did not end at a limit says that there is room.
+    async fn account_look(&mut self, d: &Daemon) {
+        self.account_look = Some(Instant::now() + LOOK);
+        if std::mem::take(&mut self.account_tried) || self.driver.held_prompts().is_empty() {
+            self.account_goes_on(d).await;
+            return;
+        }
+        if self.saved.codex.open.as_ref().is_some_and(|o| !o.late) {
+            return;
+        }
+        let ca = d.codex_accounts.clone();
+        let t = match soon(async move { Ok(ca.room().await) }).await {
+            Ok(Some(t)) => t,
+            // the time that is left has changed
+            Ok(None) => return self.account_says(d),
+            Err(e) => {
+                tracing::warn!(sid = %self.sid, %e, "codex account: no look for an account with room");
+                return;
+            }
+        };
+        if self.saved.account.as_deref() == Some(t.key().as_str()) || !self.account_may_switch() {
+            self.account_goes_on(d).await;
+            return;
+        }
+        match self.account_give(d, &t).await {
+            Ok(()) => self.recover = Some(t.number),
+            Err(e) => tracing::warn!(sid = %self.sid, %e, "codex account not switched"),
+        }
+    }
+
+    /// What waited goes on, in its order.
+    async fn account_goes_on(&mut self, d: &Daemon) {
+        self.account_waited(d);
+        if !self.driver.held_prompts().is_empty() {
+            self.event(
+                d,
+                "an account has usage again: the messages that waited go on",
+            );
+        }
+        self.driver.go_on(&mut self.out);
+        self.flush().await;
+    }
+
+    /// Asks the process to take an account that has room: its number, or why it stays.
+    async fn account_move(&mut self, d: &Daemon) -> Result<u32, Stays> {
         // Not known: nobody is blamed, and a limit on the active account is that account's.
         let from = self.saved.codex.turn.clone();
         let may = self.account_may_switch();
@@ -391,32 +603,28 @@ impl Actor {
             None => Ok(None),
         };
         if !may {
-            return Err(
+            return Err(Stays::Why(
                 "usage limit reached. Codex has not answered an earlier account switch, or \
                         was started by an older FEMME: this chat changes its account when Codex \
                         starts anew (after the chat has slept). The message was not sent again"
                     .to_owned(),
-            );
+            ));
         }
         let t = moved.map_err(|e| {
             tracing::warn!(sid = %self.sid, %e, "codex account: a usage limit was not handled");
             // the move itself goes on, and the chat follows it
-            "usage limit reached; switching the account takes long: send the message again in a moment"
+            Stays::Why(
+                "usage limit reached; switching the account takes long: send the message again in a \
+                 moment"
+                    .to_owned(),
+            )
         })?;
-        let Some(t) = t else {
-            return Err(match d.codex_accounts.soonest_reset() {
-                Some((n, at)) => format!(
-                    "every account is out of usage: account {n} resets first, {}",
-                    when(at)
-                ),
-                None => "every account is out of usage".to_owned(),
-            });
-        };
+        let t = t.ok_or(Stays::Out)?;
         match self.account_give(d, &t).await {
             Ok(()) => Ok(t.number),
-            Err(e) => Err(format!(
+            Err(e) => Err(Stays::Why(format!(
                 "usage limit reached; the account could not be switched ({e})"
-            )),
+            ))),
         }
     }
 }
@@ -437,6 +645,37 @@ mod tests {
     fn a_reset_time_says_the_day_and_the_hour() {
         const TS: i64 = 1_797_343_200;
         assert_eq!(when(TS), "14:00 UTC on Tue 15 Dec");
+    }
+
+    #[test]
+    fn the_line_says_how_many_wait_and_until_when() {
+        const TS: i64 = 1_797_343_200;
+        let one = "every account is out of usage: 1 message waits until 14:00 UTC on Tue 15 Dec, \
+                   in about 4 hours";
+        assert_eq!(wait_line(1, Some(TS), TS - 4 * 3600 - 900), one);
+        let more = wait_line(3, None, TS);
+        assert_eq!(
+            more,
+            "every account is out of usage: 3 messages wait until one has room"
+        );
+        assert!(is_wait_line(one) && is_wait_line(&more));
+        assert!(!is_wait_line(WAITED));
+    }
+
+    #[test]
+    fn a_distance_is_said_in_words() {
+        for (secs, words) in [
+            (-5, "in a minute"),
+            (89, "in a minute"),
+            (90, "in about 2 minutes"),
+            (3569, "in about 59 minutes"),
+            (3570, "in about 1 hour"),
+            (3 * 3600 + 1800, "in about 4 hours"),
+            (47 * 3600, "in about 47 hours"),
+            (4 * 86_400, "in about 4 days"),
+        ] {
+            assert_eq!(distance(secs), words, "{secs}");
+        }
     }
 
     #[test]

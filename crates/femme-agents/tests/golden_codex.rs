@@ -1471,3 +1471,69 @@ fn a_switch_that_was_not_sent_holds_nothing_up() {
     d.prompt("A", PromptHow::Queue, &mut out).unwrap();
     assert_eq!(text_of(&written(&mut out)[0]), "A");
 }
+
+/// No account has room: what waits stays in its order, the message that failed in front, whichever try
+/// that was. A new message may be tried before them; failed, it is kept behind them. Later all go on, each
+/// once.
+#[test]
+fn what_waits_for_an_account_is_kept_in_order() {
+    let (mut d, mut off) = ready();
+    let mut out = Out::default();
+    let texts = |d: &CodexDriver| -> Vec<String> {
+        let held = d.held_prompts();
+        held.into_iter().map(|h| h.text).collect()
+    };
+    for t in ["A", "B", "C"] {
+        d.prompt(t, PromptHow::Queue, &mut out).unwrap();
+    }
+    let a = written(&mut out).remove(0);
+    assert!(turn(&mut d, &mut off, &a, "u1", true).is_empty());
+    assert!(d.unpark(true, &mut out));
+    // its second try fails as well
+    let a = written(&mut out).remove(0);
+    assert!(turn(&mut d, &mut off, &a, "u2", true).is_empty());
+    d.wait();
+    assert!(d.waits() && !d.parked() && d.at_rest());
+    assert_eq!(texts(&d), ["A", "B", "C"]);
+    // kept, and tried only when it is asked for
+    d.prompt("D", PromptHow::Queue, &mut out).unwrap();
+    assert!(written(&mut out).is_empty());
+    d.prompt("E", PromptHow::Queue, &mut out).unwrap();
+    assert!(d.try_last(&mut out));
+    assert!(!d.try_last(&mut out), "one at a time");
+    let e = written(&mut out).remove(0);
+    assert_eq!(text_of(&e), "E");
+    assert!(turn(&mut d, &mut off, &e, "u3", true).is_empty());
+    d.wait();
+    assert_eq!(texts(&d), ["A", "B", "C", "D", "E"]);
+    // room again
+    d.go_on(&mut out);
+    let mut next = written(&mut out);
+    for (i, t) in ["A", "B", "C", "D", "E"].iter().enumerate() {
+        assert_eq!(next.len(), 1, "one after the other");
+        assert_eq!(text_of(&next[0]), *t);
+        next = turn(&mut d, &mut off, &next[0], &format!("v{i}"), false);
+    }
+    assert!(next.is_empty() && texts(&d).is_empty());
+}
+
+/// The process ends while messages wait: the daemon gets them back in their order.
+#[test]
+fn what_waits_for_an_account_outlives_the_process() {
+    let (mut d, _) = ready();
+    let mut out = Out::default();
+    d.wait();
+    for t in ["A", "B"] {
+        d.prompt(t, PromptHow::Queue, &mut out).unwrap();
+    }
+    assert!(written(&mut out).is_empty());
+    let dropped = |e: AgentEvent| match e {
+        AgentEvent::PromptDropped { text, .. } => Some(text),
+        _ => None,
+    };
+    let ev = d.on_exit(Some(0));
+    assert_eq!(
+        ev.into_iter().filter_map(dropped).collect::<Vec<_>>(),
+        ["A", "B"]
+    );
+}

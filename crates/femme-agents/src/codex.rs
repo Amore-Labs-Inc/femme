@@ -308,8 +308,11 @@ pub struct CodexDriver {
     running: Option<(HeldPrompt, bool)>,
     /// Codex said that the running turn is at the account's usage limit.
     limited: bool,
-    /// That turn failed: nothing goes out until [`Driver::unpark`]. Its message, if it may go again.
-    parked: Option<Option<HeldPrompt>>,
+    /// That turn failed: nothing goes out until [`Driver::unpark`]. Its message, and whether that was
+    /// its second try.
+    parked: Option<Option<(HeldPrompt, bool)>>,
+    /// No account has room: `retry` and `queue` are kept until [`Driver::go_on`].
+    waits: bool,
     /// That message, on its way out once more.
     again: Option<HeldPrompt>,
     /// The `account/login/start` codex has not answered. A turn it is asked for before that is
@@ -409,7 +412,8 @@ impl CodexDriver {
 
     /// Send the next buffered prompt when the session is ready and idle.
     fn flush(&mut self, out: &mut Out) {
-        if self.handshake || self.login.is_some() || self.parked.is_some() || self.busy() {
+        let held_back = self.parked.is_some() || self.waits;
+        if self.handshake || self.login.is_some() || held_back || self.busy() {
             return;
         }
         let Some(thread) = self.thread_id.clone() else {
@@ -1051,7 +1055,7 @@ impl CodexDriver {
         let message = self.running.take();
         let limited = std::mem::take(&mut self.limited) || usage_limit(&turn["error"]);
         if limited && matches!(stop, StopReason::Error(_)) {
-            self.parked = Some(message.and_then(|(h, again)| (!again).then_some(h)));
+            self.parked = Some(message);
         }
         self.close_open(ev);
         self.resolve_all(ev);
@@ -1365,6 +1369,8 @@ impl Driver for CodexDriver {
                 }
                 hold(&mut self.queue, h);
             }
+            // kept in the order they came
+            _ if self.waits => self.queue.push_back(h),
             _ => hold(&mut self.queue, h),
         }
         self.flush(out);
@@ -1478,7 +1484,8 @@ impl Driver for CodexDriver {
             .chain(&self.retry)
             .chain(&self.queue)
             .next();
-        !self.busy() && !self.handshake && (self.parked.is_some() || waits.is_none())
+        let held_back = self.parked.is_some() || self.waits;
+        !self.busy() && !self.handshake && (held_back || waits.is_none())
     }
 
     fn parked(&self) -> bool {
@@ -1489,10 +1496,46 @@ impl Driver for CodexDriver {
         let Some(message) = self.parked.take() else {
             return false;
         };
-        self.again = message.filter(|_| again);
+        self.again = message.filter(|(_, twice)| again && !twice).map(|(h, _)| h);
         let goes = self.again.is_some();
         self.flush(out);
         goes
+    }
+
+    fn wait(&mut self) {
+        if let Some((h, _)) = self.parked.take().flatten() {
+            if self.waits {
+                self.queue.push_back(h);
+            } else {
+                self.retry.push_front(h);
+            }
+        }
+        self.waits = true;
+    }
+
+    fn waits(&self) -> bool {
+        self.waits
+    }
+
+    fn try_last(&mut self, out: &mut Out) -> bool {
+        let ready = !self.exited && !self.handshake && self.login.is_none() && !self.busy();
+        if !self.waits || self.parked.is_some() || !ready {
+            return false;
+        }
+        let Some(thread) = self.thread_id.clone() else {
+            return false;
+        };
+        let Some(h) = self.queue.pop_back() else {
+            return false;
+        };
+        self.running = Some((h.clone(), false));
+        self.start_turn(&thread, h, out);
+        true
+    }
+
+    fn go_on(&mut self, out: &mut Out) {
+        self.waits = false;
+        self.flush(out);
     }
 
     fn login_open(&mut self, request: u64) {
@@ -1581,6 +1624,7 @@ impl Driver for CodexDriver {
             }
         }
         (self.running, self.limited, self.parked, self.login) = (None, false, None, None);
+        self.waits = false;
         if let Some(h) = self.again.take() {
             self.retry.push_front(h);
         }

@@ -58,6 +58,7 @@ use crate::takeover::{Act, Ev, Phase, Takeover, SIGTERM};
 pub(crate) mod backfill;
 pub(crate) mod btw;
 mod codex_account;
+pub(crate) use codex_account::is_wait_line;
 pub(crate) mod convs;
 pub(crate) mod fork;
 pub(crate) mod handoff;
@@ -706,6 +707,10 @@ struct Actor {
     /// is given up; the token request a replay ended on; and the account a usage limit moves it to.
     account_starts: Option<crate::codex_accounts::BoxLogin>,
     account_late: Option<Instant>,
+    /// When a chat whose messages wait for an account looks for one, and that a message was tried
+    /// meanwhile.
+    account_look: Option<Instant>,
+    account_tried: bool,
     account_asked: Option<String>,
     recover: Option<u32>,
     /// The agent's stderr tail from its last exit.
@@ -854,6 +859,8 @@ impl Actor {
             account_rx: None,
             account_starts: None,
             account_late: None,
+            account_look: None,
+            account_tried: false,
             account_asked: None,
             recover: None,
             stderr: String::new(),
@@ -913,6 +920,7 @@ impl Actor {
         while !self.stop {
             let wake = [
                 self.account_late,
+                self.account_look,
                 self.restart_at,
                 self.tick_at,
                 self.upgrade_at,
@@ -1248,6 +1256,9 @@ impl Actor {
         if carried.is_some() {
             self.saved.carry = None;
             self.save_state(d);
+        }
+        if !self.account_new_message(d, text).await {
+            return Ok(());
         }
         self.flush().await;
         self.quiet_since = Instant::now();
@@ -1785,6 +1796,10 @@ impl Actor {
         if self.account_late.is_some_and(|t| t <= now) {
             self.account_overdue(d).await;
         }
+        if self.account_look.is_some_and(|t| t <= now) {
+            self.account_look = Some(now + Duration::from_secs(60));
+            self.account_sync(d).await;
+        }
         if self.restart_at.is_some_and(|t| t <= now) {
             self.restart_at = None;
             self.restart(d).await;
@@ -2254,6 +2269,10 @@ impl Actor {
             }
         }
         self.flush().await;
+        if self.driver.waits() {
+            self.commit(d, Vec::new()).await;
+            return;
+        }
         self.update(d, None, |s| {
             if matches!(s.status, SessionStatus::Idle | SessionStatus::Starting) {
                 s.status = SessionStatus::Working;
@@ -2776,6 +2795,7 @@ impl Actor {
             .await
             .map_err(|e| e.to_string())?;
         self.driver.on_start(&launch, &mut self.out);
+        self.account_spawned(d);
         self.flush().await;
         self.live = true;
         self.starting = true;
@@ -2818,6 +2838,7 @@ impl Actor {
         // it stays on the box's login
         let starting = self.account_start(d).await?;
         self.account_starts = None;
+        self.account_waited(d);
         let spawn = self
             .holder
             .spawn_pty(MAIN, sp.cmd, sp.cwd, sp.env, COLS, ROWS);
@@ -5783,15 +5804,199 @@ mod tests {
         assert_eq!(rig.a.saved.account.as_deref(), Some("2#acc-2"));
         assert!(lines(&rig).contains("switched to account 2; retrying"));
         assert_eq!(asked(&rig), ["A"]);
-        // out as well: A does not go a third time
         codex_turn(&mut rig, "turn/started", "inProgress").await;
-        limit(&mut rig).await;
-        assert!(limited(&rig, 2));
-        assert!(lines(&rig).contains("every account is out of usage"));
+        codex_turn(&mut rig, "turn/completed", "completed").await;
         assert_eq!(asked(&rig), ["B"]);
         codex_turn(&mut rig, "turn/started", "inProgress").await;
         codex_turn(&mut rig, "turn/completed", "completed").await;
         assert_eq!(asked(&rig), ["C"]);
+    }
+
+    /// Both accounts are out, with A, B and C given: all three wait.
+    async fn all_out() -> Rig {
+        let mut rig = codex_rig().await;
+        for text in ["A", "B", "C"] {
+            send(&mut rig, text).await;
+        }
+        codex_turn(&mut rig, "turn/started", "inProgress").await;
+        limit(&mut rig).await;
+        let request = open(&rig).unwrap();
+        codex_answers(&mut rig, request, true).await;
+        codex_turn(&mut rig, "turn/started", "inProgress").await;
+        limit(&mut rig).await;
+        assert!(limited(&rig, 1) && limited(&rig, 2));
+        assert_eq!(asked(&rig), ["A", "login", "A"]);
+        assert_eq!(kept(&rig), ["A", "B", "C"]);
+        rig
+    }
+
+    fn kept(rig: &Rig) -> Vec<String> {
+        let held = rig.a.driver.held_prompts();
+        held.into_iter().map(|h| h.text).collect()
+    }
+
+    /// The reset of account `n` came.
+    fn has_room(rig: &Rig, n: u32) {
+        let ca = &rig.d.codex_accounts;
+        ca.load().book.find_mut(n).unwrap().limited_until = None;
+        ca.gives_room(n);
+    }
+
+    /// Codex runs the turns it is asked for, one after the other: what they were.
+    async fn runs_all(rig: &mut Rig) -> Vec<String> {
+        let mut all = Vec::new();
+        loop {
+            let next = asked(rig);
+            assert!(next.len() < 2, "one after the other: {next:?}");
+            let Some(one) = next.into_iter().next() else {
+                return all;
+            };
+            all.push(one);
+            codex_turn(rig, "turn/started", "inProgress").await;
+            codex_turn(rig, "turn/completed", "completed").await;
+        }
+    }
+
+    /// Every account is out: what waits is kept, and the chat says how much and until when. When one has
+    /// room it all goes out by itself, in its order, each once.
+    #[tokio::test]
+    async fn with_every_account_out_the_messages_wait_and_then_go_by_themselves() {
+        let mut rig = all_out().await;
+        assert!(
+            lines(&rig).contains("every account is out of usage: 3 messages wait until"),
+            "{}",
+            lines(&rig)
+        );
+        // a look too early changes nothing
+        rig.a.account_sync(&rig.d).await;
+        assert_eq!(asked(&rig), [] as [&str; 0]);
+        assert_eq!(kept(&rig), ["A", "B", "C"]);
+        has_room(&rig, 1);
+        rig.a.account_look = Some(Instant::now());
+        rig.a.on_timer(&rig.d).await;
+        assert_eq!(asked(&rig), ["login"]);
+        let request = open(&rig).unwrap();
+        codex_answers(&mut rig, request, true).await;
+        assert_eq!(rig.a.saved.account.as_deref(), Some("1#acc-1"));
+        assert_eq!(runs_all(&mut rig).await, ["A", "B", "C"]);
+        assert!(kept(&rig).is_empty() && rig.a.account_look.is_none());
+        assert!(!lines(&rig).lines().any(is_wait_line), "{}", lines(&rig));
+    }
+
+    /// The next limit comes after the first of them: the rest waits again, in its order.
+    #[tokio::test]
+    async fn a_limit_after_the_first_makes_the_rest_wait_again() {
+        let mut rig = all_out().await;
+        has_room(&rig, 2);
+        rig.a.account_sync(&rig.d).await;
+        assert_eq!(asked(&rig), ["A"], "the process is on account 2 already");
+        codex_turn(&mut rig, "turn/started", "inProgress").await;
+        codex_turn(&mut rig, "turn/completed", "completed").await;
+        assert_eq!(asked(&rig), ["B"]);
+        codex_turn(&mut rig, "turn/started", "inProgress").await;
+        limit(&mut rig).await;
+        assert_eq!(asked(&rig), [] as [&str; 0]);
+        assert_eq!(kept(&rig), ["B", "C"]);
+        assert!(lines(&rig).contains("2 messages wait until"));
+    }
+
+    /// The daemon ends while they wait: the next one keeps them, sends none of them and lets them go in
+    /// their order when there is room.
+    #[tokio::test]
+    async fn waiting_messages_outlive_the_daemon() {
+        let mut rig = all_out().await;
+        let row = rig.d.store.read(|c| sessions::agent_state(c, SID));
+        let saved: Saved = serde_json::from_str(&row.unwrap().unwrap().1).unwrap();
+        rig.a.driver = attached(2);
+        rig.a.out = Out::default();
+        rig.a.resend = saved.held.clone();
+        rig.a.saved = saved;
+        (rig.a.account_gen, rig.a.account_look) = (None, None);
+        rig.a.account_begin(&rig.d);
+        rig.a.send_held(&rig.d).await;
+        assert_eq!(kept(&rig), ["A", "B", "C"]);
+        assert_ne!(rig.d.session(SID).unwrap().status, SessionStatus::Working);
+        rig.a.account_sync(&rig.d).await;
+        assert_eq!(asked(&rig), [] as [&str; 0]);
+        has_room(&rig, 2);
+        rig.a.account_sync(&rig.d).await;
+        // a new daemon gives the process its login when nothing waits any more
+        assert_eq!(runs_all(&mut rig).await, ["A", "B", "C", "login"]);
+    }
+
+    /// Codex itself ends while they wait: the next process gets none of them before there is room.
+    #[tokio::test]
+    async fn waiting_messages_outlive_the_process() {
+        let mut rig = all_out().await;
+        std::fs::write(rig._dir.path().join("bin/codex"), "").unwrap();
+        // codex had taken A, both times: the attached driver's first request and its third
+        for n in [1, 3] {
+            let v = json!({"id": (1_u64 << 32) + n, "result": {"turn": {"id": "u1"}}});
+            says(&mut rig, v).await;
+        }
+        assert_eq!(kept(&rig), ["A", "B", "C"]);
+        rig.a.agent_exited(&rig.d, 1).await;
+        if rig.a.restart_at.take().is_some() {
+            rig.a.restart(&rig.d).await;
+        }
+        assert!(rig.a.live && rig.a.driver.waits());
+        assert_eq!(kept(&rig), ["A", "B", "C"]);
+        assert!(rig.a.account_look.is_some(), "it looks for an account");
+        assert_eq!(asked(&rig), [] as [&str; 0]);
+        assert_eq!(lines(&rig).lines().filter(|l| is_wait_line(l)).count(), 1);
+    }
+
+    /// The user's new message is tried at once. Failed, it is kept behind the others; answered, there is
+    /// room and the others follow. One from another chat waits, and the line counts it.
+    #[tokio::test]
+    async fn the_users_new_message_is_tried_while_others_wait() {
+        let mut rig = all_out().await;
+        let from_chat = "[from FEMME chat ab12cd; answer with: femmed send ab12cd \"<text>\"]\nX";
+        rig.a
+            .prompt(&rig.d, from_chat, PromptHow::Queue, None)
+            .await
+            .unwrap();
+        assert_eq!(asked(&rig), [] as [&str; 0]);
+        assert!(
+            lines(&rig).contains("4 messages wait until"),
+            "{}",
+            lines(&rig)
+        );
+        assert_eq!(lines(&rig).lines().filter(|l| is_wait_line(l)).count(), 1);
+
+        // sent to go before the rest, it is still the one that is tried
+        rig.a
+            .prompt(&rig.d, "D", PromptHow::InterruptThenSend, None)
+            .await
+            .unwrap();
+        assert_eq!(asked(&rig), ["D"]);
+        codex_turn(&mut rig, "turn/started", "inProgress").await;
+        limit(&mut rig).await;
+        assert_eq!(asked(&rig), [] as [&str; 0]);
+        assert_eq!(kept(&rig), ["A", "B", "C", from_chat, "D"]);
+        assert!(lines(&rig).contains("5 messages wait until"));
+
+        rig.a
+            .prompt(&rig.d, "E", PromptHow::Queue, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            runs_all(&mut rig).await,
+            ["E", "A", "B", "C", from_chat, "D"]
+        );
+    }
+
+    /// Codex refuses the login for the account that has room: they wait on, none is spent.
+    #[tokio::test]
+    async fn a_refused_switch_leaves_the_messages_waiting() {
+        let mut rig = all_out().await;
+        has_room(&rig, 1);
+        rig.a.account_sync(&rig.d).await;
+        assert_eq!(asked(&rig), ["login"]);
+        let request = open(&rig).unwrap();
+        codex_answers(&mut rig, request, false).await;
+        assert_eq!(kept(&rig), ["A", "B", "C"]);
+        assert!(rig.a.account_look.is_some(), "another look comes");
     }
 
     /// Codex says no to the switch, or nothing: the chat says so, the message is not sent again, and what

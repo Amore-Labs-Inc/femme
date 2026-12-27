@@ -630,6 +630,24 @@ pub trait Driver: Send {
         false
     }
 
+    /// No account has room: everything that waits is kept, until [`Driver::go_on`]. The message whose
+    /// turn the limit stopped is kept too: in front, or behind the others when it had gone out before
+    /// them ([`Driver::try_last`]).
+    fn wait(&mut self) {}
+
+    /// Whether what waits is kept so.
+    fn waits(&self) -> bool {
+        false
+    }
+
+    /// The message given last goes out now, before the ones that are kept; answers whether it does.
+    fn try_last(&mut self, _out: &mut Out) -> bool {
+        false
+    }
+
+    /// An account has room again: what is kept goes on, in its order.
+    fn go_on(&mut self, _out: &mut Out) {}
+
     /// After [`Driver::attach`]: the [`Driver::set_account`] of this number, sent by the previous
     /// incarnation to the same process, had no answer yet. Its answer may still come.
     fn login_open(&mut self, _request: u64) {}

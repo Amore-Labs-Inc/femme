@@ -293,11 +293,7 @@ impl Server {
                     },
                 };
                 self.client.request_timeout(req, WAIT).await?;
-                Ok(if now {
-                    format!("sent to {sid}; its current turn was stopped for it")
-                } else {
-                    format!("sent to {sid}; it runs after the chat's current turn")
-                })
+                Ok(sent(sid, now, self.waits(sid).await))
             }
             "stop_chat" => {
                 let sid = self.sid(&s("chat").unwrap_or_default()).await?;
@@ -481,6 +477,22 @@ impl Server {
             .join("\n"))
     }
 
+    /// What the chat says when its messages wait for an account with usage.
+    async fn waits(&self, sid: Sid) -> Option<String> {
+        let req = Req::TranscriptPage {
+            sid,
+            before_seq: u64::MAX,
+            limit: 100,
+        };
+        let Ok(Resp::Page { items, .. }) = self.client.request_timeout(req, WAIT).await else {
+            return None;
+        };
+        let mut lines = items.into_iter().filter(|i| i.kind == ItemKind::Event);
+        lines
+            .find(|i| crate::headless::is_wait_line(&i.preview))
+            .map(|i| i.preview)
+    }
+
     async fn read(&self, sid: Sid, limit: u16) -> anyhow::Result<String> {
         let req = Req::TranscriptPage {
             sid,
@@ -587,9 +599,29 @@ fn guest_tools() -> Value {
     all
 }
 
+/// What `send_message` answers; `waits`: what the chat says when its messages wait for an account.
+fn sent(sid: Sid, now: bool, waits: Option<String>) -> String {
+    match waits {
+        Some(why) => format!("sent to {sid}; {why}"),
+        None if now => format!("sent to {sid}; its current turn was stopped for it"),
+        None => format!("sent to {sid}; it runs after the chat's current turn"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sender_hears_that_the_message_waits() {
+        let line = "every account is out of usage: 3 messages wait until one has room";
+        assert!(crate::headless::is_wait_line(line));
+        let sid = Sid::new();
+        let says = sent(sid, true, Some(line.to_owned()));
+        assert_eq!(says, format!("sent to {sid}; {line}"));
+        assert!(sent(sid, true, None).ends_with("was stopped for it"));
+        assert!(sent(sid, false, None).ends_with("after the chat's current turn"));
+    }
 
     #[test]
     fn every_tool_has_a_name_schema_and_description() {

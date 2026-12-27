@@ -362,7 +362,26 @@ impl CodexAccounts {
             n
         };
         self.end_user_hold();
-        let skip: Vec<u32> = held.into_iter().collect();
+        self.with_room(held).await
+    }
+
+    /// Account `n` has a reading with room.
+    #[cfg(test)]
+    pub(crate) fn gives_room(&self, n: u32) {
+        let windows = Vec::new();
+        self.load().usage.insert(n, Cached { at: now(), windows });
+    }
+
+    /// The tokens of an account that has room now, for a chat whose messages wait for one.
+    pub async fn room(&self) -> Option<AccountTokens> {
+        let _op = self.ops.lock().await;
+        self.with_room(None).await
+    }
+
+    /// The active account's tokens when it is not `out` and has room, else the best other one's, which
+    /// the box then moves to. The caller holds `ops`.
+    async fn with_room(&self, out: Option<u32>) -> Option<AccountTokens> {
+        let skip: Vec<u32> = out.into_iter().collect();
         let active = self.load().book.active;
         if let Some(m) = active.filter(|m| !skip.contains(m)) {
             if self.usable(m) {
