@@ -146,6 +146,9 @@ The page is like an assistant app's start: white (dark when the phone is), one t
     the question's sheet goes only when the box says the question is over (answered, withdrawn),
     not while the chat is being read again after a break in the link; an answer is sent now or
     not at all, and one that did not get through says `not sent` and can be tapped again;
+    one that left the phone and got no reply says `no reply yet, it may have arrived`, and
+    when the link went with it the answers stay off until the chat was read anew, as on the
+    home card;
     what is ticked and typed for an answer is kept by request, not by the row that draws it, so
     it is there again when the question is back after a break, and the row in the chat and the
     sheet show the same; it goes when the question is over;

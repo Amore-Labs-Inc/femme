@@ -13,6 +13,7 @@ import '../net/link.dart';
 import '../net/models.dart';
 import '../net/rpc.dart';
 import '../net/wire.dart';
+import 'store.dart';
 
 // ---- words ----
 
@@ -126,11 +127,67 @@ String? stringField(String json, String key) {
 /// What a request says that was not sent because there is no connection.
 const notConnected = 'not connected';
 
+/// Whether a request that failed with [e] may have reached the box all the same. It left the
+/// phone, and then the link went or no reply came in time: the box can still read it (one
+/// that was only slow does, when it wakes), so `not sent` would be more than the phone knows.
+bool mayHaveArrived(Object e) => e is LinkLost || e is TimeoutException;
+
+/// What an answer says that left the phone and got no reply.
+const noReplyYet = 'no reply yet, it may have arrived';
+
+/// What it says once the chat was read anew and the question is still open.
+const didNotArrive = 'it did not arrive';
+
+/// An answer that left the phone and whose reply died with the link. Whether the box has it
+/// is known only from the chat's rows of the next connection: until those are read the
+/// answers stay off, so that nobody picks another answer on top of one that went through.
+class ReplyHold {
+  ReplyHold(this.connects);
+
+  /// The hold a failed answer leaves: one when the link went with it ([e]), none when the
+  /// link stayed up (then the chat's rows are this connection's and show what the box has).
+  static ReplyHold? after(Object e, int connects) =>
+      e is LinkLost ? ReplyHold(connects) : null;
+
+  /// [Store.connects] when the answer went.
+  final int connects;
+
+  /// How long after the link is back the rows are waited for. A box that has nothing new to
+  /// say of the chat sends nothing: then nothing has changed, and the question is as it was.
+  static const settleFor = Duration(seconds: 5);
+
+  bool _over = false;
+  Timer? _timer;
+
+  /// Whether the answers stay off; [changed] is called when a wait without rows is over.
+  bool held(Store store, String sid, void Function() changed) {
+    if (_over) return false;
+    if (store.connects == connects) return true; // the link is not back yet
+    if (store.fresh(sid)) {
+      dispose();
+      return false;
+    }
+    _timer ??= Timer(settleFor, () {
+      _over = true;
+      changed();
+    });
+    return true;
+  }
+
+  void dispose() {
+    _over = true;
+    _timer?.cancel();
+  }
+}
+
 /// The answer state of one question this phone answered.
 class AnswerState {
   AnswerState({this.sending = false, this.error});
   bool sending;
   String? error;
+
+  /// Set when the answer left the phone and the link went before a reply.
+  ReplyHold? hold;
 }
 
 /// What is ticked and typed for one question and not sent yet. It is kept by request, not
@@ -207,6 +264,9 @@ class ChatController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    for (final a in answers.values) {
+      a.hold?.dispose();
+    }
     super.dispose();
   }
 
@@ -379,7 +439,16 @@ class ChatController extends ChangeNotifier {
   /// Answers a question, now or not at all. With no connection it is not kept for later (it
   /// would land on whatever the chat is by then), and one that did not get through says so:
   /// the answers can be tapped again.
-  Future<void> answer(Item item, String requestId, Answer a) async {
+  /// One that left the phone and got no reply says [noReplyYet], not `not sent`: the box may
+  /// have it. When the link went with it ([connects]: the store's count as it is sent), the
+  /// answers stay off until the chat was read anew ([held]).
+  Future<void> answer(
+    Item item,
+    String requestId,
+    Answer a, {
+    int connects = 0,
+  }) async {
+    answers[item.itemId]?.hold?.dispose();
     if (!link.isOnline) {
       answers[item.itemId] = AnswerState(error: 'not sent: $notConnected');
       _changed();
@@ -393,9 +462,23 @@ class ChatController extends ChangeNotifier {
     } catch (e) {
       st
         ..sending = false
-        ..error = 'not sent: ${errorText(e)}';
+        ..error = mayHaveArrived(e) ? noReplyYet : 'not sent: ${errorText(e)}'
+        ..hold = ReplyHold.after(e, connects);
       _changed();
     }
+  }
+
+  /// Whether [item]'s answers stay off: one went, its reply died with the link, and the
+  /// chat's rows have not been read anew since.
+  bool held(Item item, Store store) =>
+      answers[item.itemId]?.hold?.held(store, sid, _changed) ?? false;
+
+  /// What is said under [item]'s answers: the failure, or, once the chat was read anew
+  /// after a lost reply and the question still stands, that the answer did not arrive.
+  String? note(Item item, Store store) {
+    final st = answers[item.itemId];
+    if (st?.hold != null && !held(item, store)) return didNotArrive;
+    return st?.error;
   }
 
   // ---- simple requests ----

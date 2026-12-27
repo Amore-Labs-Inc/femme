@@ -146,13 +146,16 @@ class _QuestionBodyState extends State<QuestionBody> {
     }
     final open = questionOpen(item, q, store.sessions[item.sid]);
     final st = c.answers[item.itemId];
-    final sending = st?.sending == true;
+    // off while an answer is on its way, and after one whose reply was lost until the chat
+    // was read anew: nobody picks another answer on top of one that may have gone through
+    final sending = st?.sending == true || c.held(item, store);
+    final note = c.note(item, store);
     final permission = isPermission(item, q);
     final approval = asksApproval(q);
 
     void send(Answer a) {
       HapticFeedback.lightImpact();
-      c.answer(item, q.requestId, a);
+      c.answer(item, q.requestId, a, connects: store.connects);
     }
 
     final children = <Widget>[];
@@ -286,19 +289,19 @@ class _QuestionBodyState extends State<QuestionBody> {
     children.add(
       Row(
         children: [
-          if (sending) ...[
+          if (st?.sending == true) ...[
             const CupertinoActivityIndicator(radius: 8),
             const SizedBox(width: 8),
             Text('sending…', style: mono(context, size: 12, color: mutedC)),
           ],
-          if (st?.error != null)
+          if (note != null)
             Expanded(
               child: Text(
-                st!.error!,
+                note,
                 style: mono(context, size: 12, color: FemmeColors.bad),
               ),
             ),
-          if (st?.error == null) const Spacer(),
+          if (note == null) const Spacer(),
           CupertinoButton(
             minimumSize: const Size(44, 44),
             onPressed: sending ? null : () => send(Answer.cancel),
