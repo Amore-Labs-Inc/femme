@@ -4,9 +4,8 @@ A phone app for the FEMME you already run: the agents live on your box, the phon
 you glance, answer and nudge from. Not a terminal in a pocket. Not the desktop shrunk. One job:
 **nothing an agent needs from you waits longer than the time it takes to pull your phone out.**
 
-Companion files: [`prototype/index.html`](prototype/index.html) (tap-through of every screen,
-phone frame, light/dark), [`screens/`](screens/) (renders of it), [`PROTOCOL.md`](PROTOCOL.md)
-(what the app speaks to `femmed`, and the four things `femmed` still lacks for it).
+Companion file: [`PROTOCOL.md`](PROTOCOL.md) (what the app speaks to `femmed`, and the four
+things `femmed` still lacked for it).
 
 ## Why a phone app at all
 
@@ -14,7 +13,7 @@ The web board already works on a phone, and ntfy already pushes. What they can't
 
 | today | the gap |
 |---|---|
-| ntfy says "lovable-lesson is waiting" | you open the board, find the session, read the question, scroll to the composer. Four steps; the agent sat idle for all of them |
+| ntfy says "landing-copy is waiting" | you open the board, find the session, read the question, scroll to the composer. Four steps; the agent sat idle for all of them |
 | the board shows a live xterm screen | a 80×24 screen on a 390 px wide phone is unreadable; the transcript is what you need, and only the desktop has one |
 | the board's composer sends a message | it can't answer a Claude *question* (a tool call with options), approve a permission, or steer mid-turn |
 | magic-link sign-in, 7-day cookie | you re-sign-in on the phone weekly; a native app pairs once |
@@ -40,15 +39,15 @@ answering it is one tap away from the notification.
 
 ## People and moments
 
-- **Cem, 09:40, walking.** Phone buzzes: *lovable-family-twist-lesson · needs you*. Lock-screen
+- **The owner, 09:40, walking.** Phone buzzes: *landing-page-copy · needs you*. Lock-screen
   notification shows the question and its first two options. Long-press → taps "yes, fold it".
   Done, phone back in pocket. The app was never opened.
 - **At lunch.** Opens the app: the *Now* screen says two sessions done, one working 14 min, none
   blocked. Taps the done one, skims the last assistant message, taps 👍 (sends "ok, push it").
 - **In a meeting.** A session is blocked on a permission ("Bash: `git push`"). The app shows the
   command in a card with *allow once · allow always · deny*. Taps allow.
-- **On the sofa.** Starts a new chat on the Platform folder: "lesson 2 hero section, same style as
-  lesson 1", attaches a photo of a sketch. Watches the first tool calls fold by, puts the phone down.
+- **On the sofa.** Starts a new chat on a project folder: "page 2 hero section, same style as
+  page 1", attaches a photo of a sketch. Watches the first tool calls fold by, puts the phone down.
 - **Something broke.** The *Box* screen: disk 71%, femmed up 4 h, deployed `df40bc9`, Claude
   2.1.319; the account rotation (cswap) at 62% of the 5-hour window. Nothing to do; closes it.
 
@@ -327,7 +326,7 @@ phone app ──QUIC (same femme-proto as the desktop)──► femmed on the bo
 
 | | ships | proof |
 |---|---|---|
-| M0 | this design + the prototype; the four `femmed` additions as PRs | tap-through on a phone; `PairStart/Finish` round trip; a push lands on a test device |
+| M0 | this design + a tap-through prototype (since retired); the four `femmed` additions as PRs | tap-through on a phone; `PairStart/Finish` round trip; a push lands on a test device |
 | M1 | Now + Chat (read + send + answer questions), pairing, push | answer a real question from the lock screen in < 5 s |
 | M2 | Files, Terminal, Box, Me | PR merge from the phone; a photo of a sketch becomes a prompt |
 | M3 | offline-first polish, voice notes, quiet hours, multi-box | 24 h on a phone with flaky signal: no lost message |
