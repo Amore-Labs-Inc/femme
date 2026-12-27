@@ -83,7 +83,14 @@ fn people() -> Vec<Person> {
             "desk",
             "Desk",
             "Mail, calendar, and who should hear about what",
-            vec![opus("desk-opus")],
+            vec![seat(
+                "opus",
+                "Neon",
+                "desk-neon",
+                "#8e75f0",
+                "gemini-4-neon-xhigh",
+                "xhigh",
+            )],
         ),
         person(
             "accountant",
