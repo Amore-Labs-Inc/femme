@@ -35,7 +35,7 @@ Future<String?> cyclePermission(Requester link, String sid) async {
   }
 }
 
-const monoFamily = 'JetBrains Mono';
+const monoFamily = 'JetBrains Mono NL';
 const monoFallback = ['Menlo', 'Roboto Mono', 'DejaVu Sans Mono', 'monospace'];
 
 TextStyle mono(BuildContext context, {double size = 13, Color? color}) =>
