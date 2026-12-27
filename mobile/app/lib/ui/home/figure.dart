@@ -1,16 +1,19 @@
 import 'package:flutter/cupertino.dart';
 
-/// The looks that have a picture (`assets/figures/<look>.png`, see its README).
-const drawnFigures = <String>{
-  'academy-fable',
-  'accountant-qwen',
-  'cola-opus',
-  'desk-opus',
-  'exposure-astra',
-  'femme-astra',
-  'femme-opus',
-  'inference-deepseek',
-  'inference-neon',
+/// The looks that have a picture (`assets/figures/<look>.png`, see its README), each with how
+/// many rows of pixels it has; every one is 32 across. The height is said here and not left to
+/// the picture: a picture asked how high it would be in a wide place answers for that whole
+/// width, and a list that asks (the home's middle) then lays out far more room than it takes.
+const drawnFigures = <String, int>{
+  'academy-fable': 34,
+  'accountant-qwen': 31,
+  'cola-opus': 34,
+  'desk-opus': 29,
+  'exposure-astra': 33,
+  'femme-astra': 28,
+  'femme-opus': 27,
+  'inference-deepseek': 30,
+  'inference-neon': 30,
 };
 
 /// A manager's small pixel head, about [size] across, standing still. Pixel art must fall on
@@ -29,13 +32,17 @@ class Figure extends StatelessWidget {
     final dpr = MediaQuery.devicePixelRatioOf(context);
     final per = (size * dpr / 32).round().clamp(1, 64);
     final wide = 32 * per / dpr;
+    final rows = drawnFigures[look];
     return ExcludeSemantics(
-      child: drawnFigures.contains(look)
-          ? Image.asset(
-              'assets/figures/$look.png',
+      child: rows != null
+          ? SizedBox(
               width: wide,
-              fit: BoxFit.fitWidth,
-              filterQuality: FilterQuality.none,
+              height: rows * per / dpr,
+              child: Image.asset(
+                'assets/figures/$look.png',
+                fit: BoxFit.fill,
+                filterQuality: FilterQuality.none,
+              ),
             )
           : CustomPaint(
               size: Size.square(wide),
