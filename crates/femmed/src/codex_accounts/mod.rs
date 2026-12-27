@@ -17,11 +17,12 @@ mod store;
 pub(crate) mod tests;
 mod usage;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use femme_proto::Sid;
 use serde_json::{json, Value};
 use tokio::sync::watch;
 
@@ -171,8 +172,11 @@ pub struct CodexAccounts {
 /// Every chat meets the same limit, and the phone hears of it once for all of them.
 #[derive(Default)]
 struct Outage {
-    began: bool,
-    /// One of the user's own messages goes on.
+    /// The chats whose messages wait.
+    chats: HashSet<Sid>,
+    /// The phone heard of it, and that is not over ([`Outage::over`]).
+    told: bool,
+    /// The phone heard that one of the user's own messages goes on.
     over: bool,
 }
 
@@ -215,20 +219,41 @@ impl CodexAccounts {
         })
     }
 
-    /// A chat's messages wait since no account has room: whether it is the first one to say so.
-    pub(crate) fn runs_out(&self) -> bool {
+    /// Messages of chat `sid` wait since no account has room: whether the phone is to hear of it, as of
+    /// the first chat that says so. `there`: whether a chat is still there to wait.
+    pub(crate) fn runs_out(&self, sid: Sid, there: impl Fn(Sid) -> bool) -> bool {
         let mut o = self.outage.lock().unwrap();
-        let first = !std::mem::replace(&mut o.began, true);
-        o.over &= !first;
-        first
+        o.chats.retain(|s| *s == sid || there(*s));
+        if o.chats.is_empty() {
+            *o = Outage::default();
+        }
+        if !o.chats.insert(sid) || o.told && !o.over {
+            return false;
+        }
+        (o.told, o.over) = (true, false);
+        true
     }
 
-    /// An account has room again for a chat whose messages waited, `own`: one of the user's among them.
-    /// Whether that is news for them.
-    pub(crate) fn runs_again(&self, own: bool) -> bool {
+    /// Chat `sid` waited when the last daemon ended, which told the phone.
+    pub(crate) fn still_out(&self, sid: Sid) {
         let mut o = self.outage.lock().unwrap();
-        o.began = false;
-        own && !std::mem::replace(&mut o.over, true)
+        o.chats.insert(sid);
+        o.told = true;
+    }
+
+    /// An account has room again for chat `sid`, `own`: a message of the user's waited in it. Whether
+    /// that is news for them.
+    pub(crate) fn runs_again(&self, sid: Sid, own: bool) -> bool {
+        let mut o = self.outage.lock().unwrap();
+        own && o.told && o.chats.contains(&sid) && !std::mem::replace(&mut o.over, true)
+    }
+
+    /// Nothing waits in chat `sid` any more, however that came.
+    pub(crate) fn waits_no_more(&self, sid: Sid) {
+        let mut o = self.outage.lock().unwrap();
+        if o.chats.remove(&sid) && o.chats.is_empty() {
+            *o = Outage::default();
+        }
     }
 
     /// The generation: bumped on every switch and on every token change of the active account. A

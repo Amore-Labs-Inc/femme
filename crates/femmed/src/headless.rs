@@ -16,7 +16,8 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Weak;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -805,6 +806,9 @@ struct Actor {
     ending: Ending,
     /// The error of the last turn that failed.
     failed_why: String,
+    /// Somebody was told that this chat fails at what others send, and no turn ended well since. After a
+    /// restart it is told once more.
+    failure_told: Arc<AtomicBool>,
     /// The same two for a lead's closing report ([`crate::org::waiting::closes`]).
     said_done: bool,
     done: bool,
@@ -921,6 +925,7 @@ impl Actor {
             said: None,
             ending: Ending::Finished,
             failed_why: String::new(),
+            failure_told: Arc::default(),
             said_done: false,
             done: false,
             waiting: Default::default(),
@@ -2086,6 +2091,10 @@ impl Actor {
         {
             return;
         }
+        if self.waiting.failed() {
+            (self.done, self.ending) = (false, Ending::Failed);
+            return;
+        }
         let kinds = [ItemKind::AssistantMessage];
         let newest = |c: &_| store_items::newest_of(c, self.sid, &kinds, 20);
         let newest = d.store.read(newest).unwrap_or_default();
@@ -2252,6 +2261,9 @@ impl Actor {
                     let error = &body["stop"]["Error"];
                     self.failed_why = error.as_str().unwrap_or("an error").to_owned();
                     self.waiting.turn_ended(error.is_null());
+                    if error.is_null() {
+                        self.failure_told.store(false, Ordering::Relaxed);
+                    }
                     let request = self.asked.ended();
                     let wrote = body["usage"]["output"].as_u64().is_some_and(|out| out > 0);
                     let (true, Some(request), Ok(s)) = (wrote, request, d.session(self.sid)) else {
@@ -2617,11 +2629,55 @@ impl Actor {
         match self.ending {
             Ending::Finished => manager || self.woken_again(d),
             Ending::Unsure => manager,
-            Ending::Failed => self.waiting.failed_again() || self.account_runs_again(),
+            Ending::Failed => self.account_runs_again() || self.failure_known(),
             // it may be a question for sure, and nobody knows
             Ending::Unread => false,
             // the one it asked is its manager
             Ending::Asks => manager && crate::org::waiting::told_manager(d, self.sid),
+        }
+    }
+
+    /// Whether the turn failed at what others sent, and somebody was told of such a failure before.
+    fn failure_known(&self) -> bool {
+        self.waiting.failed_others() && self.failure_told.load(Ordering::Relaxed)
+    }
+
+    /// Tells of a turn that failed: a worker's manager when others sent what it failed at, and the phone
+    /// when that was the user or no manager can be reached.
+    fn tell_failure(&self, d: &Daemon, who: String, turn: Turn) {
+        let sid = self.sid;
+        let push = move |d: &Daemon| {
+            d.notifier
+                .attention_asks(sid, &who, None, Attention::Done, turn);
+        };
+        let (true, Some(d)) = (self.waiting.failed_others(), d.me.upgrade()) else {
+            return push(d);
+        };
+        let (why, told) = (self.failed_why.clone(), self.failure_told.clone());
+        told.store(true, Ordering::Relaxed);
+        tokio::spawn(async move {
+            if crate::org::waiting::tell_failed(&d, sid, &why).await {
+                return;
+            }
+            // the wait for a busy manager is long: a chat that went on meanwhile says itself how that ends
+            match d.session(sid).is_ok_and(|s| s.attention == Attention::Done) {
+                true => push(&d),
+                false => told.store(false, Ordering::Relaxed),
+            }
+        });
+    }
+
+    /// The message of a turn that failed was to be sent again, and is not: now somebody hears of the
+    /// failure ([`Actor::no_news`] held it back).
+    fn tell_given_up(&self, d: &Daemon) {
+        let Ok(s) = d.session(self.sid) else { return };
+        // one the user has looked at since says it itself
+        if s.attention == Attention::Done && !self.failure_known() {
+            let turn = Turn {
+                ending: Ending::Failed,
+                woken: self.waiting.failed_others(),
+            };
+            self.tell_failure(d, label(&s), turn);
         }
     }
 
@@ -2646,19 +2702,8 @@ impl Actor {
                             && !self.done
                             && crate::org::waiting::in_org(d, self.sid),
                     };
-                    let failed = done && self.ending == Ending::Failed;
-                    if let (true, Some(d)) =
-                        (failed && self.waiting.failed_others(), d.me.upgrade())
-                    {
-                        // a push only when nobody else can tell the user
-                        let (sid, why) = (self.sid, self.failed_why.clone());
-                        tokio::spawn(async move {
-                            if !crate::org::waiting::tell_failed(&d, sid, &why).await {
-                                d.notifier
-                                    .attention_asks(sid, &who, None, Attention::Done, turn);
-                            }
-                        });
-                        return;
+                    if done && self.ending == Ending::Failed {
+                        return self.tell_failure(d, who, turn);
                     }
                     d.notifier
                         .attention_asks(self.sid, &who, asked, after.attention, turn);
@@ -4535,7 +4580,7 @@ impl Daemon {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     use super::*;
     use femme_proto::holder::{HolderAgent, HolderInfo, HolderPane, HolderReq, HolderResp};
@@ -7711,6 +7756,96 @@ mod tests {
             let told = pushed(&rx);
             assert_eq!(told.is_some_and(|t| t.contains("your message")), over);
             assert_eq!(pushed(&rx), None);
+            // the limit's failures were told to nobody, so this is the first one
+            codex_turn(&mut rig, "turn/started", "inProgress").await;
+            codex_turn(&mut rig, "turn/completed", "failed").await;
+            let told = pushed(&rx);
+            assert!(told.is_some_and(|t| t.starts_with("failed")));
+        }
+    }
+
+    /// A message that was to go again on another account and does not is told as failed after all.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_message_that_is_given_up_is_told() {
+        for silent in [false, true] {
+            let (base, rx) = crate::notify::tests::stub();
+            let made = daemon_with(|c| {
+                c.ntfy_topic = "owner".into();
+                c.ntfy_url = base;
+            });
+            let mut rig = codex_over(Rig::over(Mode::Headless, made).await).await;
+            send(&mut rig, "A").await;
+            codex_turn(&mut rig, "turn/started", "inProgress").await;
+            limit(&mut rig).await;
+            let request = open(&rig).unwrap();
+            assert_eq!(pushed(&rx), None, "it may still go");
+            if silent {
+                rig.a.account_overdue(&rig.d).await;
+            } else {
+                codex_answers(&mut rig, request, false).await;
+            }
+            assert!(pushed(&rx).is_some_and(|t| t.starts_with("failed")));
+            assert_eq!(pushed(&rx), None);
+        }
+    }
+
+    /// A turn that failed while no daemon was there is as failed as any other.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failure_while_the_daemon_was_away_is_told_as_one() {
+        let (mut rig, rx) = org_rig(None, |_| ()).await;
+        let failed = json!({"type": "result", "subtype": "error_during_execution",
+            "is_error": true, "result": "it broke", "duration_ms": 5});
+        let told = away(&mut rig, &rx, "fix it", &format!("{failed}\n")).await;
+        assert_eq!(told.as_deref(), Some("failed (fix-ci)"));
+    }
+
+    /// Chat `sid` can be written to.
+    fn with_pane(rig: &Rig, sid: Sid) {
+        rig.d
+            .write(|tx, _| {
+                tx.upsert_pane(&femme_proto::state::Pane {
+                    id: femme_proto::PaneId { sid, no: MAIN },
+                    rev: 0,
+                    kind: femme_proto::state::PaneKind::Agent,
+                    title: String::new(),
+                })
+            })
+            .unwrap();
+    }
+
+    /// Its manager cannot be reached: the phone hears of the failure, unless the worker went on while
+    /// that was tried. Its next turn then says itself how it ends.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failure_no_manager_takes_is_pushed_while_it_is_the_last_word() {
+        for goes_on in [false, true] {
+            let (mut rig, rx) = org_rig(None, |st| {
+                seat(st, BOSS);
+                st.filed.insert(SID, "femme".into());
+            })
+            .await;
+            let d = Arc::downgrade(&rig.d);
+            let on = move |_: String, _, _| {
+                if let (true, Some(d)) = (goes_on, d.upgrade()) {
+                    d.update(SID, |s| s.attention = Attention::None).unwrap();
+                }
+                Err(CoreError::NotFound)
+            };
+            let boss = Head::stand_in(on, || Ok(()), Default::default());
+            rig.d.sessions.set_head(BOSS, boss);
+            with_pane(&rig, BOSS);
+            let peer =
+                "[from FEMME chat boss01; answer with: femmed send boss01 \"<text>\"]\nfix it";
+            let asked = json!({"type": "user", "isReplay": true, "uuid": "u1",
+                "message": {"role": "user", "content": peer}});
+            let failed = json!({"type": "result", "subtype": "error_during_execution",
+                "is_error": true, "result": "it broke", "duration_ms": 5});
+            restarted(&mut rig).await;
+            let at = rig.a.recv_end;
+            let lines = Bytes::from(format!("{asked}\n{failed}\n"));
+            rig.a.ingest(&rig.d, at, lines).await;
+            let told = (!goes_on).then(|| "failed (fix-ci)".to_owned());
+            assert_eq!(pushed(&rx), told);
+            assert_eq!(rig.a.failure_known(), !goes_on, "not told is not known");
         }
     }
 
@@ -7732,30 +7867,20 @@ mod tests {
         };
         let boss = Head::stand_in(on, || Ok(()), Default::default());
         rig.d.sessions.set_head(BOSS, boss);
-        rig.d
-            .write(|tx, _| {
-                tx.upsert_pane(&femme_proto::state::Pane {
-                    id: femme_proto::PaneId {
-                        sid: BOSS,
-                        no: MAIN,
-                    },
-                    rev: 0,
-                    kind: femme_proto::state::PaneKind::Agent,
-                    title: String::new(),
-                })
-            })
-            .unwrap();
+        with_pane(&rig, BOSS);
         let peer = "[from FEMME chat boss01 \"FEMME\"; answer with: femmed send boss01 \"<text>\"]\nfix it";
-        for _ in 0..2 {
+        // the user hears of their own; their manager does not know of it by that
+        let own = Some("failed (fix-ci)".to_owned());
+        for (text, told) in [("and?", own), (peer, None), (peer, None)] {
             restarted(&mut rig).await;
             let at = rig.a.recv_end;
             let asked = json!({"type": "user", "isReplay": true, "uuid": format!("u{at}"),
-                "message": {"role": "user", "content": peer}});
+                "message": {"role": "user", "content": text}});
             let failed = json!({"type": "result", "subtype": "error_during_execution",
                 "is_error": true, "result": "it broke", "duration_ms": 5});
             let lines = Bytes::from(format!("{asked}\n{failed}\n"));
             rig.a.ingest(&rig.d, at, lines).await;
-            assert_eq!(pushed(&rx), None);
+            assert_eq!(pushed(&rx), told);
         }
         let read = read.lock().unwrap();
         assert_eq!(read.len(), 1, "{read:?}");
@@ -7904,6 +8029,17 @@ mod tests {
         asked: &str,
         answer: &str,
     ) -> Option<String> {
+        let turn = turn_lines(&format!("m{}", rig.a.recv_end), answer);
+        away(rig, rx, asked, &turn).await
+    }
+
+    /// [`while_away`] of a turn whose lines are `turn`.
+    async fn away(
+        rig: &mut Rig,
+        rx: &std::sync::mpsc::Receiver<Value>,
+        asked: &str,
+        turn: &str,
+    ) -> Option<String> {
         rig.d
             .update(SID, |s| {
                 (s.status, s.attention) = (SessionStatus::Working, Attention::None);
@@ -7915,7 +8051,7 @@ mod tests {
         let at = rig.a.recv_end;
         let read = json!({"type": "user", "isReplay": true, "uuid": format!("u{at}"),
             "message": {"role": "user", "content": asked}});
-        let lines = format!("{read}\n{}", turn_lines(&format!("m{at}"), answer));
+        let lines = format!("{read}\n{turn}");
         rig.a.replay_until = Some(at + lines.len() as u64);
         rig.a.ingest(&rig.d, at, Bytes::from(lines)).await;
         rig.a.replay_check(&rig.d).await;

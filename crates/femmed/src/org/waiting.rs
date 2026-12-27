@@ -57,8 +57,6 @@ pub(crate) struct Waiting {
     begun: bool,
     /// The turn that ended last failed.
     failed: bool,
-    /// So did the one before it, and the user was not in the last one.
-    failed_again: bool,
     /// It failed at what others sent.
     failed_others: bool,
 }
@@ -152,7 +150,6 @@ impl Waiting {
         // when no message of it is known, it is not known who began the turn
         self.woken = well && self.begun && !self.user_here;
         self.failed_others = !well && self.begun && !self.user_here;
-        self.failed_again = self.failed_others && self.failed;
         self.failed = !well;
         self.user_here = false;
         self.manager &= well;
@@ -176,11 +173,6 @@ impl Waiting {
     /// Whether it failed at what others sent: a worker's manager is told.
     pub(crate) fn failed_others(&self) -> bool {
         self.failed_others
-    }
-
-    /// Whether it failed as the one before it did, without the user in it: they have been told.
-    pub(crate) fn failed_again(&self) -> bool {
-        self.failed_again
     }
 
     /// Whether the turn that ended, ended well and without the user in it.
@@ -235,8 +227,10 @@ pub(crate) async fn tell_failed(d: &Daemon, sid: Sid, why: &str) -> bool {
     );
     let mut told = false;
     for boss in managers(d, sid) {
-        // one that waits for an account itself would read it too late
-        if d.waits_for_account(boss).await.is_none() {
+        // One that waits for an account itself would read it too late. One without a time has messages
+        // in front of this at most.
+        let waits = d.waits_for_account(boss).await;
+        if waits.is_none_or(|until| until.is_empty()) {
             told |= super::rounds::send(d, boss, &text, &[], None, None)
                 .await
                 .is_ok();
@@ -375,23 +369,20 @@ mod tests {
         assert!(after(&[&[User], &[Manager]]), "then the manager did");
     }
 
-    /// Others go on writing to a chat that is at its limit: each message fails, and the first says it.
+    /// A manager hears of what its worker failed at, unless the user was in it: they see it.
     #[test]
-    fn a_failure_is_told_once_until_a_turn_ends_well() {
+    fn a_failure_is_the_others_unless_the_user_was_in_the_turn() {
         use Whose::*;
         let mut w = Waiting::default();
         let mut fails = |whose, well| {
             w.read(whose);
             w.turn_ended(well);
-            (w.failed(), w.failed_again())
+            (w.failed(), w.failed_others())
         };
-        assert_eq!(fails(Manager, false), (true, false));
         assert_eq!(fails(Manager, false), (true, true));
         assert_eq!(fails(Other, false), (true, true));
-        assert_eq!(fails(User, false), (true, false), "the user's own");
-        assert_eq!(fails(Other, false), (true, true));
+        assert_eq!(fails(User, false), (true, false));
         assert_eq!(fails(Other, true), (false, false));
-        assert_eq!(fails(Other, false), (true, false), "a new one");
     }
 
     #[test]

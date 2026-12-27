@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use chrono::DateTime;
 use femme_agents::{AgentStatus, ChatgptTokens, Error, Out};
-use femme_proto::state::{Agent, SessionStatus};
+use femme_proto::state::{Agent, Session, SessionStatus};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -220,7 +220,10 @@ impl Actor {
             return;
         }
         self.account_rx = Some(d.codex_accounts.generation());
-        if self.saved.codex.waits.is_some() {
+        if let Some(w) = &self.saved.codex.waits {
+            if w.text.starts_with(WAITS) {
+                d.codex_accounts.still_out(self.sid);
+            }
             self.account_keeps();
         }
         if !self.live {
@@ -293,6 +296,7 @@ impl Actor {
                 "usage limit reached; Codex ended before the account was switched: send the \
                         message again";
             self.event(d, text);
+            self.tell_given_up(d);
         }
     }
 
@@ -404,6 +408,9 @@ impl Actor {
             ),
         };
         self.event(d, &text);
+        if !(taken && again) {
+            self.tell_given_up(d);
+        }
     }
 
     /// The chat has decided about a turn that ended at a usage limit: what waited goes on in its order,
@@ -430,7 +437,8 @@ impl Actor {
         }
         self.save_state(d);
         let waits = self.saved.codex.waits.is_some();
-        let text = match self.recover.take().filter(|_| !waits) {
+        let lost = self.recover.take().filter(|_| !waits);
+        let text = match lost {
             Some(_) => {
                 "usage limit reached: Codex did not answer the account switch, and the message was not \
                  sent again"
@@ -438,6 +446,9 @@ impl Actor {
             None => "Codex did not answer the account switch; the chat goes on without it",
         };
         self.event(d, text);
+        if lost.is_some() {
+            self.tell_given_up(d);
+        }
         self.driver.login_given_up(&mut self.out);
         if self.saved.codex.waits.is_some() {
             // no account can be given to this process any more: they go on the one it has
@@ -552,6 +563,7 @@ impl Actor {
             self.account_kept(d);
             return;
         }
+        self.tell_given_up(d);
         self.account_release(false).await;
     }
 
@@ -613,13 +625,17 @@ impl Actor {
             wait_line(n, d.codex_accounts.soonest_reset().map(|r| r.1), now)
         };
         let was = self.saved.codex.waits.as_ref();
-        if was.is_none() && self.account_picked_fails(d).is_none() && d.codex_accounts.runs_out() {
+        let there = |s| {
+            let gone =
+                |s: Session| matches!(s.status, SessionStatus::Closed | SessionStatus::Failed);
+            d.session(s).is_ok_and(|s| !gone(s))
+        };
+        if self.account_picked_fails(d).is_none() && d.codex_accounts.runs_out(self.sid, there) {
             let until = d.codex_accounts.soonest_reset().map(|r| when(r.1));
             let until = until.map_or_else(String::new, |t| format!(" until {t}"));
             let text =
                 format!("Every account is out of usage{until}. Messages wait and go on then.");
-            d.notifier
-                .push("Codex is out of usage".into(), text, OUT_AT);
+            d.notifier.tell_all("Codex is out of usage", &text, OUT_AT);
         }
         if was.is_some_and(|w| w.text == text) && held == self.saved.held {
             return;
@@ -646,6 +662,7 @@ impl Actor {
     /// Nothing waits for an account any more: the line about it is of the past.
     pub(super) fn account_waited(&mut self, d: &Daemon) {
         self.account_look = None;
+        d.codex_accounts.waits_no_more(self.sid);
         (self.account_tried, self.account_told) = (false, false);
         if let Some(w) = self.saved.codex.waits.take() {
             self.save_state(d);
@@ -764,15 +781,13 @@ impl Actor {
 
     /// What waited goes on, in its order.
     async fn account_goes_on(&mut self, d: &Daemon) {
-        let waited = self.saved.codex.waits.is_some();
-        self.account_waited(d);
         let mut held = self.driver.held_prompts().into_iter();
         let own = held.any(|h| crate::org::waiting::users(&h.text));
-        if waited && d.codex_accounts.runs_again(own) {
+        if d.codex_accounts.runs_again(self.sid, own) {
             let text = "An account has room again: your message is being answered.";
-            d.notifier
-                .push("Codex works again".into(), text.into(), OUT_AT);
+            d.notifier.tell_all("Codex works again", text, OUT_AT);
         }
+        self.account_waited(d);
         if !self.driver.held_prompts().is_empty() {
             self.event(
                 d,

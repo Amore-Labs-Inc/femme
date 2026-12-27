@@ -1821,3 +1821,35 @@ fn the_start_says_in_numbers_how_many_logins_name_their_user() {
         );
     }
 }
+
+/// One outage for all chats: it is over when none waits any more, however each one's wait ended.
+#[tokio::test]
+async fn an_outage_is_told_once_for_all_chats() {
+    let f = fixture();
+    let ca = &f.ca;
+    let (a, b, gone) = (femme_proto::Id(1), femme_proto::Id(2), femme_proto::Id(3));
+    let there = |s| s != gone;
+    assert!(ca.runs_out(a, there));
+    assert!(!ca.runs_out(b, there) && !ca.runs_out(a, there));
+    // no message of the user's in the first, one in the second
+    assert!(!ca.runs_again(a, false));
+    ca.waits_no_more(a);
+    assert!(!ca.runs_out(b, there), "it still waits, as before");
+    assert!(ca.runs_again(b, true));
+    // the account is out again at once: that is news after `works again`
+    ca.waits_no_more(b);
+    assert!(ca.runs_out(a, there));
+    // given up, not gone on
+    ca.waits_no_more(a);
+    assert!(ca.runs_out(b, there));
+    ca.waits_no_more(b);
+    // a chat that was closed while it waited does not hold the outage open
+    assert!(ca.runs_out(gone, there));
+    assert!(ca.runs_out(a, there));
+    ca.waits_no_more(a);
+    // one that waited for the account the user picked had no push, and gets none when it goes on
+    assert!(!ca.runs_again(a, true));
+    // after a restart nobody hears of the same outage twice
+    ca.still_out(a);
+    assert!(!ca.runs_out(b, there) && ca.runs_again(a, true));
+}
