@@ -180,4 +180,48 @@ void main() {
       await t.pumpWidget(const SizedBox());
     },
   );
+
+  testWidgets('a swipe to the left closes the menu, and never a chat', (
+    t,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await Prefs.load();
+    final store = chats();
+    final link = QuietLink();
+    final org = deskOrg(link);
+    addTearDown(org.dispose);
+    await t.pumpWidget(
+      Femme(
+        store: store,
+        link: link,
+        prefs: prefs,
+        org: org,
+        child: CupertinoApp(
+          home: Builder(
+            builder: (context) => Center(
+              child: CupertinoButton(
+                onPressed: () => openMenu(context),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.text('open'));
+    await settle(t);
+    final row = find.byKey(const ValueKey('menu-chat-$finished'));
+    expect(row, findsOneWidget);
+
+    await t.fling(row, const Offset(-220, 0), 900);
+    await settle(t);
+    expect(find.byType(MenuPanel), findsNothing, reason: 'the menu went');
+    expect(
+      find.textContaining('Close'),
+      findsNothing,
+      reason: 'no chat asked to',
+    );
+    expect(store.sessions[finished], isNotNull);
+    await t.pumpWidget(const SizedBox());
+  });
 }

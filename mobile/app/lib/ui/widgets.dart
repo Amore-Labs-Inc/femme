@@ -533,9 +533,14 @@ class SessionActions extends StatelessWidget {
     required this.session,
     required this.child,
     this.color,
+    this.swipe = true,
   });
   final Session session;
   final Widget child;
+
+  /// A swipe to the left closes the chat (after a yes). Off where a swipe means something else
+  /// (the side menu, which a swipe closes).
+  final bool swipe;
 
   /// The row's ground; the grouped list's card colour when null.
   final Color? color;
@@ -557,7 +562,7 @@ class SessionActions extends StatelessWidget {
 
     return Dismissible(
       key: ValueKey('row-${s.id}'),
-      direction: DismissDirection.endToStart,
+      direction: swipe ? DismissDirection.endToStart : DismissDirection.none,
       confirmDismiss: (_) => closeSession(context, s),
       background: Container(
         color: CupertinoColors.destructiveRed,
