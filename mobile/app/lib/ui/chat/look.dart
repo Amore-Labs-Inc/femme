@@ -38,6 +38,11 @@ Future<String?> cyclePermission(Requester link, String sid) async {
 const monoFamily = 'JetBrains Mono NL';
 const monoFallback = ['Menlo', 'Roboto Mono', 'DejaVu Sans Mono', 'monospace'];
 
+/// The normal small type, for words about a message (`read 09:13`, `older messages`): the
+/// phone's own font. Mono is for code and tool lines only.
+TextStyle small(BuildContext context, {Color? color}) =>
+    TextStyle(fontSize: 13, color: color ?? muted(context));
+
 TextStyle mono(BuildContext context, {double size = 13, Color? color}) =>
     TextStyle(
       fontFamily: monoFamily,

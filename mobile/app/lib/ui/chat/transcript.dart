@@ -280,17 +280,14 @@ class _TranscriptViewState extends State<TranscriptView> {
         child: Text(
           'older messages failed: $_olderError · retry',
           textAlign: TextAlign.center,
-          style: mono(context, size: 12, color: FemmeColors.bad),
+          style: small(context, color: FemmeColors.bad),
         ),
       );
     }
     if (!more) return const SizedBox(height: 4);
     return CupertinoButton(
       onPressed: _loadOlder,
-      child: Text(
-        'older messages',
-        style: mono(context, size: 12, color: muted(context)),
-      ),
+      child: Text('older messages', style: small(context)),
     );
   }
 }

@@ -147,7 +147,7 @@ class RetryLine extends StatelessWidget {
       padding: EdgeInsets.symmetric(horizontal: indent),
       child: Text(
         "couldn't load · retry",
-        style: mono(context, size: 12, color: FemmeColors.bad),
+        style: small(context, color: FemmeColors.bad),
       ),
     ),
   );
@@ -257,11 +257,7 @@ class UserBubble extends StatelessWidget {
                   padding: EdgeInsets.only(top: 4, bottom: red ? 8 : 0),
                   child: Text(
                     line,
-                    style: mono(
-                      context,
-                      size: 12,
-                      color: red ? FemmeColors.bad : muted(context),
-                    ),
+                    style: small(context, color: red ? FemmeColors.bad : null),
                   ),
                 ),
               ),
@@ -312,7 +308,7 @@ class PeerCard extends StatelessWidget {
             children: [
               Text(
                 '✉ from @${from.isEmpty ? 'someone' : from}',
-                style: mono(context, size: 12, color: muted(context)),
+                style: small(context),
               ),
               const SizedBox(height: 4),
               Md(text),
@@ -349,7 +345,7 @@ class AssistantRow extends StatelessWidget {
                 padding: const EdgeInsets.only(top: 4),
                 child: Text(
                   'cut off',
-                  style: mono(context, size: 12, color: FemmeColors.bad),
+                  style: small(context, color: FemmeColors.bad),
                 ),
               ),
           ],
