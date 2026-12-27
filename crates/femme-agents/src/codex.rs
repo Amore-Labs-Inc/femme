@@ -619,6 +619,8 @@ impl CodexDriver {
                     self.flush(out);
                 }
                 Some(Pending::Interrupt) => {}
+                // the daemon says it, once
+                Some(Pending::Account) if self.waits => {}
                 Some(Pending::Account) => Self::notice(
                     format!("o{offset}"),
                     true,
@@ -1370,7 +1372,10 @@ impl Driver for CodexDriver {
                 hold(&mut self.queue, h);
             }
             // kept in the order they came
-            _ if self.waits => self.queue.push_back(h),
+            _ if self.waits => self.queue.push_back(HeldPrompt {
+                how: PromptHow::Queue,
+                ..h
+            }),
             _ => hold(&mut self.queue, h),
         }
         self.flush(out);

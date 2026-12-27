@@ -39,6 +39,9 @@ const LOGIN_WAIT: Duration = Duration::from_secs(10);
 /// accounts.
 const LOOK: Duration = Duration::from_secs(60);
 
+/// The minutes before an account that failed is tried again for them: the first time, the second, ...
+const RESTS: [u64; 4] = [2, 5, 15, 30];
+
 /// How the line about waiting messages begins; [`wait_line`] is the whole.
 const WAITS: &str = "every account is out of usage: ";
 
@@ -231,7 +234,8 @@ impl Actor {
     /// The process ended. A usage limit it was to be moved off is not followed up in the next one.
     pub(super) fn account_ended(&mut self, d: &Daemon) {
         self.account_late = None;
-        if self.recover.take().is_some() {
+        // what waits for an account is not lost with the process
+        if self.recover.take().is_some() && self.saved.codex.waits.is_none() {
             let text =
                 "usage limit reached; Codex ended before the account was switched: send the \
                         message again";
@@ -299,6 +303,7 @@ impl Actor {
             return;
         };
         self.account_late = None;
+        let refused = o.key.clone();
         if taken {
             self.saved.account = Some(o.key);
         } else {
@@ -312,10 +317,16 @@ impl Actor {
             return;
         };
         if self.saved.codex.waits.is_some() {
-            // refused: they wait on, and another try comes with the next look
             self.driver.wait();
             if taken {
                 self.account_goes_on(d).await;
+            } else {
+                // they wait on; the account is tried again after a pause, another one at once
+                if self.account_rests(d, &refused) == 1 {
+                    let text = "Codex refused the account switch: the messages wait on, and it is \
+                                tried again later";
+                    self.event(d, text);
+                }
             }
             return;
         }
@@ -455,14 +466,18 @@ impl Actor {
     /// The turn ended at its account's usage limit: move to an account that has room, and once the
     /// process says yes send that message once more. Else the chat says why not, and what waits goes on.
     async fn account_limit(&mut self, d: &Daemon) {
-        let text = match self.account_move(d).await {
+        let moved = self.account_move(d).await;
+        if let Some(key) = self.saved.codex.turn.clone() {
+            self.account_rests(d, &key);
+        }
+        let text = match moved {
             Ok(number) => {
                 self.recover = Some(number);
                 return;
             }
             Err(Stays::Out) => {
                 self.account_tried = false;
-                self.account_keeps();
+                self.account_kept(d);
                 self.account_says(d);
                 return;
             }
@@ -471,10 +486,43 @@ impl Actor {
         self.event(d, &text);
         if self.saved.codex.waits.is_some() {
             self.account_tried = false;
-            self.account_keeps();
+            self.account_kept(d);
             return;
         }
         self.account_release(false).await;
+    }
+
+    /// The account `key` failed this chat: what waits is not sent on it again for a while, each time a
+    /// longer one, whatever its usage reading says, but not past its reset. Until a turn ends well.
+    /// Answers how often it failed.
+    pub(super) fn account_rests(&mut self, d: &Daemon, key: &str) -> usize {
+        let reset = d.codex_accounts.reset_of(key);
+        let left = reset.map(|at| u64::try_from(at - now_ms() / 1000).unwrap_or(0));
+        let now = Instant::now();
+        let (until, times) = self.account_rest.entry(key.to_owned()).or_insert((now, 0));
+        let pause = RESTS[(*times).min(RESTS.len() - 1)] * 60;
+        *times += 1;
+        *until = now + Duration::from_secs(left.map_or(pause, |left| left.min(pause)));
+        *times
+    }
+
+    /// The message whose turn the limit stopped is kept with the others: Codex had read it, and now it
+    /// waits again, so its row says so.
+    fn account_kept(&mut self, d: &Daemon) {
+        let (first, had) = (!self.driver.waits(), self.driver.held_prompts().len());
+        self.account_keeps();
+        let held = self.driver.held_prompts();
+        let Some(h) = (if first { held.first() } else { held.last() }) else {
+            return;
+        };
+        if held.len() == had {
+            return;
+        }
+        let wrote =
+            d.write_items(|tx, _, published| crate::sent::unread(tx, self.sid, &h.text, published));
+        if let Err(e) = wrote {
+            tracing::warn!(sid = %self.sid, %e, "codex account: a kept message still shows as read");
+        }
     }
 
     /// What waits in the driver stays there, and the next look for an account is due in a while.
@@ -560,9 +608,9 @@ impl Actor {
         }
         let ca = d.codex_accounts.clone();
         let t = match soon(async move { Ok(ca.room().await) }).await {
-            Ok(Some(t)) => t,
+            Ok(Some(t)) if !self.account_resting(&t.key()) => t,
             // the time that is left has changed
-            Ok(None) => return self.account_says(d),
+            Ok(_) => return self.account_says(d),
             Err(e) => {
                 tracing::warn!(sid = %self.sid, %e, "codex account: no look for an account with room");
                 return;
@@ -576,6 +624,11 @@ impl Actor {
             Ok(()) => self.recover = Some(t.number),
             Err(e) => tracing::warn!(sid = %self.sid, %e, "codex account not switched"),
         }
+    }
+
+    fn account_resting(&self, key: &str) -> bool {
+        let rest = self.account_rest.get(key);
+        rest.is_some_and(|(until, _)| *until > Instant::now())
     }
 
     /// What waited goes on, in its order.

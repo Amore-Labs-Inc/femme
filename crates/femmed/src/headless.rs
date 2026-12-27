@@ -711,6 +711,9 @@ struct Actor {
     /// meanwhile.
     account_look: Option<Instant>,
     account_tried: bool,
+    /// Accounts that failed this chat, by key: not tried again for its waiting messages before the
+    /// time, and how often they failed.
+    account_rest: HashMap<String, (Instant, usize)>,
     account_asked: Option<String>,
     recover: Option<u32>,
     /// The agent's stderr tail from its last exit.
@@ -861,6 +864,7 @@ impl Actor {
             account_late: None,
             account_look: None,
             account_tried: false,
+            account_rest: HashMap::new(),
             account_asked: None,
             recover: None,
             stderr: String::new(),
@@ -2254,7 +2258,11 @@ impl Actor {
         if !self.live || self.resend.is_empty() {
             return;
         }
-        for h in std::mem::take(&mut self.resend) {
+        for mut h in std::mem::take(&mut self.resend) {
+            // what waits for an account stops no turn, however it was sent long ago
+            if self.driver.waits() {
+                h.how = PromptHow::Queue;
+            }
             // a `/model` held from before: the control request, as `prompt` sends it, never the
             // typed command (a Claude Code older than 2.1.321 takes `fable` for Fable 5.1)
             let r = match (model_switch(&h.text), &h.id) {
@@ -2295,6 +2303,10 @@ impl Actor {
                 AgentEvent::Account { request, taken } => {
                     self.account_answered(d, *request, *taken).await
                 }
+                AgentEvent::TurnEnded {
+                    stop: StopReason::EndTurn,
+                    ..
+                } => self.account_rest.clear(),
                 _ => {}
             }
         }
@@ -3005,6 +3017,7 @@ impl Actor {
     async fn fail(&mut self, d: &Daemon, text: &str) {
         self.failed = true;
         self.restart_at = None;
+        self.account_waited(d);
         // nothing runs now: every saved message still waiting was not got
         self.resend.clear();
         self.missed.push(sent::Gone::All);
@@ -5835,8 +5848,14 @@ mod tests {
         held.into_iter().map(|h| h.text).collect()
     }
 
-    /// The reset of account `n` came.
-    fn has_room(rig: &Rig, n: u32) {
+    /// The reset of account `n` came, long after its limit.
+    fn has_room(rig: &mut Rig, n: u32) {
+        rig.a.account_rest.remove(&format!("{n}#acc-{n}"));
+        reads_room(rig, n);
+    }
+
+    /// The usage reading of account `n` says that it may run.
+    fn reads_room(rig: &Rig, n: u32) {
         let ca = &rig.d.codex_accounts;
         ca.load().book.find_mut(n).unwrap().limited_until = None;
         ca.gives_room(n);
@@ -5871,7 +5890,7 @@ mod tests {
         rig.a.account_sync(&rig.d).await;
         assert_eq!(asked(&rig), [] as [&str; 0]);
         assert_eq!(kept(&rig), ["A", "B", "C"]);
-        has_room(&rig, 1);
+        has_room(&mut rig, 1);
         rig.a.account_look = Some(Instant::now());
         rig.a.on_timer(&rig.d).await;
         assert_eq!(asked(&rig), ["login"]);
@@ -5887,7 +5906,7 @@ mod tests {
     #[tokio::test]
     async fn a_limit_after_the_first_makes_the_rest_wait_again() {
         let mut rig = all_out().await;
-        has_room(&rig, 2);
+        has_room(&mut rig, 2);
         rig.a.account_sync(&rig.d).await;
         assert_eq!(asked(&rig), ["A"], "the process is on account 2 already");
         codex_turn(&mut rig, "turn/started", "inProgress").await;
@@ -5910,6 +5929,8 @@ mod tests {
         rig.a.driver = attached(2);
         rig.a.out = Out::default();
         rig.a.resend = saved.held.clone();
+        // sent to stop the turn of then
+        rig.a.resend[1].how = PromptHow::InterruptThenSend;
         rig.a.saved = saved;
         (rig.a.account_gen, rig.a.account_look) = (None, None);
         rig.a.account_begin(&rig.d);
@@ -5918,7 +5939,7 @@ mod tests {
         assert_ne!(rig.d.session(SID).unwrap().status, SessionStatus::Working);
         rig.a.account_sync(&rig.d).await;
         assert_eq!(asked(&rig), [] as [&str; 0]);
-        has_room(&rig, 2);
+        has_room(&mut rig, 2);
         rig.a.account_sync(&rig.d).await;
         // a new daemon gives the process its login when nothing waits any more
         assert_eq!(runs_all(&mut rig).await, ["A", "B", "C", "login"]);
@@ -5944,6 +5965,48 @@ mod tests {
         assert!(rig.a.account_look.is_some(), "it looks for an account");
         assert_eq!(asked(&rig), [] as [&str; 0]);
         assert_eq!(lines(&rig).lines().filter(|l| is_wait_line(l)).count(), 1);
+    }
+
+    /// A chat gives up while messages wait: every one shows as not sent, also the one Codex had read
+    /// before the limit, and nothing says any more that they wait.
+    #[tokio::test]
+    async fn a_chat_that_gives_up_says_so_of_all_that_waited() {
+        let mut rig = codex_rig().await;
+        for text in ["A", "B"] {
+            let mut s = rig.d.session(SID).unwrap();
+            // the rig's row is a Claude chat's, which goes by an id
+            s.agent = Agent::Codex;
+            rig.d.save_prompt(&s, text, Some(Id::new())).unwrap();
+            send(&mut rig, text).await;
+        }
+        let rows = |rig: &Rig| {
+            let kinds = [ItemKind::UserMessage];
+            let all = rig
+                .d
+                .store
+                .read(|c| store_items::newest_of(c, SID, &kinds, 9));
+            let mut all = all.unwrap();
+            all.sort_by_key(|i| i.seq);
+            let of = |i: Item| (i.preview, i.status);
+            all.into_iter().map(of).collect::<Vec<_>>()
+        };
+        let both = |s| vec![("A".to_owned(), s), ("B".to_owned(), s)];
+        for text in ["first", "second"] {
+            codex_turn(&mut rig, "turn/started", "inProgress").await;
+            let item = json!({"type": "userMessage", "id": text, "content": [{"type": "text", "text": "A"}]});
+            let p = json!({"threadId": "t1", "turnId": "u1", "item": item});
+            says(&mut rig, json!({"method": "item/completed", "params": p})).await;
+            assert_eq!(rows(&rig)[0].1, ItemStatus::Completed, "{:?}", rows(&rig));
+            limit(&mut rig).await;
+            if let Some(request) = open(&rig) {
+                codex_answers(&mut rig, request, true).await;
+            }
+        }
+        assert_eq!(kept(&rig), ["A", "B"]);
+        assert_eq!(rows(&rig)[..2], both(ItemStatus::Pending));
+        rig.a.fail(&rig.d, "it would not start").await;
+        assert_eq!(rows(&rig)[..2], both(ItemStatus::Failed));
+        assert!(!lines(&rig).lines().any(is_wait_line), "{}", lines(&rig));
     }
 
     /// The user's new message is tried at once. Failed, it is kept behind the others; answered, there is
@@ -5990,13 +6053,72 @@ mod tests {
     #[tokio::test]
     async fn a_refused_switch_leaves_the_messages_waiting() {
         let mut rig = all_out().await;
-        has_room(&rig, 1);
+        has_room(&mut rig, 1);
         rig.a.account_sync(&rig.d).await;
         assert_eq!(asked(&rig), ["login"]);
         let request = open(&rig).unwrap();
         codex_answers(&mut rig, request, false).await;
         assert_eq!(kept(&rig), ["A", "B", "C"]);
         assert!(rig.a.account_look.is_some(), "another look comes");
+        // not at once, though the account has room, and it is said once
+        let said = |rig: &Rig| lines(rig).matches("refused the account switch").count();
+        assert_eq!((asked(&rig), said(&rig)), (vec![], 1));
+        rig.a.account_sync(&rig.d).await;
+        assert_eq!(asked(&rig), [] as [&str; 0]);
+        // the pause is over, and it is refused again
+        rig.a.account_rest.get_mut("1#acc-1").unwrap().0 = Instant::now();
+        rig.a.account_sync(&rig.d).await;
+        assert_eq!(asked(&rig), ["login"]);
+        let request = open(&rig).unwrap();
+        codex_answers(&mut rig, request, false).await;
+        assert_eq!((asked(&rig), said(&rig)), (vec![], 1));
+        assert!(!lines(&rig).contains("could not switch"), "{}", lines(&rig));
+        // another account is not held up by it
+        has_room(&mut rig, 2);
+        rig.d.codex_accounts.switch(2).await.unwrap();
+        rig.a.account_sync(&rig.d).await;
+        assert_eq!(runs_all(&mut rig).await[..3], ["A", "B", "C"]);
+    }
+
+    /// An account whose reading says it may run, while Codex refuses its turns: tried again after pauses
+    /// that get longer, not every time the reading says so.
+    #[tokio::test]
+    async fn an_account_that_fails_again_is_left_alone_for_longer() {
+        let mut rig = all_out().await;
+        let key = "2#acc-2";
+        for (n, minutes) in [2, 5, 15, 30, 30].into_iter().enumerate() {
+            let (until, times) = rig.a.account_rest[key];
+            let pause = until - Instant::now();
+            let whole = Duration::from_secs(minutes * 60);
+            assert!(
+                times == n + 1 && pause <= whole && pause > whole / 2,
+                "{pause:?}"
+            );
+            reads_room(&rig, 2);
+            rig.a.account_sync(&rig.d).await;
+            assert_eq!(asked(&rig), [] as [&str; 0], "it rests");
+            // the pause is over
+            rig.a.account_rest.get_mut(key).unwrap().0 = Instant::now();
+            rig.a.account_sync(&rig.d).await;
+            assert_eq!(asked(&rig), ["A"]);
+            codex_turn(&mut rig, "turn/started", "inProgress").await;
+            limit(&mut rig).await;
+            assert_eq!(kept(&rig), ["A", "B", "C"]);
+        }
+        // never past the reset that was said
+        let soon = chrono::Utc::now().timestamp() + 20;
+        let ca = rig.d.codex_accounts.clone();
+        ca.load().book.find_mut(2).unwrap().limited_until = Some(soon);
+        rig.a.account_rests(&rig.d, key);
+        assert!(rig.a.account_rest[key].0 <= Instant::now() + Duration::from_secs(20));
+        rig.a.account_rest.get_mut(key).unwrap().0 = Instant::now();
+        reads_room(&rig, 2);
+        rig.a.account_sync(&rig.d).await;
+        assert_eq!(runs_all(&mut rig).await, ["A", "B", "C"]);
+        assert!(
+            rig.a.account_rest.is_empty(),
+            "a turn that ends well forgets it"
+        );
     }
 
     /// Codex says no to the switch, or nothing: the chat says so, the message is not sent again, and what

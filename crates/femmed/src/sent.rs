@@ -457,6 +457,25 @@ pub(crate) fn settle(
     Ok(())
 }
 
+/// The newest read row that says `text` waits again: the agent had read it, and it is to be sent once
+/// more.
+pub(crate) fn unread(
+    tx: &mut Tx<'_>,
+    sid: Sid,
+    text: &str,
+    published: &mut Vec<Item>,
+) -> femme_store::Result<()> {
+    let read = waiting(tx, sid, &[ItemStatus::Completed])?;
+    let is = |b: &Value| b.get("op").is_some() && same_message(text_of(b), text);
+    if let Some((row, mut b)) = read.into_iter().rev().find(|(_, b)| is(b)) {
+        if let Some(b) = b.as_object_mut() {
+            b.remove("read_at");
+        }
+        rewrite(tx, row, ItemStatus::Pending, &b, published)?;
+    }
+    Ok(())
+}
+
 /// Deletes the saved row `item_id` if it still stands at `status`; whether it did.
 fn take_back(
     tx: &mut Tx<'_>,

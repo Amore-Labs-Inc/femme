@@ -365,6 +365,11 @@ impl CodexAccounts {
         self.with_room(held).await
     }
 
+    /// When the limit that account `key` hit is over, as it was said.
+    pub fn reset_of(&self, key: &str) -> Option<i64> {
+        self.load().book.by_key(key)?.limited_until
+    }
+
     /// Account `n` has a reading with room.
     #[cfg(test)]
     pub(crate) fn gives_room(&self, n: u32) {
