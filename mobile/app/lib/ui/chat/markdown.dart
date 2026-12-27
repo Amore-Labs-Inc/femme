@@ -152,7 +152,13 @@ class Md extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = CupertinoTheme.of(context);
     final base = MarkdownStyleSheet.fromCupertinoTheme(theme);
-    final body = TextStyle(fontSize: size, height: 1.4, color: ink(context));
+    // The page's own text style (the phone's font at its own spacing), not a bare one: a bare
+    // style has no letter spacing, and the long text then stands wider than all other text.
+    final body = theme.textTheme.textStyle.copyWith(
+      fontSize: size,
+      height: 1.4,
+      color: ink(context),
+    );
     final code = mono(context, size: 13);
     final sheet = base.copyWith(
       p: body,
@@ -176,9 +182,15 @@ class Md extends StatelessWidget {
       h6: body.copyWith(fontWeight: FontWeight.w700),
       tableBody: body.copyWith(fontSize: size - 2),
       tableHead: body.copyWith(fontSize: size - 2, fontWeight: FontWeight.w700),
-      tableBorder: TableBorder.all(
-        color: separator(context),
-        width: hairline(context),
+      // a quiet table: a thin line between rows, no frame, no stripes, a head that starts at
+      // the left like its column (a column the text itself sets right stays right)
+      tableHeadAlign: TextAlign.left,
+      tableCellsDecoration: const BoxDecoration(),
+      tableBorder: TableBorder(
+        horizontalInside: BorderSide(
+          color: separator(context),
+          width: hairline(context),
+        ),
       ),
       horizontalRuleDecoration: BoxDecoration(
         border: Border(
