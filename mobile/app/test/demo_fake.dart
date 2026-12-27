@@ -17,7 +17,8 @@ S2C _msg(Object json) => S2C.fromJson(jsonDecode(jsonEncode(json)) as Object);
 const _deskNeon = {
   'name': 'Neon',
   'look': 'desk-neon',
-  'model': 'gemini neon',
+  // as a seat with a chat says it: the chat's own model, whose name carries the effort
+  'model': 'gemini-4-neon-xhigh',
   'effort': 'xhigh',
   'color': '#8e75f0',
 };
