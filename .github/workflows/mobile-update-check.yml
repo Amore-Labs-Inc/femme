@@ -1,0 +1,94 @@
+name: mobile-update-check
+# By hand only. On the macOS runner's own iPhone simulator: install an OLD build of the app, give it
+# a made-up pairing (host example.invalid, a made-up token), a draft and a theme, then install the
+# NEW build from `app_ref` over it and check that they survive the update. Made-up data only: no
+# real FEMME server, no secret. Pictures and the prefs before/after are the artifact.
+on:
+  workflow_dispatch:
+    inputs:
+      app_ref:
+        description: branch, tag or commit whose phone app is the NEW build
+        required: true
+        default: tower
+      old_run:
+        description: id of a mobile.yml run whose femme-ios-simulator-app is the OLD build
+        required: true
+        default: "50809999662"
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  FLUTTER_VERSION: 3.47.7
+
+jobs:
+  update-over-old:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.app_ref }}
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version
+      - name: build the new simulator app
+        working-directory: mobile/app
+        run: flutter build ios --simulator --dart-define=FEMME_SHA=$(git rev-parse HEAD)
+      - name: fetch the old simulator app
+        uses: actions/download-artifact@v4
+        with:
+          name: femme-ios-simulator-app
+          run-id: ${{ inputs.old_run }}
+          github-token: ${{ github.token }}
+          path: old
+      - name: old build, made-up pairing, new build over it
+        run: |
+          set -euxo pipefail
+          bundle=org.exposureai.femmeMobile
+          (cd old && unzip -q femme-ios-simulator.zip)
+          udid=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k in sorted(d, reverse=True) for x in d[k] if "iPhone" in x["name"]))')
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          mkdir -p out
+          xcrun simctl install "$udid" old/Runner.app
+          # first launch makes the container, then the made-up settings go into its defaults
+          xcrun simctl launch "$udid" "$bundle" && sleep 30 && xcrun simctl terminate "$udid" "$bundle"
+          plist="$(xcrun simctl get_app_container "$udid" "$bundle" data)/Library/Preferences/$bundle.plist"
+          w() { xcrun simctl spawn "$udid" defaults write "$plist" "$@"; }
+          w flutter.host -string example.invalid
+          w flutter.token -string made-up-token-not-real
+          w flutter.theme -string dark
+          w flutter.chat.draft.demo-chat -string "this draft must survive the update"
+          # the old build moves the token into the keychain on this launch
+          xcrun simctl launch "$udid" "$bundle"
+          sleep 75
+          xcrun simctl io "$udid" screenshot out/01-old-build-paired.png
+          xcrun simctl terminate "$udid" "$bundle"
+          plutil -convert xml1 -o out/prefs-before.plist "$plist"
+          xcrun simctl install "$udid" mobile/app/build/ios/iphonesimulator/Runner.app
+          xcrun simctl launch "$udid" "$bundle"
+          sleep 75
+          xcrun simctl io "$udid" screenshot out/02-new-build-after-update.png
+          xcrun simctl terminate "$udid" "$bundle"
+          plutil -convert xml1 -o out/prefs-after.plist "$plist"
+          python3 - out/prefs-before.plist out/prefs-after.plist <<'EOF' | tee out/verdict.txt
+          import plistlib, sys
+          a, b = (plistlib.load(open(p, 'rb')) for p in sys.argv[1:3])
+          keys = ['flutter.host', 'flutter.theme', 'flutter.client_instance', 'flutter.chat.draft.demo-chat']
+          bad = [k for k in keys if a.get(k) is None or a.get(k) != b.get(k)]
+          for k in keys:
+              print(f"{k}: before={a.get(k)!r} after={b.get(k)!r}")
+          # the token went to the keychain on the old build's launch; it must not reappear in prefs
+          print("token in prefs before/after:", 'flutter.token' in a, 'flutter.token' in b)
+          print("FAIL: " + ", ".join(bad) if bad else "PASS: host, theme, instance and draft survived")
+          sys.exit(1 if bad else 0)
+          EOF
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: femme-ios-update-check
+          path: out/
