@@ -393,8 +393,8 @@ pub(crate) async fn call(d: &Daemon, method: &str, path: &str, body: &str) -> (u
         .trim_matches('/');
     let said = if method.eq_ignore_ascii_case("GET") && rest.is_empty() {
         Ok(get(d, query).await)
-    } else if method.eq_ignore_ascii_case("GET") && rest == "offers" {
-        Ok(offers(d, query).await)
+    } else if method.eq_ignore_ascii_case("GET") && rest == "small" {
+        Ok(small(d, query).await)
     } else if method.eq_ignore_ascii_case("POST") {
         match serde_json::from_str::<Value>(body) {
             Ok(v) => post(d, rest, &v).await,
@@ -468,13 +468,26 @@ async fn get(d: &Daemon, query: &str) -> Value {
     view(d)
 }
 
-/// The open offers alone, for a phone's card: the whole org is much for its line.
-async fn offers(d: &Daemon, query: &str) -> Value {
+/// What a phone draws: who there is and how each does, and the open offers. The whole org is much
+/// for its line.
+async fn small(d: &Daemon, query: &str) -> Value {
     held(d, query).await;
+    let chats = sessions(d);
+    let by: BTreeMap<Sid, &Session> = chats.iter().map(|s| (s.id, s)).collect();
     d.org.read(|st| {
+        let person = |p: &Person| {
+            let mut person = json!({
+                "id": p.id, "title": p.title, "area": p.area, "top": p.top, "seats": seats(p, &by),
+            });
+            if p.seats.len() > 1 {
+                person["to"] = json!(st.alone(&p.id).unwrap_or(solo::FIGHT));
+            }
+            person
+        };
         let title = |id: &str| st.person(id).map_or(id.to_owned(), |p| p.title.clone());
         json!({
             "rev": st.rev,
+            "people": st.people.iter().map(person).collect::<Vec<_>>(),
             "offers": st.offers.iter().map(|o| json!({
                 "id": o.id, "from": o.from.to_string(), "to": o.to, "title": title(&o.to),
                 "why": o.why, "at": o.at,
@@ -500,6 +513,20 @@ async fn held(d: &Daemon, query: &str) {
     }
 }
 
+/// A person's seats, as the apps read them; `by` holds the open chats.
+fn seats(p: &Person, by: &BTreeMap<Sid, &Session>) -> Vec<Value> {
+    let shown = |s: &Seat| {
+        let chat = s.sid.and_then(|sid| by.get(&sid).copied());
+        json!({
+            "key": s.key, "name": s.name, "look": s.look, "color": s.color,
+            "model": chat.and_then(|c| c.model.clone()).unwrap_or(s.pick.clone()),
+            "effort": s.effort, "sid": chat.map(|c| c.id.to_string()),
+            "state": seat_state(chat),
+        })
+    };
+    p.seats.iter().map(shown).collect()
+}
+
 /// Everything, as the apps read it.
 pub(crate) fn view(d: &Daemon) -> Value {
     let chats = sessions(d);
@@ -521,19 +548,7 @@ pub(crate) fn view(d: &Daemon) -> Value {
             .people
             .iter()
             .map(|p| {
-                let seats: Vec<Value> = p
-                    .seats
-                    .iter()
-                    .map(|s| {
-                        let chat = s.sid.and_then(|sid| by.get(&sid).copied());
-                        json!({
-                            "key": s.key, "name": s.name, "look": s.look, "color": s.color,
-                            "model": chat.and_then(|c| c.model.clone()).unwrap_or(s.pick.clone()),
-                            "effort": s.effort, "sid": chat.map(|c| c.id.to_string()),
-                            "state": seat_state(chat),
-                        })
-                    })
-                    .collect();
+                let seats = seats(p, &by);
                 let mut person = json!({
                     "id": p.id, "title": p.title, "area": p.area, "top": p.top, "seats": seats,
                     "branches": branches.get(p.id.as_str()).cloned().unwrap_or_default(),

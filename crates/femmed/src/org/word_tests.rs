@@ -114,9 +114,9 @@ async fn stay_tells_the_agent_to_go_on() {
     assert_eq!(sent(&p).unwrap().status, ItemStatus::Completed);
 }
 
-/// What a phone's card needs: the offers alone, held until they change, and where a Go went.
+/// What a phone draws, held until it changes, and where a Go went.
 #[tokio::test]
-async fn the_offers_are_read_alone_and_go_names_the_chat() {
+async fn a_phone_reads_little_and_go_names_the_chat() {
     let p = pair().await;
     let read = |query: &'static str| {
         let d = p.d.clone();
@@ -126,9 +126,9 @@ async fn the_offers_are_read_alone_and_go_names_the_chat() {
             serde_json::from_str::<Value>(&said).unwrap()
         }
     };
-    assert_eq!(read("/api/org/offers").await["offers"], json!([]));
+    assert_eq!(read("/api/org/small").await["offers"], json!([]));
     let rev = p.d.org.read(|st| st.rev);
-    let query: &'static str = format!("/api/org/offers?since={rev}&wait=20").leak();
+    let query: &'static str = format!("/api/org/small?since={rev}&wait=20").leak();
     let held = tokio::spawn(read(query));
     offered(&p).await;
     let got = held.await.unwrap();
@@ -137,9 +137,30 @@ async fn the_offers_are_read_alone_and_go_names_the_chat() {
     assert_eq!((&o["title"], &o["why"]), (&json!(desk), &json!(WHY)));
     assert_eq!(o["from"], json!(p.opus.sid.to_string()));
 
+    // the managers as the whole org has them, without what only the desktop shows
+    let whole = read("/api/org").await;
+    let (small, all) = (got["people"].as_array(), whole["people"].as_array());
+    let (small, all) = (small.unwrap(), all.unwrap());
+    assert_eq!(small.len(), all.len());
+    for (s, a) in small.iter().zip(all) {
+        assert!(s.get("branches").is_none());
+        for name in ["id", "title", "area", "top", "to"] {
+            assert_eq!(s[name], a[name], "{name}");
+        }
+        for (s, a) in s["seats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(a["seats"].as_array().unwrap())
+        {
+            assert_eq!((&s["key"], &s["sid"]), (&a["key"], &a["sid"]));
+        }
+    }
+    assert!(got.get("rounds").is_none() && got.get("talks").is_none());
+
     let went = p.does("offer", json!({ "id": o["id"], "go": true })).await;
     assert_eq!(went["sid"], json!(p.astra.sid.to_string()));
-    assert_eq!(read("/api/org/offers").await["offers"], json!([]));
+    assert_eq!(read("/api/org/small").await["offers"], json!([]));
 }
 
 #[tokio::test]
