@@ -435,7 +435,7 @@ async fn follow(
         }
     };
     let Some(d) = daemon.upgrade() else { return };
-    d.sessions.forget(sid);
+    let ours = d.sessions.forget(sid).is_some();
     match exit {
         Exit::Pane(status) => {
             tracing::info!(%sid, status, "main pane exited; closing the session");
@@ -444,6 +444,8 @@ async fn follow(
                 tracing::warn!(%sid, %e, "session not closed in the store");
             }
         }
+        // whoever closes the session took it first: its holder is gone because it was stopped
+        Exit::Gone if !ours => {}
         Exit::Gone => {
             let r = d.write(|tx, _| {
                 tx.update_session(sid, |s| {

@@ -378,3 +378,46 @@ async fn fifty_daemon_restarts_mid_turn_restart_no_agent_and_lose_no_output() {
     );
     d.close_session(sid).await.unwrap();
 }
+
+/// A terminal's holder that answers nothing is stopped by the close, which is what the user asked
+/// for: the session is never called crashed on the way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_terminal_with_a_deaf_holder_is_not_called_crashed() {
+    let b = Box_::new();
+    let (d, _stop) = b.start(None).await;
+    let s = d.create_session(claude(&b.home())).await.unwrap();
+    let sid = s.sid;
+    wait_for(&d, sid, "idle", |s| {
+        s.is_some_and(|s| s.status == SessionStatus::Idle)
+    })
+    .await;
+    let stopped = std::process::Command::new("pkill")
+        .args(["-STOP", "-f", &format!("[f]emme-holder --sid {sid}")])
+        .status();
+    assert!(stopped.unwrap().success());
+
+    let status = move |d: &Daemon| {
+        let row = d.store.read(|c| femme_store::sessions::get_session(c, sid));
+        row.unwrap().unwrap().status
+    };
+    let watcher = d.clone();
+    let seen = tokio::spawn(async move {
+        let mut seen = vec![status(&watcher)];
+        while *seen.last().unwrap() != SessionStatus::Closed {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            let now = status(&watcher);
+            if now != *seen.last().unwrap() {
+                seen.push(now);
+            }
+        }
+        seen
+    });
+    d.close_session(sid).await.unwrap();
+    assert_eq!(
+        seen.await.unwrap(),
+        [SessionStatus::Idle, SessionStatus::Closed]
+    );
+    // the one who follows the holder has had time to write by now
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(status(&d), SessionStatus::Closed);
+}
