@@ -344,8 +344,9 @@ usage bars as a Claude account, nothing when signed out or unread), issues, a re
 (pairing, appearance). The outbox survives app restarts.
 
 Verified natively: the Linux desktop build against the live box; CI installs the release APK on
-an Android emulator and a simulator build on an iPhone, pairs both with the box and screenshots
-the tabs (`.github/workflows/mobile.yml`, artifacts `femme-android-screens`, `femme-ios-screens`);
+an Android emulator and a simulator build on an iPhone, launches both unpaired and screenshots
+the start screen (`.github/workflows/mobile.yml`, artifacts `femme-android-screens`,
+`femme-ios-screens`); the repo is public, so CI never pairs with a real box and holds no token;
 the device ipa is built unsigned on the same macOS runner (Xcode 26).
 
 Physical device (2026-11-11): the release APK ran on a Google Pixel 8 (Android 14) in AWS
