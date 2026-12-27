@@ -22,6 +22,21 @@ void main() {
     }
   });
 
+  testWidgets('every picture among the figures is listed', (t) async {
+    // a head that is drawn but not listed would be shown as the plain one
+    final files = await t.runAsync(() async {
+      final all = await AssetManifest.loadFromAssetBundle(rootBundle);
+      return {
+        for (final a in all.listAssets())
+          if (a.startsWith('assets/figures/') && a.endsWith('.png'))
+            a.substring('assets/figures/'.length, a.length - 4),
+      };
+    });
+    expect(files, drawnFigures.keys.toSet());
+    expect(files, contains('desk-neon'));
+    expect(files, contains('desk-opus'), reason: 'an older box still says it');
+  });
+
   testWidgets('a figure is as high as it is drawn, wherever it is asked', (
     t,
   ) async {
