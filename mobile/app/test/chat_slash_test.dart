@@ -92,6 +92,26 @@ void main() {
     expect(modelLabel(null), '');
   });
 
+  test('a model and its effort: the effort is said once', () {
+    expect(modelAndEffort('claude-opus-5-6', 'medium'), 'opus 5.6 · medium');
+    expect(modelAndEffort('opus 5.6', 'medium'), 'opus 5.6 · medium');
+    // the box names this agent's models with the effort in them
+    expect(
+      modelAndEffort('gemini-4-neon-xhigh', 'xhigh'),
+      'gemini-4-neon · xhigh',
+    );
+    expect(modelAndEffort('gemini neon high', 'high'), 'gemini neon · high');
+    // another effort than the name's: both stand, nothing is guessed
+    expect(
+      modelAndEffort('gemini-4-neon-high', 'xhigh'),
+      'gemini-4-neon-high · xhigh',
+    );
+    expect(modelAndEffort('deepseek', null), 'deepseek');
+    expect(modelAndEffort('deepseek', ''), 'deepseek');
+    expect(modelAndEffort('xhigh', 'xhigh'), 'xhigh · xhigh', reason: 'a name');
+    expect(modelAndEffort(null, 'high'), 'high');
+  });
+
   test('durations', () {
     expect(duration(5000), '5s');
     expect(duration(180000), '3m');

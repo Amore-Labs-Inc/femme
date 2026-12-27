@@ -196,11 +196,12 @@ OrgWatch desk(Link link, {String? chat}) => OrgWatch(link)
           'seats': [
             {
               'key': 'opus',
-              'name': 'Opus',
-              'look': 'desk-opus',
-              'color': '#d97757',
-              'model': 'opus 5.6',
-              'effort': 'medium',
+              // as the box has it: the key is the seat's folder, Neon sits there
+              'name': 'Neon',
+              'look': 'desk-neon',
+              'color': '#8e75f0',
+              'model': 'gemini-4-neon-xhigh',
+              'effort': 'xhigh',
               'sid': chat,
               'state': chat == null ? 'none' : 'idle',
               'since': null,
@@ -305,6 +306,29 @@ void main() {
       await t.pumpWidget(const SizedBox());
     },
   );
+
+  testWidgets('the chip says the model, and the effort once', (t) async {
+    // Desk's chat runs a model whose name carries the effort
+    final link = _Link();
+    // room for all of the chip's words in the test's wide letters
+    addTearDown(t.view.reset);
+    t.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(900, 900);
+    await show(t, quiet(), link, org: desk(link, chat: sid));
+    await t.tap(find.byKey(const ValueKey('ask-field')));
+    await t.pump(const Duration(milliseconds: 300));
+    // the chip is one text: who, then the quiet words
+    expect(
+      find.textContaining('gemini-4-neon · xhigh', findRichText: true),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('xhigh · xhigh', findRichText: true),
+      findsNothing,
+    );
+    await t.pumpWidget(const SizedBox());
+  });
 
   testWidgets('a manager nobody talked to yet: the box opens his chat first', (
     t,

@@ -41,6 +41,22 @@ String modelLabel(String? model) {
   return m;
 }
 
+/// A seat's model and effort as one line: `opus 5.6 · medium`. A model whose name carries the
+/// effort itself (`gemini-4-neon-xhigh`, as the box names that agent's models) loses it there,
+/// so that the effort is said once: `gemini-4-neon · xhigh`.
+String modelAndEffort(String? model, String? effort) {
+  var m = modelLabel(model);
+  final e = effort ?? '';
+  if (e.isNotEmpty) {
+    for (final tail in ['-$e', ' $e']) {
+      if (m.endsWith(tail) && m.length > tail.length) {
+        m = m.substring(0, m.length - tail.length);
+      }
+    }
+  }
+  return [if (m.isNotEmpty) m, if (e.isNotEmpty) e].join(' · ');
+}
+
 /// Each Claude family's newest model, until the box says ([Store.claudeModels]). The app sends
 /// the family (`opus`) and the daemon picks the model, so this is only for the labels.
 const claudeNewest = {
