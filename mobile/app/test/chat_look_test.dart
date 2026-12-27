@@ -1,6 +1,7 @@
 // The chat screen's look: a soft grey bubble without border or shadow, one round message box
 // with a hair line, rounded code blocks, a soft toast, labelled icon buttons, state and model
 // behind the `…`, and the session info as an iOS sheet.
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:femme_mobile/net/link.dart';
@@ -10,6 +11,7 @@ import 'package:femme_mobile/state/prefs.dart';
 import 'package:femme_mobile/state/store.dart';
 import 'package:femme_mobile/ui/chat.dart';
 import 'package:femme_mobile/ui/chat/look.dart';
+import 'package:femme_mobile/ui/chat/strips.dart';
 import 'package:femme_mobile/ui/femme.dart';
 import 'package:femme_mobile/ui/theme.dart';
 import 'package:flutter/cupertino.dart';
@@ -37,6 +39,10 @@ Finder decorated(Finder f) => find
 class _Rec extends Link {
   _Rec() : super(clientInstance: 1);
   final asked = <Object>[];
+  bool online = false;
+
+  @override
+  bool get isOnline => online;
 
   @override
   Future<Resp> req(
@@ -47,6 +53,8 @@ class _Rec extends Link {
     bool track = true,
   }) {
     asked.add(req);
+    // connected, in a test: there is no box behind it, the request just waits
+    if (online) return Completer<Resp>().future;
     return super.req(
       req,
       op: op,
@@ -169,6 +177,66 @@ void main() {
     await done(tester);
   });
 
+  testWidgets(
+    'the box says whose chat it is; with the focus it shows the model',
+    (tester) async {
+      await pumpChat(tester);
+      final chip = find.byKey(const ValueKey('composer-model'));
+      expect(find.text('not connected'), findsOneWidget);
+      expect(chip, findsNothing);
+
+      link.state.value = const LinkState(
+        LinkPhase.online,
+        serverVersion: '0.9.0',
+      );
+      link.online = true;
+      await tester.pump();
+      expect(find.text('Message'), findsOneWidget, reason: "nobody's chat");
+      expect(find.textContaining('opus 5.5'), findsNothing);
+
+      await tester.enterText(find.byType(CupertinoTextField), 'a draft');
+      await tester.tap(find.byType(CupertinoTextField));
+      await tester.pump();
+      expect(chip, findsOneWidget);
+      expect(find.text('opus 5.5 · high'), findsOneWidget);
+
+      // the chip opens the model picker, and the words typed so far stay
+      await tester.tap(chip);
+      await tester.pumpAndSettle();
+      expect(find.byType(CupertinoActionSheet), findsOneWidget);
+      expect(
+        tester
+            .widget<CupertinoTextField>(find.byType(CupertinoTextField))
+            .controller!
+            .text,
+        'a draft',
+      );
+      await done(tester);
+    },
+  );
+
+  testWidgets('the context bar is behind the name, not on the page', (
+    tester,
+  ) async {
+    await pumpChat(tester);
+    expect(find.byType(XpBar), findsNothing);
+    expect(find.byKey(const ValueKey('context-line')), findsNothing);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(CupertinoNavigationBar),
+        matching: find.text('lovable-lesson'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.byType(XpBar),
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    expect(find.byType(XpBar), findsOneWidget);
+    await done(tester);
+  });
+
   testWidgets('code blocks are rounded, borderless', (tester) async {
     await pumpChat(tester);
     final d = decorationOf(tester, decorated(find.text('fn main() {}')));
@@ -190,7 +258,14 @@ void main() {
 
   testWidgets('the session info opens as an iOS sheet', (tester) async {
     await pumpChat(tester);
-    await tester.tap(find.byIcon(CupertinoIcons.info_circle));
+    // the name in the header is the way in
+    expect(find.byIcon(CupertinoIcons.info_circle), findsNothing);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(CupertinoNavigationBar),
+        matching: find.text('lovable-lesson'),
+      ),
+    );
     await tester.pumpAndSettle();
     final title = find.text('Session');
     expect(title, findsOneWidget);

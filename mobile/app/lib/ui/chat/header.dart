@@ -27,25 +27,15 @@ ObstructingPreferredSizeWidget chatNavBar(BuildContext context, String sid) {
         behavior: HitTestBehavior.opaque,
         onTap: () => showSessionInfo(context, sid),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 44),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Flexible(
-                child: Text(
-                  s == null ? 'chat' : sessionTitle(s),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              const SizedBox(width: 4),
-              Icon(
-                CupertinoIcons.info_circle,
-                size: 16,
-                color: muted(context),
-                semanticLabel: 'session info',
-              ),
-            ],
+          constraints: const BoxConstraints(minHeight: 44, minWidth: 44),
+          // the name alone: a tap on it opens what the box knows about the chat
+          child: Center(
+            widthFactor: 1,
+            child: Text(
+              s == null ? 'chat' : sessionTitle(s),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
         ),
       ),

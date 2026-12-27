@@ -64,6 +64,7 @@ class Composer extends StatefulWidget {
 class _ComposerState extends State<Composer> {
   final _text = TextEditingController();
   final _focus = FocusNode();
+  final _fieldKey = GlobalKey();
   late final DraftFiles _files;
   late final Store _store;
   late final Requester _link;
@@ -80,6 +81,8 @@ class _ComposerState extends State<Composer> {
       _store = f.store;
       _link = f.link;
       _files = DraftFiles(f.link)..addListener(_rebuild);
+      // the box grows while it has the focus
+      _focus.addListener(_rebuild);
     }
   }
 
@@ -236,9 +239,12 @@ class _ComposerState extends State<Composer> {
 
   /// `/model`'s picker: the engines' models under their names, the chat's own ticked, then the
   /// efforts of one that takes them (Codex's end at `ultra`). The pick goes to [_pickModel].
-  Future<void> _modelSheet() async {
-    _text.clear();
-    ChatController.saveDraft(widget.sid, '');
+  Future<void> _modelSheet({bool typed = true}) async {
+    // typed as `/model`: those words go; opened from the chip, a draft stays
+    if (typed) {
+      _text.clear();
+      ChatController.saveDraft(widget.sid, '');
+    }
     final s = _session;
     final now = currentModel(s?.agent, s?.model);
     final m = await showCupertinoModalPopup<ModelChoice>(
@@ -416,7 +422,9 @@ class _ComposerState extends State<Composer> {
     if (!f.link.isOnline) return 'not connected';
     if (s == null) return 'no session';
     if (s.agent == Agent.shell) return 'this is a shell';
-    return 'message ${modelEffort(s)}';
+    // as on the home: whose chat it is; model and effort are in the chip of the open box
+    final who = f.org?.org?.ownerOf(widget.sid);
+    return who == null ? 'Message' : 'Ask ${who.title}';
   }
 
   Widget _suggestions(BuildContext context) {
@@ -504,74 +512,106 @@ class _ComposerState extends State<Composer> {
     final working = _working;
     final shell = _session?.agent == Agent.shell;
     final canSend = !shell && (_text.text.trim().isNotEmpty || !_files.isEmpty);
+    final s = _session;
+    final open = _focus.hasFocus && s != null && !shell;
+    final plus = Builder(
+      builder: (anchor) => RoundButton(
+        icon: CupertinoIcons.add,
+        label: 'attach',
+        size: 40,
+        plain: true,
+        onPressed: shell ? null : () => _attach(anchor),
+      ),
+    );
+    // one field in both shapes of the box: the key keeps its focus and cursor when it moves
+    final field = CupertinoTextField(
+      key: _fieldKey,
+      controller: _text,
+      focusNode: _focus,
+      minLines: 1,
+      maxLines: 6,
+      enabled: !shell,
+      keyboardType: TextInputType.multiline,
+      textCapitalization: TextCapitalization.sentences,
+      placeholder: _placeholder(f),
+      placeholderStyle: TextStyle(fontSize: 17, color: muted(context)),
+      padding: EdgeInsets.symmetric(horizontal: 8, vertical: open ? 6 : 10),
+      style: TextStyle(fontSize: 17, color: ink(context)),
+      cursorColor: ink(context),
+      decoration: null,
+    );
+    final stop = working
+        ? _IconBtn(
+            CupertinoIcons.stop_fill,
+            _interrupt,
+            'interrupt',
+            color: FemmeColors.bad,
+          )
+        : null;
+    final send = GestureDetector(
+      onLongPress: canSend ? _interruptThenSend : null,
+      child: RoundButton(
+        icon: working
+            ? CupertinoIcons.arrow_turn_down_right
+            : CupertinoIcons.arrow_up,
+        label: working ? 'steer' : 'send',
+        size: 40,
+        filled: true,
+        onPressed: canSend ? () => _send() : null,
+      ),
+    );
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         _suggestions(context),
         FileChips(_files),
         // The same round box as on the home: + at the left, the one thing to do at the right.
+        // With the focus it grows: the words on top, under them + and the chip that says which
+        // model answers and how hard it thinks (a tap changes it).
         Container(
           color: paper(context),
           padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
           child: Container(
             decoration: softBox(context, radius: composerRadius),
             padding: const EdgeInsets.all(8),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Builder(
-                  builder: (anchor) => RoundButton(
-                    icon: CupertinoIcons.add,
-                    label: 'attach',
-                    size: 40,
-                    plain: true,
-                    onPressed: shell ? null : () => _attach(anchor),
+            child: open
+                ? Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      field,
+                      const SizedBox(height: 6),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          plus,
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: Pill(
+                                modelEffort(s),
+                                key: const ValueKey('composer-model'),
+                                chevron: true,
+                                onPressed: () => _modelSheet(typed: false),
+                              ),
+                            ),
+                          ),
+                          ?stop,
+                          send,
+                        ],
+                      ),
+                    ],
+                  )
+                : Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      plus,
+                      Expanded(child: field),
+                      ?stop,
+                      send,
+                    ],
                   ),
-                ),
-                Expanded(
-                  child: CupertinoTextField(
-                    controller: _text,
-                    focusNode: _focus,
-                    minLines: 1,
-                    maxLines: 6,
-                    enabled: !shell,
-                    keyboardType: TextInputType.multiline,
-                    textCapitalization: TextCapitalization.sentences,
-                    placeholder: _placeholder(f),
-                    placeholderStyle: TextStyle(
-                      fontSize: 17,
-                      color: muted(context),
-                    ),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 10,
-                    ),
-                    style: TextStyle(fontSize: 17, color: ink(context)),
-                    cursorColor: ink(context),
-                    decoration: null,
-                  ),
-                ),
-                if (working)
-                  _IconBtn(
-                    CupertinoIcons.stop_fill,
-                    _interrupt,
-                    'interrupt',
-                    color: FemmeColors.bad,
-                  ),
-                GestureDetector(
-                  onLongPress: canSend ? _interruptThenSend : null,
-                  child: RoundButton(
-                    icon: working
-                        ? CupertinoIcons.arrow_turn_down_right
-                        : CupertinoIcons.arrow_up,
-                    label: working ? 'steer' : 'send',
-                    size: 40,
-                    filled: true,
-                    onPressed: canSend ? () => _send() : null,
-                  ),
-                ),
-              ],
-            ),
           ),
         ),
       ],
