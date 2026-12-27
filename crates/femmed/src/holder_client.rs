@@ -24,7 +24,10 @@ use tokio_util::codec::{Framed, LengthDelimitedCodec};
 
 /// How long a holder may take to say yes to its shutdown, which it does before it stops anything. One
 /// that is gone may never be heard of again, and whoever closes a chat waits for this.
-const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
+pub(crate) const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
+
+/// How long a holder that is stopped from outside may take: it gives its children 2 s.
+const STOP_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -141,6 +144,59 @@ pub struct Holder {
     events: broadcast::Sender<HolderEvent>,
     /// `false` once the control connection is gone (either task ended).
     alive: watch::Receiver<bool>,
+    /// The holder's process, as the kernel knows the other end of the connection.
+    pid: Option<i32>,
+}
+
+/// Runs `cmd` with `args` for at most [`STOP_WAIT`]: whether it went well, `None` when it took longer.
+async fn run(cmd: &str, args: &[&str]) -> Option<bool> {
+    let mut c = Command::new(cmd);
+    c.args(args).stdin(Stdio::null()).stdout(Stdio::null());
+    c.stderr(Stdio::null()).kill_on_drop(true);
+    let ran = tokio::time::timeout(STOP_WAIT, c.status()).await.ok()?;
+    Some(ran.is_ok_and(|s| s.success()))
+}
+
+/// Stops the holder of `sid` and all it runs from outside, since it does not answer: its own unit, by
+/// name. Without one (a holder of [`Holder::spawn_direct`]) its process `pid`, when that is still it.
+pub(crate) async fn stop_deaf(sid: Sid, pid: Option<i32>) {
+    let unit = format!("{}.service", unit_name(sid));
+    match run("systemctl", &["--user", "stop", &unit]).await {
+        Some(true) => return tracing::warn!(%sid, "a deaf holder's unit was stopped"),
+        None => {
+            let kill = ["--user", "kill", "--signal=SIGKILL", &unit];
+            run("systemctl", &kill).await;
+            return tracing::warn!(%sid, "a deaf holder's unit was killed");
+        }
+        // there is no such unit
+        Some(false) => {}
+    }
+    let Some(pid) = pid.filter(|p| is_holder(*p, sid)) else {
+        return;
+    };
+    let pid_arg = pid.to_string();
+    // a stopped process takes the first one only when it goes on
+    for signal in ["TERM", "CONT"] {
+        run("kill", &["-s", signal, &pid_arg]).await;
+    }
+    let until = tokio::time::Instant::now() + STOP_WAIT;
+    while is_holder(pid, sid) {
+        if tokio::time::Instant::now() > until {
+            run("kill", &["-s", "KILL", &pid_arg]).await;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tracing::warn!(%sid, "a deaf holder was stopped");
+}
+
+/// Whether process `pid` is the holder of `sid`, and not another that got its number since.
+fn is_holder(pid: i32, sid: Sid) -> bool {
+    let cmd = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    let sid = sid.to_string();
+    let args: Vec<&[u8]> = cmd.split(|b| *b == 0).collect();
+    args.windows(2)
+        .any(|w| w[0] == b"--sid" && w[1] == sid.as_bytes())
 }
 
 impl Holder {
@@ -169,6 +225,7 @@ impl Holder {
         let waiters: Waiters = Arc::new(Mutex::new(VecDeque::new()));
         let (alive_tx, alive) = watch::channel(true);
         let alive_tx = Arc::new(alive_tx);
+        let pid = f.get_ref().peer_cred().ok().and_then(|c| c.pid());
         let (mut sink, mut stream) = f.split();
         // Writer: one request at a time, waiter queued before the bytes go out.
         let w = waiters.clone();
@@ -216,6 +273,7 @@ impl Holder {
             tx,
             events,
             alive,
+            pid,
         })
     }
 
@@ -405,7 +463,8 @@ impl Holder {
             _ => Err(Error::Unexpected("expected Screen")),
         }
     }
-    /// Asks the holder to stop everything and exit; the unit then disappears (`--collect`).
+    /// Asks the holder to stop everything and exit; the unit then disappears (`--collect`). One that
+    /// does not answer is stopped from outside: after this it is gone either way, and what it ran too.
     pub async fn shutdown(&self) -> Result<(), Error> {
         self.shutdown_within(SHUTDOWN_WAIT).await
     }
@@ -415,7 +474,7 @@ impl Holder {
             Ok(Ok(_) | Err(Error::Closed)) => Ok(()),
             Ok(Err(e)) => Err(e),
             Err(_) => {
-                tracing::warn!(sid = %self.sid, "the holder did not answer its shutdown; going on");
+                stop_deaf(self.sid, self.pid).await;
                 Err(Error::Timeout(limit))
             }
         }

@@ -10,7 +10,8 @@ use common::{headless, pane_of, port_of, wait_for, wait_screen, Box_};
 use femme_proto::rpc::{Answer, Attachment, PromptHow};
 use femme_proto::state::{Attention, Context, Item, ItemKind, ItemStatus, Mode, SessionStatus};
 use femme_proto::Sid;
-use femmed::core::{Core, CoreError, CreateSession, PaneRef};
+use femme_store::sessions::get_session;
+use femmed::core::{Core, CoreError, CreateSession, PaneRef, SessionInfo};
 use femmed::daemon::Daemon;
 use femmed::holder_client::{Dirs, Holder};
 use serde_json::Value;
@@ -1906,4 +1907,62 @@ async fn the_core_prompt_path_still_waits_for_the_turn_to_end() {
     })
     .await;
     d.close_session(sid).await.unwrap();
+}
+
+/// A holder that is alive and answers nothing: the close asks it once, stops it with its agent, and only
+/// then counts the chat as closed. The conversation goes on in a new chat, in one process.
+async fn a_deaf_holder_is_stopped(direct: bool) {
+    let b = Box_::new();
+    let (d, _stop) = b.start_with(None, |c| c.holder_direct = direct).await;
+    let s = d.create_session(headless(&b.home())).await.unwrap();
+    let (sid, pane) = (s.sid, pane_of(&s));
+    let idle = |s: Option<&SessionInfo>| s.is_some_and(|s| s.status == SessionStatus::Idle);
+    wait_for(&d, sid, "idle", idle).await;
+    d.prompt(&pane, "hello").await.unwrap();
+    wait_for(&d, sid, "at work", |s| {
+        s.is_some_and(|s| s.status == SessionStatus::Working)
+    })
+    .await;
+    wait_for(&d, sid, "an answer", idle).await;
+    let row = d.store.read(|c| get_session(c, sid)).unwrap().unwrap();
+    let talk = row.agent_sid.unwrap();
+    let holder = format!("[f]emme-holder --sid {sid}");
+    let pgrep = || {
+        let out = std::process::Command::new("pgrep")
+            .args(["-f", &holder])
+            .output();
+        String::from_utf8(out.unwrap().stdout).unwrap()
+    };
+    let pid = pgrep().trim().to_owned();
+    let stopped = std::process::Command::new("kill")
+        .args(["-s", "STOP", &pid])
+        .status();
+    assert!(stopped.unwrap().success(), "{pid:?}");
+
+    let began = std::time::Instant::now();
+    d.close_session(sid).await.unwrap();
+    let took = began.elapsed().as_secs();
+    assert!((9..18).contains(&took), "asked once: {took} s");
+    assert_eq!(pgrep(), "", "its holder is gone");
+    assert_eq!(claude_processes(&b), 0);
+
+    let again = CreateSession {
+        resume: Some(talk),
+        ..headless(&b.home())
+    };
+    let s = d.create_session(again).await.unwrap();
+    wait_for(&d, s.sid, "idle again", idle).await;
+    assert_eq!(claude_processes(&b), 1);
+    d.close_session(s.sid).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_with_a_deaf_holder_closes_and_goes_on_in_one_process() {
+    a_deaf_holder_is_stopped(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a systemd user manager; run with `cargo test -p femmed --test headless -- --ignored`"]
+async fn a_deaf_holders_own_unit_is_stopped() {
+    a_deaf_holder_is_stopped(false).await;
 }

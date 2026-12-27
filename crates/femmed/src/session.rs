@@ -28,7 +28,7 @@ use crate::config::Config;
 use crate::core::{agent_status, CoreError, CreateSession, PaneRef, Screen, SessionInfo};
 use crate::daemon::{core_err, info, Daemon};
 use crate::headless::{self, Head};
-use crate::holder_client::{Dirs, Error as HolderError, Holder, Limits};
+use crate::holder_client::{stop_deaf, Dirs, Error as HolderError, Holder, Limits, SHUTDOWN_WAIT};
 
 /// Pane 1: the agent's TUI, or the shell.
 pub(crate) const MAIN: u16 = 1;
@@ -934,24 +934,31 @@ impl Daemon {
 
     pub(crate) async fn end_session(&self, sid: Sid) -> Result<(), CoreError> {
         self.session(sid)?;
-        // A headless session's actor stops (and its holder with it) before the row is closed, so
-        // nothing of it writes over the closed row.
+        // The holder stops before the row is closed: a closed chat's conversation may be opened again,
+        // and two processes would write to it. Nor does a headless session's actor write over the
+        // closed row.
         if let Some(h) = self.sessions.head(sid) {
             h.close().await;
             self.sessions.unhead(sid);
         }
-        self.write(|tx, now| tx.close_session(sid, now))?;
         match self.sessions.forget(sid) {
             Some(l) => {
                 let _ = l.holder.shutdown().await;
             }
-            // Nothing attached (found no holder at start, or it died): its unit may still be around.
+            // Nothing attached (found no holder at start, or it died): its unit may still be around. A
+            // headless session's has just stopped, and is not there to be asked again.
             None => {
-                if let Ok(h) = Holder::connect(&self.sessions.dirs, sid).await {
-                    let _ = h.shutdown().await;
+                let found = Holder::connect(&self.sessions.dirs, sid);
+                match tokio::time::timeout(SHUTDOWN_WAIT, found).await {
+                    Ok(Ok(h)) => {
+                        let _ = h.shutdown().await;
+                    }
+                    Ok(Err(_)) => {}
+                    Err(_) => stop_deaf(sid, None).await,
                 }
             }
         }
+        self.write(|tx, now| tx.close_session(sid, now))?;
         Ok(())
     }
 
