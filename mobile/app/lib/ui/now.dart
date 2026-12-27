@@ -5,7 +5,7 @@ import 'package:flutter/cupertino.dart';
 import '../net/models.dart' hide Row;
 import '../net/rpc.dart';
 import '../state/chat.dart'
-    show ChatController, ReplyHold, mayHaveArrived, modelLabel;
+    show ChatController, ReplyHold, mayHaveArrived, modelAndEffort;
 import '../state/org.dart';
 import '../state/store.dart';
 import 'chat/attachments.dart';
@@ -528,8 +528,12 @@ class _NowTabState extends State<NowTab> {
       }),
     );
 
+    // the chip's quiet words: the seat's model, and its effort once
     final model = switch (seat) {
-      Seat(:final model?) when model.isNotEmpty => modelLabel(model),
+      Seat(:final model?) when model.isNotEmpty => modelAndEffort(
+        model,
+        seat.effort,
+      ),
       _ => null,
     };
 
@@ -677,9 +681,7 @@ class _NowTabState extends State<NowTab> {
                               ? '${who.title} · ${seat.name}'
                               : who.title,
                           key: const ValueKey('ask-who'),
-                          note: model == null
-                              ? null
-                              : [model, ?seat?.effort].join(' · '),
+                          note: model,
                           chevron: people.length > 1,
                           leading: Figure(
                             look: seat?.look,
