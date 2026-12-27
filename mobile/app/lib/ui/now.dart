@@ -69,6 +69,9 @@ class _NowTabState extends State<NowTab> {
   Timer? _arm;
   static const _settle = Duration(milliseconds: 700);
 
+  /// The least air over and under the figure and its line.
+  static const _air = 24.0;
+
   /// The id of the open request of [sid], '' while the phone has not read it.
   String _request(Store store, String sid) =>
       pendingQuestionItem(store.items(sid))?.question?.requestId ?? '';
@@ -400,14 +403,14 @@ class _NowTabState extends State<NowTab> {
           c.trim(),
         _ => null,
       };
-      // Claude words the question from these very words ('Allow <description>?'): then the
-      // top line has said them, and they are not said twice.
       final about = switch (input) {
-        {'description': final String d}
-            when command != null && !q.prompt.contains(d.trim()) =>
-          d.trim(),
+        {'description': final String d} when command != null => d.trim(),
         _ => null,
       };
+      // Claude words the question from these very words ('Allow <description>?'): then the
+      // top line has said them, and the card says them a second time only when that line is cut.
+      final aboutSaid =
+          about != null && about.isNotEmpty && q.prompt.contains(about);
       final known = command != null;
       final first = call?.preview.trim() ?? '';
       final what = command ?? first;
@@ -416,6 +419,7 @@ class _NowTabState extends State<NowTab> {
         who: q.prompt.isEmpty ? '$who asks' : '$who · ${q.prompt}',
         prompt: what.isEmpty ? null : what,
         about: about,
+        aboutSaid: aboutSaid,
         code: true,
         // a command is approved only where all of it can be read
         whole: true,
@@ -512,60 +516,82 @@ class _NowTabState extends State<NowTab> {
               ),
               // The middle gives way first: to the card, to the box as it grows, to the keyboard.
               Expanded(
-                // a tap on the empty part, or a drag, puts the keyboard away
-                child: GestureDetector(
-                  key: const ValueKey('home-empty'),
-                  behavior: HitTestBehavior.translucent,
-                  onTap: _focus.unfocus,
-                  child: CustomScrollView(
-                    keyboardDismissBehavior:
-                        ScrollViewKeyboardDismissBehavior.onDrag,
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    slivers: [
-                      CupertinoSliverRefreshControl(onRefresh: _refresh),
-                      SliverFillRemaining(
-                        hasScrollBody: false,
-                        child: Center(
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 24,
-                              vertical: 12,
-                            ),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (seat != null) ...[
-                                  Figure(look: seat.look, color: seat.color),
-                                  const SizedBox(height: 14),
-                                ],
-                                Text(
-                                  'Back at it',
-                                  textAlign: TextAlign.center,
-                                  // the phone's own font, like all the rest
-                                  style: TextStyle(
-                                    fontSize: 26,
-                                    fontWeight: FontWeight.w500,
-                                    height: 1.15,
-                                    color: ink,
-                                  ),
+                child: LayoutBuilder(
+                  builder: (context, mid) {
+                    // The figure and its line need air round them (24 pt above and below):
+                    // where a high card or the keyboard leaves less, both go rather than stand
+                    // pressed against an edge or half covered.
+                    final scaler = MediaQuery.textScalerOf(context);
+                    final greets =
+                        mid.maxHeight >=
+                        (seat == null ? 0 : 44 + 14) +
+                            scaler.scale(26) * 1.15 +
+                            (link.online ? 0 : 6 + scaler.scale(15) * 1.4) +
+                            2 * _air;
+                    // a tap on the empty part, or a drag, puts the keyboard away
+                    return GestureDetector(
+                      key: const ValueKey('home-empty'),
+                      behavior: HitTestBehavior.translucent,
+                      onTap: _focus.unfocus,
+                      child: CustomScrollView(
+                        keyboardDismissBehavior:
+                            ScrollViewKeyboardDismissBehavior.onDrag,
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        slivers: [
+                          CupertinoSliverRefreshControl(onRefresh: _refresh),
+                          SliverFillRemaining(
+                            hasScrollBody: false,
+                            child: Center(
+                              child: Padding(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: 24,
+                                  vertical: greets ? _air : 4,
                                 ),
-                                // The link is said only when it is not fine.
-                                if (!link.online)
-                                  Padding(
-                                    padding: const EdgeInsets.only(top: 6),
-                                    child: LinkLine(
-                                      status: linkLine(link),
-                                      dot: linkColor(link),
-                                      centered: true,
-                                    ),
-                                  ),
-                              ],
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (greets && seat != null) ...[
+                                      Figure(
+                                        look: seat.look,
+                                        color: seat.color,
+                                      ),
+                                      const SizedBox(height: 14),
+                                    ],
+                                    if (greets)
+                                      Text(
+                                        'Back at it',
+                                        key: const ValueKey('home-line'),
+                                        textAlign: TextAlign.center,
+                                        // the phone's own font, like all the rest
+                                        style: TextStyle(
+                                          fontSize: 26,
+                                          fontWeight: FontWeight.w500,
+                                          height: 1.15,
+                                          color: ink,
+                                        ),
+                                      ),
+                                    // The link is said only when it is not fine, and then
+                                    // also where the greeting has no room.
+                                    if (!link.online)
+                                      Padding(
+                                        padding: EdgeInsets.only(
+                                          top: greets ? 6 : 0,
+                                        ),
+                                        child: LinkLine(
+                                          status: linkLine(link),
+                                          dot: linkColor(link),
+                                          centered: true,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
                             ),
                           ),
-                        ),
+                        ],
                       ),
-                    ],
-                  ),
+                    );
+                  },
                 ),
               ),
               const PushesLine(),

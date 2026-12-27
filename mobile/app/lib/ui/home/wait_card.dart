@@ -31,6 +31,7 @@ class WaitCard extends StatelessWidget {
     required this.onOpen,
     this.prompt,
     this.about,
+    this.aboutSaid = false,
     this.code = false,
     this.whole = false,
     this.mustOpen = false,
@@ -56,6 +57,11 @@ class WaitCard extends StatelessWidget {
 
   /// A quiet line over [prompt]: what the agent says the command is for.
   final String? about;
+
+  /// [who] already holds the words of [about] (the box words its question from them). Then
+  /// they are not said twice, unless [who] does not fit its two lines: what is allowed is
+  /// never only half readable, so the line stands whole under it again.
+  final bool aboutSaid;
 
   /// [prompt] is a command: it is set as code.
   final bool code;
@@ -125,15 +131,58 @@ class WaitCard extends StatelessWidget {
                   textScaler: scaler,
                   maxLines: _lines,
                 )..layout(maxWidth: box.maxWidth - 34)).didExceedMaxLines;
-        return _card(context, words, cut);
+        var said = aboutSaid;
+        if (said) {
+          // in the font the card is drawn in, or the measure is of other letters
+          final base = DefaultTextStyle.of(context).style;
+          // the top line's room: the card's padding, `n more` beside it, its small arrow
+          final beside = more > 0
+              ? (TextPainter(
+                      text: TextSpan(
+                        text: '$more more',
+                        style: base.merge(const TextStyle(fontSize: 14)),
+                      ),
+                      textDirection: TextDirection.ltr,
+                      textScaler: scaler,
+                    )..layout()).width +
+                    8
+              : 0.0;
+          // measured as it is drawn: the words, then the small arrow after the last one
+          final top =
+              TextPainter(
+                  text: TextSpan(
+                    text: who,
+                    style: base.merge(_top),
+                    children: const [
+                      WidgetSpan(child: SizedBox(width: 17, height: 13)),
+                    ],
+                  ),
+                  textDirection: TextDirection.ltr,
+                  textScaler: scaler,
+                  maxLines: _topLines,
+                )
+                ..setPlaceholderDimensions(const [
+                  PlaceholderDimensions(
+                    size: Size(17, 13),
+                    alignment: PlaceholderAlignment.middle,
+                  ),
+                ])
+                ..layout(maxWidth: box.maxWidth - 24 - beside);
+          said = !top.didExceedMaxLines;
+        }
+        return _card(context, words, cut, said);
       },
     );
   }
 
+  /// The top line: two lines at most.
+  static const _topLines = 2;
+  static const _top = TextStyle(fontSize: 15, fontWeight: FontWeight.w600);
+
   /// How many lines of a question the card shows.
   static const _lines = 3;
 
-  Widget _card(BuildContext context, TextStyle words, bool cut) {
+  Widget _card(BuildContext context, TextStyle words, bool cut, bool said) {
     final ink = FemmeColors.inkC.resolveFrom(context);
     final muted = FemmeColors.mutedC.resolveFrom(context);
     return Container(
@@ -174,13 +223,9 @@ class WaitCard extends StatelessWidget {
                       ],
                     ),
                     // a question worded in a sentence is read whole
-                    maxLines: 2,
+                    maxLines: _topLines,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                      color: ink,
-                    ),
+                    style: _top.copyWith(color: ink),
                   ),
                 ),
               ),
@@ -203,14 +248,13 @@ class WaitCard extends StatelessWidget {
                 if (body != null)
                   IgnorePointer(ignoring: !armed, child: body!)
                 else if (prompt != null) ...[
-                  if (about != null && about!.isNotEmpty)
+                  // what the command is for, whole: it is what he says yes to
+                  if (about != null && about!.isNotEmpty && !said)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 4),
                       child: Text(
                         about!,
                         key: const ValueKey('waits-about'),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 14, color: muted),
                       ),
                     ),

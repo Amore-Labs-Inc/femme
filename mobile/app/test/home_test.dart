@@ -898,6 +898,118 @@ void main() {
     },
   );
 
+  testWidgets('a reason too long for the top line stands whole under it again', (
+    t,
+  ) async {
+    // what he allows is never only half readable: the top line holds two lines
+    final about = [
+      for (var i = 1; i <= 9; i++) 'copy the photos of stall $i to the archive',
+    ].join(', then ');
+    final store = one()
+      ..apply(
+        msg(
+          changes(
+            {'Session': sid},
+            30,
+            [
+              {
+                'Item': {
+                  ...itemJson(
+                    id: 'call_1',
+                    seq: 4,
+                    kind: 'ToolCall',
+                    body: jsonEncode({
+                      'name': 'Bash',
+                      'input': {
+                        'command': 'sh archive.sh',
+                        'description': about,
+                      },
+                    }),
+                  ),
+                  'preview': 'Bash sh archive.sh',
+                },
+              },
+              {
+                'Item': itemJson(
+                  id: 'call_1:ask',
+                  seq: 5,
+                  kind: 'Question',
+                  status: 'Pending',
+                  body: jsonEncode({
+                    'prompt': 'Allow $about?',
+                    'options': ['Allow', 'Deny'],
+                    'multi': false,
+                    'free_text': true,
+                    'answered': null,
+                    'request_id': 'toolu_01ABC',
+                  }),
+                ),
+              },
+            ],
+          ),
+        ),
+      );
+    t.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(393, 852);
+    addTearDown(t.view.reset);
+    await show(t, store, _Link());
+    final top = t.widget<Text>(topLine('blocked · Allow $about?'));
+    expect(top.maxLines, 2, reason: 'and this one does not fit them');
+    final under = t.widget<Text>(find.byKey(const ValueKey('waits-about')));
+    expect(under.data, about);
+    expect(under.maxLines, isNull, reason: 'whole');
+    expect(find.text('sh archive.sh'), findsOneWidget);
+    expect(answerAt(0), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('the greeting has air over a high card, or goes', (t) async {
+    Store high() => one()
+      ..apply(
+        msg(
+          question(
+            sid,
+            30,
+            ask('toolu_01ABC', 'Which day for the show, all told?', [
+              'Monday — the hall is free all day and the choir is away',
+              'Tuesday — only after four, when the printer is back',
+              'Later',
+            ]),
+          ),
+        ),
+      );
+    final line = find.byKey(const ValueKey('home-line'));
+    var shown = 0, gone = 0;
+    addTearDown(t.view.reset);
+    for (var h = 300.0; h <= 860; h += 20) {
+      t.view
+        ..devicePixelRatio = 1
+        ..physicalSize = Size(393, h);
+      await show(t, high(), _Link());
+      expect(card, findsOneWidget);
+      if (line.evaluate().isEmpty) {
+        gone++;
+      } else {
+        shown++;
+        expect(
+          t.getTopLeft(card).dy - t.getBottomLeft(line).dy,
+          greaterThanOrEqualTo(24),
+          reason: 'air between the line and the card at $h',
+        );
+        expect(
+          t.getTopLeft(line).dy -
+              t.getBottomLeft(find.byKey(const ValueKey('home-menu'))).dy,
+          greaterThanOrEqualTo(24),
+          reason: 'air over the line at $h',
+        );
+      }
+      await t.pumpWidget(const SizedBox());
+    }
+    expect(shown, greaterThan(0), reason: 'a tall phone has the room');
+    expect(gone, greaterThan(0), reason: 'a short one has not');
+  });
+
   testWidgets('any other key in the input: only opened', (t) async {
     final store = one()
       ..apply(
