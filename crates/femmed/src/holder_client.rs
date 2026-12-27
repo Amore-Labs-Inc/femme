@@ -22,6 +22,10 @@ use tokio::process::Command;
 use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex};
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 
+/// How long a holder may take to say yes to its shutdown, which it does before it stops anything. One
+/// that is gone may never be heard of again, and whoever closes a chat waits for this.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("io: {0}")]
@@ -36,7 +40,7 @@ pub enum Error {
     Unexpected(&'static str),
     #[error("systemd-run failed: {0}")]
     Spawn(String),
-    #[error("holder did not come up within {0:?}")]
+    #[error("holder did not come up or answer within {0:?}")]
     Timeout(Duration),
 }
 
@@ -403,9 +407,17 @@ impl Holder {
     }
     /// Asks the holder to stop everything and exit; the unit then disappears (`--collect`).
     pub async fn shutdown(&self) -> Result<(), Error> {
-        match self.request(HolderReq::Shutdown).await {
-            Ok(_) | Err(Error::Closed) => Ok(()),
-            Err(e) => Err(e),
+        self.shutdown_within(SHUTDOWN_WAIT).await
+    }
+
+    async fn shutdown_within(&self, limit: Duration) -> Result<(), Error> {
+        match tokio::time::timeout(limit, self.request(HolderReq::Shutdown)).await {
+            Ok(Ok(_) | Err(Error::Closed)) => Ok(()),
+            Ok(Err(e)) => Err(e),
+            Err(_) => {
+                tracing::warn!(sid = %self.sid, "the holder did not answer its shutdown; going on");
+                Err(Error::Timeout(limit))
+            }
         }
     }
 
@@ -529,6 +541,40 @@ impl SpoolLines {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A holder that says hello and then nothing more, with its connection still open.
+    #[tokio::test]
+    async fn a_holder_that_never_answers_its_shutdown_is_not_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            runtime: dir.path().into(),
+            state: dir.path().into(),
+        };
+        let sid = femme_proto::Id(7);
+        std::fs::create_dir_all(dir.path().join("s")).unwrap();
+        let listener = tokio::net::UnixListener::bind(dirs.socket(sid)).unwrap();
+        tokio::spawn(async move {
+            let mut f = framed(listener.accept().await.unwrap().0);
+            f.next().await.unwrap().unwrap();
+            let hello = HolderResp::Info(HolderInfo {
+                v: HOLDER_VERSION,
+                sid,
+                epoch: 1,
+                started: 0,
+                panes: Vec::new(),
+                agent: None,
+            });
+            f.send(Bytes::from(codec::encode(&hello).unwrap()))
+                .await
+                .unwrap();
+            f.next().await.unwrap().unwrap();
+            std::future::pending::<()>().await;
+        });
+        let holder = Holder::connect(&dirs, sid).await.unwrap();
+        let limit = Duration::from_millis(200);
+        let all = tokio::time::timeout(Duration::from_secs(5), holder.shutdown_within(limit));
+        assert!(matches!(all.await, Ok(Err(Error::Timeout(_)))));
+    }
 
     #[test]
     fn spool_lines_split_and_offsets() {
