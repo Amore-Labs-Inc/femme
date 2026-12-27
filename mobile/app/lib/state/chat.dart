@@ -335,7 +335,15 @@ class ChatController extends ChangeNotifier {
   // ---- questions ----
 
   /// Sends an answer; the state shows `sending…` until the item changes, or the error.
+  /// Answers a question, now or not at all. With no connection it is not kept for later (it
+  /// would land on whatever the chat is by then), and one that did not get through says so:
+  /// the answers can be tapped again.
   Future<void> answer(Item item, String requestId, Answer a) async {
+    if (!link.isOnline) {
+      answers[item.itemId] = AnswerState(error: 'not sent: not connected');
+      _changed();
+      return;
+    }
     final st = answers[item.itemId] = AnswerState(sending: true);
     _changed();
     try {
@@ -343,7 +351,7 @@ class ChatController extends ChangeNotifier {
     } catch (e) {
       st
         ..sending = false
-        ..error = errorText(e);
+        ..error = 'not sent: ${errorText(e)}';
       _changed();
     }
   }

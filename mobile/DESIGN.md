@@ -137,6 +137,9 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   - questions as option buttons inline (answered ones show the pick, greyed); the first answer
     is painted as the one to take, except where an answer begins with `Approve` (a plan): there
     all look alike, since the first one also switches every later permission question off;
+    the question's sheet goes only when the box says the question is over (answered, withdrawn),
+    not while the chat is being read again after a break in the link; an answer is sent now or
+    not at all, and one that did not get through says `not sent` and can be tapped again;
   - peer messages as the `✉ from @name` card;
   - `Attached:` pictures 100 % wide, tap = lightbox; videos with ▶;
   - compaction fold row.

@@ -2,6 +2,8 @@
 /// answered summary, and the card of a session blocked with no question held.
 library;
 
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
 
@@ -380,20 +382,46 @@ class _QuestionSheet extends StatefulWidget {
 class _QuestionSheetState extends State<_QuestionSheet> {
   bool _closing = false;
 
+  /// Runs while the phone does not hold the question (see [_awayFor]).
+  Timer? _away;
+
+  /// How long the question may be missing from the phone before the sheet gives up. After a
+  /// break in the link the box sends the chat anew, and for a moment the phone holds none of
+  /// its rows: that is not the question being over, and a sheet that closed on it took the
+  /// answers away from under the finger.
+  static const _awayFor = Duration(seconds: 3);
+
+  void _close() {
+    if (_closing) return;
+    _closing = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Navigator.of(context).maybePop();
+    });
+  }
+
+  @override
+  void dispose() {
+    _away?.cancel();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = ChatScope.of(context);
     final store = Femme.of(context).store;
     final all = store.items(c.sid);
     final item = all.where((i) => i.itemId == widget.itemId).firstOrNull;
-    final open =
-        item != null &&
-        questionOpen(item, questionOf(c, item), store.sessions[c.sid]);
-    if (!open && !_closing) {
-      _closing = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) Navigator.of(context).maybePop();
+    final q = item == null ? null : questionOf(c, item);
+    if (item == null || q == null) {
+      // not known just now (the rows are being read again, the body is on its way)
+      _away ??= Timer(_awayFor, () {
+        if (mounted) _close();
       });
+    } else {
+      _away?.cancel();
+      _away = null;
+      // it goes only when the box says the question is over: answered, withdrawn, done
+      if (!questionOpen(item, q, store.sessions[c.sid])) _close();
     }
     final h = MediaQuery.of(context).size.height;
     return Container(
