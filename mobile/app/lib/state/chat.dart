@@ -45,16 +45,22 @@ String modelLabel(String? model) {
 /// effort itself (`gemini-4-neon-xhigh`, as the box names that agent's models) loses it there,
 /// so that the effort is said once: `gemini-4-neon · xhigh`.
 String modelAndEffort(String? model, String? effort) {
+  final m = modelBesideEffort(model, effort);
+  final e = effort ?? '';
+  return [if (m.isNotEmpty) m, if (e.isNotEmpty) e].join(' · ');
+}
+
+/// The model's label as it stands beside [effort]: without that effort at its end.
+String modelBesideEffort(String? model, String? effort) {
   var m = modelLabel(model);
   final e = effort ?? '';
-  if (e.isNotEmpty) {
-    for (final tail in ['-$e', ' $e']) {
-      if (m.endsWith(tail) && m.length > tail.length) {
-        m = m.substring(0, m.length - tail.length);
-      }
+  if (e.isEmpty) return m;
+  for (final tail in ['-$e', ' $e']) {
+    if (m.endsWith(tail) && m.length > tail.length) {
+      m = m.substring(0, m.length - tail.length);
     }
   }
-  return [if (m.isNotEmpty) m, if (e.isNotEmpty) e].join(' · ');
+  return m;
 }
 
 /// Each Claude family's newest model, until the box says ([Store.claudeModels]). The app sends

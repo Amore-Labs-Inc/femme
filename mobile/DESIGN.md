@@ -85,7 +85,9 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   leaves less, both go (the line that names a broken connection stays).
 - **The box**: `Ask <manager>` with `+`. One tap gives the keyboard; with the focus the box grows
   and a chip says who gets the words (for two leads which one: `FEMME · Opus`) with model and
-  effort (whole, or left out where there is no room for them); a tap on the chip picks another manager, in a small menu that keeps to its room. Sending
+  effort (each whole, never cut with dots: where both do not fit the model alone, where that
+  does not fit either only the name; an effort that is already the end of the model's name,
+  `gemini-4-neon-xhigh`, is said once, `gemini-4-neon · xhigh`); a tap on the chip picks another manager, in a small menu that keeps to its room. Sending
   goes to that manager's chat as an ordinary message (the box is asked to open the chat first
   when there is none) and opens it. On a pair set to both, the first lead alone gets it and no
   round is started. Only the words that were sent leave the box. While the box has not said who
