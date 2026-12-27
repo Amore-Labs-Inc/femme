@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
 
@@ -512,14 +514,29 @@ String muteLabel(BuildContext context, String sid) =>
 /// A chat that finished and was not looked at yet: `OK` is offered for it.
 bool wantsOk(Session s) => !s.needsYou && s.attention == Attention.done;
 
-/// Says `ok` to a finished chat, once: the outbox keeps it under one id, so a bad connection
-/// does not make it two.
+/// The finished chats an `ok` went to (per store), with the state they were in then: a second
+/// press while the box has not yet said anything new sends nothing.
+final _okAt = Expando<Map<String, int>>('ok sent');
+
+/// Says `ok` to a finished chat, once. It looks again at the moment of the press: the chat must
+/// still be finished and not asking (the line may be older than that). The outbox keeps the word
+/// under one id, so a bad connection does not make it two, and with no connection it goes when
+/// there is one.
 Future<void> okSession(BuildContext context, Session s) async {
   final store = Femme.of(context).store;
+  final now = store.sessions[s.id];
+  final sent = _okAt[store] ??= {};
+  if (now == null || !wantsOk(now) || sent[s.id] == now.rev) return;
+  sent[s.id] = now.rev;
   actionHaptic();
   try {
     await store.send(s.id, 'ok');
+  } on LinkLost {
+    // kept in the outbox: it shows in the chat and goes when the link is back
+  } on TimeoutException {
+    // the same
   } catch (e) {
+    sent.remove(s.id);
     if (context.mounted) await showProblem(context, 'Not sent', e);
   }
 }
