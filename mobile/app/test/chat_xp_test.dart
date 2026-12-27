@@ -9,54 +9,7 @@ Widget _bar(Context c) => CupertinoApp(
   home: CupertinoPageScaffold(child: Center(child: XpBar(c))),
 );
 
-Widget _line(Context? c, {VoidCallback? onTap}) => CupertinoApp(
-  theme: femmeTheme(Brightness.light),
-  home: CupertinoPageScaffold(
-    child: Center(child: ContextLine(c, onTap: onTap ?? () {})),
-  ),
-);
-
 void main() {
-  group('the line over the message box', () {
-    final line = find.byKey(const ValueKey('context-line'));
-
-    testWidgets('says nothing while there is room, or nothing is known', (
-      t,
-    ) async {
-      for (final c in [
-        null,
-        const Context(used: 4300, window: 0),
-        const Context(used: 100, window: 1000),
-        const Context(used: 790, window: 1000),
-      ]) {
-        await t.pumpWidget(_line(c));
-        expect(line, findsNothing, reason: '${c?.used}/${c?.window}');
-      }
-    });
-
-    testWidgets('from four fifths: quiet words, red from nine tenths', (
-      t,
-    ) async {
-      var taps = 0;
-      await t.pumpWidget(
-        _line(const Context(used: 840, window: 1000), onTap: () => taps++),
-      );
-      final words = find.text('context 84 % full');
-      expect(words, findsOneWidget);
-      expect(t.widget<Text>(words).style!.color, isNot(FemmeColors.bad));
-      expect(t.getSize(line).height, greaterThanOrEqualTo(44));
-      await t.tap(line);
-      expect(taps, 1);
-
-      // measured against where the agent compacts, once it said
-      await t.pumpWidget(
-        _line(const Context(used: 46000, window: 200000, compactAt: 50000)),
-      );
-      final red = find.text('context 92 % full');
-      expect(t.widget<Text>(red).style!.color, FemmeColors.bad);
-    });
-  });
-
   test("the tap card carries the desktop's numbers", () {
     expect(xpRows(const Context(used: 10328, window: 12900, compactions: 2)), [
       ('current context', '10,328 / 12,900'),

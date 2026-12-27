@@ -215,24 +215,8 @@ void main() {
     },
   );
 
-  testWidgets('the context bar is behind the name, not on the page', (
-    tester,
-  ) async {
+  testWidgets('the usage bar stays on the chat page', (tester) async {
     await pumpChat(tester);
-    expect(find.byType(XpBar), findsNothing);
-    expect(find.byKey(const ValueKey('context-line')), findsNothing);
-    await tester.tap(
-      find.descendant(
-        of: find.byType(CupertinoNavigationBar),
-        matching: find.text(sessionJson()['label'] as String),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(
-      find.byType(XpBar),
-      200,
-      scrollable: find.byType(Scrollable).last,
-    );
     expect(find.byType(XpBar), findsOneWidget);
     await done(tester);
   });

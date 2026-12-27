@@ -10,7 +10,6 @@ import '../net/models.dart' hide Row;
 import '../net/rpc.dart';
 import '../state/chat.dart';
 import 'chat/look.dart';
-import 'chat/strips.dart' show XpBar;
 import 'femme.dart';
 import 'files.dart';
 import 'terminal.dart';
@@ -176,12 +175,6 @@ class _Body extends StatelessWidget {
           context,
           header: const _Header('Context'),
           children: [
-            // the bar the chat page had: how full, the level, a tap for the numbers
-            if (ctx != null && s.agent != Agent.shell)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: XpBar(ctx),
-              ),
             if (ctx == null)
               const _Row('used', 'not reported yet', dim: true)
             else if (ctx.window == 0)

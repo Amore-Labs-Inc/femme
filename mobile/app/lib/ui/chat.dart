@@ -17,7 +17,6 @@ import 'chat/strips.dart';
 import 'chat/transcript.dart';
 import 'chat/turns.dart';
 import 'femme.dart';
-import 'session_info.dart';
 
 export 'chat/header.dart' show showChatMenu;
 
@@ -116,12 +115,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 ),
               ),
               GoalStrip(s?.goal),
-              // the bar itself is behind the name; here only a word when it is nearly full
-              if (s != null && s.agent != Agent.shell)
-                ContextLine(
-                  s.context,
-                  onTap: () => showSessionInfo(context, widget.sid),
-                ),
+              if (s != null && s.agent != Agent.shell) XpBar(s.context),
               SafeArea(top: false, child: Composer(sid: widget.sid)),
             ],
           ),

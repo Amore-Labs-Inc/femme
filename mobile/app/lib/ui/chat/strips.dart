@@ -1,5 +1,4 @@
-/// The thin lines around the composer: the line that says the context is nearly full, the goal
-/// strip, the working line; and the context XP bar, which the session info shows.
+/// The thin lines around the composer: the context XP bar, the goal strip, the working line.
 library;
 
 import 'dart:async';
@@ -56,45 +55,6 @@ List<(String, String)> xpRows(Context c) {
       },
     ),
   ];
-}
-
-/// Over the message box, and only once the context is nearly full: `context 84 % full`. Quiet
-/// below nine tenths, red from there, as the bar is. A tap opens what stands behind the name
-/// ([onTap]: the session info, where the bar and its numbers are).
-class ContextLine extends StatelessWidget {
-  const ContextLine(this.context_, {super.key, required this.onTap});
-  final Context? context_;
-  final VoidCallback onTap;
-
-  /// From here on the line shows.
-  static const from = 0.8;
-
-  @override
-  Widget build(BuildContext context) {
-    final frac = context_?.fraction;
-    if (frac == null || frac < from) return const SizedBox.shrink();
-    return Semantics(
-      button: true,
-      hint: 'session info',
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Container(
-          key: const ValueKey('context-line'),
-          constraints: const BoxConstraints(minHeight: 44),
-          alignment: Alignment.center,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Text(
-            'context ${(frac * 100).round()} % full',
-            style: TextStyle(
-              fontSize: 13,
-              color: frac >= 0.9 ? FemmeColors.bad : muted(context),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 /// The context XP bar (desktop composer/xp.rs): fill = used / where the agent compacts (its window
