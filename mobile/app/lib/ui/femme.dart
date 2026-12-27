@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../net/link.dart';
 import '../state/box_watch.dart';
+import '../state/org.dart';
 import '../state/prefs.dart';
 import '../state/push.dart';
 import '../state/store.dart';
@@ -17,8 +18,11 @@ class Femme extends InheritedNotifier<Listenable> {
     required this.prefs,
     this.boxWatch,
     this.push,
+    this.org,
     required super.child,
-  }) : super(notifier: Listenable.merge([store, link.state, prefs, ?push]));
+  }) : super(
+         notifier: Listenable.merge([store, link.state, prefs, ?push, ?org]),
+       );
 
   final Store store;
   final Link link;
@@ -29,6 +33,10 @@ class Femme extends InheritedNotifier<Listenable> {
 
   /// Push registration with the box; absent in tests that do not need it.
   final PushSync? push;
+
+  /// The managers and whose each chat is; absent in tests that do not need it, and then the
+  /// app shows what it shows on a box too old to know managers.
+  final OrgWatch? org;
 
   static Femme of(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<Femme>()!;

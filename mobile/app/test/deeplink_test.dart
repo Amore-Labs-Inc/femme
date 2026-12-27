@@ -76,7 +76,7 @@ void main() {
       ),
     );
     // Start on another tab: the link must bring Now back.
-    await t.tap(find.text('Chats').last);
+    await t.tap(find.byKey(const ValueKey('place-Chats')));
     await settle(t);
     final tabs = t.widget<CupertinoTabScaffold>(
       find.byType(CupertinoTabScaffold),
@@ -107,7 +107,8 @@ void main() {
       FemmeApp(prefs: prefs, links: links.stream, link: QuietLink()),
     );
     await settle(t);
-    expect(find.byType(Shell), findsOneWidget);
+    // the chat lies over the whole screen: the places are under it
+    expect(find.byType(Shell, skipOffstage: false), findsOneWidget);
     expect(chatOf(sid), findsOneWidget);
     await t.pumpWidget(const SizedBox());
     unawaited(links.close());
@@ -130,7 +131,8 @@ void main() {
     await settle(t);
     expect(prefs.host, 'wss://box.example.com');
     expect(prefs.token, 'abc');
-    expect(find.byType(Shell), findsOneWidget);
+    // the chat lies over the whole screen: the places are under it
+    expect(find.byType(Shell, skipOffstage: false), findsOneWidget);
     await t.pumpWidget(const SizedBox());
     unawaited(links.close());
   });

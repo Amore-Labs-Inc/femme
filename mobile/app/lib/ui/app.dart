@@ -6,6 +6,7 @@ import '../net/lifecycle.dart';
 import '../net/link.dart';
 import '../state/box_watch.dart';
 import '../state/links.dart';
+import '../state/org.dart';
 import '../state/push.dart';
 import '../state/pairing.dart';
 import '../state/prefs.dart';
@@ -13,6 +14,7 @@ import '../state/store.dart';
 import 'box.dart';
 import 'chats.dart';
 import 'femme.dart';
+import 'home/places.dart';
 import 'me.dart';
 import 'now.dart';
 import 'pair.dart';
@@ -41,6 +43,7 @@ class _FemmeAppState extends State<FemmeApp> {
   late final LinkClock _clock = LinkClock(_link.state);
   late final BoxWatch _boxWatch = BoxWatch(_link.req, _link.state);
   late final PushSync _push = PushSync(_link.req, _link.state, widget.prefs);
+  late final OrgWatch _org = OrgWatch(_link);
   (String, String)? _connectedTo;
   final _nav = GlobalKey<NavigatorState>();
   StreamSubscription<DeepLink>? _links;
@@ -56,6 +59,7 @@ class _FemmeAppState extends State<FemmeApp> {
     _clock;
     _boxWatch;
     _push;
+    _org;
     PairInfo.load();
     widget.prefs.addListener(_onPrefs);
     _onPrefs();
@@ -103,6 +107,8 @@ class _FemmeAppState extends State<FemmeApp> {
     final target = p.paired ? (p.host!, p.token!) : null;
     if (target != _connectedTo) {
       _connectedTo = target;
+      // another box, or none: its managers are not this one's
+      _org.reset();
       if (target == null) {
         _link.pause();
       } else {
@@ -121,6 +127,7 @@ class _FemmeAppState extends State<FemmeApp> {
     _clock.dispose();
     _boxWatch.dispose();
     _push.dispose();
+    _org.dispose();
     _link.close();
     _store.dispose();
     super.dispose();
@@ -139,6 +146,7 @@ class _FemmeAppState extends State<FemmeApp> {
       prefs: widget.prefs,
       boxWatch: _boxWatch,
       push: _push,
+      org: _org,
       child: CupertinoApp(
         title: 'FEMME',
         debugShowCheckedModeBanner: false,
@@ -213,10 +221,10 @@ class _ShellState extends State<Shell> {
     widget.open!.value = null;
     _tabs.index = 0;
     _shownTab = 0;
-    // Switching tabs builds Now's navigator if it was never shown; push once it exists.
+    // The chat opens over the whole screen, as every chat does; one that was open goes first.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final nav = _navs[0].currentState;
-      if (nav == null) return;
+      if (!mounted) return;
+      final nav = Navigator.of(context, rootNavigator: true);
       nav.popUntil((r) => r.isFirst);
       final s = Femme.of(context).store.session(sid);
       nav.push(CupertinoPageRoute<void>(builder: (_) => sessionScreen(s, sid)));
@@ -230,7 +238,7 @@ class _ShellState extends State<Shell> {
     final again = i == _shownTab;
     _shownTab = i;
     if (!again) {
-      markUsed(context, 'tab: ${const ['now', 'chats', 'box', 'me'][i]}');
+      markUsed(context, 'tab: ${const ['home', 'chats', 'box', 'me'][i]}');
       return;
     }
     final nav = _navs[i].currentState;
@@ -255,35 +263,11 @@ class _ShellState extends State<Shell> {
     final attention = f.boxWatch?.attention ?? _noAttention;
     return CupertinoTabScaffold(
       controller: _tabs,
-      tabBar: CupertinoTabBar(
-        activeColor: FemmeColors.accent,
+      tabBar: PlacesBar(
         onTap: _onTabTap,
-        items: [
-          BottomNavigationBarItem(
-            icon: _Badged(
-              count: waiting,
-              child: const Icon(CupertinoIcons.bolt_fill),
-            ),
-            label: 'Now',
-          ),
-          const BottomNavigationBarItem(
-            icon: Icon(CupertinoIcons.bubble_left_bubble_right_fill),
-            label: 'Chats',
-          ),
-          BottomNavigationBarItem(
-            icon: ValueListenableBuilder(
-              valueListenable: attention,
-              builder: (context, red, child) =>
-                  _Dotted(dot: red, child: child!),
-              child: const Icon(CupertinoIcons.cube_box_fill),
-            ),
-            label: 'Box',
-          ),
-          const BottomNavigationBarItem(
-            icon: Icon(CupertinoIcons.person_crop_circle_fill),
-            label: 'Me',
-          ),
-        ],
+        waiting: waiting,
+        attention: attention,
+        paper: FemmeColors.paperC.resolveFrom(context),
       ),
       tabBuilder: (context, i) => CupertinoTabView(
         navigatorKey: _navs[i],
@@ -301,70 +285,4 @@ class _ShellState extends State<Shell> {
       ),
     );
   }
-}
-
-/// An icon with a red count in its corner (nothing at zero).
-class _Badged extends StatelessWidget {
-  const _Badged({required this.count, required this.child});
-  final int count;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => Stack(
-    clipBehavior: Clip.none,
-    children: [
-      child,
-      if (count > 0)
-        Positioned(
-          right: -10,
-          top: -4,
-          child: Container(
-            constraints: const BoxConstraints(minWidth: 18),
-            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-            decoration: BoxDecoration(
-              color: CupertinoColors.systemRed,
-              borderRadius: BorderRadius.circular(9),
-            ),
-            child: Text(
-              count > 99 ? '99+' : '$count',
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: CupertinoColors.white,
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-        ),
-    ],
-  );
-}
-
-/// An icon with a plain red dot at its top right (the Box tab's sign-in warning).
-class _Dotted extends StatelessWidget {
-  const _Dotted({required this.dot, required this.child});
-  final bool dot;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => Stack(
-    clipBehavior: Clip.none,
-    children: [
-      child,
-      if (dot)
-        Positioned(
-          right: -2,
-          top: -1,
-          child: Container(
-            key: const ValueKey('box-attention'),
-            width: 8,
-            height: 8,
-            decoration: const BoxDecoration(
-              color: FemmeColors.bad,
-              shape: BoxShape.circle,
-            ),
-          ),
-        ),
-    ],
-  );
 }
