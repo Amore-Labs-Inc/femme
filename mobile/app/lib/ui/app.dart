@@ -162,8 +162,9 @@ class _FemmeAppState extends State<FemmeApp> {
 
 final _noAttention = ValueNotifier(false);
 
-/// The four tabs; each its own navigator, so pushes keep the bar. Now carries the count of
-/// sessions that need you; Box a red dot while an account's sign-in is red.
+/// The four places (Home, Chats, Box, Me); each its own navigator, so pushes keep the row,
+/// while a chat opens over all of it. Home carries the count of chats that wait for him; Box a
+/// red dot while an account's sign-in is red.
 class Shell extends StatefulWidget {
   const Shell({super.key, this.open});
 
