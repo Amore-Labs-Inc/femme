@@ -168,40 +168,66 @@ class TabPage extends StatelessWidget {
         if (onRefresh != null)
           CupertinoSliverRefreshControl(onRefresh: onRefresh),
         SliverToBoxAdapter(
-          child: GestureDetector(
-            key: const ValueKey('link-line'),
-            behavior: HitTestBehavior.opaque,
-            onTap: () => openLinkStatus(context),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
-              child: Row(
-                children: [
-                  if (dot != null) ...[
-                    // the line beside it says the same in words
-                    ExcludeSemantics(child: StatusDot(dot!)),
-                    const SizedBox(width: 8),
-                  ],
-                  Expanded(
-                    child: Text(
-                      status,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: FemmeColors.mutedC.resolveFrom(context),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
+          child: LinkLine(status: status, dot: dot),
         ),
         ...slivers,
         const SliverPadding(padding: EdgeInsets.only(bottom: 24)),
       ],
     ),
   );
+}
+
+/// How the link to the box does, in a line; a tap opens [openLinkStatus].
+class LinkLine extends StatelessWidget {
+  const LinkLine({
+    super.key,
+    required this.status,
+    this.dot,
+    this.centered = false,
+  });
+  final String status;
+
+  /// A coloured dot before [status] (the link's phase).
+  final Color? dot;
+
+  /// In the middle of its row, as wide as its words (the home's one status line).
+  final bool centered;
+
+  @override
+  Widget build(BuildContext context) {
+    final words = Text(
+      status,
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      textAlign: centered ? TextAlign.center : TextAlign.start,
+      style: TextStyle(
+        fontSize: 13,
+        color: FemmeColors.mutedC.resolveFrom(context),
+      ),
+    );
+    return GestureDetector(
+      key: const ValueKey('link-line'),
+      behavior: HitTestBehavior.opaque,
+      onTap: () => openLinkStatus(context),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: centered ? 44 : 0),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
+          child: Row(
+            mainAxisSize: centered ? MainAxisSize.min : MainAxisSize.max,
+            children: [
+              if (dot != null) ...[
+                // the line beside it says the same in words
+                ExcludeSemantics(child: StatusDot(dot!)),
+                const SizedBox(width: 8),
+              ],
+              centered ? Flexible(child: words) : Expanded(child: words),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// The page colour of a tab: the system grouped grey (white cards sit on it).
@@ -253,12 +279,14 @@ Widget sessionScreen(Session? s, String sid) => Following(
   child: opensTerminal(s) ? TerminalScreen(sid: sid) : ChatScreen(sid: sid),
 );
 
-/// Opens a session on the current tab's navigator: the terminal for a shell or TUI session, the
-/// chat otherwise.
+/// Opens a session over the whole screen, the row of places included (its message box takes the
+/// row's place): the terminal for a shell or TUI session, the chat otherwise.
 Future<void> pushChat(BuildContext context, String sid) {
   final s = Femme.of(context).store.session(sid);
-  return Navigator.of(context)
-      .push(CupertinoPageRoute<void>(builder: (_) => sessionScreen(s, sid)));
+  return Navigator.of(
+    context,
+    rootNavigator: true,
+  ).push(CupertinoPageRoute<void>(builder: (_) => sessionScreen(s, sid)));
 }
 
 void tapHaptic() => HapticFeedback.selectionClick();
@@ -484,9 +512,17 @@ String muteLabel(BuildContext context, String sid) =>
 /// A session row: tap opens the chat (the terminal for a shell / TUI session), swipe left closes
 /// (confirmed), long-press opens a menu (Rename, Terminal or Chat, Files, Close).
 class SessionActions extends StatelessWidget {
-  const SessionActions({super.key, required this.session, required this.child});
+  const SessionActions({
+    super.key,
+    required this.session,
+    required this.child,
+    this.color,
+  });
   final Session session;
   final Widget child;
+
+  /// The row's ground; the grouped list's card colour when null.
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
@@ -564,9 +600,11 @@ class SessionActions extends StatelessWidget {
           ),
         ],
         child: ColoredBox(
-          color: CupertinoColors.secondarySystemGroupedBackground.resolveFrom(
-            context,
-          ),
+          color:
+              color ??
+              CupertinoColors.secondarySystemGroupedBackground.resolveFrom(
+                context,
+              ),
           child: child,
         ),
       ),
