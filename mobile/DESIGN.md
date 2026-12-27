@@ -81,7 +81,8 @@ The page is like an assistant app's start: white (dark when the phone is), one t
 - **Top**: two round buttons, the menu at the left and a new chat at the right. Nothing else. The
   connection is named (one line under the figure) only while it is not fine.
 - **Middle**: the small figure of the manager the box says first, and one line in the phone's own
-  font. No list.
+  font. No list. Both keep 24 pt of air over and under them; where a high card or the keyboard
+  leaves less, both go (the line that names a broken connection stays).
 - **The box**: `Ask <manager>` with `+`. One tap gives the keyboard; with the focus the box grows
   and a chip says who gets the words (for two leads which one: `FEMME · Opus`) with model and
   effort; a tap on the chip picks another manager, in a small menu that keeps to its room. Sending
@@ -91,15 +92,20 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   the managers are, nothing is sent; a box that has none starts a new chat. `+` is Camera, Photos,
   Files, Paste, as a small floating menu; a picked file shows over the words at once.
 - **What waits**: only while something waits, ONE card above the box: `Desk asks`, the question in
-  at most three lines, its answers as round buttons, `n more` for the rest. It is the request that
+  at most three lines, its answers as round buttons, `n more` for the rest. Answers that come with
+  what they mean (`Label — description`) are rows as wide as the card instead: the label, and
+  under it the description, small, grey and never cut; one that only repeats its label is left
+  out. The card takes half the page at most and scrolls in itself past that. It is the request that
   has waited longest, and it keeps its place until it is gone, whatever arrives meanwhile; its
   answers take no tap for the first 700 ms. One tap answers at once, with no hold and no undo;
   the card then says `sending…`, `sent`, or `not sent` with `Try again`, and with no connection
   nothing is kept for later. Only the answers the agent sends are offered; those not drawn are
   behind `Something else…`. A permission is answered on the card only for a command the card shows
   whole: the call's input is read from the call (not from its one-line preview) and may hold the
-  command, the words the agent says it is for (a quiet line over it) and a time limit, nothing
-  else, in at most three lines. No input, an empty one, any other key, or a longer command: the
+  command, the words the agent says it is for and a time limit, nothing else, in at most three
+  lines. Those words are a quiet line over the command, whole; when the box's question already
+  holds them (`Allow <description>?`) and fits the top line's two lines, they are said there
+  only. No input, an empty one, any other key, or a longer command: the
   card offers `Open request` and no answer. A plan, and any question with an answer that begins
   with `Approve`, is only opened. A question with several answers to
   tick keeps its ticks to itself.
@@ -125,7 +131,9 @@ The page is like an assistant app's start: white (dark when the phone is), one t
     wider than the screen;
   - tool calls folded to one line (`▸ Bash · cargo test · 2.1 s`), tap to expand, long output capped
     at 40 rows with "open in terminal";
-  - questions as option buttons inline (answered ones show the pick, greyed);
+  - questions as option buttons inline (answered ones show the pick, greyed); the first answer
+    is painted as the one to take, except where an answer begins with `Approve` (a plan): there
+    all look alike, since the first one also switches every later permission question off;
   - peer messages as the `✉ from @name` card;
   - `Attached:` pictures 100 % wide, tap = lightbox; videos with ▶;
   - compaction fold row.

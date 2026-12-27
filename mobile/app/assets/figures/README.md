@@ -5,4 +5,6 @@ draws: `desktop/assets/org/<look>.txt` (palette, blank line, one character per p
 wide, blank rows cut off, no smoothing. A look with no picture here is drawn as a plain head in the
 seat's own colour (`lib/ui/home/figure.dart`).
 
-When a head changes or a new one comes, make its picture again from the text file.
+When a head changes or a new one comes, make its picture again from the text file, and list
+it with its number of rows in `drawnFigures` (`lib/ui/home/figure.dart`; `test/figure_test.dart`
+holds that list to the files).
