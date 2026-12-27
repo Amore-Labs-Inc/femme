@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# ONLY against a throwaway femmed with made-up chats, never the live box: the screenshots,
+# logs and video it records stay in Device Farm and come back here.
 # Runs the unsigned ipa on a physical Apple iPhone 16 in AWS Device Farm (us-west-2), paired
 # with a live box, and downloads screenshots, syslog and video:
 #   mobile/ci/devicefarm-ios.sh <femme-ios-unsigned.ipa> '<femme://pair?...>' [out dir]
