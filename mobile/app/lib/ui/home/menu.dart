@@ -137,7 +137,7 @@ class _MenuPanelState extends State<MenuPanel> {
                 fontSize: 14,
                 fontWeight: loud ? FontWeight.w600 : FontWeight.w400,
               );
-              // A quiet word (working, paused, ...) gives way to a small grey dot before the
+              // A quiet word (working, paused, ...) gives way to a small grey ring before the
               // name is cut for it, as happens with large text. `asks` never does: the name
               // is cut instead, since that word is the one that matters.
               var quiet = false;
@@ -183,9 +183,10 @@ class _MenuPanelState extends State<MenuPanel> {
                       child: Container(
                         width: 8,
                         height: 8,
+                        // a ring, not a dot: the full dot is 'finished, not looked at'
                         decoration: BoxDecoration(
-                          color: muted,
                           shape: BoxShape.circle,
+                          border: Border.all(color: muted, width: 1.5),
                         ),
                       ),
                     ),
