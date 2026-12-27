@@ -269,10 +269,20 @@ void main() {
     final (store, _) = await open(t);
     store.apply(msg(changes({'Session': sid}, 61, [], reset: true)));
     await t.pump();
+    await t.pumpAndSettle();
     expect(sheet, findsOneWidget);
+    expect(
+      t.binding.hasScheduledFrame,
+      isFalse,
+      reason: 'the screen is still: nothing redraws by itself',
+    );
     await t.pump(const Duration(seconds: 4));
     await t.pumpAndSettle();
-    expect(sheet, findsNothing, reason: 'it is gone from the chat');
+    expect(
+      sheet,
+      findsNothing,
+      reason: 'it goes by itself, not at the next redraw',
+    );
     await t.pumpWidget(const SizedBox());
   });
 }

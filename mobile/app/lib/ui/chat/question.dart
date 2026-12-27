@@ -391,12 +391,21 @@ class _QuestionSheetState extends State<_QuestionSheet> {
   /// answers away from under the finger.
   static const _awayFor = Duration(seconds: 3);
 
+  /// Closes the sheet once this frame is drawn. Only for [build]: a frame is running there.
   void _close() {
     if (_closing) return;
     _closing = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) Navigator.of(context).maybePop();
     });
+  }
+
+  /// Closes the sheet now. For the timer: no frame runs then, and a callback after "the next
+  /// frame" would wait until something else redraws, with an empty sheet standing meanwhile.
+  void _gaveUp() {
+    if (!mounted || _closing) return;
+    _closing = true;
+    Navigator.of(context).maybePop();
   }
 
   @override
@@ -414,9 +423,7 @@ class _QuestionSheetState extends State<_QuestionSheet> {
     final q = item == null ? null : questionOf(c, item);
     if (item == null || q == null) {
       // not known just now (the rows are being read again, the body is on its way)
-      _away ??= Timer(_awayFor, () {
-        if (mounted) _close();
-      });
+      _away ??= Timer(_awayFor, _gaveUp);
     } else {
       _away?.cancel();
       _away = null;
