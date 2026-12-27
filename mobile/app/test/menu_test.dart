@@ -1,0 +1,183 @@
+import 'dart:convert';
+
+import 'package:femme_mobile/net/link.dart';
+import 'package:femme_mobile/net/rpc.dart';
+import 'package:femme_mobile/state/org.dart';
+import 'package:femme_mobile/state/prefs.dart';
+import 'package:femme_mobile/state/store.dart';
+import 'package:femme_mobile/ui/femme.dart';
+import 'package:femme_mobile/ui/home/menu.dart';
+import 'package:flutter/cupertino.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'demo_fake.dart' show QuietLink;
+import 'fixtures.dart';
+
+S2C msg(Object json) => S2C.fromJson(jsonDecode(jsonEncode(json)) as Object);
+
+const finished = '01JD3Q8Z9X4K2M7N5P6R8S0T7A';
+const busy = '01JD3Q8Z9X4K2M7N5P6R8S0T7B';
+
+/// Desk's own chat ([sid]) in state [desk], one finished chat of nobody and one at work.
+Store chats({String desk = 'Done'}) => Store()
+  ..apply(
+    msg(
+      changes('Global', 20, [
+        {
+          'Session': sessionJson(
+            rev: 11,
+            status: 'Idle',
+            attention: desk,
+            label: 'desk chat',
+          ),
+        },
+        {
+          'Session': sessionJson(
+            id: finished,
+            rev: 12,
+            status: 'Idle',
+            attention: 'Done',
+            label: 'poster quotes',
+          ),
+        },
+        {
+          'Session': sessionJson(
+            id: busy,
+            rev: 13,
+            status: 'Working',
+            label: 'stall plan',
+          ),
+        },
+      ]),
+    ),
+  );
+
+OrgWatch deskOrg(Link link) => OrgWatch(link)
+  ..org = parseOrg(
+    jsonEncode({
+      'rev': 1,
+      'people': [
+        {
+          'id': 'desk',
+          'title': 'Desk',
+          'area': 'made up',
+          'top': true,
+          'seats': [
+            {
+              'key': 'opus',
+              'name': 'Opus',
+              'look': 'desk-opus',
+              'color': '#d97757',
+              'sid': sid,
+              'state': 'idle',
+              'since': null,
+              'line': '',
+            },
+          ],
+        },
+      ],
+      'filed': <String, String>{},
+    }),
+  );
+
+Future<void> show(WidgetTester t, Store store) async {
+  SharedPreferences.setMockInitialValues({});
+  final prefs = await Prefs.load();
+  final link = QuietLink();
+  final org = deskOrg(link);
+  addTearDown(org.dispose);
+  // the store sends through the link, as in the app; this one never answers
+  store.attachRequester(link);
+  await t.pumpWidget(
+    Femme(
+      store: store,
+      link: link,
+      prefs: prefs,
+      org: org,
+      child: const CupertinoApp(home: MenuPanel()),
+    ),
+  );
+  await t.pump();
+}
+
+/// Holds a finger on [f] as long as the long-press menu of a chat takes to open.
+Future<void> hold(WidgetTester t, Finder f) async {
+  final g = await t.startGesture(t.getCenter(f));
+  for (var i = 0; i < 10; i++) {
+    await t.pump(const Duration(milliseconds: 100));
+  }
+  await g.up();
+  await settle(t);
+}
+
+Future<void> settle(WidgetTester t) async {
+  for (var i = 0; i < 12; i++) {
+    await t.pump(const Duration(milliseconds: 100));
+  }
+}
+
+void main() {
+  testWidgets('the managers, then the chats that are nobody\'s own seat', (
+    t,
+  ) async {
+    await show(t, chats());
+    expect(find.byKey(const ValueKey('menu-desk')), findsOneWidget);
+    expect(find.byKey(const ValueKey('menu-chat-$finished')), findsOneWidget);
+    expect(find.byKey(const ValueKey('menu-chat-$busy')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('menu-chat-$sid')),
+      findsNothing,
+      reason: "Desk's own chat is Desk's line",
+    );
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'a held manager with a finished chat offers OK; it is said once',
+    (t) async {
+      final store = chats();
+      await show(t, store);
+      await t.longPress(find.byKey(const ValueKey('menu-desk')));
+      await settle(t);
+      await t.tap(find.text('OK'));
+      await settle(t);
+      final out = store.outbox.single;
+      expect((out.sid, out.text), (sid, 'ok'));
+      expect(find.text('OK'), findsNothing, reason: 'no second tap to make');
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('a manager whose chat is not finished offers nothing on a hold', (
+    t,
+  ) async {
+    final store = chats(desk: 'None');
+    await show(t, store);
+    await t.longPress(find.byKey(const ValueKey('menu-desk')));
+    await settle(t);
+    expect(find.text('OK'), findsNothing);
+    expect(store.outbox, isEmpty);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'a long press on a finished chat has OK first; others have none',
+    (t) async {
+      final store = chats();
+      await show(t, store);
+      await hold(t, find.byKey(const ValueKey('menu-chat-$busy')));
+      expect(find.text('Rename'), findsOneWidget);
+      expect(find.text('OK'), findsNothing);
+      await t.tapAt(const Offset(5, 5));
+      await settle(t);
+
+      await hold(t, find.byKey(const ValueKey('menu-chat-$finished')));
+      await t.tap(find.text('OK'));
+      await settle(t);
+      final out = store.outbox.single;
+      expect((out.sid, out.text), (finished, 'ok'));
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+}
