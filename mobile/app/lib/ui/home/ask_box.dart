@@ -51,6 +51,10 @@ class _AskBoxState extends State<AskBox> {
   late final _focus = widget.focus ?? FocusNode();
   bool _sending = false;
 
+  /// One field in both shapes of the box. Without the key the field would be built anew when
+  /// the box grows, and the first tap would lose the focus it had just given: no keyboard.
+  final _fieldKey = GlobalKey();
+
   @override
   void initState() {
     super.initState();
@@ -77,7 +81,18 @@ class _AskBoxState extends State<AskBox> {
     setState(() => _sending = true);
     try {
       await widget.onSend(words);
-      _text.clear();
+      // Only the words that were sent leave the box: what he typed while they were on their
+      // way stays.
+      final now = _text.text;
+      if (now.trim() == words) {
+        _text.clear();
+      } else if (now.trimLeft().startsWith(words)) {
+        final rest = now.trimLeft().substring(words.length).trimLeft();
+        _text.value = TextEditingValue(
+          text: rest,
+          selection: TextSelection.collapsed(offset: rest.length),
+        );
+      }
     } on Object {
       // the one who sends says what went wrong; the words stay in the box
     } finally {
@@ -89,7 +104,12 @@ class _AskBoxState extends State<AskBox> {
   Widget build(BuildContext context) {
     final ink = FemmeColors.inkC.resolveFrom(context);
     final muted = FemmeColors.mutedC.resolveFrom(context);
-    final open = widget.open || _focus.hasFocus || _text.text.isNotEmpty;
+    // open with the focus, with words in it, and with a file picked (so the file shows at once)
+    final open =
+        widget.open ||
+        _focus.hasFocus ||
+        _text.text.isNotEmpty ||
+        widget.above != null;
     final can = widget.enabled && !_sending && _text.text.trim().isNotEmpty;
 
     final plus = widget.onPlus == null
@@ -111,22 +131,25 @@ class _AskBoxState extends State<AskBox> {
       filled: true,
       onPressed: can ? _send : null,
     );
-    final field = CupertinoTextField(
+    final field = KeyedSubtree(
       key: const ValueKey('ask-field'),
-      controller: _text,
-      focusNode: _focus,
-      enabled: widget.enabled,
-      minLines: 1,
-      maxLines: open ? 6 : 1,
-      textCapitalization: TextCapitalization.sentences,
-      placeholder: widget.hint,
-      placeholderStyle: TextStyle(fontSize: 17, color: muted),
-      style: TextStyle(fontSize: 17, color: ink),
-      cursorColor: ink,
-      decoration: null,
-      padding: EdgeInsets.symmetric(
-        horizontal: open ? 8 : 6,
-        vertical: open ? 6 : 10,
+      child: CupertinoTextField(
+        key: _fieldKey,
+        controller: _text,
+        focusNode: _focus,
+        enabled: widget.enabled,
+        minLines: 1,
+        maxLines: open ? 6 : 1,
+        textCapitalization: TextCapitalization.sentences,
+        placeholder: widget.hint,
+        placeholderStyle: TextStyle(fontSize: 17, color: muted),
+        style: TextStyle(fontSize: 17, color: ink),
+        cursorColor: ink,
+        decoration: null,
+        padding: EdgeInsets.symmetric(
+          horizontal: open ? 8 : 6,
+          vertical: open ? 6 : 10,
+        ),
       ),
     );
 
