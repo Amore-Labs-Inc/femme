@@ -457,21 +457,27 @@ pub(crate) fn settle(
     Ok(())
 }
 
-/// The newest read row that says `text` waits again: the agent had read it, and it is to be sent once
-/// more.
+/// The row that says `text` and was read at `since` or later waits again: the agent had read it, and it
+/// is to be sent once more. Looked for among the newest messages only.
 pub(crate) fn unread(
     tx: &mut Tx<'_>,
     sid: Sid,
     text: &str,
+    since: i64,
     published: &mut Vec<Item>,
 ) -> femme_store::Result<()> {
-    let read = waiting(tx, sid, &[ItemStatus::Completed])?;
-    let is = |b: &Value| b.get("op").is_some() && same_message(text_of(b), text);
-    if let Some((row, mut b)) = read.into_iter().rev().find(|(_, b)| is(b)) {
-        if let Some(b) = b.as_object_mut() {
-            b.remove("read_at");
+    for row in store_items::newest_of(tx, sid, &[ItemKind::UserMessage], 200)? {
+        if row.status != ItemStatus::Completed || row.parent.is_some() {
+            continue;
         }
-        rewrite(tx, row, ItemStatus::Pending, &b, published)?;
+        let mut b = body_of(tx, &row)?;
+        let now = b["read_at"].as_i64().is_some_and(|at| at >= since);
+        if now && same_message(text_of(&b), text) {
+            if let Some(b) = b.as_object_mut() {
+                b.remove("read_at");
+            }
+            return rewrite(tx, row, ItemStatus::Pending, &b, published);
+        }
     }
     Ok(())
 }

@@ -711,9 +711,14 @@ struct Actor {
     /// meanwhile.
     account_look: Option<Instant>,
     account_tried: bool,
-    /// Accounts that failed this chat, by key: not tried again for its waiting messages before the
-    /// time, and how often they failed.
-    account_rest: HashMap<String, (Instant, usize)>,
+    /// Accounts that failed this chat, by key.
+    account_rest: HashMap<String, codex_account::Rest>,
+    /// The chat has said that Codex refused a switch while messages wait.
+    account_told: bool,
+    /// When the message of the last turn was first given a turn. The next turn is for the same one,
+    /// sent `again` on another account: it was read in the turn before.
+    account_turn_at: i64,
+    account_again: bool,
     account_asked: Option<String>,
     recover: Option<u32>,
     /// The agent's stderr tail from its last exit.
@@ -865,6 +870,9 @@ impl Actor {
             account_look: None,
             account_tried: false,
             account_rest: HashMap::new(),
+            account_told: false,
+            account_turn_at: i64::MAX,
+            account_again: false,
             account_asked: None,
             recover: None,
             stderr: String::new(),
@@ -5850,8 +5858,14 @@ mod tests {
 
     /// The reset of account `n` came, long after its limit.
     fn has_room(rig: &mut Rig, n: u32) {
-        rig.a.account_rest.remove(&format!("{n}#acc-{n}"));
+        rested(rig, n);
         reads_room(rig, n);
+    }
+
+    /// The pause after account `n` failed is over.
+    fn rested(rig: &mut Rig, n: u32) {
+        let rest = rig.a.account_rest.get_mut(&format!("{n}#acc-{n}"));
+        rest.unwrap().until = Instant::now();
     }
 
     /// The usage reading of account `n` says that it may run.
@@ -6004,6 +6018,21 @@ mod tests {
         }
         assert_eq!(kept(&rig), ["A", "B"]);
         assert_eq!(rows(&rig)[..2], both(ItemStatus::Pending));
+        // one with the same words, read in an earlier turn, is not taken for it
+        let began = rig.a.account_turn_at;
+        let unread = |rig: &Rig, since| {
+            let wrote = rig
+                .d
+                .write_items(|tx, _, out| sent::unread(tx, SID, "old", since, out));
+            wrote.unwrap();
+            rows(rig).into_iter().find(|r| r.0 == "old").unwrap().1
+        };
+        let mut old = item(ItemKind::UserMessage, ItemStatus::Completed, "old");
+        old.body = Some(json!({"text": "old", "op": "x", "read_at": began - 1}).to_string());
+        (old.item_id, old.seq) = ("old".into(), 1000);
+        rig.d.write_items(|tx, _, _| tx.put_item(&old)).unwrap();
+        assert_eq!(unread(&rig, began), ItemStatus::Completed);
+        assert_eq!(unread(&rig, began - 1), ItemStatus::Pending);
         rig.a.fail(&rig.d, "it would not start").await;
         assert_eq!(rows(&rig)[..2], both(ItemStatus::Failed));
         assert!(!lines(&rig).lines().any(is_wait_line), "{}", lines(&rig));
@@ -6066,16 +6095,46 @@ mod tests {
         rig.a.account_sync(&rig.d).await;
         assert_eq!(asked(&rig), [] as [&str; 0]);
         // the pause is over, and it is refused again
-        rig.a.account_rest.get_mut("1#acc-1").unwrap().0 = Instant::now();
+        rested(&mut rig, 1);
         rig.a.account_sync(&rig.d).await;
         assert_eq!(asked(&rig), ["login"]);
         let request = open(&rig).unwrap();
         codex_answers(&mut rig, request, false).await;
         assert_eq!((asked(&rig), said(&rig)), (vec![], 1));
         assert!(!lines(&rig).contains("could not switch"), "{}", lines(&rig));
-        // another account is not held up by it
+        // the account the process is on gets room: that will do, and the box stays on 1
         has_room(&mut rig, 2);
-        rig.d.codex_accounts.switch(2).await.unwrap();
+        rig.a.account_sync(&rig.d).await;
+        assert_eq!(runs_all(&mut rig).await[..3], ["A", "B", "C"]);
+        assert_eq!(
+            rig.d.codex_accounts.active_key().as_deref(),
+            Some("1#acc-1")
+        );
+    }
+
+    /// The box and the chat are on account 2, which reads as if it had room and fails: it does not hide
+    /// account 1 once that has room. And an account that is signed in anew is tried at once.
+    #[tokio::test]
+    async fn an_account_that_rests_does_not_hide_the_other() {
+        let mut rig = all_out().await;
+        assert_eq!(
+            rig.d.codex_accounts.active_key().as_deref(),
+            Some("2#acc-2")
+        );
+        reads_room(&rig, 2);
+        rig.a.account_sync(&rig.d).await;
+        assert_eq!(asked(&rig), [] as [&str; 0], "it rests");
+        has_room(&mut rig, 1);
+        rig.a.account_sync(&rig.d).await;
+        assert_eq!(asked(&rig), ["login"]);
+        let request = open(&rig).unwrap();
+        codex_answers(&mut rig, request, true).await;
+        assert_eq!(runs_all(&mut rig).await[..3], ["A", "B", "C"]);
+
+        let mut rig = all_out().await;
+        reads_room(&rig, 2);
+        let ca = rig.d.codex_accounts.clone();
+        *ca.load().signed.entry(2).or_default() += 1;
         rig.a.account_sync(&rig.d).await;
         assert_eq!(runs_all(&mut rig).await[..3], ["A", "B", "C"]);
     }
@@ -6087,7 +6146,8 @@ mod tests {
         let mut rig = all_out().await;
         let key = "2#acc-2";
         for (n, minutes) in [2, 5, 15, 30, 30].into_iter().enumerate() {
-            let (until, times) = rig.a.account_rest[key];
+            let rest = &rig.a.account_rest[key];
+            let (until, times) = (rest.until, rest.times);
             let pause = until - Instant::now();
             let whole = Duration::from_secs(minutes * 60);
             assert!(
@@ -6098,7 +6158,7 @@ mod tests {
             rig.a.account_sync(&rig.d).await;
             assert_eq!(asked(&rig), [] as [&str; 0], "it rests");
             // the pause is over
-            rig.a.account_rest.get_mut(key).unwrap().0 = Instant::now();
+            rig.a.account_rest.get_mut(key).unwrap().until = Instant::now();
             rig.a.account_sync(&rig.d).await;
             assert_eq!(asked(&rig), ["A"]);
             codex_turn(&mut rig, "turn/started", "inProgress").await;
@@ -6110,8 +6170,8 @@ mod tests {
         let ca = rig.d.codex_accounts.clone();
         ca.load().book.find_mut(2).unwrap().limited_until = Some(soon);
         rig.a.account_rests(&rig.d, key);
-        assert!(rig.a.account_rest[key].0 <= Instant::now() + Duration::from_secs(20));
-        rig.a.account_rest.get_mut(key).unwrap().0 = Instant::now();
+        assert!(rig.a.account_rest[key].until <= Instant::now() + Duration::from_secs(20));
+        rig.a.account_rest.get_mut(key).unwrap().until = Instant::now();
         reads_room(&rig, 2);
         rig.a.account_sync(&rig.d).await;
         assert_eq!(runs_all(&mut rig).await, ["A", "B", "C"]);
