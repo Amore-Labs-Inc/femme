@@ -86,7 +86,7 @@ void main() {
       expect(runs[0].any((r) => r.tok == Tok.keyword), isTrue);
     });
     test('the colours follow the theme', () {
-      expect(tokColor(Tok.plain, dark: false), const Color(0xFF1E1E1E));
+      expect(tokColor(Tok.plain, dark: false), const Color(0xFF1A1A1A));
       expect(tokColor(Tok.plain, dark: true), const Color(0xFFECECEC));
       expect(
         tokColor(Tok.keyword, dark: false),

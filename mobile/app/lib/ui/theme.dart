@@ -5,20 +5,25 @@ import 'package:flutter/cupertino.dart';
 const monoFamily = 'JetBrains Mono NL';
 const monoFallback = ['Menlo', 'Roboto Mono', 'monospace'];
 const pixelFamily = 'VT323';
+
+/// The one serif line of a screen (bundled, OFL). Everything else is the platform's own font.
+const serifFamily = 'Instrument Serif';
 const scriptFamily = 'Kaushan Script';
 
 /// The desktop's tokens (`mobile/DESIGN.md`, visual language).
 abstract final class FemmeColors {
-  static const paper = Color(0xFFFEFEFE);
-  static const ink = Color(0xFF1E1E1E);
-  static const darkPaper = Color(0xFF1E1E1E);
+  static const paper = Color(0xFFFFFFFF);
+  static const ink = Color(0xFF1A1A1A);
+  static const darkPaper = Color(0xFF1A1A1A);
   static const darkInk = Color(0xFFECECEC);
-  static const panel = Color(0xFFE5E5E5);
+  static const panel = Color(0xFFF3F3F1);
   static const darkPanel = Color(0xFF2A2A2A);
-  static const muted = Color(0xFF5C5C5C);
-  static const darkMuted = Color(0xFFA0A0A0);
-  static const accent = Color(0xFFD45BB6);
-  static const neon = Color(0xFFFF4FB4);
+  static const muted = Color(0xFF666663);
+  static const darkMuted = Color(0xFFA3A3A0);
+
+  /// The one quiet colour for links, the cursor and what runs.
+  static const accent = Color(0xFF3B6EA8);
+  static const neon = accent;
 
   static const work = Color(0xFF03AA5C);
   static const pause = Color(0xFFF2B33D);
@@ -44,6 +49,12 @@ abstract final class FemmeColors {
     darkColor: darkMuted,
   );
 
+  /// The hair line round a soft shape, and between parts.
+  static const lineC = CupertinoDynamicColor.withBrightness(
+    color: Color(0xFFE4E4E2),
+    darkColor: Color(0xFF3A3A3A),
+  );
+
   /// A warning said in words on paper (the desktop's `warn_text`): `pause` is a fill.
   static const warnTextC = CupertinoDynamicColor.withBrightness(
     color: Color(0xFF8A5200),
@@ -53,8 +64,10 @@ abstract final class FemmeColors {
 
 CupertinoThemeData femmeTheme(Brightness? brightness) => CupertinoThemeData(
   brightness: brightness,
-  primaryColor: FemmeColors.accent,
+  // Controls are ink on paper: no colour asks for attention by itself.
+  primaryColor: FemmeColors.inkC,
+  primaryContrastingColor: FemmeColors.paperC,
   scaffoldBackgroundColor: FemmeColors.paperC,
   barBackgroundColor: FemmeColors.paperC,
-  textTheme: const CupertinoTextThemeData(primaryColor: FemmeColors.accent),
+  textTheme: const CupertinoTextThemeData(primaryColor: FemmeColors.inkC),
 );

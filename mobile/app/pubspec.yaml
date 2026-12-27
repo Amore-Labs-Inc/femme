@@ -74,9 +74,15 @@ dev_dependencies:
 # The following section is specific to Flutter packages.
 flutter:
   uses-material-design: false
+  # The managers' heads, made from desktop/assets/org/<look>.txt (assets/figures/README.md).
+  assets:
+    - assets/figures/
   # The desktop's faces (desktop/assets/fonts, OFL): mono for code and the terminal, the pixel
   # face for counters and labels, the script for the wordmark. Body text is the system font (HIG).
   fonts:
+    - family: Instrument Serif
+      fonts:
+        - asset: assets/fonts/instrument-serif/InstrumentSerif-Regular.ttf
     - family: JetBrains Mono NL
       fonts:
         - asset: assets/fonts/jetbrains-mono/JetBrainsMonoNL-Regular.ttf
