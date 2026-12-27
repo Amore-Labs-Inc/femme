@@ -181,6 +181,43 @@ void main() {
     },
   );
 
+  testWidgets('OK looks again at the press, and goes once', (t) async {
+    final store = chats();
+    await show(t, store);
+
+    // the menu is open on a finished chat; before the tap it starts asking
+    await hold(t, find.byKey(const ValueKey('menu-chat-$finished')));
+    expect(find.text('OK'), findsOneWidget);
+    store.apply(
+      msg(
+        changes('Global', 30, [
+          {
+            'Session': sessionJson(
+              id: finished,
+              rev: 20,
+              status: 'Blocked',
+              label: 'poster quotes',
+            ),
+          },
+        ]),
+      ),
+    );
+    await t.tap(find.text('OK'));
+    await settle(t);
+    expect(store.outbox, isEmpty, reason: 'it is asking now: no ok into that');
+
+    // Desk's finished chat: two OKs before the box says anything new are one
+    for (var i = 0; i < 2; i++) {
+      await t.longPress(find.byKey(const ValueKey('menu-desk')));
+      await settle(t);
+      await t.tap(find.text('OK'));
+      await settle(t);
+    }
+    final out = store.outbox.single;
+    expect((out.sid, out.text), (sid, 'ok'));
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets('a swipe to the left closes the menu, and never a chat', (
     t,
   ) async {

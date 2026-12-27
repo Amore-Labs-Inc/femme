@@ -124,38 +124,50 @@ Object question(
 /// A tool that asks leave to run [command], as the box sends it: the call's preview is the
 /// command's first line only, all of it is in the call's body, and the question is
 /// `Allow Bash?`. With [body] false the phone has the preview alone (the body came as a blob).
-Object leave(String command, List<String> options, {bool body = true}) =>
-    changes(
-      {'Session': sid},
-      30,
-      [
-        {
-          'Item': {
-            ...itemJson(
-              id: 'call_1',
-              seq: 4,
-              kind: 'ToolCall',
-              body: body
-                  ? jsonEncode({
-                      'name': 'Bash',
-                      'input': {'command': command},
-                    })
-                  : null,
-            ),
-            'preview': command.split('\n').first,
-          },
-        },
-        {
-          'Item': itemJson(
-            id: 'call_1:ask',
-            seq: 5,
-            kind: 'Question',
-            status: 'Pending',
-            body: ask('toolu_01ABC', 'Allow Bash?', options),
-          ),
-        },
-      ],
-    );
+Object leave(
+  String command,
+  List<String> options, {
+  bool body = true,
+  Map<String, Object?> more = const {},
+}) => leaveFor(
+  {'command': command, ...more},
+  options,
+  body: body,
+  first: command,
+);
+
+/// The same for any [input] of the call (null: the call names none).
+Object leaveFor(
+  Object? input,
+  List<String> options, {
+  bool body = true,
+  String first = '',
+}) => changes(
+  {'Session': sid},
+  30,
+  [
+    {
+      'Item': {
+        ...itemJson(
+          id: 'call_1',
+          seq: 4,
+          kind: 'ToolCall',
+          body: body ? jsonEncode({'name': 'Bash', 'input': ?input}) : null,
+        ),
+        'preview': first.split('\n').first,
+      },
+    },
+    {
+      'Item': itemJson(
+        id: 'call_1:ask',
+        seq: 5,
+        kind: 'Question',
+        status: 'Pending',
+        body: ask('toolu_01ABC', 'Allow Bash?', options),
+      ),
+    },
+  ],
+);
 
 Store one() => Store()
   ..apply(
@@ -702,6 +714,96 @@ void main() {
     expect(find.text('Open request'), findsOneWidget);
     expect(answerAt(0), findsNothing);
     expect(link.sent, isEmpty);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'a command with what it is for: both on the card, answered there',
+    (t) async {
+      // as Claude sends nearly every Bash call
+      final store = one()
+        ..apply(
+          msg(
+            leave(
+              'git status',
+              ['Allow', 'Deny'],
+              more: {'description': 'See what changed', 'timeout': 120000},
+            ),
+          ),
+        );
+      final link = _Link();
+      await show(t, store, link);
+      expect(find.text('git status'), findsOneWidget);
+      expect(find.text('See what changed'), findsOneWidget);
+      expect(find.byKey(const ValueKey('waits-read')), findsNothing);
+      await t.tap(answerAt(0));
+      await t.pump();
+      expect(
+        link.sent.single,
+        Req.answerQuestion(sid, 'toolu_01ABC', Answer.option(0)),
+      );
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('any other key in the input: only opened', (t) async {
+    final store = one()
+      ..apply(
+        msg(
+          leave(
+            'git status',
+            ['Allow', 'Deny'],
+            more: {'run_in_background': true},
+          ),
+        ),
+      );
+    await show(t, store, _Link());
+    expect(find.text('Open request'), findsOneWidget);
+    expect(answerAt(0), findsNothing);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('no input, a null one, an empty one, no command: only opened', (
+    t,
+  ) async {
+    for (final input in <Object?>[
+      null,
+      <String, Object?>{},
+      {'command': ''},
+      {'command': null},
+      {'file_path': 'notes.md', 'content': 'x'},
+    ]) {
+      final store = one()
+        ..apply(msg(leaveFor(input, ['Allow', 'Deny'], first: 'notes.md')));
+      final link = _Link();
+      await show(t, store, link);
+      expect(find.text('Open request'), findsOneWidget, reason: '$input');
+      expect(answerAt(0), findsNothing, reason: '$input');
+      expect(answerAt(1), findsNothing, reason: '$input');
+      await t.pumpWidget(const SizedBox());
+    }
+  });
+
+  testWidgets('an answer that begins with Approve is never on the card', (
+    t,
+  ) async {
+    final store = one()
+      ..apply(
+        msg(
+          question(
+            sid,
+            30,
+            ask('r1', 'Run the migration?', ['Approve', 'Not yet']),
+          ),
+        ),
+      );
+    final link = _Link();
+    await show(t, store, link);
+    expect(find.text('Run the migration?'), findsOneWidget);
+    expect(find.text('Open request'), findsOneWidget);
+    expect(find.text('Approve'), findsNothing);
+    expect(answerAt(0), findsNothing);
+    expect(answerAt(1), findsNothing);
     await t.pumpWidget(const SizedBox());
   });
 
