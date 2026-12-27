@@ -18,7 +18,7 @@ permissions:
 
 env:
   FLUTTER_VERSION: 3.47.7
-  APP_REF: ${{ inputs.app_ref || 'tower' }}
+  APP_REF: ${{ inputs.app_ref || '24fb91c' }}
 
 jobs:
   ios:
