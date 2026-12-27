@@ -102,7 +102,12 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   has waited longest, and it keeps its place until it is gone, whatever arrives meanwhile; its
   answers take no tap for the first 700 ms. One tap answers at once, with no hold and no undo;
   the card then says `sending…`, `sent`, or `not sent` with `Try again`, and with no connection
-  nothing is kept for later. Only the answers the agent sends are offered; those not drawn are
+  nothing is kept for later. An answer that left the phone and got no reply says
+  `no reply yet, it may have arrived` instead, since a box that was only slow reads it when
+  it wakes. When the link went with it there is no `Try again` until the link is back and the
+  chat's rows were read on it (or nothing came for 5 s: then nothing had changed); with the
+  question still there the card then says `it did not arrive` and offers the try. So nobody
+  picks another answer on top of one that went through. Only the answers the agent sends are offered; those not drawn are
   behind `Something else…`. A permission is answered on the card only for a command the card shows
   whole: the call's input is read from the call (not from its one-line preview) and may hold the
   command, the words the agent says it is for and a time limit, nothing else, in at most three
