@@ -14,14 +14,31 @@ use std::time::Duration;
 
 use chrono::DateTime;
 use femme_agents::{AgentStatus, ChatgptTokens, Error, Out};
-use femme_proto::state::Agent;
+use femme_proto::state::{Agent, SessionStatus};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use super::{event_item, put, Actor, Daemon, Id, Put};
+use super::{event_item, put, Actor, Daemon, Id, Put, Sid};
 use crate::codex_accounts::{AccountTokens, Starting};
 use crate::daemon::now_ms;
+
+impl Daemon {
+    /// Whether a message in the chat waits for a Codex account, or is on its try meanwhile: until when,
+    /// as its line says it, empty when no time is known. In doubt it does. Asked of the chat itself: an
+    /// account switch that is under way is decided first.
+    pub(crate) async fn waits_for_account(&self, sid: Sid) -> Option<String> {
+        let s = self.session(sid).ok()?;
+        if s.agent != Agent::Codex || s.status == SessionStatus::Closed {
+            return None;
+        }
+        let doubt = Some(String::new());
+        let Some(head) = self.sessions.head(sid) else {
+            return doubt;
+        };
+        head.waits_for_account().await.unwrap_or(doubt)
+    }
+}
 
 /// The process's tokens, as the driver takes them.
 fn tokens_of(t: &AccountTokens) -> ChatgptTokens {
@@ -138,6 +155,11 @@ impl Logins {
             kept: true,
             ..Default::default()
         }
+    }
+
+    /// Whether messages wait for an account.
+    pub(super) fn waits(&self) -> bool {
+        self.waits.is_some()
     }
 
     /// The unanswered login's number.
@@ -690,6 +712,16 @@ impl Actor {
         let (n, key, until) = d.codex_accounts.picked()?;
         let other = self.saved.account.as_deref() != Some(key.as_str());
         (other && self.account_resting(d, &key)).then_some((n, until))
+    }
+
+    /// See [`Daemon::waits_for_account`].
+    pub(super) fn account_waits(&self, d: &Daemon) -> Option<String> {
+        if self.saved.codex.waits.is_none() && !self.driver.parked() {
+            return None;
+        }
+        let picked = self.account_picked_fails(d).map(|p| p.1);
+        let until = picked.or_else(|| d.codex_accounts.soonest_reset().map(|r| r.1));
+        Some(until.map(when).unwrap_or_default())
     }
 
     /// Whether the account the process is on has room, and did not just fail. Not when the user holds

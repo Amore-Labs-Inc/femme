@@ -243,6 +243,10 @@ enum Cmd {
         reconnect: Option<String>,
         reply: mcp::Listed,
     },
+    /// See [`Daemon::waits_for_account`].
+    Waits {
+        reply: oneshot::Sender<Option<String>>,
+    },
     /// A chat that gave up ([`Actor::fail`]) starts its process once more.
     StartAgain {
         reply: Reply,
@@ -310,6 +314,7 @@ impl Head {
                         ..
                     } => drop(reply.send(on(text, id, before))),
                     Cmd::StartAgain { reply } => drop(reply.send(start())),
+                    Cmd::Waits { reply } => drop(reply.send(None)),
                     _ => {}
                 }
             }
@@ -354,6 +359,14 @@ impl Head {
 
     pub(crate) async fn interrupt(&self) -> Result<(), CoreError> {
         self.call(|reply| Cmd::Interrupt { reply }).await
+    }
+
+    /// See [`Daemon::waits_for_account`]; the error: the actor ended over it.
+    async fn waits_for_account(&self) -> Result<Option<String>, CoreError> {
+        let (reply, answer) = oneshot::channel();
+        let asked = self.tx.send(Cmd::Waits { reply }).await;
+        asked.map_err(|_| gone())?;
+        answer.await.map_err(|_| gone())
     }
 
     /// The session's newest message back as text, or `None` when its turn was only interrupted.
@@ -1062,6 +1075,9 @@ impl Actor {
                         let _ = reply.send(Err(e));
                     }
                 }
+            }
+            Cmd::Waits { reply } => {
+                let _ = reply.send(self.account_waits(d));
             }
             Cmd::StartAgain { reply } => {
                 let r = self.start_again(d).await;
@@ -6137,6 +6153,42 @@ mod tests {
         *ca.load().signed.entry(2).or_default() += 1;
         rig.a.account_sync(&rig.d).await;
         assert_eq!(runs_all(&mut rig).await[..3], ["A", "B", "C"]);
+    }
+
+    /// A chat says that a message of its waits for an account from the limit until the message has run: on
+    /// its way to another account, waiting, on its try, and in the next daemon. Not before and after.
+    #[tokio::test]
+    async fn a_chat_says_that_a_message_waits_for_an_account() {
+        let mut rig = codex_rig().await;
+        send(&mut rig, "A").await;
+        codex_turn(&mut rig, "turn/started", "inProgress").await;
+        assert_eq!(rig.a.account_waits(&rig.d), None, "it is answered now");
+        limit(&mut rig).await;
+        assert!(rig.a.account_waits(&rig.d).is_some(), "on its way");
+        let request = open(&rig).unwrap();
+        codex_answers(&mut rig, request, true).await;
+        assert_eq!(rig.a.account_waits(&rig.d), None, "it runs on the other");
+        codex_turn(&mut rig, "turn/started", "inProgress").await;
+        limit(&mut rig).await;
+        assert_eq!(kept(&rig), ["A"]);
+        let when = rig.a.account_waits(&rig.d).unwrap();
+        assert!(when.contains(" UTC on "), "{when}");
+        assert!(lines(&rig).contains(&when), "as its line says");
+
+        let saved = rig.a.saved.json();
+        let next: Saved = serde_json::from_str(&saved).unwrap();
+        assert!(next.codex.waits(), "the next daemon knows");
+
+        rig.a
+            .prompt(&rig.d, "B", PromptHow::Queue, None)
+            .await
+            .unwrap();
+        codex_turn(&mut rig, "turn/started", "inProgress").await;
+        assert!(rig.a.account_waits(&rig.d).is_some(), "on its try");
+        assert_eq!(asked(&rig), ["A", "login", "A", "B"]);
+        codex_turn(&mut rig, "turn/completed", "completed").await;
+        assert_eq!(runs_all(&mut rig).await, ["A"]);
+        assert_eq!(rig.a.account_waits(&rig.d), None);
     }
 
     /// The user holds account 1 by hand and Codex refuses its login here: the box and his hold stay, his
