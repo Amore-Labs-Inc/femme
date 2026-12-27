@@ -7779,6 +7779,27 @@ mod tests {
         }
     }
 
+    /// A chat that crashed while its messages waited does not keep the outage open: the next one is told.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_crashed_chat_holds_no_outage_open() {
+        for (status, told) in [(SessionStatus::Idle, false), (SessionStatus::Crashed, true)] {
+            let (base, rx) = crate::notify::tests::stub();
+            let made = daemon_with(|c| {
+                c.ntfy_topic = "owner".into();
+                c.ntfy_url = base;
+            });
+            let rig = codex_over(Rig::over(Mode::Headless, made).await).await;
+            let other = Session {
+                handle: "other1".into(),
+                ..session_row(BOSS, Mode::Headless, status)
+            };
+            insert_row(&rig.d, &other);
+            rig.d.codex_accounts.still_out(BOSS);
+            let _rig = all_out_with(rig, ["A", "B", "C"]).await;
+            assert_eq!(pushed(&rx).is_some(), told, "{status:?}");
+        }
+    }
+
     /// A message that was to go again on another account and does not is told as failed after all.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_message_that_is_given_up_is_told() {
@@ -7907,7 +7928,7 @@ mod tests {
         rig.a.saved = serde_json::from_str(&rig.a.saved.json()).unwrap();
         (rig.a.recover, rig.a.driver) = (None, attached(1));
         for told in [true, false] {
-            rig.a.account_cut_off(&rig.d);
+            rig.a.end_replay(&rig.d).await;
             assert_eq!(failed(pushed(&rx)), told, "once");
         }
         assert!(lines(&rig).contains("send the message again"));
