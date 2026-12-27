@@ -93,15 +93,6 @@ flutter:
         - asset: assets/fonts/jetbrains-mono/JetBrainsMonoNL-BoldItalic.ttf
           weight: 700
           style: italic
-    - family: VT323
-      fonts:
-        - asset: assets/fonts/vt323/VT323-Regular.ttf
-    - family: Schibsted Grotesk
-      fonts:
-        - asset: assets/fonts/schibsted-grotesk/SchibstedGrotesk-Variable.ttf
-    - family: Kaushan Script
-      fonts:
-        - asset: assets/fonts/kaushan-script/KaushanScript-Regular.ttf
 
 # App icon and launch screen from assets/brand (FEMME's mark, rendered from assets/logo.svg by
 # the brand.py in mobile/ci). Regenerate with `dart run flutter_launcher_icons` and
