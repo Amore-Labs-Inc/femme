@@ -128,7 +128,10 @@ void main() {
       ),
     );
     expect(find.byKey(const ValueKey('waits')), findsOneWidget);
-    expect(find.text('blocked asks'), findsOneWidget);
+    expect(
+      find.textContaining('blocked asks', findRichText: true),
+      findsOneWidget,
+    );
     expect(find.text('Fold it into one lesson?'), findsOneWidget);
     expect(find.text('yes, fold it'), findsOneWidget);
     expect(find.text('no, keep two'), findsOneWidget);

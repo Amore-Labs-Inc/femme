@@ -255,6 +255,14 @@ Future<void> show(
 const settled = Duration(milliseconds: 750);
 
 final card = find.byKey(const ValueKey('waits'));
+
+/// The card's top line (who asks, and for a command what for), without its small arrow.
+Finder topLine(String words) => find.byWidgetPredicate(
+  (w) =>
+      w is Text &&
+      w.key == const ValueKey('waits-who') &&
+      w.textSpan?.toPlainText(includePlaceholders: false) == words,
+);
 final went = find.byKey(const ValueKey('waits-went'));
 final retry = find.byKey(const ValueKey('waits-retry'));
 Finder answerAt(int i) => find.byKey(ValueKey('answer-$i'));
@@ -517,6 +525,77 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
+  testWidgets('answers that say what they mean are rows, nothing of it cut', (
+    t,
+  ) async {
+    // as the box sends the answers of a question the agent asks: `Label — description`
+    const late =
+        'only after four, and the printer is away until then, so the posters '
+        'would come a day late and the hall has to be asked again';
+    final store = one()
+      ..apply(
+        msg(
+          question(
+            sid,
+            30,
+            ask('toolu_01ABC', 'Which day for the show?', [
+              'Monday — the hall is free all day',
+              'Tuesday — $late',
+              'Later',
+            ]),
+          ),
+        ),
+      );
+    final link = _Link();
+    await show(t, store, link);
+
+    expect(find.text('Monday'), findsOneWidget);
+    expect(find.text('the hall is free all day'), findsOneWidget);
+    final means = t.widget<Text>(find.byKey(const ValueKey('answer-1-means')));
+    expect(means.data, late);
+    expect(means.maxLines, isNull, reason: 'one tap answers: it is read whole');
+    expect(find.text('Later'), findsOneWidget);
+    expect(find.byKey(const ValueKey('answer-2-means')), findsNothing);
+    for (final i in [0, 1, 2]) {
+      expect(t.getSize(answerAt(i)).height, greaterThanOrEqualTo(44));
+    }
+    // a row is as wide as the card, so nothing stands beside it to be hit by mistake
+    expect(t.getSize(answerAt(0)).width, t.getSize(answerAt(2)).width);
+
+    await t.ensureVisible(answerAt(1));
+    await t.tap(answerAt(1));
+    await t.pump();
+    expect(
+      link.sent.single,
+      Req.answerQuestion(sid, 'toolu_01ABC', Answer.option(1)),
+    );
+    await t.pump();
+    expect(wentText(t), 'Tuesday · sent');
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a description that only repeats its answer is left out', (
+    t,
+  ) async {
+    final store = one()
+      ..apply(
+        msg(
+          question(
+            sid,
+            30,
+            ask('toolu_01ABC', 'Fold the two into one?', ['Yes — yes', 'No']),
+          ),
+        ),
+      );
+    await show(t, store, _Link());
+    expect(find.text('Yes'), findsOneWidget);
+    expect(find.text('Yes — yes'), findsNothing);
+    expect(find.byKey(const ValueKey('answer-0-means')), findsNothing);
+    // nothing to explain: the round buttons, side by side
+    expect(t.getTopLeft(answerAt(0)).dy, t.getTopLeft(answerAt(1)).dy);
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets('a refused answer is not sent; Try again sends it once more', (
     t,
   ) async {
@@ -643,7 +722,7 @@ void main() {
         ),
       );
     await show(t, store, _Link());
-    expect(find.text('first asks'), findsOneWidget);
+    expect(topLine('first asks'), findsOneWidget);
     expect(find.text('Asked first?'), findsOneWidget);
     expect(find.text('Asked later?'), findsNothing);
     expect(find.text('1 more'), findsOneWidget);
@@ -655,7 +734,7 @@ void main() {
       ..apply(msg(leave('git push origin main', ['Allow', 'Deny'])));
     final link = _Link();
     await show(t, store, link);
-    expect(find.text('blocked · Allow Bash?'), findsOneWidget);
+    expect(topLine('blocked · Allow Bash?'), findsOneWidget);
     expect(find.text('git push origin main'), findsOneWidget);
     expect(find.byKey(const ValueKey('waits-read')), findsNothing);
     for (final i in [0, 1]) {
@@ -801,8 +880,9 @@ void main() {
       await show(t, store, link);
       expect(find.text(command), findsOneWidget, reason: 'both lines');
       // the question has said what it is for: once, in the top line, and whole
-      expect(find.textContaining('Allow $about?'), findsOneWidget);
-      expect(find.textContaining(about), findsOneWidget);
+      expect(topLine('blocked · Allow $about?'), findsOneWidget);
+      expect(find.textContaining(about), findsOneWidget, reason: 'not twice');
+      expect(t.widget<Text>(topLine('blocked · Allow $about?')).maxLines, 2);
       expect(find.byKey(const ValueKey('waits-about')), findsNothing);
       expect(find.text('Allow'), findsOneWidget);
       expect(find.text('Deny'), findsOneWidget);
@@ -986,7 +1066,7 @@ void main() {
       );
     final link = _Link();
     await show(t, store, link);
-    expect(find.text('blocked has a plan'), findsOneWidget);
+    expect(topLine('blocked has a plan'), findsOneWidget);
     expect(find.text('Open plan'), findsOneWidget);
     expect(find.text('Approve'), findsNothing);
     expect(answerAt(0), findsNothing);

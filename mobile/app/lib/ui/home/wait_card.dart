@@ -7,8 +7,21 @@ import 'shapes.dart';
 /// Where an answer he tapped is: on its way, with the box, or not gone.
 enum AnswerPhase { sending, sent, failed }
 
+/// An answer as the agent wrote it, `Label — what it means`, taken apart. A description that is
+/// empty or only repeats the label says nothing and is left out.
+(String label, String? detail) answerParts(String option) {
+  final dash = option.indexOf(' — ');
+  if (dash < 0) return (option, null);
+  final label = option.substring(0, dash).trim();
+  final detail = option.substring(dash + 3).trim();
+  if (label.isEmpty) return (option, null);
+  final says = detail.isNotEmpty && detail.toLowerCase() != label.toLowerCase();
+  return (label, says ? detail : null);
+}
+
 /// The one thing that waits, in the app's soft shape: who asks, the question in a few lines, its
-/// answers as round buttons. One tap answers, at once: no hold and no undo. Then the card says
+/// answers as round buttons, or as rows when they come with what each one means (one tap answers
+/// for real, so that must be readable here). One tap answers, at once: no hold and no undo. Then the card says
 /// where the answer is ([phase]), with `Try again` when it did not go. The top line opens the chat
 /// (long questions are read there); the question itself stays text, so it can be selected.
 class WaitCard extends StatelessWidget {
@@ -140,29 +153,34 @@ class WaitCard extends StatelessWidget {
                   minimumSize: const Size(44, 44),
                   alignment: Alignment.centerLeft,
                   onPressed: onOpen,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Flexible(
-                        child: Text(
-                          who,
-                          // a question worded in a sentence is read whole
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w600,
-                            color: ink,
+                  // the small arrow follows the last word, also on a second line
+                  child: Text.rich(
+                    key: const ValueKey('waits-who'),
+                    semanticsLabel: who,
+                    TextSpan(
+                      text: who,
+                      children: [
+                        WidgetSpan(
+                          alignment: PlaceholderAlignment.middle,
+                          child: Padding(
+                            padding: const EdgeInsets.only(left: 4),
+                            child: Icon(
+                              CupertinoIcons.chevron_right,
+                              size: 13,
+                              color: muted,
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 4),
-                      Icon(
-                        CupertinoIcons.chevron_right,
-                        size: 13,
-                        color: muted,
-                      ),
-                    ],
+                      ],
+                    ),
+                    // a question worded in a sentence is read whole
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: ink,
+                    ),
                   ),
                 ),
               ),
@@ -221,22 +239,36 @@ class WaitCard extends StatelessWidget {
                   ),
                 ] else if (body == null && (options.isNotEmpty || other)) ...[
                   const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    children: [
-                      for (final (i, o) in options.indexed)
-                        if (!apart.contains(i)) _answer(i, o),
-                      // with no answer drawn the way to the rest must still say what it is
-                      if (other)
-                        Pill(
-                          options.isEmpty
-                              ? 'Answer in the chat'
-                              : 'Something else…',
-                          onPressed: onOpen,
+                  if (_explained) ...[
+                    // answers that say what they mean: a row each, nothing of it cut
+                    for (final (i, o) in options.indexed)
+                      if (!apart.contains(i))
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: _row(context, i, o),
                         ),
-                    ],
-                  ),
+                    if (other)
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Pill('Something else…', onPressed: onOpen),
+                      ),
+                  ] else
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        for (final (i, o) in options.indexed)
+                          if (!apart.contains(i)) _answer(i, o),
+                        // with no answer drawn the way to the rest must still say what it is
+                        if (other)
+                          Pill(
+                            options.isEmpty
+                                ? 'Answer in the chat'
+                                : 'Something else…',
+                            onPressed: onOpen,
+                          ),
+                      ],
+                    ),
                   for (final (i, o) in options.indexed)
                     if (apart.contains(i)) ...[
                       Container(
@@ -258,12 +290,60 @@ class WaitCard extends StatelessWidget {
     );
   }
 
+  /// One of the answers on the card says what it means: then they are rows, not round buttons.
+  bool get _explained => options.indexed.any(
+    (e) => !apart.contains(e.$1) && answerParts(e.$2).$2 != null,
+  );
+
   Widget _answer(int i, String o) => Pill(
-    o,
+    answerParts(o).$1,
     key: ValueKey('answer-$i'),
     outlined: true,
     onPressed: onAnswer == null || !armed ? null : () => onAnswer!(i),
   );
+
+  /// An answer with what it means under it, as wide as the card and as long as it is.
+  Widget _row(BuildContext context, int i, String o) {
+    final (label, detail) = answerParts(o);
+    final on = onAnswer != null && armed;
+    final ink = FemmeColors.inkC.resolveFrom(context);
+    final muted = FemmeColors.mutedC.resolveFrom(context);
+    return CupertinoButton(
+      key: ValueKey('answer-$i'),
+      padding: EdgeInsets.zero,
+      minimumSize: const Size(44, 44),
+      onPressed: on ? () => onAnswer!(i) : null,
+      child: Container(
+        width: double.infinity,
+        constraints: const BoxConstraints(minHeight: 44),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        decoration: softBox(context, radius: 16, lifted: false),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w500,
+                color: on ? ink : muted,
+              ),
+            ),
+            if (detail != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(
+                  detail,
+                  key: ValueKey('answer-$i-means'),
+                  style: TextStyle(fontSize: 14, height: 1.3, color: muted),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 
   /// In place of the answers once one was tapped: `Allow · sending…`, `Allow · sent`, or
   /// `Allow · not sent` with `Try again`. Said aloud as it changes.
@@ -274,7 +354,7 @@ class WaitCard extends StatelessWidget {
       AnswerPhase.sent => 'sent',
       AnswerPhase.failed => 'not sent',
     };
-    final line = chosen == null ? where : '$chosen · $where';
+    final line = chosen == null ? where : '${answerParts(chosen!).$1} · $where';
     return ConstrainedBox(
       constraints: const BoxConstraints(minHeight: 44),
       child: Row(
