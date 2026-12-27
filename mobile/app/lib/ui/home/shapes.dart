@@ -91,6 +91,7 @@ class Pill extends StatelessWidget {
     required this.onPressed,
     this.leading,
     this.note,
+    this.shortNote,
     this.outlined = false,
     this.chevron = false,
   });
@@ -98,6 +99,10 @@ class Pill extends StatelessWidget {
 
   /// Quiet words after [label] (`Opus` then `medium`).
   final String? note;
+
+  /// What stands for [note] where there is no room for all of it (the model without its
+  /// effort): shown whole too, or not at all.
+  final String? shortNote;
   final Widget? leading;
   final VoidCallback? onPressed;
 
@@ -112,27 +117,46 @@ class Pill extends StatelessWidget {
     final quiet = note;
     if (quiet == null || quiet.isEmpty) return _pill(context, null);
     // The quiet words (model, effort) are shown whole or not at all: cut to `opu…` they say
-    // nothing, and they take the room the name needs.
+    // nothing, and they take the room the name needs. Where all of them do not fit, the
+    // shorter ones (the model alone) are tried before none.
     return LayoutBuilder(
       builder: (context, box) {
         final base = DefaultTextStyle.of(context).style;
-        final wide = (TextPainter(
-          text: TextSpan(
-            text: label,
-            style: base.merge(
-              const TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
-            ),
-            children: [
-              TextSpan(text: '  $quiet', style: const TextStyle(fontSize: 14)),
-            ],
-          ),
-          textDirection: TextDirection.ltr,
-          textScaler: MediaQuery.textScalerOf(context),
-          maxLines: 1,
-        )..layout()).width;
+        final scaler = MediaQuery.textScalerOf(context);
         // the pill's own padding, its picture and its small arrow
         final beside = 28 + (leading == null ? 0 : 30) + (chevron ? 16 : 0);
-        return _pill(context, wide + beside <= box.maxWidth ? quiet : null);
+        bool fits(String words) =>
+            (TextPainter(
+                  text: TextSpan(
+                    text: label,
+                    style: base.merge(
+                      const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    children: [
+                      TextSpan(
+                        text: '  $words',
+                        style: const TextStyle(fontSize: 14),
+                      ),
+                    ],
+                  ),
+                  textDirection: TextDirection.ltr,
+                  textScaler: scaler,
+                  maxLines: 1,
+                )..layout()).width +
+                beside <=
+            box.maxWidth;
+        final short = shortNote;
+        return _pill(
+          context,
+          fits(quiet)
+              ? quiet
+              : short != null && short.isNotEmpty && fits(short)
+              ? short
+              : null,
+        );
       },
     );
   }

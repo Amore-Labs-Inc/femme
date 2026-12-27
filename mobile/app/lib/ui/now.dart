@@ -5,7 +5,12 @@ import 'package:flutter/cupertino.dart';
 import '../net/models.dart' hide Row;
 import '../net/rpc.dart';
 import '../state/chat.dart'
-    show ChatController, ReplyHold, mayHaveArrived, modelAndEffort;
+    show
+        ChatController,
+        ReplyHold,
+        mayHaveArrived,
+        modelAndEffort,
+        modelBesideEffort;
 import '../state/org.dart';
 import '../state/store.dart';
 import 'chat/attachments.dart';
@@ -682,6 +687,10 @@ class _NowTabState extends State<NowTab> {
                               : who.title,
                           key: const ValueKey('ask-who'),
                           note: model,
+                          // the model alone where it and the effort do not both fit
+                          shortNote: seat == null
+                              ? null
+                              : modelBesideEffort(seat.model, seat.effort),
                           chevron: people.length > 1,
                           leading: Figure(
                             look: seat?.look,
