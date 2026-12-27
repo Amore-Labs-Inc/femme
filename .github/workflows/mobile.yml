@@ -80,8 +80,8 @@ jobs:
           path: mobile/app/build/ios/iphoneos/femme-ios-unsigned.ipa
 
   # Proof that the APK runs on Android: boot an emulator (KVM on the Linux runner), install the
-  # release APK, seed the pairing (host + the `ci-emulator` device token from the repo secret),
-  # launch, screenshot every tab. Screens land in the `femme-android-screens` artifact.
+  # release APK, launch it unpaired, screenshot the start screen (`femme-android-screens`).
+  # Public repo: CI never pairs with a real FEMME server, and no token reaches these jobs.
   android-emulator:
     runs-on: ubuntu-24.04
     needs: android
@@ -97,8 +97,6 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - uses: reactivecircus/android-emulator-runner@v2
-        env:
-          FEMME_CI_TOKEN: ${{ secrets.FEMME_CI_TOKEN }}
         with:
           api-level: 34
           target: default
@@ -136,9 +134,8 @@ jobs:
         with:
           name: femme-ios-simulator-app
           path: mobile/app/build/ios/femme-ios-simulator.zip
-      - name: boot, install, pair, screenshot
-        env:
-          FEMME_CI_TOKEN: ${{ secrets.FEMME_CI_TOKEN }}
+      # Unpaired, like the Android job: no host, no token, no real data in the screens or log.
+      - name: boot, install, screenshot
         run: |
           set -eux
           bundle=org.exposureai.femmeMobile
@@ -146,21 +143,11 @@ jobs:
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
           xcrun simctl install "$udid" mobile/app/build/ios/iphonesimulator/Runner.app
-          # The app's defaults live in its container (created on first launch), not in the
-          # simulator's global domain: launch once, quit, then write the container's plist.
-          xcrun simctl launch "$udid" "$bundle" && sleep 20 && xcrun simctl terminate "$udid" "$bundle"
-          plist="$(xcrun simctl get_app_container "$udid" "$bundle" data)/Library/Preferences/$bundle.plist"
-          xcrun simctl spawn "$udid" defaults write "$plist" flutter.host -string femme.exposureai.org
-          xcrun simctl spawn "$udid" defaults write "$plist" flutter.token -string "$FEMME_CI_TOKEN"
-          xcrun simctl spawn "$udid" defaults write "$plist" flutter.client_instance -int 222222222222
-          xcrun simctl spawn "$udid" defaults read "$plist" flutter.host
           mkdir -p screens
           xcrun simctl launch "$udid" "$bundle"
           # a debug build on a software-rendered simulator takes a while to compile its shaders
           sleep 75
-          xcrun simctl io "$udid" screenshot screens/01-now.png
-          sleep 30
-          xcrun simctl io "$udid" screenshot screens/02-now-later.png
+          xcrun simctl io "$udid" screenshot screens/01-start.png
           xcrun simctl spawn "$udid" log show --last 2m --predicate 'process == "Runner"' --style compact > screens/runner.log || true
       - uses: actions/upload-artifact@v4
         with:
