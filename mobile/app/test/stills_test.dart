@@ -79,7 +79,11 @@ void main() {
     t.view
       ..devicePixelRatio = ratio
       ..physicalSize = size * ratio
-      ..padding = const FakeViewPadding(top: 59 * ratio, bottom: 34 * ratio)
+      // with the keyboard up the phone gives no room for the home bar: the keyboard covers it
+      ..padding = FakeViewPadding(
+        top: 59 * ratio,
+        bottom: keyboard > 0 ? 0 : 34 * ratio,
+      )
       ..viewPadding = const FakeViewPadding(top: 59 * ratio, bottom: 34 * ratio)
       ..viewInsets = FakeViewPadding(bottom: keyboard * ratio);
     t.platformDispatcher.textScaleFactorTestValue = text;
@@ -211,5 +215,19 @@ void main() {
     await t.drag(find.byType(TranscriptView), const Offset(0, 330));
     await t.pump(const Duration(milliseconds: 300));
     await save(t, '6-chat');
+  });
+
+  testWidgets('6b the chat, its box in focus', skip: skip, (t) async {
+    await show(t, made(quiet: true, talk: true), keyboard: 336);
+    await t.tap(find.byKey(const ValueKey('home-menu')));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    await t.tap(find.byKey(const ValueKey('menu-desk')));
+    for (var i = 0; i < 4; i++) {
+      await t.pump(const Duration(milliseconds: 300));
+    }
+    await t.tap(find.byType(CupertinoTextField).last);
+    await t.pump(const Duration(milliseconds: 400));
+    await save(t, '6b-chat-box');
   });
 }
