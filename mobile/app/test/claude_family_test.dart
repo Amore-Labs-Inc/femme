@@ -55,6 +55,10 @@ class FamilyBox extends Link {
         'body': list ?? 'not found',
       });
     }
+    // nothing else of the board is on this box (the managers and offers, for one)
+    if (r.containsKey('BoardApi')) {
+      return const Resp('BoardApi', {'status': 404, 'body': 'not found'});
+    }
     throw const FemmeError('BadRequest', 'not in this test');
   }
 }
