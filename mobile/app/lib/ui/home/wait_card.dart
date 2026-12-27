@@ -1,0 +1,272 @@
+import 'package:flutter/cupertino.dart';
+
+import '../box/reveal.dart' show SelectText;
+import '../theme.dart';
+import 'shapes.dart';
+
+/// Where an answer he tapped is: on its way, with the box, or not gone.
+enum AnswerPhase { sending, sent, failed }
+
+/// The one thing that waits, in the app's soft shape: who asks, the question in a few lines, its
+/// answers as round buttons. One tap answers, at once: no hold and no undo. Then the card says
+/// where the answer is ([phase]), with `Try again` when it did not go. The top line opens the chat
+/// (long questions are read there); the question itself stays text, so it can be selected.
+class WaitCard extends StatelessWidget {
+  const WaitCard({
+    super.key,
+    required this.who,
+    required this.onOpen,
+    this.prompt,
+    this.code = false,
+    this.whole = false,
+    this.options = const [],
+    this.onAnswer,
+    this.apart = const {},
+    this.other = false,
+    this.phase,
+    this.chosen,
+    this.onRetry,
+    this.more = 0,
+    this.note,
+    this.body,
+  });
+
+  /// `Desk asks`.
+  final String who;
+
+  /// The question; null when the phone has none to show.
+  final String? prompt;
+
+  /// [prompt] is a command: it is set as code.
+  final bool code;
+
+  /// The answers are offered only while all of [prompt] shows: one that is cut (a long command)
+  /// gets `Open request` in their place, and is answered in the chat, where all of it is.
+  final bool whole;
+
+  /// The answers the agent gave, as they came; only these.
+  final List<String> options;
+  final void Function(int i)? onAnswer;
+
+  /// There are more answers than shown, or words of his own are allowed: those are in the chat.
+  final bool other;
+
+  /// Answers that stand on a row of their own under a hair line (`Always allow`): as much one
+  /// tap as the others, and not to be hit by a thumb that meant the one beside it.
+  final Set<int> apart;
+
+  /// An answer was tapped: this is where it is, [chosen] is its words, [onRetry] sends it again.
+  final AnswerPhase? phase;
+  final String? chosen;
+  final VoidCallback? onRetry;
+
+  /// How many more wait behind this one.
+  final int more;
+
+  /// A quiet line in place of a question (`waiting on you`).
+  final String? note;
+
+  /// In place of [prompt] and [options]: a question with its own controls (several to tick).
+  final Widget? body;
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final ink = FemmeColors.inkC.resolveFrom(context);
+    final words = code
+        ? TextStyle(
+            fontFamily: monoFamily,
+            fontFamilyFallback: monoFallback,
+            fontSize: 15,
+            height: 1.35,
+            color: ink,
+          )
+        : TextStyle(fontSize: 17, height: 1.3, color: ink);
+    final scaler = MediaQuery.textScalerOf(context);
+    return LayoutBuilder(
+      builder: (context, box) {
+        // the card's own padding: 16 left, 8 + 8 right
+        final cut =
+            whole &&
+            prompt != null &&
+            (TextPainter(
+              text: TextSpan(text: prompt, style: words),
+              textDirection: TextDirection.ltr,
+              textScaler: scaler,
+              maxLines: _lines,
+            )..layout(maxWidth: box.maxWidth - 34)).didExceedMaxLines;
+        return _card(context, words, cut);
+      },
+    );
+  }
+
+  /// How many lines of a question the card shows.
+  static const _lines = 3;
+
+  Widget _card(BuildContext context, TextStyle words, bool cut) {
+    final ink = FemmeColors.inkC.resolveFrom(context);
+    final muted = FemmeColors.mutedC.resolveFrom(context);
+    return Container(
+      key: const ValueKey('waits'),
+      decoration: softBox(context, radius: 24),
+      padding: const EdgeInsets.fromLTRB(16, 2, 8, 12),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: CupertinoButton(
+                  key: const ValueKey('waits-open'),
+                  padding: EdgeInsets.zero,
+                  minimumSize: const Size(44, 44),
+                  alignment: Alignment.centerLeft,
+                  onPressed: onOpen,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          who,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: ink,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Icon(
+                        CupertinoIcons.chevron_right,
+                        size: 13,
+                        color: muted,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (more > 0)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Text(
+                    '$more more',
+                    style: TextStyle(fontSize: 14, color: muted),
+                  ),
+                ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (body != null)
+                  body!
+                else if (prompt != null)
+                  // three lines at most: the top line opens the whole of it
+                  SelectText(
+                    prompt!,
+                    maxLines: _lines,
+                    overflow: TextOverflow.ellipsis,
+                    style: words,
+                  )
+                else if (note != null)
+                  Text(note!, style: TextStyle(fontSize: 16, color: muted)),
+                if (body == null && phase != null) ...[
+                  const SizedBox(height: 10),
+                  _went(context),
+                ] else if (body == null && cut) ...[
+                  const SizedBox(height: 10),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Pill(
+                      'Open request',
+                      key: const ValueKey('waits-read'),
+                      outlined: true,
+                      onPressed: onOpen,
+                    ),
+                  ),
+                ] else if (body == null && (options.isNotEmpty || other)) ...[
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      for (final (i, o) in options.indexed)
+                        if (!apart.contains(i)) _answer(i, o),
+                      if (other) Pill('Something else…', onPressed: onOpen),
+                    ],
+                  ),
+                  for (final (i, o) in options.indexed)
+                    if (apart.contains(i)) ...[
+                      Container(
+                        height: 1,
+                        margin: const EdgeInsets.symmetric(vertical: 8),
+                        color: FemmeColors.lineC.resolveFrom(context),
+                      ),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: _answer(i, o),
+                      ),
+                    ],
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _answer(int i, String o) => Pill(
+    o,
+    key: ValueKey('answer-$i'),
+    outlined: true,
+    onPressed: onAnswer == null ? null : () => onAnswer!(i),
+  );
+
+  /// In place of the answers once one was tapped: `Allow · sending…`, `Allow · sent`, or
+  /// `Allow · not sent` with `Try again`. Said aloud as it changes.
+  Widget _went(BuildContext context) {
+    final failed = phase == AnswerPhase.failed;
+    final where = switch (phase!) {
+      AnswerPhase.sending => 'sending…',
+      AnswerPhase.sent => 'sent',
+      AnswerPhase.failed => 'not sent',
+    };
+    final line = chosen == null ? where : '$chosen · $where';
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 44),
+      child: Row(
+        children: [
+          Expanded(
+            child: Semantics(
+              liveRegion: true,
+              child: Text(
+                line,
+                key: const ValueKey('waits-went'),
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: failed ? FontWeight.w600 : FontWeight.w400,
+                  color: (failed ? FemmeColors.inkC : FemmeColors.mutedC)
+                      .resolveFrom(context),
+                ),
+              ),
+            ),
+          ),
+          if (failed && onRetry != null)
+            Pill(
+              'Try again',
+              key: const ValueKey('waits-retry'),
+              outlined: true,
+              onPressed: onRetry,
+            ),
+        ],
+      ),
+    );
+  }
+}
