@@ -44,6 +44,15 @@ pub(crate) fn wrote(d: &Daemon, sid: Sid, text: &str) {
     });
 }
 
+/// Whether `op` is a message that an offer moves.
+pub(crate) fn moves(d: &Daemon, op: Option<OpId>) -> bool {
+    let Some(op) = op.map(|op| op.to_string()) else {
+        return false;
+    };
+    let is_it = |o: &Offer| o.kept.as_ref().is_some_and(|k| k.op == op);
+    d.org.read(|st| st.offers.iter().any(is_it))
+}
+
 /// Whether the item is such a word: it was no message to the agent, and began no turn.
 pub(super) fn is_answer(i: &Item) -> bool {
     let body = || serde_json::from_str::<Value>(i.body.as_deref()?).ok();

@@ -571,6 +571,7 @@ impl Daemon {
             ));
         };
         let r = head.prompt_as(&text, PromptHow::Queue, echo, None).await;
+        let r = r.and_then(|r| r);
         if r.is_err() {
             if let Err(e) = flip(ItemStatus::Failed, None) {
                 tracing::warn!(%sid, item_id, %e, "resent message not marked missed again");

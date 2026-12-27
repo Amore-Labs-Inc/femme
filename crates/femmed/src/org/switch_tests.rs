@@ -34,6 +34,8 @@ pub(super) struct Lead {
     pub busy: Arc<Mutex<Option<usize>>>,
     /// Set: the agent takes messages and does not read them yet.
     unread: Arc<Mutex<bool>>,
+    /// Set: whoever hands the agent its messages ends over the next one, once the agent has it.
+    dies: Arc<Mutex<bool>>,
     /// Set: its chat gave up, and so many times more it does not start.
     stopped: Arc<Mutex<Option<usize>>>,
     /// How often its chat was started again.
@@ -130,6 +132,7 @@ impl Lead {
             down: Arc::default(),
             busy: Arc::default(),
             unread: Arc::default(),
+            dies: Arc::default(),
             stopped: Arc::default(),
             starts: Arc::default(),
         };
@@ -148,7 +151,7 @@ impl Lead {
             up.upgrade().unwrap().update(sid, idle)?;
             Ok(())
         };
-        let stopped = lead.stopped.clone();
+        let (stopped, dies) = (lead.stopped.clone(), lead.dies.clone());
         let on = move |text, echo: Option<String>, before| {
             if stopped.lock().unwrap().is_some() {
                 return Err(CoreError::Busy);
@@ -181,6 +184,8 @@ impl Lead {
                 })?;
             }
             got.lock().unwrap().push(Got { text, before });
+            let ends = *dies.lock().unwrap();
+            assert!(!ends, "as the test wants it: no word comes back");
             Ok(())
         };
         d.sessions.set_head(sid, Head::stand_in(on, start));
@@ -202,6 +207,12 @@ impl Lead {
 
     pub fn starts(&self) -> usize {
         *self.starts.lock().unwrap()
+    }
+
+    /// The agent gets the next message and has not read it yet when all word from its chat ends.
+    pub fn dies(&self) {
+        *self.unread.lock().unwrap() = true;
+        *self.dies.lock().unwrap() = true;
     }
 
     /// Not ready from now on: a message is tried again every second.
@@ -385,6 +396,11 @@ impl Pair {
             astra,
             dir,
         }
+    }
+
+    /// Another agent behind the chat `sid`.
+    pub fn attends(&self, sid: Sid) -> Lead {
+        Lead::attend(&self.d, sid)
     }
 
     /// The manager of the desk, who has a chat from now on.

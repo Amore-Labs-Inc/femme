@@ -324,22 +324,27 @@ impl Head {
         answer.await.map_err(|_| gone())?
     }
 
-    /// A prompt for the agent, echoed by it under `id` when it takes one.
+    /// A prompt for the agent, echoed by it under `id` when it takes one. The outer error: the actor
+    /// ended over it, and nobody can tell whether the agent has it.
     pub(crate) async fn prompt_as(
         &self,
         text: &str,
         how: PromptHow,
         id: Option<String>,
         before: Option<String>,
-    ) -> Result<(), CoreError> {
-        self.call(|reply| Cmd::Prompt {
+    ) -> Result<Result<(), CoreError>, CoreError> {
+        let (reply, answer) = oneshot::channel();
+        let cmd = Cmd::Prompt {
             text: text.into(),
             how,
             id,
             before,
             reply,
-        })
-        .await
+        };
+        if self.tx.send(cmd).await.is_err() {
+            return Ok(Err(gone()));
+        }
+        answer.await.map_err(|_| gone())
     }
 
     async fn start_again(&self) -> Result<(), CoreError> {

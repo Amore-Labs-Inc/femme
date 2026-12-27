@@ -1043,7 +1043,10 @@ impl Daemon {
             let saved = self.save_prompt(&s, text, op)?;
             let echo = saved.as_ref().and_then(|v| v.echo.clone());
             let r = head.prompt_as(text, how, echo, before).await;
-            if let (Err(_), Some(v)) = (&r, &saved) {
+            // the agent may have it, and the next Go looks for the row
+            let stays = r.is_err() && crate::org::word::moves(self, op);
+            let r = r.and_then(|r| r);
+            if let (Err(_), Some(v), false) = (&r, &saved, stays) {
                 self.unsave(s.id, &v.item_id);
             }
             return r;

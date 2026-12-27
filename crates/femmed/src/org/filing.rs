@@ -4,13 +4,13 @@
 use std::time::Duration;
 
 use femme_proto::state::{Agent, ItemKind};
-use femme_proto::Sid;
+use femme_proto::{OpId, Sid};
 use serde_json::{json, Value};
 
 use super::rounds::{oops, ready, say, send};
 use super::solo::Talk;
 use super::turns::text_of;
-use super::{at, bad, new_id, Offer, Round, Said, State};
+use super::{at, bad, new_id, Kept, Offer, Round, Said, State};
 use crate::core::Core;
 use crate::daemon::Daemon;
 use crate::session::{find_on_path, gateway_env};
@@ -371,11 +371,9 @@ impl Drop for Taken<'_> {
         if self.done {
             return;
         }
-        let kept = self.o.kept.take();
         self.d.org.change(|st| {
             if let Some(o) = st.offers.iter_mut().find(|o| o.id == self.o.id) {
                 o.taken = false;
-                o.kept = kept;
             }
         });
     }
@@ -383,7 +381,7 @@ impl Drop for Taken<'_> {
 
 /// The user pressed Go or Stay. One that fails leaves the offer open, to be answered again.
 pub(super) async fn answer(d: &Daemon, id: &str, go: bool) -> Said {
-    let mut taken = Taken::take(d, id)?;
+    let taken = Taken::take(d, id)?;
     let o = taken.o.clone();
     if !go {
         if o.asked {
@@ -412,16 +410,27 @@ pub(super) async fn answer(d: &Daemon, id: &str, go: bool) -> Said {
     // nothing is stopped here before there is somebody to go to
     ready(d, &o.to).await?;
     let mut stopped = false;
-    if taken.o.kept.is_none() {
-        // before it is stopped: a message still on its way is not in the chat
-        let (talk, works) = leave(d, o.from).await;
-        stopped = works;
-        taken.o.kept = Some(match talk {
-            Some(t) => (t.text, t.blobs),
-            None => (last_words(d, o.from), Vec::new()),
-        });
-    }
-    let (said, blobs) = taken.o.kept.clone().unwrap_or_default();
+    let kept = match o.kept {
+        Some(kept) => kept,
+        None => {
+            // before it is stopped: a message still on its way is not in the chat
+            let (talk, works) = leave(d, o.from).await;
+            stopped = works;
+            let (text, blobs) = match talk {
+                Some(t) => (t.text, t.blobs),
+                None => (last_words(d, o.from), Vec::new()),
+            };
+            let op = OpId::new().to_string();
+            let kept = Kept { text, blobs, op };
+            // before it is sent: whatever ends the sending, the next Go knows the id
+            d.org.change(|st| {
+                if let Some(o) = st.offers.iter_mut().find(|o| o.id == id) {
+                    o.kept = Some(kept.clone());
+                }
+            });
+            kept
+        }
+    };
     let note = format!(
         "{MOVED} from chat {} \"{}\": {}. `femmed read {}` shows what was said there.)",
         from.handle,
@@ -429,7 +438,8 @@ pub(super) async fn answer(d: &Daemon, id: &str, go: bool) -> Said {
         o.why,
         from.handle,
     );
-    let went = say(d, (&o.to, None), &said, blobs, &[], &note, None).await;
+    let (to, op) = ((&*o.to, None), Some(&*kept.op));
+    let went = say(d, to, &kept.text, kept.blobs, &[], &note, op).await;
     let went = went.map_err(|(status, why)| match stopped {
         true => (
             status,

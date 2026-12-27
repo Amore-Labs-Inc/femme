@@ -259,7 +259,7 @@ async fn a_go_that_fails_can_be_said_again() {
     assert_eq!((offers(&p), sent(&p)), (1, None));
     // also by a daemon that was started meanwhile
     let kept = p.d.org.read(|st| st.offers[0].kept.clone()).unwrap();
-    assert_eq!(kept.0, "the lease of the flat");
+    assert_eq!(kept.text, "the lease of the flat");
     let again = p.killed(|_| ());
     assert_eq!(again.d.org.read(|st| st.offers[0].kept.clone()), Some(kept));
 
@@ -268,6 +268,53 @@ async fn a_go_that_fails_can_be_said_again() {
     assert!(desk.nth(1).await.text.starts_with("the lease of the flat"));
     assert_eq!(offers(&p), 0);
     assert_eq!(says(&p, "go").await, None, "moved once");
+}
+
+/// Nobody can tell whether it arrived: the chat has it under its id, and does not get it again.
+#[tokio::test]
+async fn a_message_that_may_have_arrived_is_not_sent_again() {
+    let (p, desk) = pair().await;
+    offered(&p).await;
+    desk.dies();
+    assert!(says(&p, "go").await.unwrap().is_err());
+    assert_eq!((desk.got().len(), offers(&p)), (1, 1));
+    // a chat that is attended again
+    let back = p.attends(desk.sid);
+    assert_eq!(says(&p, "go").await, Some(Ok(())));
+    assert_eq!((back.got().len(), offers(&p)), (0, 0));
+}
+
+/// Any other message is taken back as before: the app that sent it still has the words.
+#[tokio::test]
+async fn an_ordinary_message_leaves_no_second_copy() {
+    let (p, desk) = pair().await;
+    desk.dies();
+    let sent = super::rounds::send(&p.d, desk.sid, "hello", &[], Some(op(9)), None);
+    assert!(sent.await.is_err());
+    let row = super::outbox::row_of(&p.d, desk.sid, &op(9).to_string());
+    assert_eq!(row, None);
+}
+
+/// The same when the daemon dies before it knows that the message arrived.
+#[tokio::test]
+async fn a_message_on_its_way_keeps_its_id_over_a_restart() {
+    let (p, desk) = pair().await;
+    offered(&p).await;
+    desk.is_busy();
+    let id = p.d.org.read(|st| st.offers[0].id.clone());
+    let d = p.d.clone();
+    let first = tokio::spawn(async move { super::filing::answer(&d, &id, true).await });
+    desk.was_asked().await;
+    let again = p.killed(|_| ());
+    first.abort();
+    let there = again.attends(desk.sid);
+    let kept = again.d.org.read(|st| st.offers[0].kept.clone()).unwrap();
+    // it had arrived
+    let body = json!({ "text": kept.text, "op": kept.op });
+    let kind = ItemKind::UserMessage;
+    super::switch_tests::row(&again.d, desk.sid, "arrived", kind, body);
+    assert_eq!(says(&again, "go").await, Some(Ok(())));
+    assert_eq!((there.got().len(), offers(&again)), (0, 0));
 }
 
 /// Two at once, by the card and in words: one moves the message, the other hears of it.

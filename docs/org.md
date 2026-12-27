@@ -41,7 +41,9 @@ an ordinary chat on one model) and a notebook of what the user wants. Every othe
   as always and closes the offer for words: a later `go` is a message too, and only the card still
   answers the offer. Only your own apps answer this way, never another chat.
 - A Go or Stay that fails says why and leaves the offer open, so it can be given again. Nothing is
-  stopped in the old chat before the other one is there to take the message.
+  stopped in the old chat before the other one is there to take the message. The message keeps its id
+  with the offer: when it may have arrived after all, also over a restart, a second Go does not send
+  it twice; it stands in the other chat, with a button to send it again if the agent never got it.
 
 ## People
 

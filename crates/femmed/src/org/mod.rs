@@ -78,9 +78,9 @@ pub(crate) struct Offer {
     /// card's buttons still answer the offer. Also when it is not known.
     #[serde(default = "yes")]
     pub passed: bool,
-    /// The message a Go took out of its chat and could not deliver: the next Go takes this one.
+    /// The message a Go took out of its chat, until it is delivered: the next Go takes this one.
     #[serde(default)]
-    pub kept: Option<(String, Vec<Attachment>)>,
+    pub kept: Option<Kept>,
     /// A Go or Stay is on its way. Not saved: after a restart the offer is open again.
     #[serde(skip)]
     pub taken: bool,
@@ -88,6 +88,15 @@ pub(crate) struct Offer {
 
 fn yes() -> bool {
     true
+}
+
+/// A message on its way to another person.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Kept {
+    pub text: String,
+    pub blobs: Vec<Attachment>,
+    /// What it is sent under, every time: a chat that has it already does not get it again.
+    pub op: String,
 }
 
 /// The user chose to stay: that chat, the person not to offer for a while, and when.
