@@ -405,6 +405,85 @@ async fn go_moves_the_message_the_offer_was_about() {
     assert!(desk.nth(1).await.text.starts_with("the lease of the flat"));
 }
 
+/// Astra has the user's message, which waits for a Codex account, and offered to move them to the desk.
+async fn waiting(until: Option<&str>) -> (Pair, Lead) {
+    let p = Pair::new();
+    let desk = p.desk();
+    p.turn_to("astra").await;
+    p.say("the lease of the flat").await;
+    p.astra.nth(1).await;
+    let from = p.astra.sid.to_string();
+    p.does("move", json!({ "from": from, "to": "desk", "why": WHY }))
+        .await;
+    p.astra.answers("This is the desk's: go or stay?");
+    *p.astra.waits.lock().unwrap() = until.map(str::to_owned);
+    (p, desk)
+}
+
+/// FEMME's newest line in a chat.
+fn line(p: &Pair, sid: femme_proto::Sid) -> String {
+    let page = |c: &rusqlite::Connection| femme_store::items::page_items(c, sid, None, 50);
+    let all = p.d.store.read(page).unwrap().into_iter();
+    let mut ours = all.filter(|i| i.kind == ItemKind::Event);
+    ours.next().map(|i| i.preview).unwrap_or_default()
+}
+
+/// The message runs here once an account has room: a Go, typed or pressed, moves nothing and says why, and
+/// the offer is over.
+#[tokio::test]
+async fn a_message_that_waits_for_an_account_is_not_moved() {
+    let time = "13:16 UTC on Sun 27 Dec, in about 4 hours";
+    let known =
+        "Not moved: this message waits for a Codex account until 13:16 UTC on Sun 27 Dec and \
+                 will be answered here. To ask Desk now, write it there.";
+    let unknown = "Not moved: messages still wait in this chat and will be answered here.";
+    for (until, said) in [(time, known), ("", unknown)] {
+        for typed in [true, false] {
+            let (p, desk) = waiting(Some(until)).await;
+            let sid = p.astra.sid;
+            if typed {
+                assert!(answer(&p.d, sid, "go", op(7)).await.unwrap().is_ok());
+            } else {
+                let id = p.d.org.read(|st| st.offers[0].id.clone());
+                let pressed = super::word::press(&p.d, &id, true).await;
+                assert_eq!(pressed.unwrap_err(), (409, said.to_owned()));
+            }
+            assert_eq!(line(&p, sid), said);
+            assert_eq!(
+                (offers(&p), desk.got().len(), p.astra.got().len()),
+                (0, 0, 1)
+            );
+            // the talk is still theirs here
+            let talks = p.d.org.read(|st| st.left.clone());
+            assert!(talks.is_empty(), "{talks:?}");
+        }
+    }
+}
+
+/// Nothing waits, or not any more: it moves as before, out of a Codex chat too.
+#[tokio::test]
+async fn a_codex_chat_in_which_nothing_waits_moves_its_message() {
+    let (p, desk) = waiting(None).await;
+    let went = answer(&p.d, p.astra.sid, "go", op(7)).await;
+    assert!(went.unwrap().is_ok());
+    assert!(desk.nth(1).await.text.starts_with("the lease of the flat"));
+}
+
+/// It went to both leads, and only the other one's chat waits with it.
+#[tokio::test]
+async fn a_round_of_which_one_side_waits_is_not_moved() {
+    let p = Pair::new();
+    let desk = p.desk();
+    p.say("the lease of the flat").await;
+    p.opus.nth(1).await;
+    p.astra.nth(1).await;
+    offered(&p).await;
+    *p.astra.waits.lock().unwrap() = Some(String::new());
+    assert_eq!(says(&p, "go").await, Some(Ok(())));
+    assert!(line(&p, p.opus.sid).starts_with("Not moved: "));
+    assert_eq!((offers(&p), desk.got().len()), (0, 0));
+}
+
 /// Nobody can tell whether it arrived: the chat has it under its id, and does not get it again.
 #[tokio::test]
 async fn a_message_that_may_have_arrived_is_not_sent_again() {

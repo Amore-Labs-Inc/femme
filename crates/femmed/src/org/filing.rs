@@ -426,6 +426,10 @@ pub(super) async fn answer(d: &Daemon, id: &str, go: bool) -> Said {
     let from = d.session(o.from).map_err(oops)?;
     // nothing is stopped here before there is somebody to go to
     ready(d, &o.to).await?;
+    if let Some(until) = waits(d, o.from, o.at).await {
+        taken.done();
+        return Ok(json!({ "stays": stays_put(d, &o.to, &until) }));
+    }
     let mut stopped = false;
     let kept = match o.kept {
         Some(kept) => kept,
@@ -475,6 +479,40 @@ pub(super) async fn answer(d: &Daemon, id: &str, go: bool) -> Said {
         went["sid"] = json!(sid.to_string());
     }
     Ok(went)
+}
+
+/// Whether the message the user would take along waits for a Codex account, in the chat of `from` or in
+/// its co-lead's when it went to both, and until when: it runs there once there is room, so moved it
+/// would be answered twice.
+async fn waits(d: &Daemon, from: Sid, by: i64) -> Option<String> {
+    let mut sids = d.org.read(|st| {
+        let seats = st.seat_of(from).map(|(p, _)| &p.seats).into_iter();
+        let all = seats.flatten().filter_map(|s| s.sid);
+        all.filter(|s| *s != from).collect::<Vec<_>>()
+    });
+    let text = last_words(d, from, by);
+    sids.retain(|s| last_words(d, *s, by) == text);
+    sids.insert(0, from);
+    for sid in sids {
+        if let Some(until) = d.waits_for_account(sid).await {
+            return Some(until);
+        }
+    }
+    None
+}
+
+/// What the user reads when a waiting message is not moved; `until` is empty when nobody knows.
+fn stays_put(d: &Daemon, to: &str, until: &str) -> String {
+    let until = until.split(", in ").next().unwrap_or_default();
+    if until.is_empty() {
+        return "Not moved: messages still wait in this chat and will be answered here.".into();
+    }
+    let name = d.org.read(|st| st.person(to).map(|p| p.title.clone()));
+    let name = name.as_deref().unwrap_or(to);
+    format!(
+        "Not moved: this message waits for a Codex account until {until} and will be answered here. \
+         To ask {name} now, write it there."
+    )
 }
 
 /// The user goes elsewhere with their message: whoever works on it here stops, both leads if it

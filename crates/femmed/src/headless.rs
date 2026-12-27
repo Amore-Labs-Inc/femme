@@ -295,12 +295,13 @@ pub(crate) struct Head {
 impl Head {
     /// A way in with no actor and no agent behind it: `on` gets each prompt's text, the id it is to
     /// be echoed under and what stood in front of it, and says how handing it over went; `start`
-    /// says how starting a chat that gave up went.
+    /// says how starting a chat that gave up went; `waits` answers [`Daemon::waits_for_account`].
     pub(crate) fn stand_in(
         mut on: impl FnMut(String, Option<String>, Option<String>) -> Result<(), CoreError>
             + Send
             + 'static,
         mut start: impl FnMut() -> Result<(), CoreError> + Send + 'static,
+        waits: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     ) -> Head {
         let (tx, mut rx) = mpsc::channel(8);
         tokio::spawn(async move {
@@ -314,7 +315,7 @@ impl Head {
                         ..
                     } => drop(reply.send(on(text, id, before))),
                     Cmd::StartAgain { reply } => drop(reply.send(start())),
-                    Cmd::Waits { reply } => drop(reply.send(None)),
+                    Cmd::Waits { reply } => drop(reply.send(waits.lock().unwrap().clone())),
                     _ => {}
                 }
             }

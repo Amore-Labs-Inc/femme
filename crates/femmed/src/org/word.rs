@@ -73,9 +73,10 @@ pub(crate) async fn answer(
 ) -> Option<Result<(), CoreError>> {
     let go = reads(text)?;
     let o = open(d, sid)?;
-    if let Err((status, why)) = filing::answer(d, &o.id, go).await {
+    let done = filing::answer(d, &o.id, go).await;
+    if let Err((status, why)) = &done {
         // not while another answer is on its way, nor when the offer went meanwhile
-        if status != 409 && open(d, sid).is_some() {
+        if *status != 409 && open(d, sid).is_some() {
             let (what, word) = match go {
                 true => ("Not moved", "go"),
                 false => ("Not passed on that you stay", "stay"),
@@ -87,9 +88,12 @@ pub(crate) async fn answer(
                 &format!("{what}: {why}. The offer is still open, answer {word} to try again."),
             );
         }
-        return Some(Err(CoreError::Internal(why)));
+        return Some(Err(CoreError::Internal(why.clone())));
     }
-    let note = moved(d, &o);
+    let stays = done
+        .ok()
+        .and_then(|v| Some(v["stays"].as_str()?.to_owned()));
+    let note = stays.unwrap_or_else(|| moved(d, &o));
     let put = d.write_items(|tx, now, out| {
         let body = json!({ "text": text, "op": op.to_string(), "read_at": now, "offer": o.id });
         out.push(tx.put_item(&Item {
@@ -118,12 +122,17 @@ pub(crate) async fn answer(
 }
 
 /// Go or Stay on the card. After a Go the chat says where the message went, as after a typed one: an
-/// app that slept meanwhile did not hear the answer.
+/// app that slept meanwhile did not hear the answer. An error when the message stays, and why: the
+/// app does not go there.
 pub(super) async fn press(d: &Daemon, id: &str, go: bool) -> super::Said {
     let o = d
         .org
         .read(|st| st.offers.iter().find(|o| o.id == id).cloned());
     let went = filing::answer(d, id, go).await?;
+    if let (Some(why), Some(o)) = (went["stays"].as_str(), &o) {
+        say(d, o.from, why);
+        return Err((409, why.to_owned()));
+    }
     if let Some(o) = o.filter(|_| go) {
         say(d, o.from, &moved(d, &o));
     }

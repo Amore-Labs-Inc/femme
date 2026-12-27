@@ -40,6 +40,8 @@ pub(super) struct Lead {
     stopped: Arc<Mutex<Option<usize>>>,
     /// How often its chat was started again.
     starts: Arc<Mutex<usize>>,
+    /// Set: a message waits in its chat for an account, until then.
+    pub waits: Arc<Mutex<Option<String>>>,
 }
 
 pub(super) fn row(d: &Daemon, sid: Sid, id: &str, kind: ItemKind, body: Value) {
@@ -135,6 +137,7 @@ impl Lead {
             dies: Arc::default(),
             stopped: Arc::default(),
             starts: Arc::default(),
+            waits: Arc::default(),
         };
         let (me, got, down) = (d.me.clone(), lead.got.clone(), lead.down.clone());
         let (busy, unread) = (lead.busy.clone(), lead.unread.clone());
@@ -188,7 +191,8 @@ impl Lead {
             assert!(!ends, "as the test wants it: no word comes back");
             Ok(())
         };
-        d.sessions.set_head(sid, Head::stand_in(on, start));
+        d.sessions
+            .set_head(sid, Head::stand_in(on, start, lead.waits.clone()));
         lead
     }
 
