@@ -103,9 +103,11 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   card offers `Open request` and no answer. A plan, and any question with an answer that begins
   with `Approve`, is only opened. A question with several answers to
   tick keeps its ticks to itself.
-- **The menu** (slides in from the left; a swipe to the left closes it): search, the managers with
-  their figure and a word for their state (a dot when finished and not looked at), then the newest
-  chats. A long press on a chat gives its actions, `OK` first when it finished; holding a manager
+- **The menu** (slides in from the left; a swipe to the left closes it), from the top: search;
+  `Managers`, in the order the box has them, each with its figure and a word for its state (a dot
+  when finished and not looked at); `Chats`, every other live chat (a manager's own chat is its
+  line above), the one that changed last first, with the same word or dot. What is typed in the
+  search narrows both by name. A long press on a chat gives its actions, `OK` first when it finished; holding a manager
   whose chat finished offers `OK` too. It looks again at the moment of the press (still
   finished, not asking) and says `ok` once, also when the connection is away.
 - A tap on the empty part, or a drag, puts the keyboard away. Pull to refresh.
@@ -253,8 +255,8 @@ Mobile / Sherpr / Heeler clients), T3 Code's phone client, and the Claude app's 
 
 Taken into FEMME mobile:
 
-- **Home shows what waits, one at a time**, the oldest first (the inbox order of herdr and T3,
-  needs you before done before working, is the menu's). A question's options sit on the card; one
+- **Home shows what waits, one at a time**, the oldest first (the menu does not sort by state: managers
+  in the box's order, then the other chats, newest first). A question's options sit on the card; one
   tap answers (nobody else does this on the home screen).
 - **Push only for what changes what you do next** (needs input, stopped, finished), Time Sensitive,
   deep-linked, with **Allow / Deny as notification actions**, the thing Claude users ask for and
@@ -294,7 +296,12 @@ two different apps"; the desktop's 0-radius, hard-shadow rule is the desktop's, 
 - **Type**: the system font at the HIG scale (large title, headline, body 17, footnote 13,
   caption 12), following the OS text size; JetBrains Mono 13 for code and tool lines only (words
   about a message, `read 09:13`, are the small system type).
-- **Motion**: one curve, 180 ms ease-out, nothing over 200 ms, nothing bounces: the box growing, the menu sliding in, the context bar pulsing once on a compaction, the `↓ new` pill.
+- **Motion**: one curve (quick at the start, a long ease out), nothing bounces. Most things take
+  180 ms: the box growing, a new row fading in, a picture opening, a list going back to its top.
+  The small floating menus fade in in 140 ms. The menu slides in in 220 ms and out in 180 ms. In
+  a chat the jump to the newest message takes 200 ms and the jump to a message that was looked
+  for 300 ms. The context bar's ring on a compaction plays once, 700 ms. With Reduce Motion on,
+  the box, the floating menus, the menu and new rows do not move at all.
 - **Touch**: 44 pt targets everywhere (a compact glyph may sit in a larger hit area); haptics on
   send, answer, interrupt and destructive confirms; every icon-only button has a VoiceOver
   label; re-tapping the active tab pops to its root, then scrolls to the top.
