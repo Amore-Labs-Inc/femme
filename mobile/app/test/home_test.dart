@@ -14,6 +14,7 @@ import 'package:femme_mobile/ui/home/ask_box.dart';
 import 'package:femme_mobile/ui/home/float_menu.dart';
 import 'package:femme_mobile/ui/now.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -1446,6 +1447,83 @@ void main() {
     );
     expect(wentText(t), 'Always allow · sent');
     await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('the reason is under the top line exactly when that line is cut', (
+    t,
+  ) async {
+    // at large and at bold text too: the line is measured as it is drawn, arrow and all
+    const about = 'sweep the yard by the door';
+    final store = one()
+      ..apply(
+        msg(
+          changes(
+            {'Session': sid},
+            30,
+            [
+              {
+                'Item': {
+                  ...itemJson(
+                    id: 'call_1',
+                    seq: 4,
+                    kind: 'ToolCall',
+                    body: jsonEncode({
+                      'name': 'Bash',
+                      'input': {'command': 'sh sweep.sh', 'description': about},
+                    }),
+                  ),
+                  'preview': 'Bash sh sweep.sh',
+                },
+              },
+              {
+                'Item': itemJson(
+                  id: 'call_1:ask',
+                  seq: 5,
+                  kind: 'Question',
+                  status: 'Pending',
+                  body: ask('toolu_01ABC', 'Allow $about?', ['Allow', 'Deny']),
+                ),
+              },
+            ],
+          ),
+        ),
+      );
+    addTearDown(t.view.reset);
+    addTearDown(t.platformDispatcher.clearAllTestValues);
+    t.view.devicePixelRatio = 1;
+    for (final bold in [false, true]) {
+      t.platformDispatcher.accessibilityFeaturesTestValue =
+          FakeAccessibilityFeatures(boldText: bold);
+      for (final scale in [1.0, 1.5, 2.0]) {
+        t.platformDispatcher.textScaleFactorTestValue = scale;
+        t.view.physicalSize = const Size(300, 900);
+        await show(t, store, _Link());
+        var cut = 0, whole = 0;
+        for (var w = 300.0; w <= 900; w += 1) {
+          t.view.physicalSize = Size(w, 900);
+          await t.pump();
+          final line = t.renderObject<RenderParagraph>(
+            // the line's own paragraph (its small arrow is one too, inside it)
+            find
+                .descendant(
+                  of: find.byKey(const ValueKey('waits-who')),
+                  matching: find.byType(RichText),
+                )
+                .first,
+          );
+          final under = find.byKey(const ValueKey('waits-about')).evaluate();
+          expect(
+            under.isNotEmpty,
+            line.didExceedMaxLines,
+            reason: 'width $w, scale $scale, bold $bold',
+          );
+          line.didExceedMaxLines ? cut++ : whole++;
+        }
+        expect(cut, greaterThan(0), reason: 'scale $scale: some widths cut it');
+        expect(whole, greaterThan(0), reason: 'scale $scale: some hold it');
+        await t.pumpWidget(const SizedBox());
+      }
+    }
   });
 
   testWidgets('a picked file shows at once, without a tap into the box', (

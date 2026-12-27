@@ -147,12 +147,17 @@ class WaitCard extends StatelessWidget {
                     )..layout()).width +
                     8
               : 0.0;
-          // measured as it is drawn: the words, then the small arrow after the last one
+          // measured as it is drawn: the words (bold where the phone asks for bold text),
+          // then the small arrow after the last one, which grows with the text as the words do
+          final arrow = Size(scaler.scale(17), scaler.scale(13));
+          final drawn = MediaQuery.boldTextOf(context)
+              ? base.merge(_top).merge(_bold)
+              : base.merge(_top);
           final top =
               TextPainter(
                   text: TextSpan(
                     text: who,
-                    style: base.merge(_top),
+                    style: drawn,
                     children: const [
                       WidgetSpan(child: SizedBox(width: 17, height: 13)),
                     ],
@@ -161,13 +166,14 @@ class WaitCard extends StatelessWidget {
                   textScaler: scaler,
                   maxLines: _topLines,
                 )
-                ..setPlaceholderDimensions(const [
+                ..setPlaceholderDimensions([
                   PlaceholderDimensions(
-                    size: Size(17, 13),
+                    size: arrow,
                     alignment: PlaceholderAlignment.middle,
                   ),
                 ])
-                ..layout(maxWidth: box.maxWidth - 24 - beside);
+                // the card's padding (16 + 8) and its hairline on both sides
+                ..layout(maxWidth: box.maxWidth - 26 - beside);
           said = !top.didExceedMaxLines;
         }
         return _card(context, words, cut, said);
@@ -178,6 +184,7 @@ class WaitCard extends StatelessWidget {
   /// The top line: two lines at most.
   static const _topLines = 2;
   static const _top = TextStyle(fontSize: 15, fontWeight: FontWeight.w600);
+  static const _bold = TextStyle(fontWeight: FontWeight.bold);
 
   /// How many lines of a question the card shows.
   static const _lines = 3;
