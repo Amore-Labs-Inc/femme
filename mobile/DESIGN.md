@@ -153,7 +153,9 @@ The page is like an assistant app's start: white (dark when the phone is), one t
     not at all, and one that did not get through says `not sent` and can be tapped again;
     one that left the phone and got no reply says `no reply yet, it may have arrived`, and
     when the link went with it the answers stay off until the chat was read anew, as on the
-    home card;
+    home card; the button beside them answers too and says what it does (`Decline` for a
+    plan or an approval, `Dismiss (deny)` for a permission, `Skip question` otherwise), while
+    a tap beside the sheet or a pull down on its handle only closes it, with no answer;
     what is ticked and typed for an answer is kept by request, not by the row that draws it, so
     it is there again when the question is back after a break, and the row in the chat and the
     sheet show the same; it goes when the question is over;

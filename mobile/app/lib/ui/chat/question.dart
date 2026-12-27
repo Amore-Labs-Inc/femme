@@ -302,10 +302,18 @@ class _QuestionBodyState extends State<QuestionBody> {
               ),
             ),
           if (note == null) const Spacer(),
+          // it answers too (the agent hears that it was turned down), so it says what it
+          // does; only a tap beside the sheet or a pull on its handle closes without an answer
           CupertinoButton(
             minimumSize: const Size(44, 44),
             onPressed: sending ? null : () => send(Answer.cancel),
-            child: Text(permission ? 'Dismiss (deny)' : 'Cancel'),
+            child: Text(
+              permission
+                  ? 'Dismiss (deny)'
+                  : approval || widget.inPlan
+                  ? 'Decline'
+                  : 'Skip question',
+            ),
           ),
         ],
       ),
@@ -478,10 +486,25 @@ class _QuestionSheetState extends State<_QuestionSheet> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Center(
-                child: Container(width: 36, height: 4, color: muted(context)),
+              // a pull down on the handle closes the sheet, as a tap beside it does: neither
+              // answers anything
+              GestureDetector(
+                key: const ValueKey('sheet-handle'),
+                behavior: HitTestBehavior.opaque,
+                onVerticalDragEnd: (d) {
+                  if ((d.primaryVelocity ?? 0) > 0) _gaveUp();
+                },
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 4, bottom: 10),
+                  child: Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      color: muted(context),
+                    ),
+                  ),
+                ),
               ),
-              const SizedBox(height: 10),
               Text(
                 store.sessions[c.sid] == null
                     ? 'needs you'
