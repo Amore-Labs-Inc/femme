@@ -509,8 +509,24 @@ String muteLabel(BuildContext context, String sid) =>
     ? 'Unmute notifications'
     : 'Mute notifications';
 
+/// A chat that finished and was not looked at yet: `OK` is offered for it.
+bool wantsOk(Session s) => !s.needsYou && s.attention == Attention.done;
+
+/// Says `ok` to a finished chat, once: the outbox keeps it under one id, so a bad connection
+/// does not make it two.
+Future<void> okSession(BuildContext context, Session s) async {
+  final store = Femme.of(context).store;
+  actionHaptic();
+  try {
+    await store.send(s.id, 'ok');
+  } catch (e) {
+    if (context.mounted) await showProblem(context, 'Not sent', e);
+  }
+}
+
 /// A session row: tap opens the chat (the terminal for a shell / TUI session), swipe left closes
-/// (confirmed), long-press opens a menu (Rename, Terminal or Chat, Files, Close).
+/// (confirmed), long-press opens a menu (OK for a finished chat, Rename, Terminal or Chat, Files,
+/// Close).
 class SessionActions extends StatelessWidget {
   const SessionActions({
     super.key,
@@ -526,6 +542,12 @@ class SessionActions extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, box) => _row(context, box.maxWidth),
+    );
+  }
+
+  Widget _row(BuildContext context, double width) {
     final s = session;
     final nav = Navigator.of(context);
     void go(Widget page) {
@@ -552,6 +574,15 @@ class SessionActions extends StatelessWidget {
       child: CupertinoContextMenu(
         enableHapticFeedback: true,
         actions: [
+          if (wantsOk(s))
+            CupertinoContextMenuAction(
+              trailingIcon: CupertinoIcons.checkmark,
+              onPressed: () {
+                Navigator.of(context, rootNavigator: true).pop();
+                okSession(context, s);
+              },
+              child: const Text('OK'),
+            ),
           CupertinoContextMenuAction(
             trailingIcon: CupertinoIcons.pencil,
             onPressed: () {
@@ -599,13 +630,18 @@ class SessionActions extends StatelessWidget {
             child: const Text('Close'),
           ),
         ],
-        child: ColoredBox(
-          color:
-              color ??
-              CupertinoColors.secondarySystemGroupedBackground.resolveFrom(
-                context,
-              ),
-          child: child,
+        // The menu lifts the row out of the list into a box without a width; the row keeps
+        // the width it had there, or one that fills its line could not be laid out.
+        child: SizedBox(
+          width: width.isFinite ? width : null,
+          child: ColoredBox(
+            color:
+                color ??
+                CupertinoColors.secondarySystemGroupedBackground.resolveFrom(
+                  context,
+                ),
+            child: child,
+          ),
         ),
       ),
     );
