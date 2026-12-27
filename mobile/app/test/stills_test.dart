@@ -177,7 +177,25 @@ void main() {
 
   testWidgets('2 home, one question waits', skip: skip, (t) async {
     await show(t, made(permission: false));
+    // past the moment a new card takes no tap: its answers are drawn live
+    await t.pump(const Duration(milliseconds: 800));
     await save(t, '2-home-question');
+  });
+
+  testWidgets('2b home, a command asks leave', skip: skip, (t) async {
+    await show(t, made());
+    // past the moment a new card takes no tap: its answers are drawn live
+    await t.pump(const Duration(milliseconds: 800));
+    await save(t, '2b-home-permission');
+  });
+
+  testWidgets('2c home, answers that say what they mean', skip: skip, (
+    t,
+  ) async {
+    await show(t, made(permission: false, meant: true));
+    // past the moment a new card takes no tap: its answers are drawn live
+    await t.pump(const Duration(milliseconds: 800));
+    await save(t, '2c-home-answers-explained');
   });
 
   testWidgets('3 the box in focus', skip: skip, (t) async {

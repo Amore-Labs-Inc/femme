@@ -149,7 +149,8 @@ typedef Made = ({Store store, OrgWatch org, QuietLink link});
 
 /// A box with [managers] managers at [now]. [questions] chats ask something (the first is the
 /// first manager's; more come from linked and nobody's chats), [permission] adds one that asks to
-/// run a command, [long] makes the first question a very long one with four answers, [others]
+/// run a command, [long] makes the first question a very long one with four answers, [meant]
+/// gives its answers a description each (as an agent's own question has them), [others]
 /// adds chats that are nobody's, [quiet] makes every manager idle with nothing waiting, and
 /// [talk] puts a long answer with a table into the first manager's chat.
 Made made({
@@ -157,6 +158,7 @@ Made made({
   int questions = 1,
   bool permission = true,
   bool long = false,
+  bool meant = false,
   int others = 0,
   bool quiet = false,
   bool talk = false,
@@ -224,6 +226,12 @@ Made made({
                     'Sign B',
                     'Ask for A with three months of notice',
                     'Wait for the lawyer',
+                  ]
+                : meant
+                ? const [
+                    'Monday 10:00 — the hall is free all day',
+                    'Tuesday 14:00 — after the choir; the printer is back by then, '
+                        'so the posters can still be changed',
                   ]
                 : const ['Monday 10:00', 'Tuesday 14:00'],
             minutes,
