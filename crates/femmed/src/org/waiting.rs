@@ -200,6 +200,11 @@ pub(crate) fn from_chat(text: &str) -> bool {
     sender(text).is_some()
 }
 
+/// Whether `text` is the user's own: neither another chat's nor a note of FEMME's.
+pub(crate) fn users(text: &str) -> bool {
+    !from_chat(text) && !text.starts_with("(FEMME:")
+}
+
 /// Chat `to` got `text`: when another chat sent it, that one's turn has told it something
 /// ([`Daemon::wrote`]).
 pub(crate) fn wrote(d: &Daemon, text: &str, to: Sid) {

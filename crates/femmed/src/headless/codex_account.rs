@@ -58,6 +58,9 @@ const LOGIN_WAIT: Duration = Duration::from_secs(10);
 /// accounts.
 const LOOK: Duration = Duration::from_secs(60);
 
+/// The priority of the two pushes about an outage.
+const OUT_AT: u8 = 3;
+
 /// The minutes before an account that failed is tried again for them: the first time, the second, ...
 const RESTS: [u64; 4] = [2, 5, 15, 30];
 
@@ -610,6 +613,14 @@ impl Actor {
             wait_line(n, d.codex_accounts.soonest_reset().map(|r| r.1), now)
         };
         let was = self.saved.codex.waits.as_ref();
+        if was.is_none() && self.account_picked_fails(d).is_none() && d.codex_accounts.runs_out() {
+            let until = d.codex_accounts.soonest_reset().map(|r| when(r.1));
+            let until = until.map_or_else(String::new, |t| format!(" until {t}"));
+            let text =
+                format!("Every account is out of usage{until}. Messages wait and go on then.");
+            d.notifier
+                .push("Codex is out of usage".into(), text, OUT_AT);
+        }
         if was.is_some_and(|w| w.text == text) && held == self.saved.held {
             return;
         }
@@ -716,6 +727,12 @@ impl Actor {
         (other && self.account_resting(d, &key)).then_some((n, until))
     }
 
+    /// Whether the message of a turn that failed is not lost: it waits for an account, or for the switch to
+    /// one, and is run again.
+    pub(super) fn account_runs_again(&self) -> bool {
+        self.saved.codex.waits.is_some() || self.driver.parked()
+    }
+
     /// See [`Daemon::waits_for_account`].
     pub(super) fn account_waits(&self, d: &Daemon) -> Option<String> {
         if self.saved.codex.waits.is_none() && !self.driver.parked() {
@@ -747,7 +764,15 @@ impl Actor {
 
     /// What waited goes on, in its order.
     async fn account_goes_on(&mut self, d: &Daemon) {
+        let waited = self.saved.codex.waits.is_some();
         self.account_waited(d);
+        let mut held = self.driver.held_prompts().into_iter();
+        let own = held.any(|h| crate::org::waiting::users(&h.text));
+        if waited && d.codex_accounts.runs_again(own) {
+            let text = "An account has room again: your message is being answered.";
+            d.notifier
+                .push("Codex works again".into(), text.into(), OUT_AT);
+        }
         if !self.driver.held_prompts().is_empty() {
             self.event(
                 d,

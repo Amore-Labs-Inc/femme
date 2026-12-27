@@ -164,6 +164,16 @@ pub struct CodexAccounts {
     /// Refusals of either rule since the start, whether or not they were logged.
     refusals: std::sync::atomic::AtomicUsize,
     alive: home::Alive,
+    /// What the phone was told of the time in which no account has room.
+    outage: Mutex<Outage>,
+}
+
+/// Every chat meets the same limit, and the phone hears of it once for all of them.
+#[derive(Default)]
+struct Outage {
+    began: bool,
+    /// One of the user's own messages goes on.
+    over: bool,
 }
 
 /// How long the user's own switch holds an account, and how long the line about an early end shows.
@@ -196,12 +206,29 @@ impl CodexAccounts {
             codex,
             state: Mutex::default(),
             ops: tokio::sync::Mutex::new(()),
+            outage: Mutex::default(),
             generation: watch::channel(0).0,
             home_lock: Arc::default(),
             refused: Mutex::default(),
             refusals: Default::default(),
             alive,
         })
+    }
+
+    /// A chat's messages wait since no account has room: whether it is the first one to say so.
+    pub(crate) fn runs_out(&self) -> bool {
+        let mut o = self.outage.lock().unwrap();
+        let first = !std::mem::replace(&mut o.began, true);
+        o.over &= !first;
+        first
+    }
+
+    /// An account has room again for a chat whose messages waited, `own`: one of the user's among them.
+    /// Whether that is news for them.
+    pub(crate) fn runs_again(&self, own: bool) -> bool {
+        let mut o = self.outage.lock().unwrap();
+        o.began = false;
+        own && !std::mem::replace(&mut o.over, true)
     }
 
     /// The generation: bumped on every switch and on every token change of the active account. A

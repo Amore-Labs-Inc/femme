@@ -2617,7 +2617,7 @@ impl Actor {
         match self.ending {
             Ending::Finished => manager || self.woken_again(d),
             Ending::Unsure => manager,
-            Ending::Failed => self.waiting.failed_again(),
+            Ending::Failed => self.waiting.failed_again() || self.account_runs_again(),
             // it may be a question for sure, and nobody knows
             Ending::Unread => false,
             // the one it asked is its manager
@@ -5746,8 +5746,11 @@ mod tests {
 
     /// An idle Codex chat whose process runs on account 1, on a box that has moved to account 2.
     async fn codex_rig() -> Rig {
+        codex_over(Rig::new(Mode::Headless).await).await
+    }
+
+    async fn codex_over(mut rig: Rig) -> Rig {
         use crate::codex_accounts::tests::login;
-        let mut rig = Rig::new(Mode::Headless).await;
         rig.row();
         let exp = chrono::Utc::now().timestamp() + 5 * 86_400;
         let auth = |n: u32| {
@@ -5875,8 +5878,11 @@ mod tests {
 
     /// Both accounts are out, with A, B and C given: all three wait.
     async fn all_out() -> Rig {
-        let mut rig = codex_rig().await;
-        for text in ["A", "B", "C"] {
+        all_out_with(codex_rig().await, ["A", "B", "C"]).await
+    }
+
+    async fn all_out_with(mut rig: Rig, texts: [&str; 3]) -> Rig {
+        for text in texts {
             send(&mut rig, text).await;
         }
         codex_turn(&mut rig, "turn/started", "inProgress").await;
@@ -5886,8 +5892,8 @@ mod tests {
         codex_turn(&mut rig, "turn/started", "inProgress").await;
         limit(&mut rig).await;
         assert!(limited(&rig, 1) && limited(&rig, 2));
-        assert_eq!(asked(&rig), ["A", "login", "A"]);
-        assert_eq!(kept(&rig), ["A", "B", "C"]);
+        assert_eq!(asked(&rig), [texts[0], "login", texts[0]]);
+        assert_eq!(kept(&rig), texts);
         rig
     }
 
@@ -7675,6 +7681,37 @@ mod tests {
     fn seat(st: &mut crate::org::State, sid: Sid) {
         let p = st.people.iter_mut().find(|p| p.id == "femme").unwrap();
         p.seats[0].sid = Some(sid);
+    }
+
+    /// Every account is out: the phone hears it once, whatever else is sent then, and once more when a
+    /// message of the user's own goes on. Of other chats' messages it hears nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_outage_is_told_once_and_that_it_is_over() {
+        const PEER: &str =
+            "[from FEMME chat peer01; answer with: femmed send peer01 \"<text>\"]\nnews";
+        for (texts, over) in [(["A", PEER, "C"], true), ([PEER; 3], false)] {
+            let (base, rx) = crate::notify::tests::stub();
+            let made = daemon_with(|c| {
+                c.ntfy_topic = "owner".into();
+                c.ntfy_url = base;
+            });
+            let rig = codex_over(Rig::over(Mode::Headless, made).await).await;
+            let mut rig = all_out_with(rig, texts).await;
+            let told = pushed(&rx).unwrap();
+            assert!(told.starts_with("Every account is out of usage"), "{told}");
+            send(&mut rig, PEER).await;
+            rig.a.account_sync(&rig.d).await;
+            assert_eq!(
+                pushed(&rx),
+                None,
+                "told already, and no turn failed for good"
+            );
+            has_room(&mut rig, 2);
+            rig.a.account_sync(&rig.d).await;
+            let told = pushed(&rx);
+            assert_eq!(told.is_some_and(|t| t.contains("your message")), over);
+            assert_eq!(pushed(&rx), None);
+        }
     }
 
     /// The worker cannot tell its manager that it failed: FEMME does, and the phone hears nothing.
