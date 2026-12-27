@@ -475,7 +475,10 @@ class _NowTabState extends State<NowTab> {
                     if (who != null)
                       Builder(
                         builder: (anchor) => Pill(
-                          who.title,
+                          // of two leads the name alone would mean both: say which one
+                          who.seats.length > 1 && seat != null
+                              ? '${who.title} · ${seat.name}'
+                              : who.title,
                           key: const ValueKey('ask-who'),
                           note: model == null
                               ? null

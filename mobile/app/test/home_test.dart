@@ -280,6 +280,95 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
+  testWidgets(
+    'two leads: the chip says which one, and the words go to that one',
+    (t) async {
+      const other = '01JD3Q8Z9X4K2M7N5P6R8S0T9A';
+      Map<String, Object?> lead(String key, String name, String chat) => {
+        'key': key,
+        'name': name,
+        'look': 'femme-$key',
+        'color': '#d97757',
+        'model': 'opus 5.6',
+        'effort': 'medium',
+        'sid': chat,
+        'state': 'idle',
+        'since': null,
+        'line': '',
+      };
+      OrgWatch pair(Link link, String to) => OrgWatch(link)
+        ..org = parseOrg(
+          jsonEncode({
+            'rev': 1,
+            'people': [
+              {
+                'id': 'femme',
+                'title': 'FEMME',
+                'area': 'made up',
+                'top': false,
+                'to': to,
+                'seats': [
+                  lead('opus', 'Opus', sid),
+                  lead('astra', 'Astra', other),
+                ],
+              },
+            ],
+            'filed': <String, String>{},
+          }),
+        );
+      Store both() => quiet()
+        ..apply(
+          msg(
+            changes('Global', 21, [
+              {
+                'Session': sessionJson(
+                  id: other,
+                  rev: 12,
+                  status: 'Idle',
+                  label: 'astra chat',
+                ),
+              },
+            ]),
+          ),
+        );
+
+      // the switch on one of them: that one
+      var store = both();
+      var link = _Link();
+      await show(t, store, link, org: pair(link, 'astra'));
+      await t.tap(find.byKey(const ValueKey('ask-field')));
+      await t.pump(const Duration(milliseconds: 300));
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('ask-who')),
+          matching: find.textContaining('FEMME · Astra', findRichText: true),
+        ),
+        findsOneWidget,
+      );
+      await say(t, 'to astra');
+      expect(store.outbox.single.sid, other);
+      await t.pumpWidget(const SizedBox());
+
+      // on both (`fight`): the first lead alone, and the chip says so; no round is started
+      store = both();
+      link = _Link();
+      await show(t, store, link, org: pair(link, 'fight'));
+      await t.tap(find.byKey(const ValueKey('ask-field')));
+      await t.pump(const Duration(milliseconds: 300));
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('ask-who')),
+          matching: find.textContaining('FEMME · Opus', findRichText: true),
+        ),
+        findsOneWidget,
+      );
+      await say(t, 'to the first');
+      expect(store.outbox.single.sid, sid);
+      expect(link.opened, isEmpty);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets('a box that knows no managers: the words start a new chat', (
     t,
   ) async {
