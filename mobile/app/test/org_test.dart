@@ -89,7 +89,114 @@ Map<String, Object?> _personJson(String id, List<Object?> seats) => {
 Session _chat(String id, {String attention = 'None', String status = 'Idle'}) =>
     Session.fromJson(sessionJson(id: id, attention: attention, status: status));
 
+/// A box that is asked to open a manager's chats, and says [answer].
+class _Opener extends Link {
+  _Opener(this.status, this.answer) : super(clientInstance: 1);
+  final int status;
+  final String answer;
+  final asked = <Object?>[];
+
+  @override
+  Future<Resp> req(
+    Object req, {
+    String? op,
+    Duration? timeout,
+    bool resend = true,
+    bool track = true,
+  }) async {
+    asked.add((req as Map)['BoardApi']);
+    return Resp('BoardApi', <String, dynamic>{
+      'status': status,
+      'body': answer,
+    });
+  }
+}
+
+Manager _manager(List<Object?> seats, {String? to}) => parseOrg(
+  jsonEncode({
+    'rev': 1,
+    'people': [
+      {..._personJson('desk', seats), 'to': ?to},
+    ],
+    'filed': <String, String>{},
+  }),
+)!.people.single;
+
 void main() {
+  group('the chat a message to a manager goes to', () {
+    test('a seat says its model and effort; none said is none', () {
+      final m = _manager([
+        {..._seatJson('opus'), 'model': 'opus 5.6', 'effort': 'medium'},
+        _seatJson('astra'),
+      ]);
+      expect((m.seats[0].model, m.seats[0].effort), ('opus 5.6', 'medium'));
+      expect((m.seats[1].model, m.seats[1].effort), (null, null));
+    });
+
+    test('the seat the box names, else the first; none without seats', () {
+      final two = [_seatJson('opus', sid: 'a'), _seatJson('astra', sid: 'b')];
+      expect(seatFor(_manager(two, to: 'astra'))!.key, 'astra');
+      expect(seatFor(_manager(two))!.key, 'opus');
+      expect(seatFor(_manager(two, to: 'gone'))!.key, 'opus');
+      expect(seatFor(_manager([])), isNull);
+    });
+
+    test('a seat with a chat: that chat, and the box is not asked', () async {
+      final box = _Opener(200, '{}');
+      final m = _manager([
+        _seatJson('opus', sid: 'a'),
+        _seatJson('astra', sid: 'b'),
+      ], to: 'astra');
+      expect(await chatOf(box, m), 'b');
+      expect(box.asked, isEmpty);
+      expect(await chatOf(box, _manager([])), isNull);
+    });
+
+    test(
+      'a seat without one: the box opens them, in the seats\' order',
+      () async {
+        final box = _Opener(
+          200,
+          jsonEncode({
+            'sids': ['x', 'y'],
+          }),
+        );
+        final m = _manager([
+          _seatJson('opus'),
+          _seatJson('astra'),
+        ], to: 'astra');
+        expect(await chatOf(box, m), 'y');
+        expect(box.asked.single, {
+          'method': 'POST',
+          'path': '/api/org/open',
+          'body': jsonEncode({'person': 'desk'}),
+        });
+      },
+    );
+
+    test(
+      'a box that cannot open one says so, and nothing is made up',
+      () async {
+        final m = _manager([
+          _seatJson('opus'),
+          _seatJson('astra'),
+        ], to: 'astra');
+        for (final (status, body) in [
+          (200, '{"sids":["only one"]}'),
+          (200, '{"sids":["x",7]}'),
+          (200, 'not json'),
+          (404, '{"error":"not an org route"}'),
+        ]) {
+          await expectLater(
+            chatOf(_Opener(status, body), m),
+            throwsA(isA<FemmeError>()),
+            reason: '$status $body',
+          );
+        }
+      },
+    );
+  });
+
   test('reads the small org, and leaves out what it cannot read', () {
     final org = parseOrg(
       jsonEncode({
