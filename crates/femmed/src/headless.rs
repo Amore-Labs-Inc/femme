@@ -6885,6 +6885,45 @@ mod tests {
         assert!(d.sessions.head(SID).is_some(), "it takes messages again");
     }
 
+    /// A terminal whose holder answers late is as it was, or as its hooks said in the meantime: a turn
+    /// that ended is not at work again.
+    #[tokio::test]
+    async fn a_terminal_whose_holder_answers_late_keeps_what_its_hooks_said() {
+        let was = (SessionStatus::Working, Attention::None);
+        let ended = (SessionStatus::Idle, Attention::Done);
+        for (said, want) in [(None, was), (Some(ended), ended)] {
+            let (d, _dir) = daemon();
+            let s = session_row(SID, Mode::Tui, was.0);
+            insert_row(&d, &s);
+            let path = d.sessions.dirs.socket(SID);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let listener = UnixListener::bind(&path).unwrap();
+            let lost = Duration::from_millis(50);
+            let me = Arc::downgrade(&d);
+            let job = tokio::spawn(crate::session::take_over::take_over(me, s, false, lost));
+            while d.session(SID).unwrap().status != SessionStatus::Interrupted {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            if let Some(said) = said {
+                d.update(SID, |s| (s.status, s.attention) = said).unwrap();
+            }
+            let fake = FakeHolder::over(listener, SID, false);
+            fake.info.lock().unwrap().panes = vec![HolderPane {
+                no: MAIN,
+                pid: 2,
+                alive: true,
+                exit: None,
+                cols: 80,
+                rows: 24,
+                title: String::new(),
+            }];
+            job.await.unwrap();
+            let row = d.session(SID).unwrap();
+            assert_eq!((row.status, row.attention), want);
+            assert!(d.sessions.forget(SID).is_some(), "it is attached");
+        }
+    }
+
     /// Closed while its holder was silent: it stays closed, and nobody drives it.
     #[tokio::test]
     async fn a_chat_closed_before_its_holder_answers_stays_closed() {

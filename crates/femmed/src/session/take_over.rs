@@ -128,7 +128,8 @@ pub(crate) async fn take_over(me: Weak<Daemon>, s: Session, managed: bool, lost:
     };
     if was_lost && found.is_ok() {
         let back = d.update(sid, |now| {
-            if now.closed.is_none() {
+            // a terminal's hooks write its row without the holder: what they said since counts
+            if now.status == SessionStatus::Interrupted {
                 now.status = s.status;
                 now.attention = s.attention;
                 now.bg_tasks = s.bg_tasks.clone();
