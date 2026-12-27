@@ -1,6 +1,9 @@
+import 'package:femme_mobile/net/models.dart' show Session;
 import 'package:femme_mobile/state/chat.dart';
 import 'package:femme_mobile/ui/chat/slash.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'fixtures.dart';
 
 void main() {
   const names = [
@@ -110,6 +113,23 @@ void main() {
     expect(modelAndEffort('deepseek', ''), 'deepseek');
     expect(modelAndEffort('xhigh', 'xhigh'), 'xhigh · xhigh', reason: 'a name');
     expect(modelAndEffort(null, 'high'), 'high');
+  });
+
+  test('a chat says its model and effort the same way', () {
+    Session of(Map<String, Object?> more) =>
+        Session.fromJson({...sessionJson(), ...more});
+    expect(modelEffort(of({})), 'opus 5.5 · high');
+    // the box starts such a chat with the effort in the model's name and none beside it
+    expect(
+      modelEffort(of({'model': 'gemini-4-neon-xhigh', 'effort': null})),
+      'gemini-4-neon-xhigh',
+    );
+    // and should it ever say the effort too, it stands once
+    expect(
+      modelEffort(of({'model': 'gemini-4-neon-xhigh', 'effort': 'xhigh'})),
+      'gemini-4-neon · xhigh',
+    );
+    expect(modelEffort(of({'model': null, 'effort': null})), 'claude');
   });
 
   test('durations', () {
