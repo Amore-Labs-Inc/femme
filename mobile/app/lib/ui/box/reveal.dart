@@ -141,12 +141,27 @@ const monoStyle = TextStyle(
 /// Text the user can select and copy (the iOS handles and menu): values, notes, logs. A tap on
 /// it does nothing else.
 class SelectText extends StatelessWidget {
-  const SelectText(this.text, {super.key, this.style}) : span = null;
-  const SelectText.rich(InlineSpan this.span, {super.key, this.style})
-    : text = '';
+  const SelectText(
+    this.text, {
+    super.key,
+    this.style,
+    this.maxLines,
+    this.overflow,
+  }) : span = null;
+  const SelectText.rich(
+    InlineSpan this.span, {
+    super.key,
+    this.style,
+    this.maxLines,
+    this.overflow,
+  }) : text = '';
   final String text;
   final InlineSpan? span;
   final TextStyle? style;
+
+  /// Holds the text to this many lines; what does not fit ends as [overflow] says.
+  final int? maxLines;
+  final TextOverflow? overflow;
 
   @override
   Widget build(BuildContext context) => SelectableRegion(
@@ -157,8 +172,13 @@ class SelectText extends StatelessWidget {
           buttonItems: state.contextMenuButtonItems,
         ),
     child: span == null
-        ? Text(text, style: style)
-        : Text.rich(span!, style: style),
+        ? Text(text, style: style, maxLines: maxLines, overflow: overflow)
+        : Text.rich(
+            span!,
+            style: style,
+            maxLines: maxLines,
+            overflow: overflow,
+          ),
   );
 }
 
