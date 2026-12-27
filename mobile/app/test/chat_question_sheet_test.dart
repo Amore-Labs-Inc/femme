@@ -409,4 +409,37 @@ void main() {
       await t.pumpWidget(const SizedBox());
     },
   );
+
+  testWidgets('Cancel says what it does; a tap beside or a pull only closes', (
+    t,
+  ) async {
+    final (_, box) = await open(t);
+    expect(find.text('Cancel'), findsNothing);
+    expect(find.text('Skip question'), findsNWidgets(2), reason: 'sheet, chat');
+
+    // beside the sheet: it closes, and nothing is answered
+    await t.tapAt(const Offset(20, 20));
+    await t.pumpAndSettle();
+    expect(sheet, findsNothing);
+    expect(box.answers, isEmpty);
+    await t.pumpWidget(const SizedBox());
+
+    // a pull down on its handle: the same
+    final (_, box2) = await open(t);
+    expect(sheet, findsOneWidget);
+    await t.fling(
+      find.byKey(const ValueKey('sheet-handle')),
+      const Offset(0, 200),
+      800,
+    );
+    await t.pumpAndSettle();
+    expect(sheet, findsNothing);
+    expect(box2.answers, isEmpty);
+
+    // the button itself answers: the agent hears that the question was skipped
+    await t.tap(find.text('Skip question'));
+    await t.pump();
+    expect(jsonEncode(box2.answers.single.$1), contains('Cancel'));
+    await t.pumpWidget(const SizedBox());
+  });
 }
