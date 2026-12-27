@@ -183,6 +183,64 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
+  testWidgets(
+    'an answer that arrived though its reply was lost is not overturned',
+    (t) async {
+      final (store, box) = await open(t);
+      await t.tap(yes.last);
+      await t.pump();
+      // the box has the answer; its reply dies with the link
+      box.down();
+      box.answers.single.$2.completeError(const LinkLost('reconnecting'));
+      await t.pump();
+      box.up();
+      await t.pump();
+      expect(
+        find.textContaining('not sent'),
+        findsWidgets,
+        reason: 'as far as the phone can know',
+      );
+
+      // he taps the OTHER answer before the rows are back: the box has nothing pending under
+      // that request any more and refuses, as the daemon words it
+      await t.tap(find.text('no, keep two').last);
+      await t.pump();
+      expect(box.answers, hasLength(2));
+      box.answers.last.$2.completeError(
+        const FemmeError(
+          'NotFound',
+          'no pending request toolu_01ABC (already answered, cancelled by '
+              'the agent, or never asked)',
+        ),
+      );
+      await t.pump();
+
+      // the rows come back: the first answer stands, and the phone shows that one
+      store.apply(
+        msg(
+          changes(
+            {'Session': sid},
+            61,
+            [
+              asked(answered: {'Option': 0}),
+            ],
+            reset: true,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(sheet, findsNothing);
+      expect(
+        find.textContaining('not sent'),
+        findsNothing,
+        reason: 'it was sent after all: the note goes',
+      );
+      expect(find.textContaining('yes, fold it'), findsWidgets);
+      expect(box.answers, hasLength(2), reason: 'nothing goes again by itself');
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets('with no connection an answer is not kept for later', (t) async {
     final (_, box) = await open(t);
     box.down();
