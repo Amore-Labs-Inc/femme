@@ -3,6 +3,7 @@ import 'package:flutter/cupertino.dart';
 import '../../state/offer.dart';
 import '../chat.dart' show openChat;
 import '../femme.dart';
+import '../home/shapes.dart';
 import '../theme.dart';
 
 /// The card over the message box when a manager offers to move the user to another one. Nothing
@@ -85,7 +86,7 @@ class OfferLook extends StatelessWidget {
             minimumSize: const Size(44, 44),
             padding: const EdgeInsets.symmetric(vertical: 10),
             color: dark ? ink : FemmeColors.panelC.resolveFrom(context),
-            borderRadius: BorderRadius.zero,
+            borderRadius: BorderRadius.circular(22),
             onPressed: on,
             child: Text(
               label,
@@ -98,12 +99,10 @@ class OfferLook extends StatelessWidget {
           ),
         );
     return Container(
-      margin: const EdgeInsets.fromLTRB(12, 6, 12, 6),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: paper,
-        border: Border.all(color: ink, width: 1.5),
-      ),
+      // the app's soft shape, as the card of a question on the home
+      margin: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+      decoration: softBox(context, radius: 24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,

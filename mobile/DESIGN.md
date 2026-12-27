@@ -140,6 +140,10 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   all are shells, `tasks` when mixed; "Background agents stop too." when there are none), because Claude Code stops the session's background agents with the turn and a second
   tap meant for send must not land on Stop. Plain send and steer never ask. (No swipe gesture
   interrupts.) The outbox state shows under your bubble: `queued · read · not received ↻`.
+- When the chat's manager says a message belongs to another manager, a card over the box asks
+  `This is <manager>'s. Move you there?` with `Stay` and `Go` (the words can be typed too): Go
+  moves the message and opens that manager's chat, Stay has this chat answer it. On a box too old
+  to say so there is no card.
 - Chips above the composer when relevant: subagents (`‹ main` + one chip each), the background
   tasks, the permission mode (tap cycles).
 - Swipe from the right edge: Files. Swipe from the left edge: back to the list. Rotate: Terminal.
