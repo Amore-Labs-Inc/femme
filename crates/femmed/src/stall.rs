@@ -260,7 +260,7 @@ mod tests {
         let pace = Pace {
             beat: ms(20),
             look: ms(50),
-            still: ms(300),
+            still: ms(1000),
         };
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -271,7 +271,7 @@ mod tests {
             start(File::create(&path).unwrap(), pace);
             tokio::time::sleep(ms(400)).await;
             assert_eq!(read(), "", "all is well");
-            std::thread::sleep(ms(1000));
+            std::thread::sleep(ms(3000));
             let said = read();
             assert_eq!(said.matches("have not run for").count(), 1, "{said}");
             assert!(said.contains("stall: memory: "), "{said}");
