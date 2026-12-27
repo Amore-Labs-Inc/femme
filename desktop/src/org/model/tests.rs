@@ -145,3 +145,27 @@ fn a_talk_answered_together_is_read_with_where_its_answer_is() {
         (&None, "both")
     );
 }
+
+#[test]
+fn the_effort_is_said_once() {
+    let engine = |model: &str, effort: &str| {
+        let (model, effort) = (model.into(), effort.into());
+        let seat = Seat {
+            model,
+            effort,
+            ..Seat::default()
+        };
+        seat.engine()
+    };
+    for (model, effort, says) in [
+        ("gemini-4-neon-xhigh", "xhigh", "gemini-4-neon-xhigh"),
+        ("gemini-4-neon-high", "high", "gemini-4-neon-high"),
+        // the end of another word is not it
+        ("gemini-4-neon-xhigh", "high", "gemini-4-neon-xhigh high"),
+        ("claude-opus-5-6", "medium", "claude-opus-5-6 medium"),
+        ("qwen4-35b-a3b", "", "qwen4-35b-a3b"),
+        ("", "high", "high"),
+    ] {
+        assert_eq!(engine(model, effort), says);
+    }
+}

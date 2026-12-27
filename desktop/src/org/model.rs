@@ -124,8 +124,13 @@ impl Seat {
         }
     }
 
-    /// The model it is on and how hard that one thinks, as far as the daemon says.
+    /// The model it is on and how hard that one thinks, as far as the daemon says. Once: some models
+    /// carry it in their name (`gemini-4-neon-high`).
     pub fn engine(&self) -> String {
+        let named = self.model.strip_suffix(self.effort.as_str());
+        if named.is_some_and(|m| m.ends_with('-')) {
+            return self.model.clone();
+        }
         format!("{} {}", self.model, self.effort).trim().to_owned()
     }
 
