@@ -37,6 +37,8 @@ class Seat {
     required this.name,
     this.look,
     this.color,
+    this.model,
+    this.effort,
     this.sid,
     this.state = SeatState.idle,
     this.since,
@@ -51,6 +53,11 @@ class Seat {
 
   /// The seat's own colour, `0xAARRGGBB`.
   final int? color;
+
+  /// The model its chat runs (the one the seat asks for before it has a chat), and its effort;
+  /// empty or absent where that does not apply.
+  final String? model;
+  final String? effort;
   final String? sid;
   final SeatState state;
 
@@ -140,6 +147,10 @@ Seat? _seat(Object? v) {
       name: v['name'] is String ? v['name'] as String : key,
       look: v['look'] is String ? v['look'] as String : null,
       color: _color(v['color']),
+      model: v['model'] is String ? v['model'] as String : null,
+      effort: v['effort'] is String && (v['effort'] as String).isNotEmpty
+          ? v['effort'] as String
+          : null,
       sid: v['sid'] is String ? v['sid'] as String : null,
       state: SeatState.of(v['state']),
       since: since is int && since > 0
@@ -281,6 +292,37 @@ Floor floorOf(
     seat: loud,
     sid: loud?.sid,
   );
+}
+
+/// The seat of [m] a message goes to: the one its switch names, else its first.
+Seat? seatFor(Manager m) =>
+    m.seats.where((s) => s.key == m.to).firstOrNull ?? m.seats.firstOrNull;
+
+/// The chat a message to [m] goes to. A manager nobody has talked to yet has none: the box is
+/// asked to start its chats (`POST /api/org/open`). Throws a [FemmeError] when the box cannot;
+/// null when [m] has no seat at all.
+Future<String?> chatOf(Link link, Manager m) async {
+  final seat = seatFor(m);
+  if (seat == null) return null;
+  if (seat.sid != null) return seat.sid;
+  final body = await boardCall(
+    // a chat may have to be started first
+    (r) => link.req(r, timeout: const Duration(minutes: 2)),
+    'POST',
+    '/api/org/open',
+    body: {'person': m.id},
+  );
+  Object? v;
+  try {
+    v = jsonDecode(body);
+  } on FormatException {
+    v = null;
+  }
+  if (v case {'sids': final List<dynamic> sids}) {
+    final at = m.seats.indexOf(seat);
+    if (at < sids.length && sids[at] is String) return sids[at] as String;
+  }
+  throw const FemmeError('Org', 'the box did not open a chat');
 }
 
 /// The managers and whose each chat is, as the box has them. ONE question for the whole app: the
