@@ -6,6 +6,7 @@ import '../femme.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'figure.dart';
+import 'float_menu.dart';
 
 /// What was picked in the menu: a manager to talk to, or a chat to open.
 typedef MenuPick = ({Manager? manager, String? sid});
@@ -115,49 +116,57 @@ class _MenuPanelState extends State<MenuPanel> {
       bool loud = false,
       bool dot = false,
       String? spoken,
+      VoidCallback? onHold,
     }) => Semantics(
       button: true,
       label: spoken ?? title,
       excludeSemantics: true,
       onTap: onTap,
-      child: CupertinoButton(
-        key: key,
-        padding: const EdgeInsets.symmetric(horizontal: 20),
-        minimumSize: const Size(44, 48),
-        onPressed: onTap,
-        child: Row(
-          children: [
-            if (leading != null) ...[
-              SizedBox(width: 32, child: Center(child: leading)),
-              const SizedBox(width: 12),
+      onLongPress: onHold,
+      child: GestureDetector(
+        onLongPress: onHold,
+        child: CupertinoButton(
+          key: key,
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          minimumSize: const Size(44, 48),
+          onPressed: onTap,
+          child: Row(
+            children: [
+              if (leading != null) ...[
+                SizedBox(width: 32, child: Center(child: leading)),
+                const SizedBox(width: 12),
+              ],
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 17, color: ink),
+                ),
+              ),
+              if (word.isNotEmpty)
+                Text(
+                  word,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: loud ? FontWeight.w600 : FontWeight.w400,
+                    color: loud ? ink : muted,
+                  ),
+                ),
+              if (dot)
+                Padding(
+                  padding: const EdgeInsets.only(left: 8),
+                  child: Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      color: ink,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ),
             ],
-            Expanded(
-              child: Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 17, color: ink),
-              ),
-            ),
-            if (word.isNotEmpty)
-              Text(
-                word,
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: loud ? FontWeight.w600 : FontWeight.w400,
-                  color: loud ? ink : muted,
-                ),
-              ),
-            if (dot)
-              Padding(
-                padding: const EdgeInsets.only(left: 8),
-                child: Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(color: ink, shape: BoxShape.circle),
-                ),
-              ),
-          ],
+          ),
         ),
       ),
     );
@@ -197,21 +206,45 @@ class _MenuPanelState extends State<MenuPanel> {
                     );
                     final word = menuWord(floor.state);
                     final seat = seatFor(m);
-                    return line(
-                      key: ValueKey('menu-${m.id}'),
-                      title: m.title,
-                      leading: Figure(
-                        look: seat?.look,
-                        color: seat?.color,
-                        size: 30,
+                    // finished and not looked at: holding the line offers OK, as a long press
+                    // on a chat does
+                    final chat = floor.state == FloorState.done
+                        ? f.store.sessions[floor.sid ?? floor.seat?.sid]
+                        : null;
+                    return Builder(
+                      builder: (anchor) => line(
+                        key: ValueKey('menu-${m.id}'),
+                        title: m.title,
+                        leading: Figure(
+                          look: seat?.look,
+                          color: seat?.color,
+                          size: 30,
+                        ),
+                        // finished and not looked at yet: a dot; anything else in a word
+                        word: floor.state == FloorState.done ? '' : word,
+                        loud: floor.state == FloorState.waiting,
+                        dot: floor.state == FloorState.done,
+                        spoken: word.isEmpty ? m.title : '${m.title}, $word',
+                        onTap: () =>
+                            Navigator.of(context).pop((manager: m, sid: null)),
+                        onHold: chat == null
+                            ? null
+                            : () async {
+                                final pick = await showFloatMenu<String>(
+                                  anchor,
+                                  [
+                                    const FloatItem(
+                                      'ok',
+                                      'OK',
+                                      icon: CupertinoIcons.checkmark,
+                                    ),
+                                  ],
+                                );
+                                if (pick == 'ok' && anchor.mounted) {
+                                  await okSession(anchor, chat);
+                                }
+                              },
                       ),
-                      // finished and not looked at yet: a dot; anything else in a word
-                      word: floor.state == FloorState.done ? '' : word,
-                      loud: floor.state == FloorState.waiting,
-                      dot: floor.state == FloorState.done,
-                      spoken: word.isEmpty ? m.title : '${m.title}, $word',
-                      onTap: () =>
-                          Navigator.of(context).pop((manager: m, sid: null)),
                     );
                   }(),
               ],
