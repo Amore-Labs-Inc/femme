@@ -223,36 +223,43 @@ Future<List<String>> pasteInto(
   return notes;
 }
 
-/// Asks where to pick from, then adds what was picked. Returns refusal notes.
-Future<List<String>> pickInto(BuildContext context, DraftFiles into) async {
-  final source = await showCupertinoModalPopup<String>(
-    context: context,
-    builder: (ctx) => CupertinoActionSheet(
-      actions: [
-        CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(ctx, 'camera'),
-          child: const Text('Take Photo'),
-        ),
-        CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(ctx, 'photos'),
-          child: const Text('Photo Library'),
-        ),
-        CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(ctx, 'files'),
-          child: const Text('Files'),
-        ),
-        if (canPaste)
-          CupertinoActionSheetAction(
-            onPressed: () => Navigator.pop(ctx, 'paste'),
-            child: const Text('Paste'),
+/// Asks where to pick from (unless [from] says it: `camera`, `photos`, `files`, `paste`), then
+/// adds what was picked. Returns refusal notes.
+Future<List<String>> pickInto(
+  BuildContext context,
+  DraftFiles into, {
+  String? from,
+}) async {
+  final source =
+      from ??
+      await showCupertinoModalPopup<String>(
+        context: context,
+        builder: (ctx) => CupertinoActionSheet(
+          actions: [
+            CupertinoActionSheetAction(
+              onPressed: () => Navigator.pop(ctx, 'camera'),
+              child: const Text('Take Photo'),
+            ),
+            CupertinoActionSheetAction(
+              onPressed: () => Navigator.pop(ctx, 'photos'),
+              child: const Text('Photo Library'),
+            ),
+            CupertinoActionSheetAction(
+              onPressed: () => Navigator.pop(ctx, 'files'),
+              child: const Text('Files'),
+            ),
+            if (canPaste)
+              CupertinoActionSheetAction(
+                onPressed: () => Navigator.pop(ctx, 'paste'),
+                child: const Text('Paste'),
+              ),
+          ],
+          cancelButton: CupertinoActionSheetAction(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
           ),
-      ],
-      cancelButton: CupertinoActionSheetAction(
-        onPressed: () => Navigator.pop(ctx),
-        child: const Text('Cancel'),
-      ),
-    ),
-  );
+        ),
+      );
   if (source != null && context.mounted) {
     markUsed(context, 'attach from: $source');
   }
