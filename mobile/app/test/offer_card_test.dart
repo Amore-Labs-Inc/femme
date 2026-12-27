@@ -93,8 +93,8 @@ class _Box extends Link {
 Map<String, Object?> _offer(String id, String from) => {
   'id': id,
   'from': from,
-  'to': 'cola',
-  'title': 'Coca-Cola',
+  'to': 'stand',
+  'title': 'Lemonade stand',
   'why': 'the contract is theirs',
 };
 
@@ -113,7 +113,7 @@ void main() {
     expect(got.offers.single, (
       id: 'o1',
       from: 'a',
-      title: 'Coca-Cola',
+      title: 'Lemonade stand',
       why: 'the contract is theirs',
     ));
     for (final body in ['x', '[]', '{"rev":"1"}']) {
@@ -172,7 +172,10 @@ void main() {
     await set(t, box, [_offer('o1', 'b')]);
     expect(go, findsNothing, reason: 'an offer in another chat');
     await set(t, box, [_offer('o1', 'b'), _offer('o2', 'a')]);
-    expect(find.text("This is Coca-Cola's. Move you there?"), findsOneWidget);
+    expect(
+      find.text("This is Lemonade stand's. Move you there?"),
+      findsOneWidget,
+    );
     expect(find.text('the contract is theirs'), findsOneWidget);
     for (final b in [go, stay]) {
       final size = t.getSize(b);
