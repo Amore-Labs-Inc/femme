@@ -1,0 +1,377 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:femme_mobile/net/link.dart';
+import 'package:femme_mobile/net/models.dart';
+import 'package:femme_mobile/net/rpc.dart';
+import 'package:femme_mobile/state/prefs.dart';
+import 'package:femme_mobile/state/store.dart';
+import 'package:femme_mobile/ui/femme.dart';
+import 'package:femme_mobile/ui/now.dart';
+import 'package:flutter/cupertino.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'fixtures.dart';
+
+S2C msg(Object json) => S2C.fromJson(jsonDecode(jsonEncode(json)) as Object);
+
+/// A link that keeps the answers asked of it. [answer] decides what comes back; [online] is
+/// what the page is told about the connection.
+class _Link extends Link {
+  _Link() : super(clientInstance: 1);
+  final sent = <Object>[];
+  bool online = true;
+  Future<Resp> Function()? answer;
+
+  @override
+  bool get isOnline => online;
+
+  @override
+  Future<Resp> req(
+    Object req, {
+    String? op,
+    Duration? timeout,
+    bool resend = true,
+    bool track = true,
+  }) {
+    if (req is Map && req.containsKey('AnswerQuestion')) {
+      sent.add(req);
+      expect(resend, isFalse, reason: 'an answer is never sent again unasked');
+      return (answer ?? () async => const Resp('Ok', 'Ok'))();
+    }
+    // a box that knows nothing of pushes or managers
+    if (req is Map && req.containsKey('BoardApi')) {
+      return Future.error(const FemmeError('Http404', 'not here'));
+    }
+    return Future.value(const Resp('Ok', 'Ok'));
+  }
+}
+
+Map<String, dynamic> blocked(String id, String label, int rev) =>
+    sessionJson(id: id, rev: rev, status: 'Blocked', label: label);
+
+String ask(String request, String prompt, List<String> options) => jsonEncode({
+  'request_id': request,
+  'prompt': prompt,
+  'options': options,
+  'multi': false,
+  'free_text': false,
+  'answered': null,
+});
+
+/// A question in chat [of], asked at [ts].
+Object question(
+  String of,
+  int rev,
+  String body, {
+  String id = 'q1',
+  int ts = 1794300001000,
+}) => changes(
+  {'Session': of},
+  rev,
+  [
+    {
+      'Item': {
+        ...itemJson(
+          sidV: of,
+          id: id,
+          seq: 5,
+          kind: 'Question',
+          status: 'Pending',
+          body: body,
+        ),
+        'ts': ts,
+      },
+    },
+  ],
+);
+
+/// A tool that asks leave to run [command], with [options] as its answers.
+Object leave(String command, List<String> options) => changes(
+  {'Session': sid},
+  30,
+  [
+    {
+      'Item': {
+        ...itemJson(id: 'call_1', seq: 4, kind: 'ToolCall', body: '{}'),
+        'preview': command,
+      },
+    },
+    {
+      'Item': itemJson(
+        id: 'call_1:ask',
+        seq: 5,
+        kind: 'Question',
+        status: 'Pending',
+        body: ask('toolu_01ABC', 'Bash', options),
+      ),
+    },
+  ],
+);
+
+Store one() => Store()
+  ..apply(
+    msg(
+      changes('Global', 20, [
+        {'Session': blocked(sid, 'blocked', 11)},
+      ]),
+    ),
+  );
+
+Future<void> show(WidgetTester t, Store store, Link link) async {
+  SharedPreferences.setMockInitialValues({});
+  final prefs = await Prefs.load();
+  await t.pumpWidget(
+    Femme(
+      store: store,
+      link: link,
+      prefs: prefs,
+      child: const CupertinoApp(home: NowTab()),
+    ),
+  );
+  await t.pump();
+}
+
+final card = find.byKey(const ValueKey('waits'));
+final went = find.byKey(const ValueKey('waits-went'));
+final retry = find.byKey(const ValueKey('waits-retry'));
+Finder answerAt(int i) => find.byKey(ValueKey('answer-$i'));
+String wentText(WidgetTester t) => t.widget<Text>(went).data!;
+
+void main() {
+  testWidgets('nothing waits: one line and the box, no card', (t) async {
+    final store = Store()
+      ..apply(
+        msg(
+          changes('Global', 20, [
+            {'Session': sessionJson(rev: 11, status: 'Idle', label: 'quiet')},
+          ]),
+        ),
+      );
+    await show(t, store, _Link());
+    expect(find.text('Back at it'), findsOneWidget);
+    expect(card, findsNothing);
+    expect(find.textContaining('quiet'), findsNothing);
+    expect(find.byKey(const ValueKey('ask-field')), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('one tap sends at once; the card says where the answer is', (
+    t,
+  ) async {
+    final store = one()..apply(msg(question(sid, 30, questionBody)));
+    final gone = Completer<Resp>();
+    final link = _Link()..answer = () => gone.future;
+    await show(t, store, link);
+
+    await t.tap(find.text('yes, fold it'));
+    await t.pump();
+    expect(
+      link.sent.single,
+      Req.answerQuestion(sid, 'toolu_01ABC', Answer.option(0)),
+      reason: 'no hold and no undo: it has gone',
+    );
+    expect(wentText(t), 'yes, fold it · sending…');
+    expect(answerAt(0), findsNothing, reason: 'nothing to tap a second time');
+    expect(retry, findsNothing);
+
+    gone.complete(const Resp('Ok', 'Ok'));
+    await t.pump();
+    await t.pump();
+    expect(wentText(t), 'yes, fold it · sent');
+    expect(link.sent, hasLength(1));
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a refused answer is not sent; Try again sends it once more', (
+    t,
+  ) async {
+    final store = one()..apply(msg(question(sid, 30, questionBody)));
+    var refuse = true;
+    final link = _Link();
+    link.answer = () async {
+      if (refuse) throw const FemmeError('NotFound', 'no such question');
+      return const Resp('Ok', 'Ok');
+    };
+    await show(t, store, link);
+
+    await t.tap(find.text('no, keep two'));
+    await t.pump();
+    await t.pump();
+    expect(wentText(t), 'no, keep two · not sent');
+    expect(t.getSize(retry).height, greaterThanOrEqualTo(44));
+
+    refuse = false;
+    await t.tap(retry);
+    await t.pump();
+    await t.pump();
+    expect(wentText(t), 'no, keep two · sent');
+    expect(link.sent, [
+      Req.answerQuestion(sid, 'toolu_01ABC', Answer.option(1)),
+      Req.answerQuestion(sid, 'toolu_01ABC', Answer.option(1)),
+    ]);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('with no connection nothing is kept for later', (t) async {
+    final store = one()..apply(msg(question(sid, 30, questionBody)));
+    final link = _Link()..online = false;
+    await show(t, store, link);
+
+    await t.tap(find.text('yes, fold it'));
+    await t.pump();
+    expect(wentText(t), 'yes, fold it · not sent');
+    expect(link.sent, isEmpty);
+
+    link.online = true;
+    await t.pump(const Duration(seconds: 40));
+    expect(link.sent, isEmpty, reason: 'the link coming back sends nothing');
+    await t.tap(retry);
+    await t.pump();
+    await t.pump();
+    expect(link.sent, hasLength(1));
+    expect(wentText(t), 'yes, fold it · sent');
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('the next question of a chat starts clean', (t) async {
+    final store = one()..apply(msg(question(sid, 30, questionBody)));
+    final link = _Link();
+    await show(t, store, link);
+    await t.tap(find.text('yes, fold it'));
+    await t.pump();
+    await t.pump();
+    expect(wentText(t), 'yes, fold it · sent');
+
+    store.apply(
+      msg(
+        question(
+          sid,
+          31,
+          ask('toolu_02', 'And the title?', ['keep', 'change']),
+          id: 'q2',
+          ts: 1794300009000,
+        ),
+      ),
+    );
+    await t.pump();
+    expect(find.text('And the title?'), findsOneWidget);
+    expect(went, findsNothing);
+    expect(answerAt(0), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('the oldest request is on the card; the rest are counted', (
+    t,
+  ) async {
+    const later = '01JD3Q8Z9X4K2M7N5P6R8S0T0A'; // sorts before `sid` by id
+    final store = Store()
+      ..apply(
+        msg(
+          changes('Global', 20, [
+            {'Session': blocked(later, 'second', 12)},
+            {'Session': blocked(sid, 'first', 11)},
+          ]),
+        ),
+      )
+      ..apply(
+        msg(
+          question(
+            later,
+            30,
+            ask('r2', 'Asked later?', ['a', 'b']),
+            ts: 1794300005000,
+          ),
+        ),
+      )
+      ..apply(
+        msg(
+          question(
+            sid,
+            31,
+            ask('r1', 'Asked first?', ['a', 'b']),
+            ts: 1794300001000,
+          ),
+        ),
+      );
+    await show(t, store, _Link());
+    expect(find.text('first asks'), findsOneWidget);
+    expect(find.text('Asked first?'), findsOneWidget);
+    expect(find.text('Asked later?'), findsNothing);
+    expect(find.text('1 more'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a command that fits is answered on the card', (t) async {
+    final store = one()
+      ..apply(msg(leave('git push origin main', ['Allow', 'Deny'])));
+    final link = _Link();
+    await show(t, store, link);
+    expect(find.text('blocked · Bash'), findsOneWidget);
+    expect(find.text('git push origin main'), findsOneWidget);
+    expect(find.byKey(const ValueKey('waits-read')), findsNothing);
+    for (final i in [0, 1]) {
+      expect(t.getSize(answerAt(i)).height, greaterThanOrEqualTo(44));
+    }
+    await t.tap(answerAt(1));
+    await t.pump();
+    await t.pump();
+    expect(
+      link.sent.single,
+      Req.answerQuestion(sid, 'toolu_01ABC', Answer.option(1)),
+    );
+    expect(wentText(t), 'Deny · sent');
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a command too long for the card is only opened from it', (
+    t,
+  ) async {
+    final long = [for (var i = 0; i < 40; i++) 'rm -rf build/part-$i']
+        .join(' && ');
+    final store = one()..apply(msg(leave(long, ['Allow', 'Deny'])));
+    final link = _Link();
+    await show(t, store, link);
+    expect(find.byKey(const ValueKey('waits-read')), findsOneWidget);
+    expect(find.text('Open request'), findsOneWidget);
+    expect(answerAt(0), findsNothing, reason: 'not approved unread');
+    expect(answerAt(1), findsNothing);
+    expect(link.sent, isEmpty);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Always allow, when the agent offers it: its own row, one tap', (
+    t,
+  ) async {
+    final store = one()
+      ..apply(msg(leave('git status', ['Allow', 'Always allow', 'Deny'])));
+    final link = _Link();
+    await show(t, store, link);
+    // Allow and Deny side by side; Always under them, apart.
+    expect(t.getTopLeft(answerAt(0)).dy, t.getTopLeft(answerAt(2)).dy);
+    expect(
+      t.getTopLeft(answerAt(1)).dy,
+      greaterThan(t.getBottomLeft(answerAt(0)).dy),
+    );
+    expect(t.getSize(answerAt(1)).height, greaterThanOrEqualTo(44));
+    await t.tap(answerAt(1));
+    await t.pump();
+    await t.pump();
+    expect(
+      link.sent.single,
+      Req.answerQuestion(sid, 'toolu_01ABC', Answer.option(1)),
+      reason: 'one tap, no step in between',
+    );
+    expect(wentText(t), 'Always allow · sent');
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('without Always from the agent there is no such row', (t) async {
+    final store = one()..apply(msg(leave('git status', ['Allow', 'Deny'])));
+    await show(t, store, _Link());
+    expect(find.textContaining('Always'), findsNothing);
+    expect(answerAt(2), findsNothing);
+    await t.pumpWidget(const SizedBox());
+  });
+}
