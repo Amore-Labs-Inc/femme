@@ -23,29 +23,30 @@ pub mod daemon;
 pub mod front;
 mod gateway;
 mod google;
+pub mod guest;
 mod headless;
 mod here;
-pub mod keys;
 pub mod holder_client;
 pub mod hub;
+pub mod keys;
 mod mcp;
 mod meetings;
 mod models;
-mod providers;
 pub mod notify;
 mod org;
+mod providers;
 pub mod router;
-pub mod guest;
-pub mod team;
 pub mod scheduler;
 mod sent;
-mod spawn;
-pub mod subs;
-pub mod throughput;
 pub mod session;
+mod spawn;
+mod stall;
+pub mod subs;
 pub mod takeover;
+pub mod team;
 #[cfg(test)]
 mod testutil;
+pub mod throughput;
 mod uploads;
 mod usage;
 pub mod worker;
@@ -80,10 +81,12 @@ pub async fn serve_with(
 }
 
 /// Tells systemd the daemon is up (`femmed.service` is `Type=notify`) and keeps its watchdog fed
-/// every half `WatchdogSec` from a task on the current runtime. Nothing happens outside systemd.
+/// every half `WatchdogSec` from a task on the current runtime. A daemon that stands still says why
+/// before the watchdog ends it ([`stall`]). Nothing happens outside systemd.
 pub fn sd_ready() {
     let _ = sd_notify::notify(&[sd_notify::NotifyState::Ready]);
     if let Some(period) = sd_notify::watchdog_enabled().filter(|p| !p.is_zero()) {
+        stall::watch();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(period / 2);
             loop {

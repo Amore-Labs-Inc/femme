@@ -34,3 +34,12 @@ A stream with no bytes for 60 s (`CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS`) is retrie
 ## When the box is slow or full
 
 `femme-box-health.timer` runs `server/box-health.sh` every hour: it sweeps cargo build output older than 14 days (`server/sweep.sh`; not while a deploy builds or a session holds `~/femme-work/.build-lock`), Claude's stale `/tmp/claude-<uid>` dirs, Docker build cache and the journal, then checks disk (over 85 %), load (over twice the cores), swap (over 2 GB) and orphaned `femme-desktop`/`Xvfb` processes older than 30 minutes (a demo recording whose parent died; `Xvfb :1` is left alone), which it kills. A problem is logged as a warning (`journalctl --user -u femme-box-health`), written to `~/.local/state/femme/box-health.json` and opened once as a GitHub issue `box: <problem>` labelled `box-health` (the scheduler never works GitHub issues, only the board's). Run it now: `systemctl --user start femme-box-health`. `bootstrap.sh` also caps a cargo build at 3 of the 4 cores (`~/.cargo/config.toml`, only when there is none).
+
+## When the daemon stood still
+
+A daemon whose tasks do not run for 20 seconds writes one report into its log, before systemd's watchdog restarts it at 60: `journalctl --user -u femmed | grep 'stall:'`. It names no chat, only threads and numbers.
+
+- Threads in state `D`, many `majflt`, high `memory` or `io` pressure, or a look that came late itself: the box was starved.
+- All threads `S` at `futex` and low pressure: the daemon waited for itself, a fault of FEMME's.
+- One thread `R` with much `cpu`: a loop, a fault of FEMME's too.
+- `stall: over` means it went on by itself.
