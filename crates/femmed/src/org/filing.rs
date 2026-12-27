@@ -457,7 +457,7 @@ pub(super) async fn answer(d: &Daemon, id: &str, go: bool) -> Said {
     );
     let (to, op) = ((&*o.to, None), Some(&*kept.op));
     let went = say(d, to, &kept.text, kept.blobs, &[], &note, op).await;
-    let went = went.map_err(|(status, why)| match stopped {
+    let mut went = went.map_err(|(status, why)| match stopped {
         true => (
             status,
             format!("{why} (the answer in this chat was stopped)"),
@@ -465,6 +465,15 @@ pub(super) async fn answer(d: &Daemon, id: &str, go: bool) -> Said {
         false => (status, why),
     })?;
     taken.done();
+    // the chat an app opens now: of two leads the one it went to, or the first
+    let sid = d.org.read(|st| {
+        let (seats, alone) = (&st.person(&o.to)?.seats, st.alone(&o.to));
+        let to = seats.iter().find(|s| Some(&*s.key) == alone);
+        to.or(seats.first())?.sid
+    });
+    if let Some(sid) = sid {
+        went["sid"] = json!(sid.to_string());
+    }
     Ok(went)
 }
 

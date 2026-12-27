@@ -393,6 +393,8 @@ pub(crate) async fn call(d: &Daemon, method: &str, path: &str, body: &str) -> (u
         .trim_matches('/');
     let said = if method.eq_ignore_ascii_case("GET") && rest.is_empty() {
         Ok(get(d, query).await)
+    } else if method.eq_ignore_ascii_case("GET") && rest == "offers" {
+        Ok(offers(d, query).await)
     } else if method.eq_ignore_ascii_case("POST") {
         match serde_json::from_str::<Value>(body) {
             Ok(v) => post(d, rest, &v).await,
@@ -462,6 +464,27 @@ fn seat_state(s: Option<&Session>) -> &'static str {
 }
 
 async fn get(d: &Daemon, query: &str) -> Value {
+    held(d, query).await;
+    view(d)
+}
+
+/// The open offers alone, for a phone's card: the whole org is much for its line.
+async fn offers(d: &Daemon, query: &str) -> Value {
+    held(d, query).await;
+    d.org.read(|st| {
+        let title = |id: &str| st.person(id).map_or(id.to_owned(), |p| p.title.clone());
+        json!({
+            "rev": st.rev,
+            "offers": st.offers.iter().map(|o| json!({
+                "id": o.id, "from": o.from.to_string(), "to": o.to, "title": title(&o.to),
+                "why": o.why, "at": o.at,
+            })).collect::<Vec<_>>(),
+        })
+    })
+}
+
+/// Waits as `query` says: until the org is not `since` any more, `wait` seconds at most.
+async fn held(d: &Daemon, query: &str) {
     let q = |name: &str| {
         query
             .split('&')
@@ -475,7 +498,6 @@ async fn get(d: &Daemon, query: &str) -> Value {
         let moved = rev.wait_for(|r| *r != since);
         let _ = tokio::time::timeout(Duration::from_secs(wait), moved).await;
     }
-    view(d)
 }
 
 /// Everything, as the apps read it.

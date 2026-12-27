@@ -114,6 +114,34 @@ async fn stay_tells_the_agent_to_go_on() {
     assert_eq!(sent(&p).unwrap().status, ItemStatus::Completed);
 }
 
+/// What a phone's card needs: the offers alone, held until they change, and where a Go went.
+#[tokio::test]
+async fn the_offers_are_read_alone_and_go_names_the_chat() {
+    let p = pair().await;
+    let read = |query: &'static str| {
+        let d = p.d.clone();
+        async move {
+            let (status, said) = super::call(&d, "GET", query, "").await;
+            assert_eq!(status, 200);
+            serde_json::from_str::<Value>(&said).unwrap()
+        }
+    };
+    assert_eq!(read("/api/org/offers").await["offers"], json!([]));
+    let rev = p.d.org.read(|st| st.rev);
+    let query: &'static str = format!("/api/org/offers?since={rev}&wait=20").leak();
+    let held = tokio::spawn(read(query));
+    offered(&p).await;
+    let got = held.await.unwrap();
+    let o = &got["offers"][0];
+    let desk = p.d.org.read(|st| st.person("desk").unwrap().title.clone());
+    assert_eq!((&o["title"], &o["why"]), (&json!(desk), &json!(WHY)));
+    assert_eq!(o["from"], json!(p.opus.sid.to_string()));
+
+    let went = p.does("offer", json!({ "id": o["id"], "go": true })).await;
+    assert_eq!(went["sid"], json!(p.astra.sid.to_string()));
+    assert_eq!(read("/api/org/offers").await["offers"], json!([]));
+}
+
 #[tokio::test]
 async fn without_an_offer_the_word_is_a_message() {
     let (p, _desk) = pair().await;
