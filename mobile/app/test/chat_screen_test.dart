@@ -86,10 +86,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // header: title, model chip, permission chip
+      // header: the title; model and permission mode are behind the `…` (chat_look_test)
       expect(find.text('lovable-lesson'), findsWidgets);
-      expect(find.text('opus 5.5 · high'), findsOneWidget);
-      expect(find.text('accept edits'), findsOneWidget);
+      expect(find.text('opus 5.5 · high'), findsNothing);
+      expect(find.text('accept edits'), findsNothing);
 
       // the question came up as a sheet as well as inline
       expect(find.text('Fold it into one lesson?'), findsNWidgets(2));

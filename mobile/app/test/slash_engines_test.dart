@@ -330,7 +330,7 @@ void main() {
         '/model',
       );
       await tester.pump();
-      await tester.tap(find.byIcon(CupertinoIcons.arrow_up_circle_fill));
+      await tester.tap(find.byIcon(CupertinoIcons.arrow_up));
       await tester.pumpAndSettle();
       // grouped by engine, the chat's own model ticked
       expect(find.text('Codex'), findsOneWidget);
@@ -363,7 +363,7 @@ void main() {
         '/model',
       );
       await tester.pump();
-      await tester.tap(find.byIcon(CupertinoIcons.arrow_up_circle_fill));
+      await tester.tap(find.byIcon(CupertinoIcons.arrow_up));
       await tester.pumpAndSettle();
       expect(find.text('Gemini'), findsOneWidget);
       expect(find.text('antigravity'), findsNothing);

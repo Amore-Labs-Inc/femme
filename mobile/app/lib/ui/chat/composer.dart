@@ -15,6 +15,8 @@ import '../../state/chat.dart';
 import '../../state/store.dart';
 import '../chat.dart' show ChatScreen;
 import '../femme.dart';
+import '../home/float_menu.dart';
+import '../home/shapes.dart';
 import '../theme.dart';
 import 'attached.dart';
 import 'attachments.dart';
@@ -350,8 +352,32 @@ class _ComposerState extends State<Composer> {
     await _send(interrupt: true);
   }
 
-  Future<void> _attach() async {
-    final notes = await pickInto(context, _files);
+  /// The `+`: a small sheet over the box with where a picture or a file comes from, and the
+  /// chat's earlier prompts when it has any.
+  Future<void> _attach(BuildContext anchor) async {
+    final earlier = promptHistory(Femme.of(context).store.items(widget.sid))
+        .isNotEmpty;
+    final pick = await showFloatMenu<String>(anchor, [
+      const FloatItem('camera', 'Camera', icon: CupertinoIcons.camera),
+      const FloatItem('photos', 'Photos', icon: CupertinoIcons.photo),
+      const FloatItem('files', 'Files', icon: CupertinoIcons.doc),
+      if (canPaste)
+        const FloatItem(
+          'paste',
+          'Paste',
+          icon: CupertinoIcons.doc_on_clipboard,
+        ),
+      if (earlier)
+        const FloatItem(
+          'earlier',
+          'Earlier prompts',
+          icon: CupertinoIcons.clock,
+          rule: true,
+        ),
+    ]);
+    if (pick == null || !mounted) return;
+    if (pick == 'earlier') return _history();
+    final notes = await pickInto(context, _files, from: pick);
     if (notes.isNotEmpty && mounted) toast(context, notes.join('\n'));
   }
 
@@ -483,67 +509,69 @@ class _ComposerState extends State<Composer> {
       children: [
         _suggestions(context),
         FileChips(_files),
+        // The same round box as on the home: + at the left, the one thing to do at the right.
         Container(
-          decoration: BoxDecoration(
-            color: paper(context),
-            border: Border(
-              top: BorderSide(
-                color: separator(context),
-                width: hairline(context),
-              ),
-            ),
-          ),
-          padding: const EdgeInsets.fromLTRB(4, 6, 4, 6),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              _IconBtn(CupertinoIcons.add, shell ? null : _attach, 'attach'),
-              _IconBtn(CupertinoIcons.clock, _history, 'earlier prompts'),
-              Expanded(
-                child: CupertinoTextField(
-                  controller: _text,
-                  focusNode: _focus,
-                  minLines: 1,
-                  maxLines: 6,
-                  enabled: !shell,
-                  keyboardType: TextInputType.multiline,
-                  textCapitalization: TextCapitalization.sentences,
-                  placeholder: _placeholder(f),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 9,
+          color: paper(context),
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
+          child: Container(
+            decoration: softBox(context, radius: composerRadius),
+            padding: const EdgeInsets.all(8),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Builder(
+                  builder: (anchor) => RoundButton(
+                    icon: CupertinoIcons.add,
+                    label: 'attach',
+                    size: 40,
+                    plain: true,
+                    onPressed: shell ? null : () => _attach(anchor),
                   ),
-                  style: TextStyle(fontSize: 16, color: ink(context)),
-                  decoration: BoxDecoration(
-                    color: paper(context),
-                    borderRadius: BorderRadius.circular(composerRadius),
-                    border: Border.all(
-                      color: separator(context),
-                      width: hairline(context),
+                ),
+                Expanded(
+                  child: CupertinoTextField(
+                    controller: _text,
+                    focusNode: _focus,
+                    minLines: 1,
+                    maxLines: 6,
+                    enabled: !shell,
+                    keyboardType: TextInputType.multiline,
+                    textCapitalization: TextCapitalization.sentences,
+                    placeholder: _placeholder(f),
+                    placeholderStyle: TextStyle(
+                      fontSize: 17,
+                      color: muted(context),
                     ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 10,
+                    ),
+                    style: TextStyle(fontSize: 17, color: ink(context)),
+                    cursorColor: ink(context),
+                    decoration: null,
                   ),
                 ),
-              ),
-              if (working)
-                _IconBtn(
-                  CupertinoIcons.stop_fill,
-                  _interrupt,
-                  'interrupt',
-                  color: FemmeColors.bad,
+                if (working)
+                  _IconBtn(
+                    CupertinoIcons.stop_fill,
+                    _interrupt,
+                    'interrupt',
+                    color: FemmeColors.bad,
+                  ),
+                GestureDetector(
+                  onLongPress: canSend ? _interruptThenSend : null,
+                  child: RoundButton(
+                    icon: working
+                        ? CupertinoIcons.arrow_turn_down_right
+                        : CupertinoIcons.arrow_up,
+                    label: working ? 'steer' : 'send',
+                    size: 40,
+                    filled: true,
+                    onPressed: canSend ? () => _send() : null,
+                  ),
                 ),
-              GestureDetector(
-                onLongPress: canSend ? _interruptThenSend : null,
-                child: _IconBtn(
-                  working
-                      ? CupertinoIcons.arrow_turn_down_right
-                      : CupertinoIcons.arrow_up_circle_fill,
-                  canSend ? () => _send() : null,
-                  working ? 'steer' : 'send',
-                  color: FemmeColors.accent,
-                  size: 30,
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ],
@@ -552,18 +580,11 @@ class _ComposerState extends State<Composer> {
 }
 
 class _IconBtn extends StatelessWidget {
-  const _IconBtn(
-    this.icon,
-    this.onTap,
-    this.label, {
-    this.color,
-    this.size = 24,
-  });
+  const _IconBtn(this.icon, this.onTap, this.label, {this.color});
   final IconData icon;
   final VoidCallback? onTap;
   final String label;
   final Color? color;
-  final double size;
 
   @override
   Widget build(BuildContext context) => Semantics(
@@ -576,7 +597,7 @@ class _IconBtn extends StatelessWidget {
       onPressed: onTap,
       child: Icon(
         icon,
-        size: size,
+        size: 24,
         color: onTap == null ? muted(context) : (color ?? ink(context)),
       ),
     ),

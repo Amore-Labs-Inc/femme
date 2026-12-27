@@ -98,6 +98,7 @@ class _ChatScreenState extends State<ChatScreen> {
           controller: _ctrl,
           child: Column(
             children: [
+              // shows only while loading or offline; state, model and permission are in `…`
               SubtitleStrip(sid: widget.sid),
               Expanded(
                 child: TranscriptView(

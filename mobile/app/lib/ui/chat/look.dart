@@ -58,7 +58,7 @@ const cardRadius = 12.0;
 const codeRadius = 10.0;
 
 /// The composer's capsule text field, as iOS Messages.
-const composerRadius = 20.0;
+const composerRadius = 28.0;
 
 /// A soft iOS drop shadow for floating panels (popups, toasts).
 const softShadow = [

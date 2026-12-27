@@ -1,6 +1,6 @@
-// The chat screen's iOS look: a rounded bubble without border or shadow, capsule chips, a
-// capsule composer field, rounded code blocks, a soft toast, labelled icon buttons, and the
-// session info as an iOS sheet.
+// The chat screen's look: a soft grey bubble without border or shadow, one round message box
+// with a hair line, rounded code blocks, a soft toast, labelled icon buttons, state and model
+// behind the `…`, and the session info as an iOS sheet.
 import 'dart:convert';
 
 import 'package:femme_mobile/net/link.dart';
@@ -33,15 +33,39 @@ Finder decorated(Finder f) => find
     )
     .first;
 
+/// A link that is not connected and keeps what was asked of it.
+class _Rec extends Link {
+  _Rec() : super(clientInstance: 1);
+  final asked = <Object>[];
+
+  @override
+  Future<Resp> req(
+    Object req, {
+    String? op,
+    Duration? timeout,
+    bool resend = true,
+    bool track = true,
+  }) {
+    asked.add(req);
+    return super.req(
+      req,
+      op: op,
+      timeout: timeout,
+      resend: resend,
+      track: track,
+    );
+  }
+}
+
 void main() {
-  late Link link;
+  late _Rec link;
 
   Future<void> pumpChat(WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     ChatController.resetCaches();
     final prefs = await Prefs.load();
     final store = Store();
-    link = Link(clientInstance: 1);
+    link = _Rec();
     store.apply(
       msg(
         changes('Global', 10, [
@@ -102,27 +126,46 @@ void main() {
     final d = decorationOf(tester, find.byKey(const ValueKey('user-bubble')));
     expect(d.border, isNull);
     expect(d.boxShadow, isNull);
-    expect(d.color, FemmeColors.accent);
+    expect(
+      d.color,
+      FemmeColors.panelC.resolveFrom(
+        tester.element(find.byKey(const ValueKey('user-bubble'))),
+      ),
+    );
     final r = d.borderRadius! as BorderRadius;
     expect(r.topLeft, const Radius.circular(bubbleRadius));
     await done(tester);
   });
 
-  testWidgets('chips are capsules without border; the field is a capsule', (
+  testWidgets('no chips under the header; the message box is one round shape', (
     tester,
   ) async {
     await pumpChat(tester);
     for (final label in ['accept edits', 'opus 5.5 · high']) {
-      final d = decorationOf(tester, decorated(find.text(label)));
-      expect(d.border, isNull, reason: label);
-      expect(d.borderRadius, BorderRadius.circular(999), reason: label);
+      expect(find.text(label), findsNothing, reason: label);
     }
-    final field = tester.widget<CupertinoTextField>(
-      find.byType(CupertinoTextField),
-    );
-    final fd = field.decoration!;
-    expect(fd.borderRadius, BorderRadius.circular(composerRadius));
-    expect(fd.border!.top.width, lessThan(1.2));
+    final field = find.byType(CupertinoTextField);
+    expect(tester.widget<CupertinoTextField>(field).decoration, isNull);
+    final d = decorationOf(tester, decorated(field));
+    expect(d.borderRadius, BorderRadius.circular(composerRadius));
+    expect(d.border!.top.width, lessThan(1.2));
+    await done(tester);
+  });
+
+  testWidgets('the … says state and model, and moves the permission mode', (
+    tester,
+  ) async {
+    await pumpChat(tester);
+    await tester.tap(find.byIcon(CupertinoIcons.ellipsis_circle));
+    await tester.pumpAndSettle();
+    expect(find.text('offline · opus 5.5 · high'), findsOneWidget);
+    for (final l in ['Terminal', 'Files', 'Session info', 'Close chat']) {
+      expect(find.text(l), findsOneWidget, reason: l);
+    }
+    await tester.tap(find.text('Permissions: accept edits'));
+    await tester.pump();
+    expect(link.asked.last, Req.cyclePermission(sid));
+    await tester.pumpAndSettle();
     await done(tester);
   });
 
@@ -137,7 +180,8 @@ void main() {
   testWidgets('icon buttons carry labels', (tester) async {
     final semantics = tester.ensureSemantics();
     await pumpChat(tester);
-    for (final l in ['more actions', 'attach', 'earlier prompts', 'send']) {
+    // earlier prompts are in the + menu now, when the chat has some
+    for (final l in ['more actions', 'attach', 'send']) {
       expect(find.bySemanticsLabel(l), findsOneWidget, reason: l);
     }
     semantics.dispose();

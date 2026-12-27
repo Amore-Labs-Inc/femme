@@ -64,7 +64,8 @@ ObstructingPreferredSizeWidget chatNavBar(BuildContext context, String sid) {
   );
 }
 
-/// The line under the header: status dot and word, model · effort, permission mode.
+/// The line under the header, there only while something is not fine: the chat is not loaded
+/// yet, or the connection is down. State, model and permission mode are behind the `…`.
 class SubtitleStrip extends StatelessWidget {
   const SubtitleStrip({super.key, required this.sid});
   final String sid;
@@ -72,58 +73,13 @@ class SubtitleStrip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final f = Femme.of(context);
-    final s = f.store.sessions[sid];
-    if (s == null) {
-      return Padding(
-        padding: const EdgeInsets.all(8),
-        child: Text(
-          f.link.isOnline ? 'loading…' : linkLine(f.link.state.value),
-          style: mono(context, size: 12, color: muted(context)),
-        ),
-      );
-    }
-    final claude = s.agent == Agent.claude;
-    return Container(
-      decoration: BoxDecoration(
-        border: Border(
-          bottom: BorderSide(
-            color: separator(context),
-            width: hairline(context),
-          ),
-        ),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      child: Wrap(
-        spacing: 8,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Chip(
-              label: f.link.isOnline ? wireStatus(s) : 'offline',
-              color: statusColor(s),
-            ),
-          ),
-          if (s.agent != Agent.shell) Chip(label: modelEffort(s)),
-          // pushes about this chat are off: a tap turns them back on
-          if (f.push?.isMuted(sid) ?? false)
-            Chip(
-              label: 'notifications off',
-              color: muted(context),
-              onTap: () => toggleMute(context, sid),
-            ),
-          if (claude)
-            Chip(
-              label: permissionLabel(s.permission),
-              color: permissionColor(s.permission),
-              onTap: () async {
-                final err = await cyclePermission(f.link, sid);
-                if (err != null && context.mounted) {
-                  toast(context, 'permission mode: $err');
-                }
-              },
-            ),
-        ],
+    final known = f.store.sessions[sid] != null;
+    if (known && f.link.isOnline) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.all(8),
+      child: Text(
+        f.link.isOnline ? 'loading…' : linkLine(f.link.state.value),
+        style: mono(context, size: 12, color: muted(context)),
       ),
     );
   }
@@ -147,6 +103,15 @@ Future<void> showChatMenu(BuildContext context, String sid) async {
   final pick = await showCupertinoModalPopup<String>(
     context: context,
     builder: (ctx) => CupertinoActionSheet(
+      // what the line under the header said: state, then model and effort
+      message: s == null
+          ? null
+          : Text(
+              [
+                f.link.isOnline ? wireStatus(s) : 'offline',
+                if (s.agent != Agent.shell) modelEffort(s),
+              ].join(' · '),
+            ),
       actions: [
         if (foreground)
           CupertinoActionSheetAction(
@@ -157,6 +122,9 @@ Future<void> showChatMenu(BuildContext context, String sid) async {
           ('terminal', 'Terminal'),
           ('files', 'Files'),
           ('info', 'Session info'),
+          // a tap moves to the next mode, as the chip under the header did
+          if (s?.agent == Agent.claude)
+            ('permission', 'Permissions: ${permissionLabel(s!.permission)}'),
           ('rename', 'Rename'),
           if (canFork) ('fork', 'Fork'),
           if (canMute(context)) ('mute', muteLabel(context, sid)),
@@ -190,6 +158,11 @@ Future<void> showChatMenu(BuildContext context, String sid) async {
       nav.push(CupertinoPageRoute<void>(builder: (_) => FilesScreen(sid: sid)));
     case 'info':
       showSessionInfo(context, sid);
+    case 'permission':
+      final err = await cyclePermission(f.link, sid);
+      if (err != null && context.mounted) {
+        toast(context, 'permission mode: $err');
+      }
     case 'rename':
       renameChat(context, sid);
     case 'fork':

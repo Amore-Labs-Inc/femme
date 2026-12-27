@@ -237,11 +237,11 @@ class UserBubble extends StatelessWidget {
                     horizontal: 14,
                     vertical: 9,
                   ),
-                  decoration: userBubble,
+                  decoration: userBubble(context),
                   child: Text(
                     split.text,
-                    style: const TextStyle(
-                      color: CupertinoColors.white,
+                    style: TextStyle(
+                      color: ink(context),
                       fontSize: 16,
                       height: 1.35,
                     ),
@@ -272,11 +272,11 @@ class UserBubble extends StatelessWidget {
   }
 }
 
-/// Your own message: an iOS bubble, accent fill, 18 pt corners with a smaller tail corner at
-/// the bottom right, no border and no shadow.
-const userBubble = BoxDecoration(
-  color: FemmeColors.accent,
-  borderRadius: BorderRadius.only(
+/// Your own message: a soft grey bubble with ink words, 18 pt corners with a smaller tail corner
+/// at the bottom right, no border and no shadow.
+BoxDecoration userBubble(BuildContext context) => BoxDecoration(
+  color: FemmeColors.panelC.resolveFrom(context),
+  borderRadius: const BorderRadius.only(
     topLeft: Radius.circular(bubbleRadius),
     topRight: Radius.circular(bubbleRadius),
     bottomLeft: Radius.circular(bubbleRadius),

@@ -118,7 +118,7 @@ Future<void> modelSheet(WidgetTester t) async {
     '/model',
   );
   await t.pump();
-  await t.tap(find.byIcon(CupertinoIcons.arrow_up_circle_fill));
+  await t.tap(find.byIcon(CupertinoIcons.arrow_up));
   await t.pumpAndSettle();
 }
 
