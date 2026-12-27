@@ -746,6 +746,75 @@ void main() {
     },
   );
 
+  testWidgets(
+    'the request as Claude words it: the whole command, Allow and Deny',
+    (t) async {
+      // Taken from a real request: the question is worded from the description and takes
+      // words of his own; the command, here two lines, is only in the call's body.
+      const about =
+          'Create boat-club folder and write flyer.txt with the given text';
+      const command =
+          'mkdir -p boat-club\nprintf "Friday, seven o clock" > boat-club/flyer.txt';
+      final store = one()
+        ..apply(
+          msg(
+            changes(
+              {'Session': sid},
+              30,
+              [
+                {
+                  'Item': {
+                    ...itemJson(
+                      id: 'call_1',
+                      seq: 4,
+                      kind: 'ToolCall',
+                      body: jsonEncode({
+                        'call_id': 'toolu_01ABC',
+                        'name': 'Bash',
+                        'input': {'command': command, 'description': about},
+                      }),
+                    ),
+                    'preview': 'Bash mkdir -p boat-club',
+                  },
+                },
+                {
+                  'Item': itemJson(
+                    id: 'call_1:ask',
+                    seq: 5,
+                    kind: 'Question',
+                    status: 'Pending',
+                    body: jsonEncode({
+                      'prompt': 'Allow $about?',
+                      'options': ['Allow', 'Deny'],
+                      'multi': false,
+                      'free_text': true,
+                      'answered': null,
+                      'request_id': 'toolu_01ABC',
+                    }),
+                  ),
+                },
+              ],
+            ),
+          ),
+        );
+      final link = _Link();
+      await show(t, store, link);
+      expect(find.text(command), findsOneWidget, reason: 'both lines');
+      expect(find.text(about), findsOneWidget);
+      expect(find.text('Allow'), findsOneWidget);
+      expect(find.text('Deny'), findsOneWidget);
+      expect(find.byKey(const ValueKey('waits-read')), findsNothing);
+      expect(find.text('Something else…'), findsNothing);
+      await t.tap(answerAt(1));
+      await t.pump();
+      expect(
+        link.sent.single,
+        Req.answerQuestion(sid, 'toolu_01ABC', Answer.option(1)),
+      );
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets('any other key in the input: only opened', (t) async {
     final store = one()
       ..apply(
