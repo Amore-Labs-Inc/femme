@@ -3,7 +3,11 @@ name: mobile-update-check
 # a made-up pairing (host example.invalid, a made-up token), a draft and a theme, then install the
 # NEW build from `app_ref` over it and check that they survive the update. Made-up data only: no
 # real FEMME server, no secret. Pictures and the prefs before/after are the artifact.
+# Runs from a draft pull request of its own branch (workflow_dispatch only sees files on main): set
+# APP_REF / OLD_RUN below and push. Once on main, it can be started by hand with inputs too.
 on:
+  pull_request:
+    paths: [".github/workflows/mobile-update-check.yml"]
   workflow_dispatch:
     inputs:
       app_ref:
@@ -21,6 +25,8 @@ permissions:
 
 env:
   FLUTTER_VERSION: 3.47.7
+  APP_REF: ${{ inputs.app_ref || 'main' }}
+  OLD_RUN: ${{ inputs.old_run || '50809999662' }}
 
 jobs:
   update-over-old:
@@ -29,7 +35,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.app_ref }}
+          ref: ${{ env.APP_REF }}
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -42,7 +48,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: femme-ios-simulator-app
-          run-id: ${{ inputs.old_run }}
+          run-id: ${{ env.OLD_RUN }}
           github-token: ${{ github.token }}
           path: old
       - name: old build, made-up pairing, new build over it
