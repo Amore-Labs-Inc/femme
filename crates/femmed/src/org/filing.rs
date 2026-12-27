@@ -534,8 +534,8 @@ fn stays_put(d: &Daemon, to: &str, until: &str) -> String {
     }
     let name = title(d, to);
     format!(
-        "Not moved: this message waits for a Codex account until {until} and will be answered here. \
-         To ask {name} now, write it there."
+        "Not moved: messages still wait in this chat for a Codex account until {until} and will be \
+         answered here. To ask {name} now, write it there."
     )
 }
 

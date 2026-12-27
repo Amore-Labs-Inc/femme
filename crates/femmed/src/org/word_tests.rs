@@ -434,8 +434,8 @@ fn line(p: &Pair, sid: femme_proto::Sid) -> String {
 async fn a_message_that_waits_for_an_account_is_not_moved() {
     let time = "13:16 UTC on Sun 27 Dec, in about 4 hours";
     let known =
-        "Not moved: this message waits for a Codex account until 13:16 UTC on Sun 27 Dec and \
-                 will be answered here. To ask Desk now, write it there.";
+        "Not moved: messages still wait in this chat for a Codex account until 13:16 UTC on Sun \
+                 27 Dec and will be answered here. To ask Desk now, write it there.";
     let unknown = "Not moved: messages still wait in this chat and will be answered here.";
     for (until, said) in [(time, known), ("", unknown)] {
         for typed in [true, false] {
