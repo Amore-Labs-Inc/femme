@@ -118,58 +118,66 @@ Future<void> settle(WidgetTester t) async {
 }
 
 void main() {
-  testWidgets(
-    'with large text a quiet word gives way to a dot; asks does not',
-    (t) async {
-      const asking = '01JD3Q8Z9X4K2M7N5P6R8S0T7C';
-      Store store() => chats()
-        ..apply(
-          msg(
-            changes('Global', 21, [
-              {
-                'Session': sessionJson(
-                  id: asking,
-                  rev: 14,
-                  status: 'Blocked',
-                  attention: 'Blocked',
-                  label: 'winter market stalls',
-                ),
-              },
-            ]),
-          ),
-        );
-      final quiet = find.byKey(const ValueKey('menu-quiet-stall plan'));
-      t.view
-        ..devicePixelRatio = 1
-        ..physicalSize = const Size(393, 852);
-      addTearDown(t.view.reset);
-      addTearDown(t.platformDispatcher.clearAllTestValues);
-
-      await show(t, store());
-      expect(find.text('working'), findsOneWidget, reason: 'there is room');
-      expect(quiet, findsNothing);
-      await t.pumpWidget(const SizedBox());
-
-      // as wide as the menu is on a small phone, at the largest text
-      t.view.physicalSize = const Size(269, 568);
-      t.platformDispatcher.textScaleFactorTestValue = 2.0;
-      await show(t, store());
-      expect(find.text('stall plan'), findsOneWidget);
-      expect(
-        find.text('working'),
-        findsNothing,
-        reason: 'the name comes first',
+  testWidgets('with large text the state word goes under the name', (t) async {
+    const asking = '01JD3Q8Z9X4K2M7N5P6R8S0T7C';
+    Store store() => chats()
+      ..apply(
+        msg(
+          changes('Global', 21, [
+            {
+              'Session': sessionJson(
+                id: asking,
+                rev: 14,
+                status: 'Blocked',
+                attention: 'Blocked',
+                label: 'winter market stalls',
+              ),
+            },
+          ]),
+        ),
       );
-      expect(quiet, findsOneWidget);
-      // the word that matters stays a word; its name is cut instead
-      expect(find.text('asks'), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey('menu-quiet-winter market stalls')),
-        findsNothing,
-      );
-      await t.pumpWidget(const SizedBox());
-    },
-  );
+    final under = find.byKey(const ValueKey('menu-under-stall plan'));
+    addTearDown(t.view.reset);
+    addTearDown(t.platformDispatcher.clearAllTestValues);
+    t.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(393, 852);
+
+    await show(t, store());
+    // there is room: the word stands beside the name
+    expect(under, findsNothing);
+    expect(
+      t.getCenter(find.text('working')).dy,
+      closeTo(t.getCenter(find.text('stall plan')).dy, 2),
+    );
+    await t.pumpWidget(const SizedBox());
+
+    // as wide as the menu is on a small phone, at the largest text
+    t.view.physicalSize = const Size(269, 568);
+    t.platformDispatcher.textScaleFactorTestValue = 2.0;
+    await show(t, store());
+    expect(under, findsOneWidget);
+    expect(t.widget<Text>(under).data, 'working', reason: 'still a word');
+    expect(
+      t.getTopLeft(under).dy,
+      greaterThanOrEqualTo(t.getBottomLeft(find.text('stall plan')).dy),
+    );
+    // the name has the whole line now
+    expect(
+      t.getSize(find.text('stall plan')).width,
+      greaterThan(t.getSize(under).width),
+    );
+    // and `asks` the same way, under its name
+    expect(
+      t
+          .widget<Text>(
+            find.byKey(const ValueKey('menu-under-winter market stalls')),
+          )
+          .data,
+      'asks',
+    );
+    await t.pumpWidget(const SizedBox());
+  });
 
   testWidgets('the managers, then the chats that are nobody\'s own seat', (
     t,
