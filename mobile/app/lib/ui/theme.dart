@@ -5,9 +5,6 @@ import 'package:flutter/cupertino.dart';
 const monoFamily = 'JetBrains Mono NL';
 const monoFallback = ['Menlo', 'Roboto Mono', 'monospace'];
 
-/// The one serif line of a screen (bundled, OFL). Everything else is the platform's own font.
-const serifFamily = 'Instrument Serif';
-
 /// The desktop's tokens (`mobile/DESIGN.md`, visual language).
 abstract final class FemmeColors {
   static const paper = Color(0xFFFFFFFF);

@@ -422,10 +422,11 @@ class _NowTabState extends State<NowTab> {
                               Text(
                                 'Back at it',
                                 textAlign: TextAlign.center,
+                                // the phone's own font, like all the rest
                                 style: TextStyle(
-                                  fontFamily: serifFamily,
-                                  fontSize: 32,
-                                  height: 1.1,
+                                  fontSize: 26,
+                                  fontWeight: FontWeight.w500,
+                                  height: 1.15,
                                   color: ink,
                                 ),
                               ),
