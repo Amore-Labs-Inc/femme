@@ -85,7 +85,7 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   leaves less, both go (the line that names a broken connection stays).
 - **The box**: `Ask <manager>` with `+`. One tap gives the keyboard; with the focus the box grows
   and a chip says who gets the words (for two leads which one: `FEMME · Opus`) with model and
-  effort; a tap on the chip picks another manager, in a small menu that keeps to its room. Sending
+  effort (whole, or left out where there is no room for them); a tap on the chip picks another manager, in a small menu that keeps to its room. Sending
   goes to that manager's chat as an ordinary message (the box is asked to open the chat first
   when there is none) and opens it. On a pair set to both, the first lead alone gets it and no
   round is started. Only the words that were sent leave the box. While the box has not said who
@@ -96,7 +96,8 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   lines), its answers as round buttons, `n more` for the rest. Answers that come with
   what they mean (`Label — description`) are rows as wide as the card instead: the label, and
   under it the description, small, grey and never cut; one that only repeats its label is left
-  out. The card takes half the page at most and scrolls in itself past that. It is the request that
+  out. The card takes half the page at most and scrolls in itself past that; its lower edge then
+  fades into the page while there is more below. It is the request that
   has waited longest, and it keeps its place until it is gone, whatever arrives meanwhile; its
   answers take no tap for the first 700 ms. One tap answers at once, with no hold and no undo;
   the card then says `sending…`, `sent`, or `not sent` with `Try again`, and with no connection
@@ -113,8 +114,7 @@ The page is like an assistant app's start: white (dark when the phone is), one t
 - **The menu** (slides in from the left; a swipe to the left closes it), from the top: search;
   `Managers`, in the order the box has them, each with its figure and a word for its state (a dot
   when finished and not looked at; where the name and a quiet word such as `working` do not both
-  fit, as with large text, the word becomes a small grey ring and the name keeps the room;
-  `asks` always stays a word); `Chats`, every other live chat (a manager's own chat is its
+  fit, as with large text, the word stands under the name, which keeps the line); `Chats`, every other live chat (a manager's own chat is its
   line above), the one that changed last first, with the same word or dot. What is typed in the
   search narrows both by name. A long press on a chat gives its actions, `OK` first when it finished; holding a manager
   whose chat finished offers `OK` too. It looks again at the moment of the press (still
