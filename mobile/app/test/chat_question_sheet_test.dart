@@ -151,18 +151,33 @@ void main() {
     expect(box.answers, hasLength(1));
     expect(find.text('sending…'), findsWidgets);
 
-    // the socket was dead: the answer never reached the box, and the link starts over
+    // the socket was dead: the answer never reached the box
     box.down();
     box.answers.single.$2.completeError(const LinkLost('reconnecting'));
     await t.pump();
-    store.apply(msg(changes({'Session': sid}, 61, [], reset: true)));
+    // it left the phone and no reply came: the phone does not claim it was not sent, and
+    // takes no other answer on top of it
+    expect(find.text('no reply yet, it may have arrived'), findsWidgets);
+    expect(find.textContaining('not sent'), findsNothing);
+    expect(find.text('sending…'), findsNothing);
+    await t.tap(find.text('no, keep two').last, warnIfMissed: false);
+    await t.pump();
+    expect(box.answers, hasLength(1), reason: 'nothing goes on top of it');
+
+    // the link starts over and the chat is read anew: the question still stands
     box.up();
+    store.onWelcome(1);
+    await t.pump();
+    await t.tap(yes.last, warnIfMissed: false);
+    await t.pump();
+    expect(box.answers, hasLength(1), reason: 'not before the rows are read');
+    store.apply(msg(changes({'Session': sid}, 61, [], reset: true)));
     store.apply(msg(changes({'Session': sid}, 62, [asked()])));
     await t.pumpAndSettle();
 
     expect(sheet, findsOneWidget, reason: 'the question still waits');
-    expect(find.textContaining('not sent'), findsWidgets);
-    expect(find.text('sending…'), findsNothing);
+    expect(find.text('it did not arrive'), findsWidgets);
+    expect(find.textContaining('it may have arrived'), findsNothing);
 
     await t.tap(yes.last);
     await t.pump();
@@ -198,27 +213,28 @@ void main() {
       box.down();
       box.answers.single.$2.completeError(const LinkLost('reconnecting'));
       await t.pump();
-      box.up();
       await t.pump();
       expect(
-        find.textContaining('not sent'),
+        find.text('no reply yet, it may have arrived'),
         findsWidgets,
-        reason: 'as far as the phone can know',
+        reason: 'all the phone can know',
       );
+      expect(find.textContaining('not sent'), findsNothing);
 
-      // he taps the OTHER answer before the rows are back: the box has nothing pending under
-      // that request any more and refuses, as the daemon words it
-      await t.tap(find.text('no, keep two').last);
+      // a tap on the OTHER answer before the rows are back goes nowhere: with the link down,
+      // and with it up again while the chat is not read anew
+      await t.tap(find.text('no, keep two').last, warnIfMissed: false);
       await t.pump();
-      expect(box.answers, hasLength(2));
-      box.answers.last.$2.completeError(
-        const FemmeError(
-          'NotFound',
-          'no pending request toolu_01ABC (already answered, cancelled by '
-              'the agent, or never asked)',
-        ),
+      box.up();
+      store.onWelcome(1);
+      await t.pump();
+      await t.tap(find.text('no, keep two').last, warnIfMissed: false);
+      await t.pump();
+      expect(
+        box.answers,
+        hasLength(1),
+        reason: 'the first one is not overturned',
       );
-      await t.pump();
 
       // the rows come back: the first answer stands, and the phone shows that one
       store.apply(
@@ -240,8 +256,9 @@ void main() {
         findsNothing,
         reason: 'it was sent after all: the note goes',
       );
+      expect(find.textContaining('it may have arrived'), findsNothing);
       expect(find.textContaining('yes, fold it'), findsWidgets);
-      expect(box.answers, hasLength(2), reason: 'nothing goes again by itself');
+      expect(box.answers, hasLength(1), reason: 'nothing goes again by itself');
       await t.pumpWidget(const SizedBox());
     },
   );
@@ -350,4 +367,46 @@ void main() {
     expect(c.hasDraft('toolu_01ABC'), isFalse);
     await t.pumpWidget(const SizedBox());
   });
+
+  testWidgets('a box with nothing new to say: the answers are live again', (
+    t,
+  ) async {
+    final (store, box) = await open(t);
+    await t.tap(yes.last);
+    await t.pump();
+    box.down();
+    box.answers.single.$2.completeError(const LinkLost('reconnecting'));
+    await t.pump();
+    box.up();
+    store.onWelcome(1);
+    await t.pump();
+    // the chat is resumed where it was and nothing has changed in it: no rows come
+    await t.pump(const Duration(seconds: 4));
+    await t.tap(yes.last, warnIfMissed: false);
+    await t.pump();
+    expect(box.answers, hasLength(1), reason: 'still waiting for the rows');
+    await t.pump(const Duration(seconds: 2));
+    expect(find.text('it did not arrive'), findsWidgets);
+    await t.tap(yes.last);
+    await t.pump();
+    expect(box.answers, hasLength(2));
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'no reply in time, the link still up: said so, a second tap goes',
+    (t) async {
+      final (_, box) = await open(t);
+      await t.tap(yes.last);
+      await t.pump();
+      box.answers.single.$2.completeError(TimeoutException('no answer'));
+      await t.pump();
+      expect(find.text('no reply yet, it may have arrived'), findsWidgets);
+      // the rows are this connection's: what the chat shows is what the box has
+      await t.tap(yes.last);
+      await t.pump();
+      expect(box.answers, hasLength(2));
+      await t.pumpWidget(const SizedBox());
+    },
+  );
 }
