@@ -11,7 +11,6 @@ import 'chat/attachments.dart';
 import 'chat/look.dart' show toast;
 import 'chat/media.dart' show ChatScope;
 import 'chat/question.dart' show QuestionBody, isPermission, isPlanApproval;
-import 'chat/tool_summary.dart' show inputText;
 import 'femme.dart';
 import 'home/ask_box.dart';
 import 'home/figure.dart';
@@ -352,6 +351,19 @@ class _NowTabState extends State<NowTab> {
         onOpen: open,
       );
     }
+    // An approval is given where all of what is approved can be read: never on the card.
+    if (q.options.any(
+      (o) => o.trimLeft().toLowerCase().startsWith('approve'),
+    )) {
+      return WaitCard(
+        key: key,
+        who: '$who asks',
+        prompt: q.prompt,
+        mustOpen: true,
+        more: more,
+        onOpen: open,
+      );
+    }
     // Several options to tick: the chat's own question (checkmarks, Send, free text).
     if (q.multi) {
       final c = _chats.putIfAbsent(s.id, () => ChatController(s.id, f.link));
@@ -376,16 +388,31 @@ class _NowTabState extends State<NowTab> {
       final callId = qi.itemId.substring(0, qi.itemId.length - 4);
       final call = items.where((i) => i.itemId == callId).firstOrNull;
       // What leave is asked for is the call's input. The preview is only its first line, so
-      // it is never what an Allow is given on: without the input the request is opened.
-      final body = call?.bodyJson;
-      final known = body != null && body.containsKey('input');
-      final input = known ? inputText(body['input']).trim() : '';
+      // it is never what an Allow is given on. The card can show the whole of one kind of
+      // input: a command, with at most the words the agent says it is for and a time limit.
+      // Anything else (no input, an empty one, any other key) is read where all of it is.
+      final input = call?.bodyJson?['input'];
+      final command = switch (input) {
+        {'command': final String c}
+            when c.trim().isNotEmpty &&
+                input.keys.every(
+                  const {'command', 'description', 'timeout'}.contains,
+                ) =>
+          c.trim(),
+        _ => null,
+      };
+      final about = switch (input) {
+        {'description': final String d} when command != null => d.trim(),
+        _ => null,
+      };
+      final known = command != null;
       final first = call?.preview.trim() ?? '';
-      final what = known ? input : first;
+      final what = command ?? first;
       return WaitCard(
         key: key,
         who: q.prompt.isEmpty ? '$who asks' : '$who · ${q.prompt}',
         prompt: what.isEmpty ? null : what,
+        about: about,
         code: true,
         // a command is approved only where all of it can be read
         whole: true,

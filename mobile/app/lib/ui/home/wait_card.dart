@@ -17,6 +17,7 @@ class WaitCard extends StatelessWidget {
     required this.who,
     required this.onOpen,
     this.prompt,
+    this.about,
     this.code = false,
     this.whole = false,
     this.mustOpen = false,
@@ -39,6 +40,9 @@ class WaitCard extends StatelessWidget {
 
   /// The question; null when the phone has none to show.
   final String? prompt;
+
+  /// A quiet line over [prompt]: what the agent says the command is for.
+  final String? about;
 
   /// [prompt] is a command: it is set as code.
   final bool code;
@@ -179,15 +183,26 @@ class WaitCard extends StatelessWidget {
               children: [
                 if (body != null)
                   IgnorePointer(ignoring: !armed, child: body!)
-                else if (prompt != null)
+                else if (prompt != null) ...[
+                  if (about != null && about!.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Text(
+                        about!,
+                        key: const ValueKey('waits-about'),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 14, color: muted),
+                      ),
+                    ),
                   // three lines at most: the top line opens the whole of it
                   SelectText(
                     prompt!,
                     maxLines: _lines,
                     overflow: TextOverflow.ellipsis,
                     style: words,
-                  )
-                else if (note != null)
+                  ),
+                ] else if (note != null)
                   Text(note!, style: TextStyle(fontSize: 16, color: muted)),
                 if (body == null && phase != null) ...[
                   const SizedBox(height: 10),
