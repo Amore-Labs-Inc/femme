@@ -83,8 +83,19 @@ class Store extends ChangeNotifier {
     },
   );
 
+  /// How often the link has come up (counted at each `Welcome`, before any of its events).
+  int connects = 0;
+
+  /// Whether rows of [sid] have come on the connection that is up now: what the phone holds of
+  /// the chat is then no older than this connection.
+  bool fresh(String sid) => _transcripts[sid]?.fresh ?? false;
+
   /// A new epoch means the daemon's database is not the one the cursors came from: forget it all.
   void onWelcome(int newEpoch) {
+    connects++;
+    for (final t in _transcripts.values) {
+      t.fresh = false;
+    }
     if (epoch != null && epoch != newEpoch) {
       sessions.clear();
       _closed.clear();
@@ -206,6 +217,7 @@ class Store extends ChangeNotifier {
     } else {
       final t = _transcripts.putIfAbsent(sid, Transcript.new);
       if (c.reset) t.clear();
+      t.fresh = true;
       for (final r in c.rows) {
         switch (r) {
           case ItemRow(:final item):
