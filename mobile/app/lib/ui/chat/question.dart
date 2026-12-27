@@ -39,6 +39,12 @@ bool isPermission(Item item, Question q) =>
     q.options[0] == 'Allow' &&
     q.options[1] == 'Deny';
 
+/// A question one of whose answers approves something (a plan's `Approve · bypass`, which also
+/// switches every later permission question off). It is answered only where all of what is
+/// approved can be read, and none of its answers is painted as the one to take.
+bool asksApproval(Question q) =>
+    q.options.any((o) => o.trimLeft().toLowerCase().startsWith('approve'));
+
 /// An approval of a plan whose `Plan` row is held: the plan row draws it.
 bool isPlanApproval(Item item, List<Item> all) {
   if (!item.itemId.endsWith(':ask')) return false;
@@ -121,6 +127,7 @@ class _QuestionBodyState extends State<QuestionBody> {
     final st = c.answers[item.itemId];
     final sending = st?.sending == true;
     final permission = isPermission(item, q);
+    final approval = asksApproval(q);
 
     void send(Answer a) {
       HapticFeedback.lightImpact();
@@ -192,7 +199,9 @@ class _QuestionBodyState extends State<QuestionBody> {
           child: _OptionButton(
             label: q.multi ? '${ticked ? '☑' : '☐'}  $label' : label,
             detail: desc,
-            primary: !q.multi && i == 0,
+            // the first answer is the one to take, but never of an approval: there the
+            // first is the widest one, and all of them look alike
+            primary: !q.multi && i == 0 && !approval,
             danger: permission && i == 1,
             onTap: sending
                 ? null

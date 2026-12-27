@@ -10,7 +10,8 @@ import '../state/store.dart';
 import 'chat/attachments.dart';
 import 'chat/look.dart' show toast;
 import 'chat/media.dart' show ChatScope;
-import 'chat/question.dart' show QuestionBody, isPermission, isPlanApproval;
+import 'chat/question.dart'
+    show QuestionBody, asksApproval, isPermission, isPlanApproval;
 import 'femme.dart';
 import 'home/ask_box.dart';
 import 'home/figure.dart';
@@ -352,9 +353,7 @@ class _NowTabState extends State<NowTab> {
       );
     }
     // An approval is given where all of what is approved can be read: never on the card.
-    if (q.options.any(
-      (o) => o.trimLeft().toLowerCase().startsWith('approve'),
-    )) {
+    if (asksApproval(q)) {
       return WaitCard(
         key: key,
         who: '$who asks',
