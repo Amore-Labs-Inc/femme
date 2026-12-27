@@ -3,11 +3,8 @@ name: mobile-update-check
 # a made-up pairing (host example.invalid, a made-up token), a draft and a theme, then install the
 # NEW build from `app_ref` over it and check that they survive the update. Made-up data only: no
 # real FEMME server, no secret. Pictures and the prefs before/after are the artifact.
-# Runs from a draft pull request of its own branch (workflow_dispatch only sees files on main): set
-# APP_REF / OLD_RUN below and push. Once on main, it can be started by hand with inputs too.
+# By hand only, once on main (workflow_dispatch). Our own simulator on the box does this check too.
 on:
-  pull_request:
-    paths: [".github/workflows/mobile-update-check.yml"]
   workflow_dispatch:
     inputs:
       app_ref:
