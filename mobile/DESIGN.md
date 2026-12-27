@@ -96,14 +96,18 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   answers take no tap for the first 700 ms. One tap answers at once, with no hold and no undo;
   the card then says `sending…`, `sent`, or `not sent` with `Try again`, and with no connection
   nothing is kept for later. Only the answers the agent sends are offered; those not drawn are
-  behind `Something else…`. A permission shows the call's whole input, read from the call and not
-  from its one-line preview: when the phone does not have all of it, or it does not fit, the card
-  offers `Open request` and no answer. A plan is only opened. A question with several answers to
+  behind `Something else…`. A permission is answered on the card only for a command the card shows
+  whole: the call's input is read from the call (not from its one-line preview) and may hold the
+  command, the words the agent says it is for (a quiet line over it) and a time limit, nothing
+  else, in at most three lines. No input, an empty one, any other key, or a longer command: the
+  card offers `Open request` and no answer. A plan, and any question with an answer that begins
+  with `Approve`, is only opened. A question with several answers to
   tick keeps its ticks to itself.
 - **The menu** (slides in from the left; a swipe to the left closes it): search, the managers with
   their figure and a word for their state (a dot when finished and not looked at), then the newest
   chats. A long press on a chat gives its actions, `OK` first when it finished; holding a manager
-  whose chat finished offers `OK` too. It says `ok` once.
+  whose chat finished offers `OK` too. It looks again at the moment of the press (still
+  finished, not asking) and says `ok` once, also when the connection is away.
 - A tap on the empty part, or a drag, puts the keyboard away. Pull to refresh.
 
 ### 2. Chat (a session)
