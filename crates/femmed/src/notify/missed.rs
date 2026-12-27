@@ -2,6 +2,7 @@
 //! chats still wait, instead of one for each of them.
 
 use super::*;
+use femme_proto::state::SessionStatus;
 use serde::{Deserialize, Serialize};
 
 /// The file the missed questions are kept in, next to [`LATE_FILE`].
@@ -102,6 +103,11 @@ impl Notifier {
         }
     }
 
+    fn works(&self, sid: Sid) -> bool {
+        let row = self.store.as_ref().map(|s| s.read(|c| get_session(c, sid)));
+        matches!(row, Some(Ok(Some(s))) if s.status == SessionStatus::Working)
+    }
+
     /// Whether chat `sid` still waits with `question`: it is open, and nobody saw it since.
     fn waits(&self, sid: Sid, question: &Question) -> bool {
         let Some(store) = &self.store else {
@@ -142,7 +148,9 @@ impl Notifier {
                 tokio::time::sleep(self.pause.quiet).await;
             }
 
-            let there = self.missed.lock().unwrap().chats.clone();
+            let mut there = self.missed.lock().unwrap().chats.clone();
+            // one at work is not marked, seen or not: it is asked again when it is through
+            there.retain(|sid, _| !self.works(*sid));
             let mut took = Vec::new();
             for out in self.count(&there) {
                 took.push(post(&self.client, &self.base, out.body()).await);
@@ -195,7 +203,12 @@ impl Notifier {
         let out = |(topic, rules): (String, Option<PushRules>)| {
             let wants = |(sid, q): &&(Sid, &Question)| {
                 let rules = rules.as_ref();
-                rules.is_none_or(|r| wants_push(r, *sid, q.attention, true, hour))
+                // seen and not answered is as much a question of a turn that ended
+                let asks = match q.attention {
+                    Attention::Blocked => Attention::Blocked,
+                    _ => Attention::Done,
+                };
+                rules.is_none_or(|r| wants_push(r, *sid, asks, true, hour))
             };
             let wait: Vec<&(Sid, &Question)> = waits.iter().filter(wants).collect();
             let title = match wait.len() {

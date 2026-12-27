@@ -1880,6 +1880,21 @@ pub(crate) mod tests {
         assert_eq!(counted(), [says("owner", "one")]);
         n.answered(one);
         assert!(counted().is_empty());
+        // one at work when the push goes is not marked: it is kept, not forgotten
+        let mut n = n;
+        n.pause = SHORT;
+        n.set_registrations(Vec::new());
+        store
+            .write(|tx| {
+                tx.update_session(one, |s| {
+                    (s.status, s.attention) =
+                        (femme_proto::state::SessionStatus::Working, Attention::None);
+                })
+            })
+            .unwrap();
+        n.missed(one, "one", Attention::Done);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(n.missed.lock().unwrap().chats.contains_key(&one));
     }
 
     /// What concerns no single chat goes to the phones of the app too, not in their quiet hours.
