@@ -91,8 +91,9 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   round is started. Only the words that were sent leave the box. While the box has not said who
   the managers are, nothing is sent; a box that has none starts a new chat. `+` is Camera, Photos,
   Files, Paste, as a small floating menu; a picked file shows over the words at once.
-- **What waits**: only while something waits, ONE card above the box: `Desk asks`, the question in
-  at most three lines, its answers as round buttons, `n more` for the rest. Answers that come with
+- **What waits**: only while something waits, ONE card above the box: `Desk asks`, the question
+  whole (only where the card offers no answer, a command too long or a plan, is it cut to three
+  lines), its answers as round buttons, `n more` for the rest. Answers that come with
   what they mean (`Label — description`) are rows as wide as the card instead: the label, and
   under it the description, small, grey and never cut; one that only repeats its label is left
   out. The card takes half the page at most and scrolls in itself past that. It is the request that
@@ -111,7 +112,9 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   tick keeps its ticks to itself.
 - **The menu** (slides in from the left; a swipe to the left closes it), from the top: search;
   `Managers`, in the order the box has them, each with its figure and a word for its state (a dot
-  when finished and not looked at); `Chats`, every other live chat (a manager's own chat is its
+  when finished and not looked at; where the name and a quiet word such as `working` do not both
+  fit, as with large text, the word becomes a small grey ring and the name keeps the room;
+  `asks` always stays a word); `Chats`, every other live chat (a manager's own chat is its
   line above), the one that changed last first, with the same word or dot. What is typed in the
   search narrows both by name. A long press on a chat gives its actions, `OK` first when it finished; holding a manager
   whose chat finished offers `OK` too. It looks again at the moment of the press (still
