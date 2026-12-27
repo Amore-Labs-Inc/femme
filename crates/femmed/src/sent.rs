@@ -512,11 +512,6 @@ impl Daemon {
         self.drop_row(sid, item_id, ItemStatus::Failed)
     }
 
-    /// Takes back the row of a `go` or `stay` that did not work ([`crate::org::word`]).
-    pub(crate) fn unsave_answer(&self, sid: Sid, item_id: &str) {
-        self.drop_row(sid, item_id, ItemStatus::Completed);
-    }
-
     fn drop_row(&self, sid: Sid, item_id: &str, status: ItemStatus) -> bool {
         let r = (|| -> femme_store::Result<bool> {
             let before = self.store.rev()?;

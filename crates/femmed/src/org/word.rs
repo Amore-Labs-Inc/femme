@@ -61,7 +61,8 @@ pub(super) fn is_answer(i: &Item) -> bool {
 
 /// Answers the open offer of chat `sid` when `text`, a message of the user's, does, exactly as the
 /// card's buttons. `None`: it is a message like any other. The agent does not read the word; it
-/// stands in the chat under `op`, where the app that sent it looks for it.
+/// stands in the chat under `op`, where the app that sent it looks for it, and only once the answer
+/// worked: an app that finds it there empties its box, and a go can take a minute to fail.
 pub(crate) async fn answer(
     d: &Daemon,
     sid: Sid,
@@ -70,12 +71,32 @@ pub(crate) async fn answer(
 ) -> Option<Result<(), CoreError>> {
     let go = reads(text)?;
     let o = open(d, sid)?;
-    let id = our_id();
-    let saved = d.write_items(|tx, now, out| {
+    if let Err((status, why)) = filing::answer(d, &o.id, go).await {
+        // not while another answer is on its way, nor when the offer went meanwhile
+        if status != 409 && open(d, sid).is_some() {
+            let (what, word) = match go {
+                true => ("Not moved", "go"),
+                false => ("Not passed on that you stay", "stay"),
+            };
+            let why = why.trim_end_matches('.');
+            say(
+                d,
+                sid,
+                &format!("{what}: {why}. The offer is still open, answer {word} to try again."),
+            );
+        }
+        return Some(Err(CoreError::Internal(why)));
+    }
+    let to = d.org.read(|st| st.person(&o.to).map(|p| p.title.clone()));
+    let note = format!(
+        "moved to {}: your message is in their chat",
+        to.unwrap_or(o.to)
+    );
+    let put = d.write_items(|tx, now, out| {
         let body = json!({ "text": text, "op": op.to_string(), "read_at": now, "offer": o.id });
         out.push(tx.put_item(&Item {
             sid,
-            item_id: id.clone(),
+            item_id: our_id(),
             seq: 0,
             rev: 0,
             kind: ItemKind::UserMessage,
@@ -86,29 +107,26 @@ pub(crate) async fn answer(
             ts: now,
             parent: None,
         })?);
-        Ok(())
-    });
-    if let Err(e) = saved {
-        return Some(Err(e));
-    }
-    if let Err((_, why)) = filing::answer(d, &o.id, go).await {
-        d.unsave_answer(sid, &id);
-        return Some(Err(CoreError::Internal(why)));
-    }
-    if go {
-        let to = d.org.read(|st| st.person(&o.to).map(|p| p.title.clone()));
-        let note = format!(
-            "moved to {}: your message is in their chat",
-            to.unwrap_or(o.to)
-        );
-        let put = d.write_items(|tx, now, out| {
+        if go {
             let note = crate::headless::event_item(sid, our_id(), &note, now);
             out.push(tx.put_item(&note)?);
-            Ok(())
-        });
-        if let Err(e) = put {
-            tracing::warn!(%sid, %e, "where the user's message went is not said");
         }
+        Ok(())
+    });
+    if let Err(e) = put {
+        tracing::warn!(%sid, %e, "the user's answer to an offer is not in the chat");
     }
     Some(Ok(()))
+}
+
+/// A line of FEMME's own in the chat: an app that waits no longer shows it too.
+fn say(d: &Daemon, sid: Sid, text: &str) {
+    let put = d.write_items(|tx, now, out| {
+        let line = crate::headless::event_item(sid, our_id(), text, now);
+        out.push(tx.put_item(&line)?);
+        Ok(())
+    });
+    if let Err(e) = put {
+        tracing::warn!(%sid, %e, "what became of an offer is not said");
+    }
 }

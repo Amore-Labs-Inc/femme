@@ -2595,9 +2595,10 @@ async fn only_the_users_own_app_answers_an_offer_with_a_word() {
     assert_eq!(phone.call_op(op, stay()).await, Ok(Resp::Ok), "sent again");
     assert_eq!(offers(), 0);
     let said = said();
-    assert_eq!((said.len(), &*said[1]), (3, "Stay"), "{said:?}");
+    // the word last: it is there only once the answer worked
+    assert_eq!((said.len(), &*said[2]), (3, "Stay"), "{said:?}");
     assert!(
-        said[2].starts_with("(FEMME: the user stays here"),
+        said[1].starts_with("(FEMME: the user stays here"),
         "{said:?}"
     );
 }

@@ -337,6 +337,51 @@ async fn an_offer_is_answered_once_at_a_time() {
     assert_eq!((desk.got().len(), offers(&p)), (1, 0));
 }
 
+/// The user says go, and the other manager is not ready for 40 s, longer than an app waits. An app
+/// that finds its message in the chat empties its box, so the word is not there while the go may
+/// still fail. FEMME's own lines in the chat after it, newest first.
+async fn slow_go(p: &Pair, desk: &Lead, down: Option<&str>) -> (bool, Vec<String>) {
+    offered(p).await;
+    desk.is_busy();
+    tokio::time::pause();
+    let (d, sid) = (p.d.clone(), p.opus.sid);
+    let going = tokio::spawn(async move { answer(&d, sid, "go", op(7)).await });
+    tokio::time::sleep(std::time::Duration::from_secs(40)).await;
+    assert!(!going.is_finished());
+    assert_eq!(sent(p), None);
+    *desk.down.lock().unwrap() = down.map(str::to_owned);
+    *desk.busy.lock().unwrap() = None;
+    let worked = going.await.unwrap().unwrap().is_ok();
+    tokio::time::resume();
+    let ours = items(p).into_iter().map(|(i, _)| i);
+    let ours = ours.filter(|i| i.kind == ItemKind::Event);
+    (worked, ours.map(|i| i.preview).collect())
+}
+
+#[tokio::test]
+async fn a_slow_go_that_works_is_in_the_chat_then() {
+    let (p, desk) = pair().await;
+    let (worked, lines) = slow_go(&p, &desk, None).await;
+    assert!(worked && sent(&p).is_some());
+    assert_eq!((desk.got().len(), offers(&p)), (1, 0));
+    assert!(lines[0].starts_with("moved to "), "{lines:?}");
+}
+
+#[tokio::test]
+async fn a_slow_go_that_fails_says_so_in_the_chat() {
+    let (p, desk) = pair().await;
+    let (worked, lines) = slow_go(&p, &desk, Some("its process is gone")).await;
+    assert!(!worked && sent(&p).is_none());
+    assert_eq!((desk.got().len(), offers(&p)), (0, 1));
+    assert!(lines[0].starts_with("Not moved: "), "{lines:?}");
+    assert!(lines[0].contains("its process is gone"), "{lines:?}");
+    assert!(lines[0].ends_with("answer go to try again."), "{lines:?}");
+
+    *desk.down.lock().unwrap() = None;
+    assert_eq!(says(&p, "go").await, Some(Ok(())));
+    assert_eq!((desk.got().len(), offers(&p)), (1, 0));
+}
+
 /// The word is in the chat, and no turn of the agent's began with it.
 #[tokio::test]
 async fn the_word_begins_no_turn_after_a_restart() {
