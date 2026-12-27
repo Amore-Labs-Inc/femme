@@ -77,9 +77,10 @@ const claudeNewest = {
 String familyLabel(String family, [Map<String, String> newest = const {}]) =>
     modelLabel(newest[family] ?? claudeNewest[family] ?? family);
 
-/// `opus 5.5 · high`, or the agent's name when the model is unknown.
+/// `opus 5.5 · high`, or the agent's name when the model is unknown. The effort is said once,
+/// as on the home chip ([modelBesideEffort]).
 String modelEffort(Session s) {
-  final m = modelLabel(s.model);
+  final m = modelBesideEffort(s.model, s.effort);
   final base = m.isEmpty ? s.agent.name : m;
   final e = s.effort;
   return e == null || e.isEmpty ? base : '$base · $e';
