@@ -1,0 +1,208 @@
+// Stills of the app at phone size, from the real app code on a made-up box (demo_fake.dart): no
+// real box, no simulator. Not a test of anything: it writes PNGs for people to look at, and only
+// when asked:
+//
+//   STILLS=/some/dir flutter test test/stills_test.dart
+//
+// STILLS_BODY_FONT=/path/to/a.ttf stands in for the phone's own text font (tests have none).
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:femme_mobile/state/chat.dart';
+import 'package:femme_mobile/state/prefs.dart';
+import 'package:femme_mobile/ui/app.dart';
+import 'package:femme_mobile/ui/chat/transcript.dart';
+import 'package:femme_mobile/ui/femme.dart';
+import 'package:femme_mobile/ui/theme.dart';
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'demo_fake.dart';
+
+final _dir = Platform.environment['STILLS'];
+
+Future<void> _fonts() async {
+  final manifest = jsonDecode(
+    await rootBundle.loadString('FontManifest.json'),
+  ) as List<dynamic>;
+  for (final f in manifest.cast<Map<String, dynamic>>()) {
+    final loader = FontLoader(f['family'] as String);
+    for (final font in (f['fonts'] as List).cast<Map<String, dynamic>>()) {
+      loader.addFont(rootBundle.load(font['asset'] as String));
+    }
+    await loader.load();
+  }
+  final body = Platform.environment['STILLS_BODY_FONT'];
+  if (body != null) {
+    final bytes = File(body).readAsBytesSync();
+    for (final family in const [
+      'CupertinoSystemText',
+      'CupertinoSystemDisplay',
+      '.SF Pro Text',
+      '.SF Pro Display',
+      '.SF UI Text',
+      '.SF UI Display',
+      // text set without a family (the phone then takes its own font; a test has none)
+      'FlutterTest',
+      'Ahem',
+      'Roboto',
+    ]) {
+      await (FontLoader(
+        family,
+      )..addFont(Future.value(ByteData.sublistView(bytes)))).load();
+    }
+  }
+}
+
+void main() {
+  final skip = _dir == null;
+  const ratio = 3.0;
+  final shot = GlobalKey();
+
+  /// Shows the app on [m] at phone size; [keyboard] leaves that much room at the bottom, as the
+  /// keyboard would.
+  Future<void> show(
+    WidgetTester t,
+    Made m, {
+    Size size = const Size(393, 852),
+    double text = 1,
+    double keyboard = 0,
+    Brightness brightness = Brightness.light,
+  }) async {
+    t.view
+      ..devicePixelRatio = ratio
+      ..physicalSize = size * ratio
+      ..padding = const FakeViewPadding(top: 59 * ratio, bottom: 34 * ratio)
+      ..viewPadding = const FakeViewPadding(top: 59 * ratio, bottom: 34 * ratio)
+      ..viewInsets = FakeViewPadding(bottom: keyboard * ratio);
+    t.platformDispatcher.textScaleFactorTestValue = text;
+    addTearDown(t.view.reset);
+    addTearDown(t.platformDispatcher.clearAllTestValues);
+    SharedPreferences.setMockInitialValues({});
+    ChatController.resetCaches();
+    final prefs = await Prefs.load();
+    await t.runAsync(_fonts);
+    await t.pumpWidget(
+      RepaintBoundary(
+        key: shot,
+        child: Stack(
+          textDirection: TextDirection.ltr,
+          children: [
+            Positioned.fill(
+              child: Femme(
+                store: m.store,
+                link: m.link,
+                prefs: prefs,
+                org: m.org,
+                child: CupertinoApp(
+                  debugShowCheckedModeBanner: false,
+                  theme: femmeTheme(brightness),
+                  home: const Shell(),
+                ),
+              ),
+            ),
+            // where the keyboard would be: the phone draws it, a still cannot
+            if (keyboard > 0)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: keyboard,
+                child: const ColoredBox(
+                  color: Color(0xFFD3D5DB),
+                  child: Center(
+                    child: Text(
+                      'keyboard',
+                      textDirection: TextDirection.ltr,
+                      style: TextStyle(
+                        fontFamily: 'CupertinoSystemText',
+                        color: Color(0xFF6B6D72),
+                        fontSize: 15,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+    addTearDown(() {
+      m.org.dispose();
+      m.store.dispose();
+    });
+  }
+
+  /// Pictures decode off the test's clock: loads them for real, draws again, writes the still.
+  Future<void> save(WidgetTester t, String name) async {
+    await t.runAsync(() async {
+      final assets = await AssetManifest.loadFromAssetBundle(rootBundle);
+      final context = t.element(find.byType(Shell, skipOffstage: false));
+      for (final a in assets.listAssets().where((a) => a.endsWith('.png'))) {
+        await precacheImage(AssetImage(a), context);
+      }
+    });
+    await t.pump(const Duration(milliseconds: 500));
+    final boundary = t.renderObject<RenderRepaintBoundary>(find.byKey(shot));
+    final png = await t.runAsync(() async {
+      final image = await boundary.toImage(pixelRatio: ratio);
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      return data!.buffer.asUint8List();
+    });
+    File('$_dir/$name.png')
+      ..createSync(recursive: true)
+      ..writeAsBytesSync(png!);
+    await t.pumpWidget(const SizedBox());
+  }
+
+  testWidgets('1 home, empty', skip: skip, (t) async {
+    await show(t, made(quiet: true));
+    await save(t, '1-home-empty');
+  });
+
+  testWidgets('2 home, one question waits', skip: skip, (t) async {
+    await show(t, made(permission: false));
+    await save(t, '2-home-question');
+  });
+
+  testWidgets('3 the box in focus', skip: skip, (t) async {
+    await show(t, made(quiet: true), keyboard: 336);
+    await t.tap(find.byKey(const ValueKey('ask-field')));
+    await t.pump(const Duration(milliseconds: 400));
+    await save(t, '3-box-in-focus');
+  });
+
+  testWidgets('4 the + menu', skip: skip, (t) async {
+    await show(t, made(quiet: true));
+    await t.tap(find.bySemanticsLabel('Add a picture or a file'));
+    await t.pump(const Duration(milliseconds: 400));
+    await save(t, '4-plus-menu');
+  });
+
+  testWidgets('5 the menu', skip: skip, (t) async {
+    await show(t, made(others: 3));
+    await t.tap(find.byKey(const ValueKey('home-menu')));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    await save(t, '5-menu');
+  });
+
+  testWidgets('6 a chat with a long answer', skip: skip, (t) async {
+    await show(t, made(quiet: true, talk: true));
+    await t.tap(find.byKey(const ValueKey('home-menu')));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    await t.tap(find.byKey(const ValueKey('menu-desk')));
+    for (var i = 0; i < 4; i++) {
+      await t.pump(const Duration(milliseconds: 300));
+    }
+    // up to where the answer begins
+    await t.drag(find.byType(TranscriptView), const Offset(0, 330));
+    await t.pump(const Duration(milliseconds: 300));
+    await save(t, '6-chat');
+  });
+}

@@ -1,0 +1,377 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:femme_mobile/net/link.dart';
+import 'package:femme_mobile/net/rpc.dart';
+import 'package:femme_mobile/state/org.dart';
+import 'package:femme_mobile/state/store.dart';
+
+import 'fixtures.dart';
+
+/// A made-up box for tests and stills: managers, their chats, what waits, one long answer.
+/// Nothing here comes from a real box.
+
+S2C _msg(Object json) => S2C.fromJson(jsonDecode(jsonEncode(json)) as Object);
+
+/// A chat id for the [n]th made-up chat.
+String chatId(int n) => '01JD3Q8Z9X4K2M7N5P6R8S${n.toString().padLeft(4, '0')}';
+
+/// (id, title, seats as (key, name)), in the box's order. The first seven have a drawn head;
+/// the rest the art has never seen.
+const roster = <(String, String, List<(String, String)>)>[
+  ('desk', 'Desk', [('opus', 'Opus')]),
+  ('femme', 'FEMME', [('opus', 'Opus'), ('astra', 'Astra')]),
+  ('inference', 'Inference', [('deepseek', 'DeepSeek'), ('neon', 'Neon')]),
+  ('academy', 'Academy', [('fable', 'Fable')]),
+  ('accountant', 'Accountant', [('qwen', 'Qwen')]),
+  ('cola', 'Coca-Cola', [('opus', 'Opus')]),
+  ('exposure', 'Exposure & art', [('astra', 'Astra')]),
+  ('legal', 'Legal', [('opus', 'Opus')]),
+  ('garden', 'Garden and grounds', [('pi', 'Pi')]),
+  ('press', 'Press', [('opus', 'Opus'), ('astra', 'Astra')]),
+  ('lab', 'Lab', [('qwen', 'Qwen')]),
+  ('travel', 'Travel', [('fable', 'Fable')]),
+];
+
+/// What each manager's first seat does, in the box's order, and its newest line.
+const _doing = <(String, int, String)>[
+  ('waiting', 2, 'printer slots for the posters'),
+  ('waiting', 8, 'git push origin main'),
+  ('working', 14, 'benchmark, run 12 of 70'),
+  ('working', 6, 'grading homework 3, 9 of 24'),
+  ('working', 31, 'matching the bank lines against the invoices'),
+  ('done', 28, 'storyboard v3 exported, 12 frames'),
+  ('done', 53, 'three posters for the winter show are ready'),
+  ('idle', 190, ''),
+  ('asleep', 600, ''),
+  ('failed', 12, 'the build stopped: out of disk'),
+  ('none', 0, ''),
+  ('paused', 75, 'waiting for the night rate'),
+];
+
+const question =
+    'The printer can deliver the posters on Monday at 10:00 or Tuesday at '
+    '14:00. Which slot do I take?';
+
+/// A long answer: words, a table, a list.
+const answer = '''
+The market took **4,180** over its three days, which is 620 more than last year. Nearly all of the rise is the poster stall: it sold out on Saturday and the reprint arrived in time for Sunday.
+
+| Stall | This year | vs last |
+|---|---:|---:|
+| Posters | 1,640 | +510 |
+| Hot drinks | 1,120 | +90 |
+| Cards | 780 | +45 |
+| Toys | 640 | -25 |
+| **Total** | **4,180** | **+620** |
+
+Toys are down because the wooden trains came a day late; they sold well once they were there.
+
+Three things for next year:
+
+1. Print twice as many posters before the first day.
+2. Put the hot drinks next to the door, where the queue forms anyway.
+3. Order the trains two weeks earlier.
+
+The stall holders have their shares. Nothing is waiting on you here.
+''';
+
+const longQuestion =
+    'The landlord sent two versions of the lease. Version A keeps the rent for '
+    'three years and lets us sublet one room, but the notice period grows to '
+    'six months. Version B has a yearly rise of four percent, no subletting, '
+    'and three months of notice. The lawyer reads A as the safer one if we '
+    'stay, B if we may move within two years. Which one do I sign, or do I '
+    'ask for A with the shorter notice first?';
+
+Map<String, dynamic> _chat(
+  int n,
+  String title, {
+  String status = 'Idle',
+  String attention = 'None',
+}) => {
+  ...sessionJson(
+    id: chatId(n),
+    rev: 100 + n,
+    status: status,
+    attention: attention,
+    label: title,
+    cwd: '/srv/work/${title.toLowerCase().replaceAll(RegExp('[^a-z]+'), '-')}',
+  ),
+  'goal': null,
+};
+
+String _question(
+  String id,
+  String prompt,
+  List<String> options, {
+  bool free = true,
+}) => jsonEncode({
+  'request_id': id,
+  'prompt': prompt,
+  'options': options,
+  'multi': false,
+  'free_text': free,
+  'answered': null,
+});
+
+/// A link that never dials: it says it is up, and a question put to it is never answered.
+class QuietLink extends Link {
+  QuietLink({bool online = true}) : super(clientInstance: 1) {
+    if (online) {
+      state.value = const LinkState(LinkPhase.online, serverVersion: '0.9.0');
+    }
+  }
+
+  /// What was asked, in order.
+  final sent = <Object>[];
+
+  @override
+  bool get isOnline => state.value.online;
+
+  @override
+  Future<Resp> req(
+    Object req, {
+    String? op,
+    Duration? timeout,
+    bool resend = true,
+    bool track = true,
+  }) {
+    sent.add(req);
+    return Completer<Resp>().future;
+  }
+}
+
+typedef Made = ({Store store, OrgWatch org, QuietLink link});
+
+/// A box with [managers] managers at [now]. [questions] chats ask something (the first is the
+/// first manager's; more come from linked and nobody's chats), [permission] adds one that asks to
+/// run a command, [long] makes the first question a very long one with four answers, [others]
+/// adds chats that are nobody's, [quiet] makes every manager idle with nothing waiting, and
+/// [talk] puts a long answer with a table into the first manager's chat.
+Made made({
+  int managers = 7,
+  int questions = 1,
+  bool permission = true,
+  bool long = false,
+  int others = 0,
+  bool quiet = false,
+  bool talk = false,
+  bool online = true,
+  DateTime? now,
+}) {
+  final at = (now ?? DateTime.now()).millisecondsSinceEpoch;
+  final rows = <Object>[];
+  final people = <Object>[];
+  final filed = <String, String>{};
+  final items = <String, List<Object>>{};
+  var n = 0;
+
+  void ask(String sid, String prompt, List<String> options, int minutes) {
+    items[sid] = [
+      {
+        'Item': {
+          ...itemJson(
+            sidV: sid,
+            id: 'q-$sid',
+            seq: 5,
+            kind: 'Question',
+            status: 'Pending',
+            body: _question('toolu_$sid', prompt, options),
+          ),
+          'ts': at - minutes * 60000,
+        },
+      },
+    ];
+  }
+
+  for (final (i, (id, title, seats)) in roster.take(managers).indexed) {
+    final (said, minutes, line) = quiet ? ('idle', 40 + i * 7, '') : _doing[i];
+    final shown = <Object>[];
+    for (final (k, (key, name)) in seats.indexed) {
+      // The second lead of a pair sleeps: the first one speaks for the floor.
+      var state = k == 0 ? said : 'asleep';
+      final isPermission = state == 'waiting' && i == 1 && permission;
+      final isQuestion = state == 'waiting' && i == 0 && questions > 0;
+      if (state == 'waiting' && !isPermission && !isQuestion) state = 'idle';
+      final has = state != 'none';
+      final sid = chatId(++n);
+      if (has) {
+        rows.add({
+          'Session': _chat(
+            n,
+            seats.length > 1 ? '$title · $name' : title,
+            status: state == 'working'
+                ? 'Working'
+                : isPermission || isQuestion
+                ? 'Blocked'
+                : const {'failed': 'Failed', 'paused': 'Paused'}[state] ??
+                      'Idle',
+            attention: state == 'done' ? 'Done' : 'None',
+          ),
+        });
+        filed[sid] = id;
+        if (isQuestion) {
+          ask(
+            sid,
+            long ? longQuestion : question,
+            long
+                ? const [
+                    'Sign A as it is',
+                    'Sign B',
+                    'Ask for A with three months of notice',
+                    'Wait for the lawyer',
+                  ]
+                : const ['Monday 10:00', 'Tuesday 14:00'],
+            minutes,
+          );
+        } else if (isPermission) {
+          items[sid] = [
+            {
+              'Item': {
+                ...itemJson(
+                  sidV: sid,
+                  id: 'call-$sid',
+                  seq: 4,
+                  kind: 'ToolCall',
+                  status: 'Pending',
+                  body: '{"name":"Bash","input":{"command":"$line"}}',
+                ),
+                'preview': line,
+              },
+            },
+            {
+              'Item': {
+                ...itemJson(
+                  sidV: sid,
+                  id: 'call-$sid:ask',
+                  seq: 5,
+                  kind: 'Question',
+                  status: 'Pending',
+                  body: _question('toolu_$sid', 'Bash', const [
+                    'Allow',
+                    'Deny',
+                  ], free: false),
+                ),
+                'ts': at - minutes * 60000,
+              },
+            },
+          ];
+        }
+      }
+      shown.add({
+        'key': key,
+        'name': name,
+        'look': '$id-$key',
+        'model':
+            const {
+              'opus': 'claude-opus-5-6',
+              'fable': 'claude-fable-5-2',
+              'astra': 'gpt-6.3-astra',
+            }[key] ??
+            key,
+        'effort': key == 'qwen' || key == 'deepseek' ? '' : 'medium',
+        'color': const ['#d97757', '#10a37f', '#6a5cf0', '#4d6bfe'][k + i & 3],
+        'sid': has ? sid : null,
+        // "done" is the chat's own mark, not a seat's state
+        'state': state == 'done' ? 'idle' : state,
+        'since': has ? at - minutes * 60000 : null,
+        'line': line,
+      });
+    }
+    people.add({
+      'id': id,
+      'title': title,
+      'area': 'made up',
+      'top': i == 0,
+      'seats': shown,
+      if (seats.length > 1) 'to': seats.first.$1,
+    });
+  }
+
+  // Linked chats: workers of the first two managers.
+  for (final (owner, title, status) in const [
+    ('desk', 'Poster quotes', 'Working'),
+    ('desk', 'Winter market stalls', 'Idle'),
+    ('femme', 'Release notes', 'Working'),
+  ]) {
+    if (!roster.take(managers).any((r) => r.$1 == owner)) continue;
+    rows.add({'Session': _chat(++n, title, status: quiet ? 'Idle' : status)});
+    filed[chatId(n)] = owner;
+  }
+  // More that wait: questions from linked chats.
+  for (var q = 2; q <= questions && !quiet; q++) {
+    rows.add({'Session': _chat(++n, 'Question $q', status: 'Blocked')});
+    filed[chatId(n)] = 'desk';
+    ask(chatId(n), 'Stall $q is free on both days. Book it?', const [
+      'Yes',
+      'No',
+    ], q * 3);
+  }
+  for (var o = 0; o < others; o++) {
+    rows.add({
+      'Session': _chat(
+        ++n,
+        const ['scratch', 'try the new parser', 'old notes'][o % 3],
+        status: o == 0 ? 'Working' : 'Idle',
+        attention: o == 1 ? 'Done' : 'None',
+      ),
+    });
+  }
+
+  if (talk) {
+    final sid = chatId(1);
+    Map<String, dynamic> item(String id, int seq, String kind, Object body) => {
+      ...itemJson(
+        sidV: sid,
+        id: id,
+        seq: seq,
+        kind: kind,
+        body: jsonEncode(body),
+      ),
+      'preview': '',
+      'ts': at - (40 - seq) * 60000,
+    };
+    items[sid] = [
+      {
+        'Item': item('u1', 1, 'UserMessage', {
+          'op': '01JC9W6K7Q2R3S4T5V6W7X8Y9Z',
+          'read_at': at - 39 * 60000,
+          'text': 'How did the winter market go, in numbers?',
+        }),
+      },
+      {
+        'Item': {
+          ...item('t1', 2, 'ToolCall', {
+            'name': 'Read',
+            'input': {'file_path': 'market/takings.csv'},
+          }),
+          'preview': 'market/takings.csv',
+        },
+      },
+      {
+        'Item': {
+          ...item('t2', 3, 'ToolCall', {
+            'name': 'Bash',
+            'input': {'command': 'python3 sum.py market/takings.csv'},
+          }),
+          'preview': 'python3 sum.py market/takings.csv',
+        },
+      },
+      {
+        'Item': item('a1', 4, 'AssistantMessage', {'text': answer}),
+      },
+    ];
+  }
+
+  final store = Store()..apply(_msg(changes('Global', 500, rows)));
+  for (final e in items.entries) {
+    store.apply(_msg(changes({'Session': e.key}, 510, e.value)));
+  }
+  final link = QuietLink(online: online);
+  final org = OrgWatch(link)
+    ..org = parseOrg(
+      jsonEncode({'rev': 3, 'people': people, 'filed': filed, 'offers': []}),
+    );
+  return (store: store, org: org, link: link);
+}
