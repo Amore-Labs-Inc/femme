@@ -42,7 +42,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use femme_proto::rpc::Attachment;
-use femme_proto::state::{Session, SessionStatus};
+use femme_proto::state::{Item, ItemKind, Session, SessionStatus};
 use femme_proto::Sid;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -57,6 +57,8 @@ use solo::{Caught, Talk};
 const PREFIX: &str = "/api/org";
 /// The longest a read is held.
 const WAIT_MAX: u64 = 25;
+/// The most characters of what a manager does, on a phone's line.
+const LINE: usize = 140;
 /// Rounds kept per person.
 const ROUNDS_KEPT: usize = 20;
 
@@ -474,10 +476,28 @@ async fn small(d: &Daemon, query: &str) -> Value {
     held(d, query).await;
     let chats = sessions(d);
     let by: BTreeMap<Sid, &Session> = chats.iter().map(|s| (s.id, s)).collect();
+    let parent = |s: Sid| by.get(&s).and_then(|s| s.parent);
+    let sat: Vec<Sid> = d.org.read(|st| {
+        let seats = st.people.iter().flat_map(|p| &p.seats);
+        seats.filter_map(|s| s.sid).collect()
+    });
+    let does: BTreeMap<Sid, (i64, String)> = sat
+        .into_iter()
+        .filter_map(|sid| Some((sid, doing(d, by.get(&sid)?)?)))
+        .collect();
     d.org.read(|st| {
         let person = |p: &Person| {
+            let mut seats = seats(p, &by);
+            let last = st.rounds.get(&p.id).and_then(|all| all.last());
+            // what one says is nobody's to see before the other has answered
+            let blind = last.is_some_and(|r| r.stage == Stage::Blind);
+            for (shown, s) in seats.iter_mut().zip(&p.seats) {
+                let does = s.sid.and_then(|sid| does.get(&sid));
+                shown["since"] = json!(does.map(|(since, _)| since));
+                shown["line"] = json!(does.filter(|_| !blind).map_or("", |(_, line)| line));
+            }
             let mut person = json!({
-                "id": p.id, "title": p.title, "area": p.area, "top": p.top, "seats": seats(p, &by),
+                "id": p.id, "title": p.title, "area": p.area, "top": p.top, "seats": seats,
             });
             if p.seats.len() > 1 {
                 person["to"] = json!(st.alone(&p.id).unwrap_or(solo::FIGHT));
@@ -488,7 +508,11 @@ async fn small(d: &Daemon, query: &str) -> Value {
         json!({
             "rev": st.rev,
             "people": st.people.iter().map(person).collect::<Vec<_>>(),
-            "offers": st.offers.iter().map(|o| json!({
+            "filed": chats.iter().filter_map(|s| {
+                Some((s.id.to_string(), st.person_of(s.id, parent)?))
+            }).collect::<BTreeMap<_, _>>(),
+            // not one that is being answered: another card would only be told so
+            "offers": st.offers.iter().filter(|o| !o.taken).map(|o| json!({
                 "id": o.id, "from": o.from.to_string(), "to": o.to, "title": title(&o.to),
                 "why": o.why, "at": o.at,
             })).collect::<Vec<_>>(),
@@ -496,21 +520,52 @@ async fn small(d: &Daemon, query: &str) -> Value {
     })
 }
 
+/// Since when chat `s` does what it does (its turn's start; the last thing in it when none runs or
+/// it waits for the user),
+/// and its newest words or tool call in one line. `None` for a chat with nothing in it.
+fn doing(d: &Daemon, s: &Session) -> Option<(i64, String)> {
+    let items = d
+        .store
+        .read(|c| femme_store::items::page_items(c, s.id, None, 200))
+        .ok()?;
+    let own = || items.iter().filter(|i| i.parent.is_none());
+    let since = match s.status {
+        SessionStatus::Working => own()
+            .find(|i| i.kind == ItemKind::TurnStart)
+            // a long turn: it runs at least since then
+            .or(items.last()),
+        _ => own().next(),
+    };
+    let words = |i: &&Item| {
+        let said = matches!(i.kind, ItemKind::AssistantMessage | ItemKind::ToolCall);
+        said && !i.preview.trim().is_empty()
+    };
+    let line = own().find(words).map_or(String::new(), |i| {
+        let line = i.preview.trim().lines().next().unwrap_or_default();
+        line.chars().take(LINE).collect()
+    });
+    Some((since?.ts, line))
+}
+
 /// Waits as `query` says: until the org is not `since` any more, `wait` seconds at most.
 async fn held(d: &Daemon, query: &str) {
-    let q = |name: &str| {
-        query
-            .split('&')
-            .find_map(|p| p.strip_prefix(name)?.strip_prefix('='))
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(0)
+    let Some((since, wait)) = holds(query) else {
+        return;
     };
-    let (since, wait) = (q("since"), q("wait").min(WAIT_MAX));
     let mut rev = d.org.rev.subscribe();
-    if since > 0 && wait > 0 {
-        let moved = rev.wait_for(|r| *r != since);
-        let _ = tokio::time::timeout(Duration::from_secs(wait), moved).await;
-    }
+    let moved = rev.wait_for(|r| *r != since);
+    let _ = tokio::time::timeout(Duration::from_secs(wait), moved).await;
+}
+
+/// The `since` and `wait` of a query that is to be held. An org nobody has touched is at 0, and an
+/// app that knows it waits as at any other: else it would ask without end.
+fn holds(query: &str) -> Option<(u64, u64)> {
+    let q = |name: &str| {
+        let mut all = query.split('&');
+        let v = all.find_map(|p| p.strip_prefix(name)?.strip_prefix('='))?;
+        v.parse::<u64>().ok()
+    };
+    Some((q("since")?, q("wait")?.min(WAIT_MAX)))
 }
 
 /// A person's seats, as the apps read them; `by` holds the open chats.

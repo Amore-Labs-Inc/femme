@@ -258,3 +258,12 @@ fn a_round_opened_early_is_still_looked_over_once_both_are_in() {
     r.stage = stage("fight");
     assert!(!r.all_in());
 }
+
+/// An app that knows the org at 0 waits too; one that knows nothing yet is answered at once.
+#[test]
+fn a_question_is_held_from_any_revision() {
+    assert_eq!(super::holds("since=0&wait=25"), Some((0, 25)));
+    assert_eq!(super::holds("wait=90&since=7"), Some((7, super::WAIT_MAX)));
+    assert_eq!(super::holds("wait=25"), None);
+    assert_eq!(super::holds(""), None);
+}

@@ -5,7 +5,7 @@ use femme_proto::{Id, OpId};
 use serde_json::{json, Value};
 
 use super::filing::STAYS;
-use super::switch_tests::{Lead, Pair};
+use super::switch_tests::{form, until, Lead, Pair};
 use super::word::{answer, reads};
 
 const WHY: &str = "the lease is theirs";
@@ -117,7 +117,7 @@ async fn stay_tells_the_agent_to_go_on() {
 /// What a phone draws, held until it changes, and where a Go went.
 #[tokio::test]
 async fn a_phone_reads_little_and_go_names_the_chat() {
-    let p = pair().await;
+    let (p, desk_chat) = pair().await;
     let read = |query: &'static str| {
         let d = p.d.clone();
         async move {
@@ -157,9 +157,33 @@ async fn a_phone_reads_little_and_go_names_the_chat() {
         }
     }
     assert!(got.get("rounds").is_none() && got.get("talks").is_none());
+    assert_eq!(got["filed"], whole["filed"]);
+    let lead = |v: &Value| {
+        let all = v["people"].as_array().unwrap().iter();
+        let mut seats = all.flat_map(|p| p["seats"].as_array().unwrap().clone());
+        seats
+            .find(|s| s["sid"] == json!(p.opus.sid.to_string()))
+            .unwrap()
+    };
+    assert_eq!(
+        lead(&read("/api/org/small").await)["line"],
+        "This is the desk's. Move there: go or stay?"
+    );
+    assert!(lead(&got)["since"].as_i64().unwrap() > 0);
+    // one that waits for the user does so since its question, not since its turn began
+    let waits = |s: &mut femme_proto::state::Session| {
+        s.status = femme_proto::state::SessionStatus::Blocked;
+    };
+    p.d.update(p.opus.sid, waits).unwrap();
+    let shown = lead(&read("/api/org/small").await);
+    let newest = items(&p)[0].0.ts;
+    assert_eq!(
+        (&shown["state"], &shown["since"]),
+        (&json!("waiting"), &json!(newest))
+    );
 
     let went = p.does("offer", json!({ "id": o["id"], "go": true })).await;
-    assert_eq!(went["sid"], json!(p.astra.sid.to_string()));
+    assert_eq!(went["sid"], json!(desk_chat.sid.to_string()));
     assert_eq!(read("/api/org/small").await["offers"], json!([]));
 }
 
@@ -419,9 +443,11 @@ async fn an_offer_is_answered_once_at_a_time() {
     let d = p.d.clone();
     let first = tokio::spawn(async move { super::filing::answer(&d, &id, true).await });
     desk.was_asked().await;
-    let (_, shown) = super::call(&p.d, "GET", "/api/org", "").await;
-    let shown: Value = serde_json::from_str(&shown).unwrap();
-    assert_eq!(shown["offers"], json!([]), "no card meanwhile");
+    for path in ["/api/org", "/api/org/small"] {
+        let (_, shown) = super::call(&p.d, "GET", path, "").await;
+        let shown: Value = serde_json::from_str(&shown).unwrap();
+        assert_eq!(shown["offers"], json!([]), "no card meanwhile: {path}");
+    }
     let why = says(&p, "go").await.unwrap().unwrap_err();
     assert!(why.contains("already"), "{why}");
     *desk.busy.lock().unwrap() = None;
@@ -499,4 +525,27 @@ async fn a_go_that_fails_says_why_and_leaves_no_message() {
     assert!(!why.is_empty());
     assert_eq!(sent(&p), None, "the app keeps it as not sent");
     assert_eq!(p.opus.got().len(), 1);
+}
+
+/// While co-leads answer blind, a phone does not show what one of them says.
+#[tokio::test]
+async fn a_blind_round_gives_the_phone_no_words() {
+    let p = Pair::new();
+    let id = p.say("an idea").await["round"].clone();
+    p.opus.nth(1).await;
+    p.astra.nth(1).await;
+    let lines = || async {
+        let (_, said) = super::call(&p.d, "GET", "/api/org/small", "").await;
+        let v: Value = serde_json::from_str(&said).unwrap();
+        let all = v["people"].as_array().unwrap().iter();
+        let seats = all.flat_map(|p| p["seats"].as_array().unwrap().clone());
+        let lines = seats.map(|s| s["line"].as_str().unwrap().to_owned());
+        lines.filter(|l| !l.is_empty()).collect::<Vec<_>>()
+    };
+    p.opus.answers(&form("opus would cache it"));
+    assert_eq!(p.round(&id)["stage"], "blind");
+    assert_eq!(lines().await, [""; 0]);
+    p.astra.answers(&form("astra would not"));
+    until(|| p.round(&id)["stage"] == "open").await;
+    assert_eq!(lines().await.len(), 2);
 }

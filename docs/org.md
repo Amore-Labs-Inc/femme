@@ -192,7 +192,7 @@ A round:
 | `POST /api/org/fight` | `{round}` | shows each side the other's answer; each takes one shot |
 | `POST /api/org/run` | `{round, winner?}` | the winner (default: the side with more kept lines) briefs a worker; the other checks |
 | `POST /api/org/offer` | `{id, go: bool}` | go: the user's message moves to that person, and the answer's `sid` is the chat it went to; stay: the asking chat answers it |
-| `GET /api/org/small` | `?since=&wait=` | `{rev, people, offers}` for the phone: people without `branches`, each offer with the person's `title`; no rounds, talks or filed chats |
+| `GET /api/org/small` | `?since=&wait=` | `{rev, people, filed, offers}` for the phone: people without `branches`, each seat with `since` (ms: its turn's start, or its last item) and `line` (its newest words or tool call; empty in a blind round), each offer with the person's `title`; no rounds or talks |
 | `POST /api/org/file` | `{sid, person}` | files a chat (`person: null`: nowhere) |
 | `POST /api/org/open` | `{person}` | makes sure its seats have chats; answers `{sids}` |
 
