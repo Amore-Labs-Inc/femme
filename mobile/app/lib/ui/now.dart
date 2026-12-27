@@ -597,14 +597,12 @@ class _NowTabState extends State<NowTab> {
               const PushesLine(),
               if (waiting.isNotEmpty)
                 // The one thing that waits: never more than half the page; it scrolls in itself
-                // when there is more of it (answers with long descriptions, very large words).
-                ConstrainedBox(
-                  constraints: BoxConstraints(maxHeight: page.maxHeight * 0.5),
-                  child: SingleChildScrollView(
-                    primary: false,
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                    child: _card(f, org, waiting),
-                  ),
+                // when there is more of it (answers with long descriptions, very large words),
+                // and its lower edge then fades to say so.
+                MoreBelow(
+                  maxHeight: page.maxHeight * 0.5,
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                  child: _card(f, org, waiting),
                 ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),

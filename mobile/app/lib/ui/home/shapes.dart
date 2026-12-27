@@ -109,6 +109,35 @@ class Pill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final quiet = note;
+    if (quiet == null || quiet.isEmpty) return _pill(context, null);
+    // The quiet words (model, effort) are shown whole or not at all: cut to `opu…` they say
+    // nothing, and they take the room the name needs.
+    return LayoutBuilder(
+      builder: (context, box) {
+        final base = DefaultTextStyle.of(context).style;
+        final wide = (TextPainter(
+          text: TextSpan(
+            text: label,
+            style: base.merge(
+              const TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
+            ),
+            children: [
+              TextSpan(text: '  $quiet', style: const TextStyle(fontSize: 14)),
+            ],
+          ),
+          textDirection: TextDirection.ltr,
+          textScaler: MediaQuery.textScalerOf(context),
+          maxLines: 1,
+        )..layout()).width;
+        // the pill's own padding, its picture and its small arrow
+        final beside = 28 + (leading == null ? 0 : 30) + (chevron ? 16 : 0);
+        return _pill(context, wide + beside <= box.maxWidth ? quiet : null);
+      },
+    );
+  }
+
+  Widget _pill(BuildContext context, String? note) {
     final ink = FemmeColors.inkC.resolveFrom(context);
     final muted = FemmeColors.mutedC.resolveFrom(context);
     return CupertinoButton(
@@ -133,7 +162,7 @@ class Pill extends StatelessWidget {
                 TextSpan(
                   text: label,
                   children: [
-                    if (note != null && note!.isNotEmpty)
+                    if (note != null)
                       TextSpan(
                         text: '  $note',
                         style: TextStyle(fontSize: 14, color: muted),
@@ -156,6 +185,76 @@ class Pill extends StatelessWidget {
             ],
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// [child] in at most [maxHeight], scrolling in itself past that; while there is more of it below,
+/// its lower edge fades into the page, so that a cut edge is not read as the end.
+class MoreBelow extends StatefulWidget {
+  const MoreBelow({
+    super.key,
+    required this.maxHeight,
+    required this.child,
+    this.padding = EdgeInsets.zero,
+  });
+  final double maxHeight;
+  final EdgeInsets padding;
+  final Widget child;
+
+  @override
+  State<MoreBelow> createState() => _MoreBelowState();
+}
+
+class _MoreBelowState extends State<MoreBelow> {
+  bool _more = false;
+
+  bool _see(ScrollMetrics m) {
+    final more = m.extentAfter > 2;
+    if (more != _more && mounted) setState(() => _more = more);
+    return false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final paper = FemmeColors.paperC.resolveFrom(context);
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: widget.maxHeight),
+      child: Stack(
+        children: [
+          // told when it is scrolled, and when what is in it grows or shrinks
+          NotificationListener<ScrollMetricsNotification>(
+            onNotification: (n) => _see(n.metrics),
+            child: NotificationListener<ScrollUpdateNotification>(
+              onNotification: (n) => _see(n.metrics),
+              child: SingleChildScrollView(
+                primary: false,
+                padding: widget.padding,
+                child: widget.child,
+              ),
+            ),
+          ),
+          if (_more)
+            Positioned(
+              key: const ValueKey('more-below'),
+              left: 0,
+              right: 0,
+              bottom: 0,
+              height: 28,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [paper.withValues(alpha: 0), paper],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

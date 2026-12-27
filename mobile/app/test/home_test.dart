@@ -602,6 +602,64 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
+  testWidgets('a card with more below fades at its lower edge, till the end', (
+    t,
+  ) async {
+    final fade = find.byKey(const ValueKey('more-below'));
+    addTearDown(t.view.reset);
+    t.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(393, 852);
+
+    // all of it shows: no fade
+    final short = one()..apply(msg(question(sid, 30, questionBody)));
+    await show(t, short, _Link());
+    expect(card, findsOneWidget);
+    expect(fade, findsNothing);
+    await t.pumpWidget(const SizedBox());
+
+    // more than half a small page
+    final asked = [
+      for (var i = 1; i <= 8; i++) 'Stall $i wants a place by the door.',
+    ].join(' ');
+    final long = one()
+      ..apply(
+        msg(
+          question(
+            sid,
+            30,
+            ask('toolu_01ABC', asked, [
+              'Stall 1 — it came first and has the widest table',
+              'Stall 2 — it sells the hot drinks the queue is for',
+              'Nobody',
+            ]),
+          ),
+        ),
+      );
+    t.view.physicalSize = const Size(320, 568);
+    await show(t, long, _Link());
+    await t.pump();
+    expect(fade, findsOneWidget, reason: 'the last answers are below the edge');
+    // it takes no tap from what lies under it
+    expect(
+      t
+          .widget<IgnorePointer>(
+            find.descendant(of: fade, matching: find.byType(IgnorePointer)),
+          )
+          .ignoring,
+      isTrue,
+    );
+    final inCard = find
+        .ancestor(of: card, matching: find.byType(Scrollable))
+        .first;
+    await t.scrollUntilVisible(answerAt(2), 60, scrollable: inCard);
+    await t.drag(inCard, const Offset(0, -400));
+    await t.pump();
+    await t.pump();
+    expect(fade, findsNothing, reason: 'the end is in view');
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets('a description that only repeats its answer is left out', (
     t,
   ) async {
