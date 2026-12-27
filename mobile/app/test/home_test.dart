@@ -4,8 +4,10 @@ import 'dart:convert';
 import 'package:femme_mobile/net/link.dart';
 import 'package:femme_mobile/net/models.dart';
 import 'package:femme_mobile/net/rpc.dart';
+import 'package:femme_mobile/state/org.dart';
 import 'package:femme_mobile/state/prefs.dart';
 import 'package:femme_mobile/state/store.dart';
+import 'package:femme_mobile/ui/chat.dart';
 import 'package:femme_mobile/ui/femme.dart';
 import 'package:femme_mobile/ui/now.dart';
 import 'package:flutter/cupertino.dart';
@@ -19,10 +21,23 @@ S2C msg(Object json) => S2C.fromJson(jsonDecode(jsonEncode(json)) as Object);
 /// A link that keeps the answers asked of it. [answer] decides what comes back; [online] is
 /// what the page is told about the connection.
 class _Link extends Link {
-  _Link() : super(clientInstance: 1);
+  _Link() : super(clientInstance: 1) {
+    online = true;
+  }
   final sent = <Object>[];
-  bool online = true;
+
+  bool get online => state.value.online;
+  set online(bool on) => state.value = on
+      ? const LinkState(LinkPhase.online, serverVersion: '0.9.0')
+      : const LinkState(LinkPhase.offline);
   Future<Resp> Function()? answer;
+
+  /// What the box was asked to open, and the chats it then names.
+  final opened = <Object?>[];
+  List<String> openSids = const [];
+
+  /// The new chats asked for, and the id the box gives one.
+  final created = <Object>[];
 
   @override
   bool get isOnline => online;
@@ -40,9 +55,26 @@ class _Link extends Link {
       expect(resend, isFalse, reason: 'an answer is never sent again unasked');
       return (answer ?? () async => const Resp('Ok', 'Ok'))();
     }
-    // a box that knows nothing of pushes or managers
     if (req is Map && req.containsKey('BoardApi')) {
+      final api = req['BoardApi'] as Map;
+      final path = api['path'] as String;
+      // the managers: held, as the box holds it until something changes
+      if (path.startsWith('/api/org/small')) return Completer<Resp>().future;
+      if (path == '/api/org/open') {
+        opened.add(api['body']);
+        return Future.value(
+          Resp('BoardApi', <String, dynamic>{
+            'status': 200,
+            'body': jsonEncode({'sids': openSids}),
+          }),
+        );
+      }
+      // a box that knows nothing of pushes
       return Future.error(const FemmeError('Http404', 'not here'));
+    }
+    if (req is Map && req.containsKey('SessionCreate')) {
+      created.add(req);
+      return Future.value(const Resp('Session', sid2));
     }
     return Future.value(const Resp('Ok', 'Ok'));
   }
@@ -119,14 +151,72 @@ Store one() => Store()
     ),
   );
 
-Future<void> show(WidgetTester t, Store store, Link link) async {
+/// The managers as the box says them: Desk alone, its one seat in chat [chat] (none yet when
+/// null).
+OrgWatch desk(Link link, {String? chat}) => OrgWatch(link)
+  ..org = parseOrg(
+    jsonEncode({
+      'rev': 1,
+      'people': [
+        {
+          'id': 'desk',
+          'title': 'Desk',
+          'area': 'made up',
+          'top': true,
+          'to': 'opus',
+          'seats': [
+            {
+              'key': 'opus',
+              'name': 'Opus',
+              'look': 'desk-opus',
+              'color': '#d97757',
+              'model': 'opus 5.6',
+              'effort': 'medium',
+              'sid': chat,
+              'state': chat == null ? 'none' : 'idle',
+              'since': null,
+              'line': '',
+            },
+          ],
+        },
+      ],
+      'filed': <String, String>{},
+    }),
+  );
+
+Store quiet() => Store()
+  ..apply(
+    msg(
+      changes('Global', 20, [
+        {'Session': sessionJson(rev: 11, status: 'Idle', label: 'desk chat')},
+      ]),
+    ),
+  );
+
+Future<void> say(WidgetTester t, String words) async {
+  await t.enterText(find.byKey(const ValueKey('ask-field')), words);
+  await t.pump();
+  await t.tap(find.byKey(const ValueKey('ask-send')));
+  for (var i = 0; i < 8; i++) {
+    await t.pump(const Duration(milliseconds: 100));
+  }
+}
+
+Future<void> show(
+  WidgetTester t,
+  Store store,
+  Link link, {
+  OrgWatch? org,
+}) async {
   SharedPreferences.setMockInitialValues({});
   final prefs = await Prefs.load();
+  if (org != null) addTearDown(org.dispose);
   await t.pumpWidget(
     Femme(
       store: store,
       link: link,
       prefs: prefs,
+      org: org,
       child: const CupertinoApp(home: NowTab()),
     ),
   );
@@ -154,6 +244,65 @@ void main() {
     expect(card, findsNothing);
     expect(find.textContaining('quiet'), findsNothing);
     expect(find.byKey(const ValueKey('ask-field')), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'the box is for the manager; its words go to his chat, which opens',
+    (t) async {
+      final store = quiet();
+      final link = _Link();
+      await show(t, store, link, org: desk(link, chat: sid));
+      expect(find.text('Ask Desk'), findsOneWidget);
+
+      await say(t, 'how did the market go?');
+      final out = store.outbox.single;
+      expect((out.sid, out.text), (sid, 'how did the market go?'));
+      expect(link.opened, isEmpty, reason: 'the chat was there');
+      expect(link.created, isEmpty);
+      expect(find.byType(ChatScreen), findsOneWidget);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('a manager nobody talked to yet: the box opens his chat first', (
+    t,
+  ) async {
+    final store = quiet();
+    final link = _Link()..openSids = [sid];
+    await show(t, store, link, org: desk(link));
+
+    await say(t, 'good morning');
+    expect(link.opened.single, jsonEncode({'person': 'desk'}));
+    final out = store.outbox.single;
+    expect((out.sid, out.text), (sid, 'good morning'));
+    expect(find.byType(ChatScreen), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a box that knows no managers: the words start a new chat', (
+    t,
+  ) async {
+    final store = quiet();
+    final link = _Link();
+    await show(t, store, link);
+    expect(find.text('Ask'), findsOneWidget);
+
+    await say(t, 'hello');
+    expect(link.created, hasLength(1));
+    final out = store.outbox.single;
+    expect((out.sid, out.text), (sid2, 'hello'));
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('with no connection the box sends nothing', (t) async {
+    final store = quiet();
+    final link = _Link()..online = false;
+    await show(t, store, link, org: desk(link, chat: sid));
+    await say(t, 'hello');
+    expect(store.outbox, isEmpty);
+    expect(find.byType(ChatScreen), findsNothing);
+    expect(find.byKey(const ValueKey('link-line')), findsOneWidget);
     await t.pumpWidget(const SizedBox());
   });
 
