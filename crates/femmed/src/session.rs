@@ -203,7 +203,7 @@ impl Sessions {
         }
     }
 
-    fn live(&self, sid: Sid) -> Result<Arc<Live>, CoreError> {
+    pub(crate) fn live(&self, sid: Sid) -> Result<Arc<Live>, CoreError> {
         self.live
             .lock()
             .unwrap_or_else(|e| e.into_inner())

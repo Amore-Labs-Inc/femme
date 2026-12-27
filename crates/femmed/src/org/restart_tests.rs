@@ -45,6 +45,49 @@ async fn messages_that_never_reached_the_chat_are_sent_after_a_restart_once_and_
     assert!(p.opus.got().is_empty() && p.astra.got().is_empty());
 }
 
+/// The daemon has started and the chat's holder has not answered yet.
+#[tokio::test]
+async fn messages_wait_for_a_chat_that_is_back_late_and_arrive_once() {
+    let old = Pair::new();
+    old.turn_to("opus").await;
+    old.opus.is_busy();
+    old.say("first").await;
+    old.opus.was_asked().await;
+
+    let p = old.killed(|_| ());
+    let head = p.d.sessions.head(p.opus.sid).unwrap();
+    p.d.sessions.unhead(p.opus.sid);
+    started(&p.d);
+    a_while().await;
+    p.say("second").await;
+    a_while().await;
+    assert!(p.opus.got().is_empty());
+    assert!(p.talks().iter().all(|t| t["state"] == "waiting"));
+
+    p.d.sessions.set_head(p.opus.sid, head);
+    until(|| p.opus.got().len() >= 2).await;
+    a_while().await;
+    assert_eq!(texts(&p.opus), ["first", "second"]);
+}
+
+/// One that does not come back: the user is told, and has the button.
+#[tokio::test]
+async fn a_message_does_not_wait_for_ever_for_a_chat_that_stays_away() {
+    let old = Pair::new();
+    old.turn_to("opus").await;
+    old.opus.is_busy();
+    old.say("first").await;
+    old.opus.was_asked().await;
+
+    let p = old.killed(|_| ());
+    p.d.sessions.unhead(p.opus.sid);
+    started(&p.d);
+    tokio::time::sleep(Duration::from_secs(17)).await;
+    until(|| last(&p)["state"] == "failed").await;
+    let why = last(&p)["why"].to_string();
+    assert!(why.contains("not back yet"), "{why}");
+}
+
 #[tokio::test]
 async fn a_message_sent_while_the_old_ones_wait_goes_after_them() {
     let old = Pair::new();

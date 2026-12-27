@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::sync::Weak;
 use std::time::Duration;
 
-use femme_proto::state::{Agent, Session, SessionStatus};
+use femme_proto::state::{Agent, Mode, Session, SessionStatus};
 use femme_proto::Sid;
 use femme_store::sessions;
 use tokio::time::timeout;
@@ -76,6 +76,21 @@ impl Daemon {
                 late += 1;
             }
         }
+    }
+}
+
+impl Daemon {
+    /// The chat `sid` is open and nothing here drives it yet: its holder has not answered since the
+    /// daemon started. False for one that was given up.
+    pub(crate) fn not_back(&self, sid: Sid) -> bool {
+        use SessionStatus::{Blocked, Idle, Paused, Starting, Working};
+        self.session(sid).is_ok_and(|s| {
+            matches!(s.status, Starting | Idle | Working | Blocked | Paused)
+                && match s.mode {
+                    Mode::Headless => self.sessions.head(sid).is_none(),
+                    Mode::Tui => self.sessions.live(sid).is_err(),
+                }
+        })
     }
 }
 

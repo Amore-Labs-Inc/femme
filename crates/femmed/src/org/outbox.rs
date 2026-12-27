@@ -181,6 +181,13 @@ async fn hand_over(d: &Daemon, o: &Owed) -> Result<(), String> {
             return Err(UNSURE.to_owned());
         }
     }
+    // a chat whose holder is slow after a restart: kept on the list until it is back
+    for _ in 0..AWAY {
+        if !d.not_back(o.sid) {
+            break;
+        }
+        tokio::time::sleep(LOOK).await;
+    }
     let mut owed = false;
     d.org.change_if(|st| {
         let mine = st.owed.iter_mut().find(|x| x.op == o.op);
