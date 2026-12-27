@@ -66,9 +66,9 @@ OrgWatch deskOrg(Link link) => OrgWatch(link)
           'seats': [
             {
               'key': 'opus',
-              'name': 'Opus',
-              'look': 'desk-opus',
-              'color': '#d97757',
+              'name': 'Neon',
+              'look': 'desk-neon',
+              'color': '#8e75f0',
               'sid': sid,
               'state': 'idle',
               'since': null,

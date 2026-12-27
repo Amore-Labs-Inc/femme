@@ -48,7 +48,8 @@ class Seat {
   final String key;
   final String name;
 
-  /// The figure's name in the art (`desk-opus`); the app may not have it.
+  /// The figure's name in the art, as the box says it (`femme-astra`, `desk-neon`: mostly the
+  /// person and the seat's key, but the box may name another); the app may not have it.
   final String? look;
 
   /// The seat's own colour, `0xAARRGGBB`.
