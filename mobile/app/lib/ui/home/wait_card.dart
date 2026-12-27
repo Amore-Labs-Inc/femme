@@ -5,7 +5,10 @@ import '../theme.dart';
 import 'shapes.dart';
 
 /// Where an answer he tapped is: on its way, with the box, or not gone.
-enum AnswerPhase { sending, sent, failed }
+/// Where a tapped answer is. [unsure]: it left the phone and no reply came (the link went,
+/// the box was slow), so it may have arrived; [missed]: the chat was read anew after that and
+/// the question still stands; [failed]: it never left, or the box refused it.
+enum AnswerPhase { sending, sent, unsure, missed, failed }
 
 /// An answer as the agent wrote it, `Label — what it means`, taken apart. A description that is
 /// empty or only repeats the label says nothing and is left out.
@@ -403,12 +406,16 @@ class WaitCard extends StatelessWidget {
   }
 
   /// In place of the answers once one was tapped: `Allow · sending…`, `Allow · sent`, or
-  /// `Allow · not sent` with `Try again`. Said aloud as it changes.
+  /// `Allow · not sent` with `Try again`. One that left the phone and got no reply says that
+  /// it may have arrived, and `Try again` comes only when it is known that it did not
+  /// ([onRetry] is null until then). Said aloud as it changes.
   Widget _went(BuildContext context) {
-    final failed = phase == AnswerPhase.failed;
+    final failed = phase != AnswerPhase.sending && phase != AnswerPhase.sent;
     final where = switch (phase!) {
       AnswerPhase.sending => 'sending…',
       AnswerPhase.sent => 'sent',
+      AnswerPhase.unsure => 'no reply yet, it may have arrived',
+      AnswerPhase.missed => 'it did not arrive',
       AnswerPhase.failed => 'not sent',
     };
     final line = chosen == null ? where : '${answerParts(chosen!).$1} · $where';

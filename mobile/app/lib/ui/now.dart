@@ -4,7 +4,8 @@ import 'package:flutter/cupertino.dart';
 
 import '../net/models.dart' hide Row;
 import '../net/rpc.dart';
-import '../state/chat.dart' show ChatController, modelLabel;
+import '../state/chat.dart'
+    show ChatController, ReplyHold, mayHaveArrived, modelLabel;
 import '../state/org.dart';
 import '../state/store.dart';
 import 'chat/attachments.dart';
@@ -59,7 +60,8 @@ class _NowTabState extends State<NowTab> {
 
   /// The answer he tapped, by chat: which question, which answer, and where it is. It stays
   /// until that question is gone, so a second tap cannot send a second answer.
-  final _went = <String, ({String request, int i, AnswerPhase phase})>{};
+  final _went =
+      <String, ({String request, int i, AnswerPhase phase, ReplyHold? hold})>{};
 
   /// The request on the card. It keeps its place until it is gone, whatever arrives meanwhile,
   /// so the card never changes under a finger; and for [_settle] after it came its answers take
@@ -155,6 +157,9 @@ class _NowTabState extends State<NowTab> {
       ..dispose();
     _words.dispose();
     _focus.dispose();
+    for (final w in _went.values) {
+      w.hold?.dispose();
+    }
     for (final c in _chats.values) {
       c.dispose();
     }
@@ -174,6 +179,13 @@ class _NowTabState extends State<NowTab> {
     }
   }
 
+  /// Whether an answer whose reply was lost still waits for the chat to be read anew.
+  bool _waitsForRead(ReplyHold? hold, String sid) =>
+      hold?.held(Femme.of(context).store, sid, () {
+        if (mounted) setState(() {});
+      }) ??
+      false;
+
   /// One tap, sent at once: no hold and no undo. It is not kept for later either: with no
   /// connection it is `not sent`, and `Try again` is his to tap.
   Future<void> _answer(Session s, Question q, int i) async {
@@ -183,12 +195,18 @@ class _NowTabState extends State<NowTab> {
     final was = _went[s.id];
     if (was != null &&
         was.request == q.requestId &&
-        was.phase != AnswerPhase.failed) {
+        (was.phase == AnswerPhase.sending ||
+            was.phase == AnswerPhase.sent ||
+            _waitsForRead(was.hold, s.id))) {
       return;
     }
-    void now(AnswerPhase p) {
+    final connects = Femme.of(context).store.connects;
+    void now(AnswerPhase p, {ReplyHold? hold}) {
+      _went[s.id]?.hold?.dispose();
       if (!mounted) return;
-      setState(() => _went[s.id] = (request: q.requestId, i: i, phase: p));
+      setState(
+        () => _went[s.id] = (request: q.requestId, i: i, phase: p, hold: hold),
+      );
     }
 
     actionHaptic();
@@ -200,8 +218,13 @@ class _NowTabState extends State<NowTab> {
         resend: false,
       );
       now(AnswerPhase.sent);
-    } catch (_) {
-      now(AnswerPhase.failed);
+    } catch (e) {
+      // it left the phone: with no reply the card does not claim it was not sent, and when
+      // the link went with it there is no second try until the chat was read anew
+      now(
+        mayHaveArrived(e) ? AnswerPhase.unsure : AnswerPhase.failed,
+        hold: ReplyHold.after(e, connects),
+      );
     }
   }
 
@@ -403,6 +426,12 @@ class _NowTabState extends State<NowTab> {
       final w? when w.request == q.requestId && w.i < q.options.length => w,
       _ => null,
     };
+    // a lost reply: no second try until the chat was read anew; then, with the question
+    // still there, the card says that it did not arrive
+    final held = went != null && _waitsForRead(went.hold, s.id);
+    final phase = went != null && went.hold != null && !held
+        ? AnswerPhase.missed
+        : went?.phase;
     if (_asksLeave(qi, q)) {
       final callId = qi.itemId.substring(0, qi.itemId.length - 4);
       final call = items.where((i) => i.itemId == callId).firstOrNull;
@@ -448,9 +477,9 @@ class _NowTabState extends State<NowTab> {
           for (final (i, o) in q.options.indexed)
             if (o.toLowerCase().startsWith('always')) i,
         },
-        phase: went?.phase,
+        phase: phase,
         chosen: went == null ? null : q.options[went.i],
-        onRetry: went == null ? null : () => _answer(s, q, went.i),
+        onRetry: went == null || held ? null : () => _answer(s, q, went.i),
         more: more,
         onAnswer: (i) => _answer(s, q, i),
         onOpen: open,
@@ -464,9 +493,9 @@ class _NowTabState extends State<NowTab> {
       // three answers are drawn; more, or words of his own, are behind the pill beside them
       options: q.options.take(3).toList(),
       other: q.options.length > 3 || q.freeText || q.options.isEmpty,
-      phase: went?.phase,
+      phase: phase,
       chosen: went == null ? null : q.options[went.i],
-      onRetry: went == null ? null : () => _answer(s, q, went.i),
+      onRetry: went == null || held ? null : () => _answer(s, q, went.i),
       more: more,
       onAnswer: (i) => _answer(s, q, i),
       onOpen: open,
