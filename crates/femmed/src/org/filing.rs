@@ -431,11 +431,11 @@ pub(super) async fn answer(d: &Daemon, id: &str, go: bool) -> Said {
         Some(kept) => kept,
         None => {
             // before it is stopped: a message still on its way is not in the chat
-            let (talk, works) = leave(d, o.from).await;
+            let (talk, works) = leave(d, o.from, o.at).await;
             stopped = works;
             let (text, blobs) = match talk {
                 Some(t) => (t.text, t.blobs),
-                None => (last_words(d, o.from), Vec::new()),
+                None => (last_words(d, o.from, o.at), Vec::new()),
             };
             let op = OpId::new().to_string();
             let kept = Kept { text, blobs, op };
@@ -480,9 +480,9 @@ pub(super) async fn answer(d: &Daemon, id: &str, go: bool) -> Said {
 /// The user goes elsewhere with their message: whoever works on it here stops, both leads if it
 /// was a round, and the round goes, or the message to one lead alone, which is given back. Also
 /// whether somebody was stopped.
-async fn leave(d: &Daemon, from: Sid) -> (Option<Talk>, bool) {
+async fn leave(d: &Daemon, from: Sid, by: i64) -> (Option<Talk>, bool) {
     let (talk, sids) = d.org.change(|st| {
-        if let Some(t) = st.leave_talk(from) {
+        if let Some(t) = st.leave_talk(from, by) {
             return (Some(t), vec![from]);
         }
         let Some((id, sids)) = st.seat_of(from).map(|(p, _)| {
@@ -515,22 +515,25 @@ async fn leave(d: &Daemon, from: Sid) -> (Option<Talk>, bool) {
     (talk, stopped)
 }
 
-/// The last thing the user wrote in a chat, without a round's mark. Not a command: an app puts an
-/// `/effort` of its own behind a message.
-fn last_words(d: &Daemon, sid: Sid) -> String {
+/// The last thing the user had written in a chat at the time `by`, without a round's mark: what came
+/// after an offer is not what it was about. Not a command: an app puts an `/effort` of its own behind
+/// a message.
+fn last_words(d: &Daemon, sid: Sid, by: i64) -> String {
     let items = d
         .store
         .read(|c| femme_store::items::page_items(c, sid, None, 1000))
         .unwrap_or_default();
-    let text = items
+    let mut said = items
         .iter()
         .filter(|i| i.kind == ItemKind::UserMessage && i.parent.is_none())
         .filter(|i| !crate::sent::is_ours(&i.item_id))
-        .map(|i| text_of(d, i))
-        .filter(|t| !t.starts_with("(FEMME:") && !t.starts_with("[from FEMME chat"))
-        .find(|t| !crate::sent::is_command(d, t))
-        .unwrap_or_default();
-    unmarked(&text).to_owned()
+        .map(|i| (i.ts, text_of(d, i)))
+        .filter(|(_, t)| !t.starts_with("(FEMME:") && !t.starts_with("[from FEMME chat"))
+        .filter(|(_, t)| !crate::sent::is_command(d, t))
+        .peekable();
+    let newest = said.peek().cloned();
+    let then = said.find(|(at, _)| *at <= by).or(newest);
+    unmarked(&then.map(|(_, t)| t).unwrap_or_default()).to_owned()
 }
 
 /// How the note starts that goes with a message the user was moved with.

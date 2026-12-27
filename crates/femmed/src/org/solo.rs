@@ -208,14 +208,14 @@ impl State {
 
     /// Takes the newest message out when it went to the lead `sid` alone, and gives it back. `None`
     /// when it was a round. Its row stays in the chat and is no talk again ([`State::left`]).
-    pub(super) fn leave_talk(&mut self, sid: Sid) -> Option<Talk> {
+    pub(super) fn leave_talk(&mut self, sid: Sid, by: i64) -> Option<Talk> {
         let (person, seat) = self
             .seat_of(sid)
             .map(|(p, s)| (p.id.clone(), s.key.clone()))?;
         let round = self.rounds.get(&person).and_then(|all| all.last());
         let round = round.map_or(0, |r| r.at);
         let all = self.talks.get_mut(&person)?;
-        let i = all.iter().rposition(|t| t.asked())?;
+        let i = all.iter().rposition(|t| t.asked() && t.at <= by)?;
         if all[i].at <= round || all[i].seat != seat {
             return None;
         }

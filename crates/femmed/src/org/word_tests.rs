@@ -392,6 +392,19 @@ async fn a_go_that_fails_can_be_said_again() {
     assert_eq!(says(&p, "go").await, None, "moved once");
 }
 
+/// The user wrote more after the offer and then presses Go: what the offer was about goes.
+#[tokio::test]
+async fn go_moves_the_message_the_offer_was_about() {
+    let (p, desk) = pair().await;
+    offered(&p).await;
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let body = json!({ "text": "and what is for lunch" });
+    super::switch_tests::row(&p.d, p.opus.sid, "later", ItemKind::UserMessage, body);
+    let id = p.d.org.read(|st| st.offers[0].id.clone());
+    super::filing::answer(&p.d, &id, true).await.unwrap();
+    assert!(desk.nth(1).await.text.starts_with("the lease of the flat"));
+}
+
 /// Nobody can tell whether it arrived: the chat has it under its id, and does not get it again.
 #[tokio::test]
 async fn a_message_that_may_have_arrived_is_not_sent_again() {
