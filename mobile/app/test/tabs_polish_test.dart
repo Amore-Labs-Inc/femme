@@ -79,81 +79,34 @@ Future<void> settle(WidgetTester t) async {
 }
 
 void main() {
-  testWidgets('a Now row greys while pressed, then lets go', (t) async {
-    await t.pumpWidget(await app(store(), const NowTab()));
-    // The row and, while held, the copy the long-press menu lifts over it.
-    Iterable<Color> bgs() => t
-        .widgetList<AnimatedContainer>(
-          find.descendant(
-            of: find.byKey(const ValueKey('now-row-$s4'), skipOffstage: false),
-            matching: find.byKey(const ValueKey('press-bg')),
-            skipOffstage: false,
-          ),
-        )
-        .map((c) => Color((c.decoration! as BoxDecoration).color!.toARGB32()));
-    Color bg() => bgs().last;
-    expect(bg().a, 0);
-    final g = await t.startGesture(t.getCenter(find.text('quiet')));
-    await t.pump(const Duration(milliseconds: 150));
-    expect(
-      bgs(),
-      everyElement(Color(CupertinoColors.systemFill.color.toARGB32())),
-    );
-    await g.cancel();
-    await settle(t);
-    expect(bg().a, 0);
-    await t.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('a session changing section fades into its new one', (t) async {
-    final st = store();
-    await t.pumpWidget(await app(st, const NowTab()));
-    await t.pump();
-    double opacity() => t
-        .widget<FadeTransition>(
-          find
-              .ancestor(
-                of: find.text('busy'),
-                matching: find.byType(FadeTransition),
-              )
-              .first,
-        )
-        .opacity
-        .value;
-    expect(opacity(), 1); // there at launch: no fade
-    st.apply(
-      msg(
-        changes('Global', 21, [
-          {
-            'Session': sessionJson(
-              id: s3,
-              rev: 16,
-              status: 'Idle',
-              attention: 'Done',
-              label: 'busy',
-            ),
-          },
-        ]),
-      ),
-    );
-    await t.pump();
-    await t.pump(const Duration(milliseconds: 40));
-    expect(opacity(), inExclusiveRange(0, 1));
-    await settle(t);
-    expect(opacity(), 1);
-    expect(find.text('OK'), findsOneWidget); // the Done row's button, no emoji
-    expect(t.getSize(find.widgetWithText(CupertinoButton, 'OK')).height, 44);
-    await t.pumpWidget(const SizedBox());
-  });
-
   testWidgets('re-tapping the active tab pops to its root, then scrolls up', (
     t,
   ) async {
     t.view.physicalSize = const Size(800, 900);
     t.view.devicePixelRatio = 2;
     addTearDown(t.view.reset);
-    await t.pumpWidget(await app(store(), const Shell()));
+    // Home has no list any more: the place with one is Chats.
+    final st = store()
+      ..apply(
+        msg(
+          changes('Global', 40, [
+            for (var i = 0; i < 12; i++)
+              {
+                'Session': sessionJson(
+                  id: '01JD3Q8Z9X4K2M7N5P6R8S1T${i.toString().padLeft(2, '0')}',
+                  rev: 20 + i,
+                  status: 'Idle',
+                  label: 'more $i',
+                ),
+              },
+          ]),
+        ),
+      );
+    final chats = find.byKey(const ValueKey('place-Chats'));
+    await t.pumpWidget(await app(st, const Shell()));
     await t.pump();
+    await t.tap(chats);
+    await settle(t);
     final nav = t.state<NavigatorState>(
       find
           .ancestor(of: find.text('quiet'), matching: find.byType(Navigator))
@@ -166,7 +119,7 @@ void main() {
     );
     await settle(t);
     expect(find.text('pushed'), findsOneWidget);
-    await t.tap(find.text('Now').last);
+    await t.tap(chats);
     await settle(t);
     expect(find.text('pushed'), findsNothing);
     expect(find.text('quiet'), findsOneWidget);
@@ -178,7 +131,7 @@ void main() {
     pos().jumpTo(pos().maxScrollExtent);
     await t.pump();
     expect(pos().pixels, greaterThan(0));
-    await t.tap(find.text('Now').last);
+    await t.tap(chats);
     await settle(t);
     expect(pos().pixels, 0);
     await t.pumpWidget(const SizedBox());
@@ -201,10 +154,11 @@ void main() {
     handle.dispose();
   });
 
-  testWidgets('Now labels its +', (t) async {
+  testWidgets('Home labels its two buttons', (t) async {
     final handle = t.ensureSemantics();
     await t.pumpWidget(await app(store(), const NowTab()));
     expect(find.bySemanticsLabel('New chat'), findsOneWidget);
+    expect(find.bySemanticsLabel('Menu'), findsOneWidget);
     await t.pumpWidget(const SizedBox());
     handle.dispose();
   });

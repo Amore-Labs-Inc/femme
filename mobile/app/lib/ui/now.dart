@@ -1,26 +1,25 @@
-import 'dart:async';
-
 import 'package:flutter/cupertino.dart';
 
 import '../net/models.dart' hide Row;
 import '../net/rpc.dart';
-import '../state/chat.dart' show ChatController;
+import '../state/chat.dart' show ChatController, modelLabel;
+import '../state/org.dart';
 import '../state/store.dart';
+import 'chat/attachments.dart';
+import 'chat/look.dart' show toast;
 import 'chat/media.dart' show ChatScope;
-import 'chat/question.dart' show QuestionBody;
+import 'chat/question.dart' show QuestionBody, isPermission;
 import 'femme.dart';
+import 'home/ask_box.dart';
+import 'home/figure.dart';
+import 'home/float_menu.dart';
+import 'home/menu.dart';
+import 'home/shapes.dart';
+import 'home/wait_card.dart';
 import 'new_chat.dart';
 import 'pushes_line.dart';
 import 'theme.dart';
 import 'widgets.dart';
-
-/// The Now sections in order, each with its sessions (empty ones included).
-List<(String, List<Session>)> nowSections(Store s) => [
-  ('Needs you', s.needsYou),
-  ('Done', s.done),
-  ('Working', s.working),
-  ('Idle', s.idle),
-];
 
 /// The open question of a transcript: the newest `Question` item still `Pending`, unanswered.
 Question? pendingQuestion(List<Item> items) =>
@@ -36,35 +35,17 @@ Item? pendingQuestionItem(List<Item> items) {
   return null;
 }
 
-/// The newest item of one of [kinds], as one line (its last non-empty line).
-String? lastLine(List<Item> items, Set<ItemKind> kinds, {Store? store}) {
-  for (final i in items.reversed) {
-    if (!kinds.contains(i.kind)) continue;
-    final text = i.kind == ItemKind.assistantMessage
-        ? (store?.textOf(i) ?? i.text).trim()
-        : i.preview.trim();
-    final lines = (text.isEmpty ? i.preview : text)
-        .split('\n')
-        .map((l) => l.trim())
-        .where((l) => l.isNotEmpty);
-    if (lines.isNotEmpty) return lines.last;
-  }
-  return null;
-}
+/// How many waiting chats the tab keeps subscribed for their question.
+const _maxHeld = 4;
 
-const _toolKinds = {
-  ItemKind.toolCall,
-  ItemKind.assistantMessage,
-  ItemKind.event,
-  ItemKind.thinking,
-};
-
-/// How many sessions the tab keeps subscribed for their question / preview.
-const _maxHeld = 12;
-
-/// The home tab: what needs you, what is done, what works, what idles.
+/// The home: almost empty. A menu and a new chat at the top, the manager he talks to and one
+/// line in the middle, the message box at the bottom; over the box, only when something waits,
+/// the one card that says so.
 class NowTab extends StatefulWidget {
-  const NowTab({super.key});
+  const NowTab({super.key, this.boxOpen = false});
+
+  /// The message box is shown grown without the cursor in it (pictures of it).
+  final bool boxOpen;
 
   @override
   State<NowTab> createState() => _NowTabState();
@@ -72,28 +53,21 @@ class NowTab extends StatefulWidget {
 
 class _NowTabState extends State<NowTab> {
   final _held = <String>{};
-  final _answering = <String>{};
 
-  /// Per row, whether a finger is on it; shared with the copy the long-press menu lifts.
-  final _pressed = <String, ValueNotifier<bool>>{};
+  /// The answer he tapped, by chat: which question, which answer, and where it is. It stays
+  /// until that question is gone, so a second tap cannot send a second answer.
+  final _went = <String, ({String request, int i, AnswerPhase phase})>{};
 
   /// Per waiting session, the chat's question state, for the multi-select card.
   final _chats = <String, ChatController>{};
-  Timer? _tick;
+  final _words = TextEditingController();
+  final _focus = FocusNode();
+  DraftFiles? _files;
   Store? _store;
+  OrgWatch? _org;
 
-  /// False on the tab's first frame: what is there at launch shows at once, only later
-  /// arrivals fade in.
-  bool _shown = false;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _shown = true);
-  }
-
-  /// When this app first saw a session working, for the elapsed time before its items load.
-  static final _workingSince = <String, DateTime>{};
+  /// The manager the box's words go to, once he chose another than the first.
+  String? _to;
 
   @override
   void didChangeDependencies() {
@@ -101,14 +75,11 @@ class _NowTabState extends State<NowTab> {
     final f = Femme.of(context);
     _store = f.store;
     final visible = TickerMode.valuesOf(context).enabled;
+    _org = f.org?..watch(this, visible);
+    _files ??= DraftFiles(f.link)..addListener(_redraw);
     final want = <String>{};
     if (visible) {
-      for (final s in [
-        ...f.store.needsYou,
-        ...f.store.done,
-        ...f.store.working,
-      ]) {
-        if (want.length >= _maxHeld) break;
+      for (final s in f.store.needsYou.take(_maxHeld)) {
         want.add(s.id);
       }
     }
@@ -127,30 +98,20 @@ class _NowTabState extends State<NowTab> {
       c.dispose();
       return true;
     });
+  }
 
-    final working = f.store.working;
-    final now = DateTime.now();
-    for (final s in working) {
-      _workingSince.putIfAbsent(s.id, () => now);
-    }
-    _workingSince.removeWhere((k, _) => !working.any((s) => s.id == k));
-    if (working.isNotEmpty && visible) {
-      _tick ??= Timer.periodic(
-        const Duration(seconds: 1),
-        (_) => mounted ? setState(() {}) : null,
-      );
-    } else {
-      _tick?.cancel();
-      _tick = null;
-    }
+  void _redraw() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
-    _tick?.cancel();
-    for (final p in _pressed.values) {
-      p.dispose();
-    }
+    _org?.watch(this, false);
+    _files
+      ?..removeListener(_redraw)
+      ..dispose();
+    _words.dispose();
+    _focus.dispose();
     for (final c in _chats.values) {
       c.dispose();
     }
@@ -166,42 +127,221 @@ class _NowTabState extends State<NowTab> {
     try {
       await link.req(Req.subscribe(Scope.global), resend: false);
     } catch (_) {
-      // the list stays as it is
+      // what is shown stays as it is
     }
   }
 
+  /// One tap, sent at once: no hold and no undo. It is not kept for later either: with no
+  /// connection it is `not sent`, and `Try again` is his to tap.
   Future<void> _answer(Session s, Question q, int i) async {
     final link = Femme.of(context).link;
-    setState(() => _answering.add(s.id));
+    final was = _went[s.id];
+    if (was != null &&
+        was.request == q.requestId &&
+        was.phase != AnswerPhase.failed) {
+      return;
+    }
+    void now(AnswerPhase p) {
+      if (!mounted) return;
+      setState(() => _went[s.id] = (request: q.requestId, i: i, phase: p));
+    }
+
     actionHaptic();
+    if (!link.isOnline) return now(AnswerPhase.failed);
+    now(AnswerPhase.sending);
     try {
-      await link.req(Req.answerQuestion(s.id, q.requestId, Answer.option(i)));
-    } catch (e) {
-      if (mounted) await showProblem(context, 'Answer not sent', e);
-    } finally {
-      if (mounted) setState(() => _answering.remove(s.id));
+      await link.req(
+        Req.answerQuestion(s.id, q.requestId, Answer.option(i)),
+        resend: false,
+      );
+      now(AnswerPhase.sent);
+    } catch (_) {
+      now(AnswerPhase.failed);
     }
   }
 
-  Future<void> _ok(Session s) async {
+  /// Sends the box's words: to the chosen manager's chat (started when it has none), or, on a
+  /// box that knows no managers, into a new chat. Then opens that chat.
+  Future<void> _send(String text, Manager? who) async {
+    final f = Femme.of(context);
+    final nav = Navigator.of(context, rootNavigator: true);
+    final files = _files!;
     actionHaptic();
     try {
-      await Femme.of(context).store.send(s.id, 'ok');
-    } catch (e) {
-      if (mounted) await showProblem(context, 'Not sent', e);
-    }
-  }
-
-  Duration _elapsed(Session s, List<Item> items) {
-    for (final i in items.reversed) {
-      if (i.kind == ItemKind.turnStart) {
-        return DateTime.now().difference(
-          DateTime.fromMillisecondsSinceEpoch(i.ts),
+      if (files.files.any((x) => x.state != UploadState.ready)) {
+        throw const FemmeError('Files', 'a file is still on its way');
+      }
+      final String sid;
+      if (who != null) {
+        final chat = await chatOf(f.link, who);
+        if (chat == null) {
+          throw FemmeError('Org', '${who.title} has no chat');
+        }
+        sid = chat;
+      } else {
+        sid = (await f.link.req(
+          Req.sessionCreate(cwd: '', model: chatModels.first.$2),
+        )).session;
+      }
+      final sent = [...files.files];
+      files.clear();
+      // The outbox holds it from here: it shows in the chat and goes out when the link allows.
+      sendWithFiles(f.store, f.link, sid, text, sent: sent).ignore();
+      _focus.unfocus();
+      if (mounted) {
+        nav.push(
+          CupertinoPageRoute<void>(
+            builder: (_) => sessionScreen(f.store.session(sid), sid),
+          ),
         );
       }
+    } catch (e) {
+      if (mounted) await showProblem(context, 'Not sent', e);
+      rethrow;
     }
-    final since = _workingSince[s.id];
-    return since == null ? Duration.zero : DateTime.now().difference(since);
+  }
+
+  /// The `+`: where a picture or a file comes from, as a small sheet over the box.
+  Future<void> _plus(BuildContext anchor) async {
+    final pick = await showFloatMenu<String>(anchor, [
+      const FloatItem('camera', 'Camera', icon: CupertinoIcons.camera),
+      const FloatItem('photos', 'Photos', icon: CupertinoIcons.photo),
+      const FloatItem('files', 'Files', icon: CupertinoIcons.doc),
+      if (canPaste)
+        const FloatItem(
+          'paste',
+          'Paste',
+          icon: CupertinoIcons.doc_on_clipboard,
+        ),
+    ]);
+    if (pick == null || !mounted) return;
+    final notes = await pickInto(context, _files!, from: pick);
+    if (mounted && notes.isNotEmpty) toast(context, notes.join('\n'));
+  }
+
+  /// Who gets the words: a small sheet with the managers.
+  Future<void> _pickWho(BuildContext anchor, Org org, Manager now) async {
+    final pick = await showFloatMenu<String>(anchor, [
+      for (final m in org.people)
+        FloatItem(
+          m.id,
+          m.title,
+          leading: Figure(
+            look: seatFor(m)?.look,
+            color: seatFor(m)?.color,
+            size: 26,
+          ),
+          chosen: m.id == now.id,
+        ),
+    ], width: 272);
+    if (pick != null && mounted) setState(() => _to = pick);
+  }
+
+  Future<void> _menu() async {
+    final f = Femme.of(context);
+    final pick = await openMenu(context);
+    if (pick == null || !mounted) return;
+    tapHaptic();
+    try {
+      final sid = pick.sid ?? await chatOf(f.link, pick.manager!);
+      if (sid != null && mounted) await pushChat(context, sid);
+    } catch (e) {
+      if (mounted) await showProblem(context, 'Could not open', e);
+    }
+  }
+
+  /// Who a waiting chat is, as its card says it: the manager for a lead's own chat, the manager
+  /// and the chat for one of its other chats, the chat alone when it is nobody's.
+  String _who(Session s, Org? org) {
+    final m = org?.ownerOf(s.id);
+    if (m == null) return s.title;
+    return m.seats.any((x) => x.sid == s.id)
+        ? m.title
+        : '${m.title} · ${s.title}';
+  }
+
+  /// A tool asks leave: `Allow` first and `Deny` among the answers of a `<call>:ask` item. The
+  /// box sends those two today; one more (`Always allow`) is shown when an agent sends it.
+  static bool _asksLeave(Item qi, Question q) =>
+      isPermission(qi, q) ||
+      (qi.itemId.endsWith(':ask') &&
+          q.options.length == 3 &&
+          q.options.first == 'Allow' &&
+          q.options.contains('Deny'));
+
+  Widget _card(Femme f, Org? org, List<Session> waiting) {
+    final store = f.store;
+    final s = waiting.first;
+    final items = store.items(s.id);
+    final qi = pendingQuestionItem(items);
+    final q = qi?.question;
+    final who = _who(s, org);
+    final more = waiting.length - 1;
+    void open() {
+      tapHaptic();
+      pushChat(context, s.id);
+    }
+
+    if (qi == null || q == null) {
+      return WaitCard(
+        who: '$who waits',
+        note: store.isSubscribed(s.id) ? 'waiting on you' : 'loading…',
+        more: more,
+        onOpen: open,
+      );
+    }
+    // Several options to tick: the chat's own question (checkmarks, Send, free text).
+    if (q.multi) {
+      final c = _chats.putIfAbsent(s.id, () => ChatController(s.id, f.link));
+      return WaitCard(
+        who: '$who asks',
+        more: more,
+        onOpen: open,
+        body: ChatScope(controller: c, child: QuestionBody(qi, items)),
+      );
+    }
+    final went = switch (_went[s.id]) {
+      final w? when w.request == q.requestId && w.i < q.options.length => w,
+      _ => null,
+    };
+    if (_asksLeave(qi, q)) {
+      final callId = qi.itemId.substring(0, qi.itemId.length - 4);
+      final call = items.where((i) => i.itemId == callId).firstOrNull;
+      final what = call?.preview.trim() ?? '';
+      return WaitCard(
+        who: what.isEmpty || q.prompt.isEmpty
+            ? '$who asks'
+            : '$who · ${q.prompt}',
+        prompt: what.isEmpty ? q.prompt : what,
+        code: true,
+        // a command is approved only where all of it can be read
+        whole: true,
+        options: q.options,
+        // `Always allow`, when the agent offers it: on its own row
+        apart: {
+          for (final (i, o) in q.options.indexed)
+            if (o.toLowerCase().startsWith('always')) i,
+        },
+        phase: went?.phase,
+        chosen: went == null ? null : q.options[went.i],
+        onRetry: went == null ? null : () => _answer(s, q, went.i),
+        more: more,
+        onAnswer: (i) => _answer(s, q, i),
+        onOpen: open,
+      );
+    }
+    return WaitCard(
+      who: '$who asks',
+      prompt: q.prompt,
+      options: q.options.take(3).toList(),
+      other: q.options.length > 3 || q.freeText,
+      phase: went?.phase,
+      chosen: went == null ? null : q.options[went.i],
+      onRetry: went == null ? null : () => _answer(s, q, went.i),
+      more: more,
+      onAnswer: (i) => _answer(s, q, i),
+      onOpen: open,
+    );
   }
 
   @override
@@ -209,308 +349,154 @@ class _NowTabState extends State<NowTab> {
     final f = Femme.of(context);
     final store = f.store;
     final link = f.link.state.value;
-    final sections = nowSections(store);
-    final nothingWaits = sections[0].$2.isEmpty;
-    final any = sections.any((x) => x.$2.isNotEmpty);
+    final org = f.org?.org;
+    final ink = FemmeColors.inkC.resolveFrom(context);
 
-    Widget row(Session s, Widget body) => EnterFade(
-      key: ValueKey('now-${s.id}'),
-      animate: _shown,
-      child: SessionActions(
-        session: s,
-        child: PressRow(
-          key: ValueKey('now-row-${s.id}'),
-          pressed: _pressed.putIfAbsent(s.id, () => ValueNotifier(false)),
-          onTap: () {
-            tapHaptic();
-            pushChat(context, s.id);
-          },
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-            child: body,
-          ),
-        ),
-      ),
-    );
+    final people = org?.people ?? const <Manager>[];
+    final who =
+        people.where((p) => p.id == _to).firstOrNull ?? people.firstOrNull;
+    final seat = who == null ? null : seatFor(who);
 
-    Widget head(Session s, String trailing) => Row(
-      children: [
-        StatusDot(statusColor(s), label: statusWord(s)),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Text(
-            s.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontWeight: FontWeight.w600),
-          ),
-        ),
-        const SizedBox(width: 8),
-        Text(trailing, style: _meta(context)),
-      ],
-    );
+    // The oldest request first: the one that has waited longest is the one on the card.
+    int since(Session s) =>
+        pendingQuestionItem(store.items(s.id))?.ts ?? (1 << 62);
+    final waiting = [...store.needsYou]
+      ..sort((a, b) {
+        final by = since(a).compareTo(since(b));
+        return by != 0 ? by : a.id.compareTo(b.id);
+      });
 
-    Widget sub(String? text, {int lines = 1}) => text == null
-        ? const SizedBox.shrink()
-        : Padding(
-            padding: const EdgeInsets.only(top: 4, left: 18),
-            child: Text(
-              text,
-              maxLines: lines,
-              overflow: TextOverflow.ellipsis,
-              style: _meta(context).copyWith(fontSize: 15),
-            ),
-          );
+    final model = switch (seat) {
+      Seat(:final model?) when model.isNotEmpty => modelLabel(model),
+      _ => null,
+    };
 
-    Widget needsCard(Session s) {
-      final items = store.items(s.id);
-      final qi = pendingQuestionItem(items);
-      final q = qi?.question;
-      final busy = _answering.contains(s.id);
-      // Several options to tick: the chat's own question card (checkmarks, Send, free text).
-      if (qi != null && q != null && q.multi) {
-        final c = _chats.putIfAbsent(s.id, () => ChatController(s.id, f.link));
-        return row(
-          s,
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+    return CupertinoPageScaffold(
+      backgroundColor: FemmeColors.paperC.resolveFrom(context),
+      child: SafeArea(
+        bottom: false,
+        child: LayoutBuilder(
+          builder: (context, page) => Column(
             children: [
-              head(s, 'needs you'),
               Padding(
-                padding: const EdgeInsets.only(top: 6, left: 18),
-                child: ChatScope(controller: c, child: QuestionBody(qi, items)),
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    RoundButton(
+                      key: const ValueKey('home-menu'),
+                      icon: CupertinoIcons.line_horizontal_3,
+                      label: 'Menu',
+                      onPressed: _menu,
+                    ),
+                    RoundButton(
+                      key: const ValueKey('home-new'),
+                      icon: CupertinoIcons.square_pencil,
+                      label: 'New chat',
+                      onPressed: () => openNewChat(context),
+                    ),
+                  ],
+                ),
+              ),
+              // The middle gives way first: to the card, to the box as it grows, to the keyboard.
+              Expanded(
+                child: CustomScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  slivers: [
+                    CupertinoSliverRefreshControl(onRefresh: _refresh),
+                    SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: Center(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 24,
+                            vertical: 12,
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (seat != null) ...[
+                                Figure(look: seat.look, color: seat.color),
+                                const SizedBox(height: 14),
+                              ],
+                              Text(
+                                'Back at it',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontFamily: serifFamily,
+                                  fontSize: 32,
+                                  height: 1.1,
+                                  color: ink,
+                                ),
+                              ),
+                              // The link is said only when it is not fine.
+                              if (!link.online)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 6),
+                                  child: LinkLine(
+                                    status: linkLine(link),
+                                    dot: linkColor(link),
+                                    centered: true,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const PushesLine(),
+              if (waiting.isNotEmpty)
+                // The one thing that waits: never more than under half the page; it scrolls in
+                // itself when its words are set very large.
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: page.maxHeight * 0.45),
+                  child: SingleChildScrollView(
+                    primary: false,
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                    child: _card(f, org, waiting),
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: AskBox(
+                  hint: who == null ? 'Ask' : 'Ask ${who.title}',
+                  controller: _words,
+                  focus: _focus,
+                  enabled: link.online,
+                  open: widget.boxOpen,
+                  onSend: (text) => _send(text, who),
+                  onPlus: _plus,
+                  above: _files!.files.isEmpty ? null : FileChips(_files!),
+                  chips: [
+                    // who gets the words, and with which model: one chip; a tap changes who
+                    if (who != null)
+                      Builder(
+                        builder: (anchor) => Pill(
+                          who.title,
+                          key: const ValueKey('ask-who'),
+                          note: model == null
+                              ? null
+                              : [model, ?seat?.effort].join(' · '),
+                          chevron: people.length > 1,
+                          leading: Figure(
+                            look: seat?.look,
+                            color: seat?.color,
+                            size: 20,
+                          ),
+                          onPressed: people.length > 1
+                              ? () => _pickWho(anchor, org!, who)
+                              : null,
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ],
           ),
-        );
-      }
-      return row(
-        s,
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            head(s, 'needs you'),
-            if (q == null)
-              sub(store.isSubscribed(s.id) ? 'waiting on you' : 'loading…')
-            else ...[
-              Padding(
-                padding: const EdgeInsets.only(top: 6, left: 18),
-                child: Text(q.prompt, maxLines: 6),
-              ),
-              for (final (i, o) in q.options.take(3).indexed)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8, left: 18),
-                  child: CupertinoButton.tinted(
-                    sizeStyle: CupertinoButtonSize.medium,
-                    onPressed: busy ? null : () => _answer(s, q, i),
-                    child: Text(o, maxLines: 2, textAlign: TextAlign.center),
-                  ),
-                ),
-              if (q.options.length > 3 || q.freeText)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4, left: 18),
-                  child: CupertinoButton(
-                    sizeStyle: CupertinoButtonSize.small,
-                    minimumSize: const Size(44, 44),
-                    onPressed: () => pushChat(context, s.id),
-                    child: const Text('Other…'),
-                  ),
-                ),
-            ],
-          ],
         ),
-      );
-    }
-
-    Widget doneRow(Session s) {
-      final items = store.items(s.id);
-      return row(
-        s,
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            head(s, 'done'),
-            Row(
-              children: [
-                Expanded(
-                  child: sub(
-                    lastLine(items, const {
-                      ItemKind.assistantMessage,
-                    }, store: store),
-                    lines: 2,
-                  ),
-                ),
-                CupertinoButton(
-                  sizeStyle: CupertinoButtonSize.small,
-                  minimumSize: const Size(44, 44),
-                  onPressed: () => _ok(s),
-                  child: const Text('OK'),
-                ),
-              ],
-            ),
-          ],
-        ),
-      );
-    }
-
-    Widget workingRow(Session s) {
-      final items = store.items(s.id);
-      return row(
-        s,
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            head(s, elapsed(_elapsed(s, items))),
-            sub(lastLine(items, _toolKinds, store: store) ?? 'working…'),
-          ],
-        ),
-      );
-    }
-
-    Widget idleRow(Session s) => row(
-      s,
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [head(s, s.status.name), sub(homeShort(s.cwd))],
-      ),
-    );
-
-    return TabPage(
-      title: 'Now',
-      status: linkLine(link),
-      dot: linkColor(link),
-      onRefresh: _refresh,
-      trailing: CupertinoButton(
-        padding: EdgeInsets.zero,
-        minimumSize: const Size(44, 44),
-        onPressed: () => openNewChat(context),
-        child: const Icon(CupertinoIcons.add, semanticLabel: 'New chat'),
-      ),
-      slivers: [
-        const SliverToBoxAdapter(child: PushesLine()),
-        if (nothingWaits)
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 24, 20, 8),
-              child: Column(
-                children: [
-                  const Icon(
-                    CupertinoIcons.checkmark_seal,
-                    size: 40,
-                    color: FemmeColors.done,
-                  ),
-                  const SizedBox(height: 8),
-                  Text('Nothing is waiting on you.', style: _meta(context)),
-                ],
-              ),
-            ),
-          ),
-        _section('Needs you', [for (final s in sections[0].$2) needsCard(s)]),
-        _section('Done', [for (final s in sections[1].$2) doneRow(s)]),
-        _section('Working', [for (final s in sections[2].$2) workingRow(s)]),
-        _section('Idle', [for (final s in sections[3].$2) idleRow(s)]),
-        if (!any)
-          SliverToBoxAdapter(
-            child: Center(
-              child: CupertinoButton.filled(
-                onPressed: () => openNewChat(context),
-                child: const Text('+ chat'),
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-}
-
-TextStyle _meta(BuildContext context) =>
-    TextStyle(fontSize: 13, color: FemmeColors.mutedC.resolveFrom(context));
-
-/// The app's one motion: 180 ms, iOS's sheet curve, nothing bounces (DESIGN.md, Motion).
-const _motion = Duration(milliseconds: 180);
-const _motionCurve = Cubic(0.32, 0.72, 0, 1);
-
-/// A Now section whose height follows its rows: a card that leaves or arrives slides the
-/// sections below instead of jumping them. Nothing at all when [children] is empty.
-Widget _section(String header, List<Widget> children) => SliverToBoxAdapter(
-  child: AnimatedSize(
-    duration: _motion,
-    curve: _motionCurve,
-    alignment: Alignment.topCenter,
-    child: children.isEmpty
-        ? const SizedBox(width: double.infinity)
-        : CupertinoListSection.insetGrouped(
-            header: Text(header),
-            children: children,
-          ),
-  ),
-);
-
-/// Fades its child in once, when it first appears (a card arriving in a section); shows it at
-/// once when [animate] is false.
-class EnterFade extends StatefulWidget {
-  const EnterFade({super.key, required this.child, this.animate = true});
-  final Widget child;
-  final bool animate;
-
-  @override
-  State<EnterFade> createState() => _EnterFadeState();
-}
-
-class _EnterFadeState extends State<EnterFade>
-    with SingleTickerProviderStateMixin {
-  late final _c = AnimationController(
-    vsync: this,
-    duration: _motion,
-    value: widget.animate ? 0 : 1,
-  )..forward();
-
-  @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => FadeTransition(
-    opacity: CurvedAnimation(parent: _c, curve: _motionCurve),
-    child: widget.child,
-  );
-}
-
-/// A tappable row that greys while pressed, as a `CupertinoListTile` does, and lets the grey go
-/// on the app's curve; for rows whose body is more than a tile's title and subtitle. [pressed]
-/// lives outside the row so the copy `CupertinoContextMenu` lifts over a held row greys too.
-class PressRow extends StatelessWidget {
-  const PressRow({
-    super.key,
-    required this.pressed,
-    required this.onTap,
-    required this.child,
-  });
-  final ValueNotifier<bool> pressed;
-  final VoidCallback onTap;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final fill = CupertinoColors.systemFill.resolveFrom(context);
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTapDown: (_) => pressed.value = true,
-      onTapUp: (_) => pressed.value = false,
-      onTapCancel: () => pressed.value = false,
-      onTap: onTap,
-      child: ValueListenableBuilder(
-        valueListenable: pressed,
-        builder: (context, down, child) => AnimatedContainer(
-          key: const ValueKey('press-bg'),
-          duration: down ? Duration.zero : _motion,
-          curve: _motionCurve,
-          color: down ? fill : fill.withValues(alpha: 0),
-          child: child,
-        ),
-        child: child,
       ),
     );
   }

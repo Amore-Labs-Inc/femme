@@ -69,20 +69,6 @@ Store fakeStore() => Store()
   );
 
 void main() {
-  test('Now sections from the store, in order', () {
-    final secs = nowSections(fakeStore());
-    expect(secs.map((x) => x.$1), ['Needs you', 'Done', 'Working', 'Idle']);
-    expect(
-      [for (final x in secs) x.$2.map((s) => s.title).toList()],
-      [
-        ['blocked'],
-        ['finished'],
-        ['busy'],
-        ['quiet'],
-      ],
-    );
-  });
-
   test('the pending question is the newest open one', () {
     Item q(String id, int seq, String status, {String? answered}) =>
         Item.fromJson(
@@ -109,18 +95,7 @@ void main() {
     expect(p.options, ['yes, fold it', 'no, keep two']);
   });
 
-  test('last line of the newest assistant message', () {
-    final items = [
-      Item.fromJson(
-        itemJson(id: 'a', seq: 1, body: '{"text":"first\\n\\nsecond line"}'),
-      ),
-      Item.fromJson(itemJson(id: 'b', seq: 2, kind: 'ToolCall', body: '{}')),
-    ];
-    expect(lastLine(items, {ItemKind.assistantMessage}), 'second line');
-    expect(lastLine(items, {ItemKind.toolCall}), 'Done: the build is green.');
-  });
-
-  testWidgets('Now renders the sections and the question options', (t) async {
+  testWidgets('Home shows the one thing that waits, and no list', (t) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await Prefs.load();
     final store = fakeStore();
@@ -152,14 +127,15 @@ void main() {
         child: const CupertinoApp(home: NowTab()),
       ),
     );
-    expect(find.text('Needs you'.toUpperCase()), findsNothing);
-    expect(find.text('blocked'), findsOneWidget);
+    expect(find.byKey(const ValueKey('waits')), findsOneWidget);
+    expect(find.text('blocked asks'), findsOneWidget);
     expect(find.text('Fold it into one lesson?'), findsOneWidget);
     expect(find.text('yes, fold it'), findsOneWidget);
-    expect(find.text('finished'), findsOneWidget);
-    expect(find.text('busy'), findsOneWidget);
-    expect(find.text('quiet'), findsOneWidget);
-    expect(find.text('gone'), findsNothing);
+    expect(find.text('no, keep two'), findsOneWidget);
+    // the chats themselves are behind the menu and on Chats, not here
+    for (final other in ['finished', 'busy', 'quiet', 'gone']) {
+      expect(find.textContaining(other), findsNothing, reason: other);
+    }
     await t.pumpWidget(const SizedBox());
   });
 
@@ -182,9 +158,9 @@ void main() {
         child: const CupertinoApp(home: Shell()),
       ),
     );
-    expect(find.text('1'), findsWidgets); // the Now badge
-    for (final tab in ['Chats', 'Box', 'Me', 'Now']) {
-      await t.tap(find.text(tab).last);
+    expect(find.text('1'), findsWidgets); // the Home badge
+    for (final tab in ['Chats', 'Box', 'Me', 'Home']) {
+      await t.tap(find.byKey(ValueKey('place-$tab')));
       await t.pump(const Duration(milliseconds: 500));
       expect(t.takeException(), isNull, reason: tab);
     }
@@ -304,6 +280,9 @@ class _RecordingLink extends Link {
   final sent = <Object>[];
 
   @override
+  bool get isOnline => true;
+
+  @override
   Future<Resp> req(
     Object req, {
     String? op,
@@ -312,6 +291,10 @@ class _RecordingLink extends Link {
     bool track = true,
   }) {
     if (req is Map && req.containsKey('AnswerQuestion')) sent.add(req);
+    // a box that knows nothing of pushes or managers
+    if (req is Map && req.containsKey('BoardApi')) {
+      return Future.error(const FemmeError('Http404', 'not here'));
+    }
     return Future.value(const Resp('Ok', 'Ok'));
   }
 }
