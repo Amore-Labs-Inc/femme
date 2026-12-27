@@ -12,6 +12,7 @@ import 'chat/composer.dart';
 import 'chat/header.dart';
 import 'chat/look.dart';
 import 'chat/media.dart';
+import 'chat/offer.dart';
 import 'chat/question.dart';
 import 'chat/strips.dart';
 import 'chat/transcript.dart';
@@ -116,6 +117,7 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
               GoalStrip(s?.goal),
               if (s != null && s.agent != Agent.shell) XpBar(s.context),
+              OfferCard(sid: widget.sid),
               SafeArea(top: false, child: Composer(sid: widget.sid)),
             ],
           ),
