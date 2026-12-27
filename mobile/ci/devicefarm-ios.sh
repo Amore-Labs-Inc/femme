@@ -2,7 +2,7 @@
 # ONLY against a throwaway femmed with made-up chats, never the live box: the screenshots,
 # logs and video it records stay in Device Farm and come back here.
 # Runs the unsigned ipa on a physical Apple iPhone 16 in AWS Device Farm (us-west-2), paired
-# with a live box, and downloads screenshots, syslog and video:
+# with a throwaway box, and downloads screenshots, syslog and video:
 #   mobile/ci/devicefarm-ios.sh <femme-ios-unsigned.ipa> '<femme://pair?...>' [out dir]
 # No Apple developer account needed: Device Farm re-signs the ipa with its own profile (so push
 # and the keychain are off there). The pairing link goes into the test package, which only this

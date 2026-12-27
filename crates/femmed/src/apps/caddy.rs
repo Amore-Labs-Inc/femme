@@ -39,7 +39,7 @@ fn addresses(head: &str) -> Vec<String> {
         .collect()
 }
 
-/// The port of an upstream (`127.0.0.1:9103`, `localhost:9102`, `:4140`,
+/// The port of an upstream (`127.0.0.1:9103`, `localhost:9102`, `:9104`,
 /// `http://127.0.0.1:3000`), or nothing for one that names none.
 fn port(upstream: &str) -> Option<u16> {
     let u = upstream

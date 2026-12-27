@@ -2,7 +2,7 @@
 # ONLY against a throwaway femmed with made-up chats, never the live box: the screenshots,
 # logs and video it records stay in Device Farm and come back here.
 # Runs the release APK on a physical Google Pixel in AWS Device Farm (us-west-2), paired with a
-# live box through its femme:// link, and downloads the screenshots, logcat and video:
+# throwaway box through its femme:// link, and downloads the screenshots, logcat and video:
 #   mobile/ci/devicefarm.sh <app-release.apk> '<femme://pair?...>' [out dir] [session id]
 # With a session id it also opens femme://session/<id> (the link a "needs you" notification
 # carries) with the app in the foreground, from the background, and after a kill.
