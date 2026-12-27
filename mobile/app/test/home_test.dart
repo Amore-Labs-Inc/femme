@@ -9,6 +9,8 @@ import 'package:femme_mobile/state/prefs.dart';
 import 'package:femme_mobile/state/store.dart';
 import 'package:femme_mobile/ui/chat.dart';
 import 'package:femme_mobile/ui/femme.dart';
+import 'package:femme_mobile/ui/home/ask_box.dart';
+import 'package:femme_mobile/ui/home/float_menu.dart';
 import 'package:femme_mobile/ui/now.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -32,9 +34,10 @@ class _Link extends Link {
       : const LinkState(LinkPhase.offline);
   Future<Resp> Function()? answer;
 
-  /// What the box was asked to open, and the chats it then names.
+  /// What the box was asked to open, and the chats it then names ([opening]: when it does).
   final opened = <Object?>[];
   List<String> openSids = const [];
+  Future<void>? opening;
 
   /// The new chats asked for, and the id the box gives one.
   final created = <Object>[];
@@ -62,12 +65,11 @@ class _Link extends Link {
       if (path.startsWith('/api/org/small')) return Completer<Resp>().future;
       if (path == '/api/org/open') {
         opened.add(api['body']);
-        return Future.value(
-          Resp('BoardApi', <String, dynamic>{
-            'status': 200,
-            'body': jsonEncode({'sids': openSids}),
-          }),
-        );
+        final answer = Resp('BoardApi', <String, dynamic>{
+          'status': 200,
+          'body': jsonEncode({'sids': openSids}),
+        });
+        return opening?.then((_) => answer) ?? Future.value(answer);
       }
       // a box that knows nothing of pushes
       return Future.error(const FemmeError('Http404', 'not here'));
@@ -385,6 +387,70 @@ void main() {
       await t.pumpWidget(const SizedBox());
     },
   );
+
+  testWidgets('one tap into the box brings the keyboard, and it stays', (
+    t,
+  ) async {
+    final link = _Link();
+    await show(t, quiet(), link, org: desk(link, chat: sid));
+    await t.tap(find.byKey(const ValueKey('ask-field')));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(t.testTextInput.isVisible, isTrue);
+    expect(find.byKey(const ValueKey('ask-who')), findsOneWidget);
+
+    // a tap on the empty part of the page puts it away again
+    await t.tapAt(t.getCenter(find.text('Back at it')));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(t.testTextInput.isVisible, isFalse);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('only the words that were sent leave the box', (t) async {
+    final store = quiet();
+    final box = Completer<void>();
+    final link = _Link()
+      ..openSids = [sid]
+      ..opening = box.future;
+    await show(t, store, link, org: desk(link));
+    final field = find.byKey(const ValueKey('ask-field'));
+    await t.enterText(field, 'first thought');
+    await t.pump();
+    await t.tap(find.byKey(const ValueKey('ask-send')));
+    await t.pump();
+    // the box is still opening the chat; he goes on typing
+    await t.enterText(field, 'first thought and a second one');
+    await t.pump();
+    box.complete();
+    for (var i = 0; i < 8; i++) {
+      await t.pump(const Duration(milliseconds: 100));
+    }
+    expect(store.outbox.single.text, 'first thought');
+    expect(
+      t
+          .widget<EditableText>(
+            find.byType(EditableText, skipOffstage: false).first,
+          )
+          .controller
+          .text,
+      'and a second one',
+    );
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('while the managers are not read yet nothing starts a new chat', (
+    t,
+  ) async {
+    final store = quiet();
+    final link = _Link();
+    // the box was asked and has not answered: neither managers nor "there are none"
+    await show(t, store, link, org: OrgWatch(link));
+    await say(t, 'hello');
+    expect(link.created, isEmpty);
+    expect(store.outbox, isEmpty);
+    await t.pumpWidget(const SizedBox());
+  });
 
   testWidgets('a box that knows no managers: the words start a new chat', (
     t,
@@ -813,6 +879,55 @@ void main() {
     await show(t, store, _Link());
     expect(find.textContaining('Always'), findsNothing);
     expect(answerAt(2), findsNothing);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a picked file shows at once, without a tap into the box', (
+    t,
+  ) async {
+    await t.pumpWidget(
+      CupertinoApp(
+        home: CupertinoPageScaffold(
+          child: Center(
+            child: AskBox(
+              hint: 'Ask',
+              onSend: (_) async {},
+              above: const Text('poster.png'),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('poster.png'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('the small menu keeps to its room and scrolls inside it', (
+    t,
+  ) async {
+    await t.pumpWidget(
+      CupertinoApp(
+        home: CupertinoPageScaffold(
+          child: Center(
+            child: SizedBox(
+              width: 248,
+              child: FloatMenu<int>([
+                for (var i = 0; i < 12; i++) FloatItem(i, 'Manager $i'),
+              ], maxHeight: 200),
+            ),
+          ),
+        ),
+      ),
+    );
+    final menu = find.byType(FloatMenu<int>);
+    expect(t.getSize(menu).height, lessThanOrEqualTo(200));
+    expect(find.text('Manager 0'), findsOneWidget);
+    await t.scrollUntilVisible(
+      find.text('Manager 11'),
+      80,
+      scrollable: find.descendant(of: menu, matching: find.byType(Scrollable)),
+    );
+    expect(find.text('Manager 11'), findsOneWidget);
     await t.pumpWidget(const SizedBox());
   });
 }
