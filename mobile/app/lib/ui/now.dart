@@ -401,8 +401,12 @@ class _NowTabState extends State<NowTab> {
           c.trim(),
         _ => null,
       };
+      // Claude words the question from these very words ('Allow <description>?'): then the
+      // top line has said them, and they are not said twice.
       final about = switch (input) {
-        {'description': final String d} when command != null => d.trim(),
+        {'description': final String d}
+            when command != null && !q.prompt.contains(d.trim()) =>
+          d.trim(),
         _ => null,
       };
       final known = command != null;

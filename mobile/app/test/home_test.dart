@@ -747,7 +747,7 @@ void main() {
   );
 
   testWidgets(
-    'the request as Claude words it: the whole command, Allow and Deny',
+    'the request as Claude words it: said once, the whole command under it',
     (t) async {
       // Taken from a real request: the question is worded from the description and takes
       // words of his own; the command, here two lines, is only in the call's body.
@@ -800,7 +800,10 @@ void main() {
       final link = _Link();
       await show(t, store, link);
       expect(find.text(command), findsOneWidget, reason: 'both lines');
-      expect(find.text(about), findsOneWidget);
+      // the question has said what it is for: once, in the top line, and whole
+      expect(find.textContaining('Allow $about?'), findsOneWidget);
+      expect(find.textContaining(about), findsOneWidget);
+      expect(find.byKey(const ValueKey('waits-about')), findsNothing);
       expect(find.text('Allow'), findsOneWidget);
       expect(find.text('Deny'), findsOneWidget);
       expect(find.byKey(const ValueKey('waits-read')), findsNothing);

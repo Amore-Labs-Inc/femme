@@ -146,7 +146,8 @@ class WaitCard extends StatelessWidget {
                       Flexible(
                         child: Text(
                           who,
-                          maxLines: 1,
+                          // a question worded in a sentence is read whole
+                          maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 15,
