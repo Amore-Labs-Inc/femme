@@ -204,13 +204,20 @@ void main() {
       await tester.tap(chip);
       await tester.pumpAndSettle();
       expect(find.byType(CupertinoActionSheet), findsOneWidget);
-      expect(
-        tester
-            .widget<CupertinoTextField>(find.byType(CupertinoTextField))
-            .controller!
-            .text,
-        'a draft',
-      );
+      String draft() => tester
+          .widget<CupertinoTextField>(find.byType(CupertinoTextField))
+          .controller!
+          .text;
+      expect(draft(), 'a draft');
+
+      // and picking one (a model, then its effort when it asks) leaves them too
+      for (var step = 0; step < 2; step++) {
+        final pick = find.byType(CupertinoActionSheetAction);
+        if (pick.evaluate().isEmpty) break;
+        await tester.tap(pick.first);
+        await tester.pumpAndSettle();
+      }
+      expect(draft(), 'a draft');
       await done(tester);
     },
   );

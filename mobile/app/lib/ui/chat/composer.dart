@@ -194,9 +194,16 @@ class _ComposerState extends State<Composer> {
 
   /// A finished `/model` pick: a switch within the engine sends [modelPrompts]; another engine
   /// moves a chat that ran ([movePrompt]) and swaps one that never ran for a new chat.
-  Future<void> _pickModel(ModelChoice m, String? effort) async {
+  /// [keep]: the pick came from the chip, not from typing `/model`: the draft in the box stays,
+  /// and goes along when the chat is swapped for a new one.
+  Future<void> _pickModel(
+    ModelChoice m,
+    String? effort, {
+    bool keep = false,
+  }) async {
     HapticFeedback.lightImpact();
-    _text.clear();
+    final draft = keep ? _text.text : '';
+    if (!keep) _text.clear();
     final s = _session;
     if (needsNewChat(s?.agent, m)) {
       // Another engine: a chat that ran ([chatRan], from its transcript) moves to it with its
@@ -223,6 +230,7 @@ class _ComposerState extends State<Composer> {
         // a Codex model: the new Codex chat is told which (`/model astra high`)
         final first = afterFresh(m, effort);
         if (first != null) await link.req(Req.prompt(sid, first));
+        if (draft.isNotEmpty) ChatController.saveDraft(sid, draft);
         await link.req(Req.sessionClose(widget.sid));
         await nav.pushReplacement(
           CupertinoPageRoute<void>(builder: (_) => ChatScreen(sid: sid)),
@@ -279,7 +287,7 @@ class _ComposerState extends State<Composer> {
       ),
     );
     if (m == null || !mounted) return;
-    if (!m.takesEffort) return _pickModel(m, null);
+    if (!m.takesEffort) return _pickModel(m, null, keep: !typed);
     // Antigravity has the level in the model's id
     final mine = m != now
         ? null
@@ -319,7 +327,7 @@ class _ComposerState extends State<Composer> {
         ),
       ),
     );
-    if (e != null && mounted) await _pickModel(m, e);
+    if (e != null && mounted) await _pickModel(m, e, keep: !typed);
   }
 
   /// Stop: only once confirmed ([confirmStop]), so a stray tap next to send stops nothing.
