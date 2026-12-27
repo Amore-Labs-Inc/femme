@@ -310,13 +310,13 @@ pub(super) fn offer(d: &Daemon, from: Sid, to: &str, why: &str) -> Said {
 pub(super) fn put(d: &Daemon, from: Sid, to: &str, why: &str, asked: bool) -> Said {
     let parent = |s: Sid| d.session(s).ok().and_then(|s| s.parent);
     d.org.change(|st| {
-        if st.person(to).is_none() {
+        let Some(title) = st.person(to).map(|p| p.title.clone()) else {
             let all: Vec<&str> = st.people.iter().map(|p| p.id.as_str()).collect();
             return bad(format!(
                 "{to}: nobody by that name. There is {}",
                 all.join(", ")
             ));
-        }
+        };
         if st.person_of(from, parent) == Some(to) {
             return bad("the user is there already");
         }
@@ -324,7 +324,7 @@ pub(super) fn put(d: &Daemon, from: Sid, to: &str, why: &str, asked: bool) -> Sa
         // thinks about the same message, comes too late with another
         let open = st.offers.iter().find(|o| told(o, from));
         if let Some(o) = open.filter(|_| !asked) {
-            return Ok(json!({ "id": o.id }));
+            return Ok(json!({ "id": o.id, "title": title }));
         }
         // one card per chat: a newer offer replaces the older
         st.offers.retain(|o| o.from != from);
@@ -340,7 +340,7 @@ pub(super) fn put(d: &Daemon, from: Sid, to: &str, why: &str, asked: bool) -> Sa
             kept: None,
             taken: false,
         });
-        Ok(json!({ "id": id }))
+        Ok(json!({ "id": id, "title": title }))
     })
 }
 
@@ -506,7 +506,8 @@ async fn leave(d: &Daemon, from: Sid) -> (Option<Talk>, bool) {
     (talk, stopped)
 }
 
-/// The last thing the user wrote in a chat, without a round's mark.
+/// The last thing the user wrote in a chat, without a round's mark. Not a command: an app puts an
+/// `/effort` of its own behind a message.
 fn last_words(d: &Daemon, sid: Sid) -> String {
     let items = d
         .store
@@ -517,7 +518,8 @@ fn last_words(d: &Daemon, sid: Sid) -> String {
         .filter(|i| i.kind == ItemKind::UserMessage && i.parent.is_none())
         .filter(|i| !crate::sent::is_ours(&i.item_id))
         .map(|i| text_of(d, i))
-        .find(|t| !t.starts_with("(FEMME:") && !t.starts_with("[from FEMME chat"))
+        .filter(|t| !t.starts_with("(FEMME:") && !t.starts_with("[from FEMME chat"))
+        .find(|t| !crate::sent::is_command(d, t))
         .unwrap_or_default();
     unmarked(&text).to_owned()
 }

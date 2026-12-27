@@ -11,10 +11,14 @@ const ANSWER_WAIT: Duration = Duration::from_secs(30);
 
 /// What the agent reads once its offer stands. A phone may show no card: the agent's last line is all
 /// the user then sees of it.
-const OFFERED: &str = "offered: end your turn now, with one line in the user's language that says \
-what each word does (a phone may show no card), like: Answer `go` to move this to Accountant, or \
-`stay` to keep it here. Nothing else goes in that answer. Their choice takes them there, or comes to \
-you as a message.";
+fn offered(to: &str) -> String {
+    format!(
+        "offered: end your turn now, with one line in the user's language that says what each word \
+         does (a phone may show no card): Answer `go` to move this to {to}, or `stay` to keep it \
+         here. Nothing else goes in that answer. Their choice takes them there, or comes to you as \
+         a message."
+    )
+}
 
 #[derive(Debug, clap::Subcommand)]
 pub enum OrgCmd {
@@ -107,8 +111,8 @@ pub async fn run(cmd: Option<OrgCmd>) -> anyhow::Result<String> {
                 .await
                 .ok_or_else(|| anyhow!("not inside a FEMME chat"))?;
             let body = json!({"from": me.id.to_string(), "to": person, "why": why});
-            ask(&srv, "POST", "/api/org/move", body).await?;
-            Ok(OFFERED.into())
+            let v = ask(&srv, "POST", "/api/org/move", body).await?;
+            Ok(offered(v["title"].as_str().unwrap_or("them")))
         }
         Some(OrgCmd::Say { person, text }) => {
             let body = json!({"person": person, "text": text});

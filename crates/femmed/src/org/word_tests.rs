@@ -189,6 +189,27 @@ async fn the_small_model_does_not_replace_the_offer_the_agent_told_of() {
     assert_eq!(p.d.org.read(|st| st.offers[0].to.clone()), "cola");
 }
 
+/// With an effort suggestion taken, the newest line in the chat is the app's.
+#[tokio::test]
+async fn go_moves_the_users_message_and_not_the_effort_behind_it() {
+    let (p, desk) = pair().await;
+    let send = super::rounds::send(&p.d, desk.sid, "whose is the lease?", &[], None, None);
+    send.await.unwrap();
+    let from = desk.sid.to_string();
+    let offered = p.does("move", json!({ "from": from, "to": "femme", "why": WHY }));
+    assert_eq!(
+        offered.await["title"],
+        "FEMME",
+        "for the line the agent ends with"
+    );
+    let effort = json!({ "text": "/effort medium" });
+    super::switch_tests::row(&p.d, desk.sid, "effort", ItemKind::UserMessage, effort);
+    let went = answer(&p.d, desk.sid, "go", op(7)).await;
+    assert!(went.unwrap().is_ok());
+    let got = p.opus.nth(2).await.text;
+    assert!(got.starts_with("whose is the lease?"), "{got}");
+}
+
 #[tokio::test]
 async fn after_the_card_was_answered_the_word_is_a_message() {
     for go in [true, false] {
