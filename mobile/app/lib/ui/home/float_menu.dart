@@ -64,17 +64,30 @@ Future<T?> showFloatMenu<T>(
     ),
     pageBuilder: (context, _, _) {
       final left = at.dx.clamp(12.0, screen.width - width - 12);
+      // The room it has: from the status bar down to the button, or from the button down to
+      // the keyboard or the home bar. It takes the side with more of it, and scrolls inside
+      // when even that is too little for all its lines.
+      final edge = MediaQuery.of(context);
+      final over = at.dy - 8 - edge.padding.top - 8;
+      final under =
+          screen.height -
+          (at.dy + box.size.height + 8) -
+          (edge.viewInsets.bottom > 0
+              ? edge.viewInsets.bottom
+              : edge.padding.bottom) -
+          8;
+      final above = over >= under;
       return Stack(
         children: [
           Positioned(
             left: left,
             width: width,
-            // above the button; under it when there is no room above
-            bottom: at.dy > screen.height / 3
-                ? screen.height - at.dy + 8
-                : null,
-            top: at.dy > screen.height / 3 ? null : at.dy + box.size.height + 8,
-            child: FloatMenu<T>(items),
+            bottom: above ? screen.height - at.dy + 8 : null,
+            top: above ? null : at.dy + box.size.height + 8,
+            child: FloatMenu<T>(
+              items,
+              maxHeight: (above ? over : under).clamp(88.0, double.infinity),
+            ),
           ),
         ],
       );
@@ -84,8 +97,12 @@ Future<T?> showFloatMenu<T>(
 
 /// The sheet of [showFloatMenu].
 class FloatMenu<T> extends StatelessWidget {
-  const FloatMenu(this.items, {super.key});
+  const FloatMenu(this.items, {super.key, this.maxHeight});
   final List<FloatItem<T>> items;
+
+  /// The room it may take; more lines than fit scroll inside it. Six tenths of the screen when
+  /// nobody says.
+  final double? maxHeight;
 
   @override
   Widget build(BuildContext context) {
@@ -98,7 +115,9 @@ class FloatMenu<T> extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: ConstrainedBox(
         constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * 0.6,
+          // its own padding (8 above, 8 below) and its hair line are part of the room
+          maxHeight:
+              (maxHeight ?? MediaQuery.sizeOf(context).height * 0.6) - 18,
         ),
         child: SingleChildScrollView(
           child: Column(
