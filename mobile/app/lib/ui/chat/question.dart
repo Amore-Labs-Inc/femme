@@ -106,11 +106,30 @@ class QuestionBody extends StatefulWidget {
 }
 
 class _QuestionBodyState extends State<QuestionBody> {
-  final _ticks = <int>{};
   final _text = TextEditingController();
+
+  /// What is ticked and typed, kept by the chat ([ChatController.draft]) so that it outlives
+  /// this widget: the rows are read anew after a break in the link.
+  AnswerDraft? _draft;
+
+  void _hold(AnswerDraft d) {
+    if (identical(d, _draft)) return;
+    _draft?.removeListener(_drawn);
+    _draft = d..addListener(_drawn);
+    if (_text.text != d.text) _text.text = d.text;
+  }
+
+  /// The draft changed, here or where the same question is drawn a second time.
+  void _drawn() {
+    final d = _draft;
+    if (d == null || !mounted) return;
+    if (_text.text != d.text) _text.text = d.text;
+    setState(() {});
+  }
 
   @override
   void dispose() {
+    _draft?.removeListener(_drawn);
     _text.dispose();
     super.dispose();
   }
@@ -164,6 +183,9 @@ class _QuestionBodyState extends State<QuestionBody> {
       }
     }
     if (!open) {
+      _draft?.removeListener(_drawn);
+      _draft = null;
+      c.dropDraft(q.requestId);
       final why = q.reason;
       children.add(
         Padding(
@@ -188,13 +210,15 @@ class _QuestionBodyState extends State<QuestionBody> {
       );
     }
 
+    final draft = c.draft(q.requestId);
+    _hold(draft);
     children.add(const SizedBox(height: 10));
     for (var i = 0; i < q.options.length; i++) {
       final o = q.options[i];
       final dash = o.indexOf(' — ');
       final label = dash < 0 ? o : o.substring(0, dash);
       final desc = dash < 0 ? null : o.substring(dash + 3);
-      final ticked = _ticks.contains(i);
+      final ticked = draft.ticked(i);
       children.add(
         Padding(
           padding: const EdgeInsets.only(bottom: 8),
@@ -208,8 +232,7 @@ class _QuestionBodyState extends State<QuestionBody> {
             onTap: sending
                 ? null
                 : q.multi
-                ? () =>
-                      setState(() => ticked ? _ticks.remove(i) : _ticks.add(i))
+                ? () => draft.toggle(i)
                 : () => send(Answer.option(i)),
           ),
         ),
@@ -218,9 +241,9 @@ class _QuestionBodyState extends State<QuestionBody> {
     if (q.multi) {
       children.add(
         CupertinoButton.filled(
-          onPressed: sending || _ticks.isEmpty
+          onPressed: sending || draft.ticks.isEmpty
               ? null
-              : () => send(Answer.options(_ticks.toList()..sort())),
+              : () => send(Answer.options(draft.ticks)),
           child: const Text('Send'),
         ),
       );
@@ -238,6 +261,7 @@ class _QuestionBodyState extends State<QuestionBody> {
                 ? 'or say what to do instead'
                 : 'or type an answer',
             textInputAction: TextInputAction.send,
+            onChanged: (t) => draft.text = t,
             onSubmitted: (t) {
               if (t.trim().isNotEmpty) send(Answer.text(t.trim()));
             },

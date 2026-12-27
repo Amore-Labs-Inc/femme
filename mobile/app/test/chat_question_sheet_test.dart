@@ -8,6 +8,8 @@ import 'package:femme_mobile/state/chat.dart';
 import 'package:femme_mobile/state/prefs.dart';
 import 'package:femme_mobile/state/store.dart';
 import 'package:femme_mobile/ui/chat.dart';
+import 'package:femme_mobile/ui/chat/media.dart' show ChatScope;
+import 'package:femme_mobile/ui/chat/question.dart' show QuestionBody;
 import 'package:femme_mobile/ui/femme.dart';
 import 'package:femme_mobile/ui/theme.dart';
 import 'package:flutter/cupertino.dart';
@@ -49,23 +51,26 @@ class _Box extends Link {
   }
 }
 
-Object asked({Object? answered}) => {
+/// The same question with boxes to tick.
+final tickBody = questionBody.replaceFirst('"multi":false', '"multi":true');
+
+Object asked({Object? answered, String body = questionBody}) => {
   'Item': itemJson(
     id: 'toolu_01ABC',
     seq: 3,
     kind: 'Question',
     status: answered == null ? 'Pending' : 'Done',
     body: answered == null
-        ? questionBody
+        ? body
         : jsonEncode({
-            ...jsonDecode(questionBody) as Map<String, dynamic>,
+            ...jsonDecode(body) as Map<String, dynamic>,
             'answered': answered,
           }),
   ),
 };
 
 /// The chat on a question that waits; its sheet comes up by itself.
-Future<(Store, _Box)> open(WidgetTester t) async {
+Future<(Store, _Box)> open(WidgetTester t, {String body = questionBody}) async {
   SharedPreferences.setMockInitialValues({});
   ChatController.resetCaches();
   final prefs = await Prefs.load();
@@ -78,7 +83,7 @@ Future<(Store, _Box)> open(WidgetTester t) async {
         ]),
       ),
     )
-    ..apply(msg(changes({'Session': sid}, 60, [asked()])));
+    ..apply(msg(changes({'Session': sid}, 60, [asked(body: body)])));
   await t.pumpWidget(
     Femme(
       store: store,
@@ -283,6 +288,66 @@ void main() {
       findsNothing,
       reason: 'it goes by itself, not at the next redraw',
     );
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('what is ticked and typed is there again after a break', (
+    t,
+  ) async {
+    final (store, box) = await open(t, body: tickBody);
+    const words = 'only the second half';
+    final ticked = find.text('☑  no, keep two');
+    ChatController chat() =>
+        ChatScope.of(t.element(find.byType(QuestionBody).first));
+
+    await t.tap(find.text('☐  no, keep two').last);
+    await t.enterText(find.byType(CupertinoTextField).last, words);
+    await t.pump();
+    expect(ticked, findsNWidgets(2), reason: 'the sheet and the chat show one');
+    expect(find.text(words), findsNWidgets(2));
+
+    // the link drops and comes back: the rows go, and with them the question's body
+    box.down();
+    await t.pump();
+    box.up();
+    store.apply(msg(changes({'Session': sid}, 61, [], reset: true)));
+    await t.pumpAndSettle();
+    expect(sheet, findsOneWidget);
+    expect(find.text(words), findsNothing, reason: 'the question is away');
+
+    store.apply(msg(changes({'Session': sid}, 62, [asked(body: tickBody)])));
+    await t.pumpAndSettle();
+    expect(ticked, findsNWidgets(2), reason: 'the tick is back');
+    expect(find.text(words), findsNWidgets(2), reason: 'the words are back');
+    expect(chat().hasDraft('toolu_01ABC'), isTrue);
+
+    // and they are what is sent
+    await t.tap(find.text('Send').last);
+    await t.pump();
+    expect(box.answers, hasLength(1));
+    expect(jsonEncode(box.answers.single.$1), contains('[1]'));
+
+    // the question is over: nothing of it is kept
+    final c = chat();
+    store.apply(
+      msg(
+        changes(
+          {'Session': sid},
+          63,
+          [
+            asked(
+              answered: {
+                'Options': [1],
+              },
+              body: tickBody,
+            ),
+          ],
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(sheet, findsNothing);
+    expect(c.hasDraft('toolu_01ABC'), isFalse);
     await t.pumpWidget(const SizedBox());
   });
 }

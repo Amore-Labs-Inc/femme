@@ -130,6 +130,31 @@ class AnswerState {
   String? error;
 }
 
+/// What is ticked and typed for one question and not sent yet. It is kept by request, not
+/// in the widget that draws the question: after a break in the link the chat's rows are read
+/// anew, the question is off the screen for a moment, and the words must be there when it is
+/// back. Every place that draws the question (the chat's row, the sheet over it) shows the same.
+class AnswerDraft extends ChangeNotifier {
+  final _ticks = <int>{};
+  String _text = '';
+
+  /// The ticked options, lowest first.
+  List<int> get ticks => _ticks.toList()..sort();
+  bool ticked(int i) => _ticks.contains(i);
+  String get text => _text;
+
+  void toggle(int i) {
+    if (!_ticks.remove(i)) _ticks.add(i);
+    notifyListeners();
+  }
+
+  set text(String t) {
+    if (t == _text) return;
+    _text = t;
+    notifyListeners();
+  }
+}
+
 /// One chat's view state. Made by the chat screen, disposed with it; shared caches (pictures,
 /// blobs, the command list) are static so a reopened chat does not fetch again.
 class ChatController extends ChangeNotifier {
@@ -153,6 +178,19 @@ class ChatController extends ChangeNotifier {
 
   final _inflight = <String>{};
   final answers = <String, AnswerState>{};
+
+  /// By request id: what is ticked and typed for a question that is still open.
+  final _drafts = <String, AnswerDraft>{};
+
+  /// The draft of the answer to [requestId], made on the first ask.
+  AnswerDraft draft(String requestId) =>
+      _drafts.putIfAbsent(requestId, AnswerDraft.new);
+
+  /// Whether anything is kept for [requestId].
+  bool hasDraft(String requestId) => _drafts.containsKey(requestId);
+
+  /// The question is over (answered, withdrawn): what was ticked and typed for it goes.
+  void dropDraft(String requestId) => _drafts.remove(requestId);
 
   /// Keys of rows the user opened (tool rows, folds, thinking).
   final opened = <String>{};
@@ -348,6 +386,7 @@ class ChatController extends ChangeNotifier {
     _changed();
     try {
       await link.req(Req.answerQuestion(sid, requestId, a), resend: false);
+      dropDraft(requestId); // the box has it: nothing of it is left to send
     } catch (e) {
       st
         ..sending = false
