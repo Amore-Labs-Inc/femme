@@ -12,6 +12,28 @@ bool _shows(String s) =>
     find.textContaining(s, findRichText: true).evaluate().isNotEmpty;
 
 void main() {
+  testWidgets('a list number has room that grows with the text', (t) async {
+    double room() => t
+        .getSize(
+          find
+              .ancestor(of: find.text('2.'), matching: find.byType(SizedBox))
+              .first,
+        )
+        .width;
+    addTearDown(t.platformDispatcher.clearAllTestValues);
+    await t.pumpWidget(_app(const Md('1. one\n2. two\n3. three')));
+    final plain = room();
+    await t.pumpWidget(const SizedBox());
+
+    // at a fixed 24 pt a large `2.` broke into `2` and `.` on two lines
+    t.platformDispatcher.textScaleFactorTestValue = 2.0;
+    await t.pumpWidget(_app(const Md('1. one\n2. two\n3. three')));
+    // twice the number's own room; the small gap beside it stays as it is
+    expect(room(), greaterThan(plain * 1.8));
+    expect(room(), greaterThanOrEqualTo(16 * 2 * 1.5));
+    await t.pumpWidget(const SizedBox());
+  });
+
   test('an open fence is closed at the end, a closed one is left alone', () {
     expect(
       closeOpen('see\n\n```rust\nfn main'),

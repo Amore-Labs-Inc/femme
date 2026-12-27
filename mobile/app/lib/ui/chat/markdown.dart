@@ -163,6 +163,8 @@ class Md extends StatelessWidget {
     final sheet = base.copyWith(
       p: body,
       listBullet: body,
+      // the number's room grows with the text: at a fixed 24 pt a large `2.` broke in two
+      listIndent: MediaQuery.textScalerOf(context).scale(size) * 1.6,
       a: body.copyWith(
         color: theme.primaryColor,
         decoration: TextDecoration.underline,
