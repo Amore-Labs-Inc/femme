@@ -13,6 +13,10 @@ class Transcript {
   /// Subscribers (screens) holding the session open.
   int refs = 0;
 
+  /// Rows came for this session on the connection that is up now (set by the store; false
+  /// again when the link comes up anew).
+  bool fresh = false;
+
   /// The `next_before` of the last page: more history exists before this seq. Null once the
   /// start was reached; [olderUnknown] until the first page was asked.
   int? nextBefore;
