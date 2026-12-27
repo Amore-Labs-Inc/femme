@@ -21,6 +21,8 @@ an ordinary chat on one model) and a notebook of what the user wants. Every othe
 - The accountant is Qwen and has only Qwen workers. Every figure names its source; one without a
   source stays empty and marked as missing, and a month a statement covers in part is marked so. It
   makes up no records and takes none that were made up as a source.
+- A worker whose turn failed cannot say so itself: FEMME writes its manager one line with the
+  reason, and no more until a turn of the worker ends well.
 - Workers are FEMME chats the user can open, never a manager's own subagents. In the Claude and
   Qwen harnesses a manager's editing and subagent tools are taken away (`.claude/settings.json` and
   `.qwen/settings.json` in its folder); on the other harnesses its instructions say so.

@@ -803,6 +803,8 @@ struct Actor {
     /// closed, asking the user something or not ([`crate::router::asks`]): its push says so.
     said: Option<String>,
     ending: Ending,
+    /// The error of the last turn that failed.
+    failed_why: String,
     /// The same two for a lead's closing report ([`crate::org::waiting::closes`]).
     said_done: bool,
     done: bool,
@@ -918,6 +920,7 @@ impl Actor {
             asked: Default::default(),
             said: None,
             ending: Ending::Finished,
+            failed_why: String::new(),
             said_done: false,
             done: false,
             waiting: Default::default(),
@@ -2246,7 +2249,9 @@ impl Actor {
                     self.said_done = crate::org::waiting::closes(&item.preview);
                 }
                 ItemKind::TurnEnd => {
-                    self.waiting.turn_ended(body["stop"]["Error"].is_null());
+                    let error = &body["stop"]["Error"];
+                    self.failed_why = error.as_str().unwrap_or("an error").to_owned();
+                    self.waiting.turn_ended(error.is_null());
                     let request = self.asked.ended();
                     let wrote = body["usage"]["output"].as_u64().is_some_and(|out| out > 0);
                     let (true, Some(request), Ok(s)) = (wrote, request, d.session(self.sid)) else {
@@ -2641,6 +2646,20 @@ impl Actor {
                             && !self.done
                             && crate::org::waiting::in_org(d, self.sid),
                     };
+                    let failed = done && self.ending == Ending::Failed;
+                    if let (true, Some(d)) =
+                        (failed && self.waiting.failed_others(), d.me.upgrade())
+                    {
+                        // a push only when nobody else can tell the user
+                        let (sid, why) = (self.sid, self.failed_why.clone());
+                        tokio::spawn(async move {
+                            if !crate::org::waiting::tell_failed(&d, sid, &why).await {
+                                d.notifier
+                                    .attention_asks(sid, &who, None, Attention::Done, turn);
+                            }
+                        });
+                        return;
+                    }
                     d.notifier
                         .attention_asks(self.sid, &who, asked, after.attention, turn);
                 }
@@ -7656,6 +7675,54 @@ mod tests {
     fn seat(st: &mut crate::org::State, sid: Sid) {
         let p = st.people.iter_mut().find(|p| p.id == "femme").unwrap();
         p.seats[0].sid = Some(sid);
+    }
+
+    /// The worker cannot tell its manager that it failed: FEMME does, and the phone hears nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_managers_chat_reads_that_its_worker_failed() {
+        let (mut rig, rx) = org_rig(None, |st| {
+            seat(st, BOSS);
+            st.filed.insert(SID, "femme".into());
+        })
+        .await;
+        let read = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let on = {
+            let read = read.clone();
+            move |text: String, _, _| {
+                read.lock().unwrap().push(text);
+                Ok(())
+            }
+        };
+        let boss = Head::stand_in(on, || Ok(()), Default::default());
+        rig.d.sessions.set_head(BOSS, boss);
+        rig.d
+            .write(|tx, _| {
+                tx.upsert_pane(&femme_proto::state::Pane {
+                    id: femme_proto::PaneId {
+                        sid: BOSS,
+                        no: MAIN,
+                    },
+                    rev: 0,
+                    kind: femme_proto::state::PaneKind::Agent,
+                    title: String::new(),
+                })
+            })
+            .unwrap();
+        let peer = "[from FEMME chat boss01 \"FEMME\"; answer with: femmed send boss01 \"<text>\"]\nfix it";
+        for _ in 0..2 {
+            restarted(&mut rig).await;
+            let at = rig.a.recv_end;
+            let asked = json!({"type": "user", "isReplay": true, "uuid": format!("u{at}"),
+                "message": {"role": "user", "content": peer}});
+            let failed = json!({"type": "result", "subtype": "error_during_execution",
+                "is_error": true, "result": "it broke", "duration_ms": 5});
+            let lines = Bytes::from(format!("{asked}\n{failed}\n"));
+            rig.a.ingest(&rig.d, at, lines).await;
+            assert_eq!(pushed(&rx), None);
+        }
+        let read = read.lock().unwrap();
+        assert_eq!(read.len(), 1, "{read:?}");
+        assert!(read[0].starts_with("(FEMME: your worker fix-ci (work01) could not go on"));
     }
 
     /// A worker at its limit: whoever writes to it, the phone hears of it once, and not that it finished.

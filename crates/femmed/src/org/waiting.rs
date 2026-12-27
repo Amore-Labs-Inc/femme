@@ -30,6 +30,9 @@ enum Whose {
     Resume,
 }
 
+/// How much of an error a manager reads.
+const WHY_MAX: usize = 300;
+
 /// How many of a chat's newest messages and turn ends tell who gave it the work it is at.
 const BACK: usize = 200;
 
@@ -56,6 +59,8 @@ pub(crate) struct Waiting {
     failed: bool,
     /// So did the one before it, and the user was not in the last one.
     failed_again: bool,
+    /// It failed at what others sent.
+    failed_others: bool,
 }
 
 impl Waiting {
@@ -146,7 +151,8 @@ impl Waiting {
         }
         // when no message of it is known, it is not known who began the turn
         self.woken = well && self.begun && !self.user_here;
-        self.failed_again = !well && self.failed && self.begun && !self.user_here;
+        self.failed_others = !well && self.begun && !self.user_here;
+        self.failed_again = self.failed_others && self.failed;
         self.failed = !well;
         self.user_here = false;
         self.manager &= well;
@@ -165,6 +171,11 @@ impl Waiting {
     /// Whether the turn that ended failed.
     pub(crate) fn failed(&self) -> bool {
         self.failed
+    }
+
+    /// Whether it failed at what others sent: a worker's manager is told.
+    pub(crate) fn failed_others(&self) -> bool {
+        self.failed_others
     }
 
     /// Whether it failed as the one before it did, without the user in it: they have been told.
@@ -204,6 +215,32 @@ pub(crate) fn told_manager(d: &Daemon, sid: Sid) -> bool {
     let to = d.wrote.lock().unwrap().get(&s.handle).cloned();
     let managers = managers(d, sid);
     to.is_some_and(|to| to.iter().any(|t| managers.contains(t)))
+}
+
+/// Tells the managers of worker `sid` that its turn failed with `why`, which it cannot do itself: whether
+/// one of them has it.
+pub(crate) async fn tell_failed(d: &Daemon, sid: Sid, why: &str) -> bool {
+    let Ok(s) = d.session(sid) else { return false };
+    let name = s.label.as_deref().unwrap_or("a worker");
+    let why: String = why.chars().take(WHY_MAX).collect();
+    let text = format!(
+        "(FEMME: your worker {name} ({}) could not go on: {why}. What it was sent last is not done. \
+         You are told this once, until a turn of it ends well.)",
+        s.handle
+    );
+    let mut told = false;
+    for boss in managers(d, sid) {
+        // one that waits for an account itself would read it too late
+        if d.waits_for_account(boss).await.is_none() {
+            told |= super::rounds::send(d, boss, &text, &[], None, None)
+                .await
+                .is_ok();
+        }
+        if told {
+            break;
+        }
+    }
+    told
 }
 
 /// Whether `text` is a lead's closing report of a job (the briefs ask for this start).
