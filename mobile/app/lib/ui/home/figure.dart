@@ -8,6 +8,7 @@ const drawnFigures = <String, int>{
   'academy-fable': 34,
   'accountant-qwen': 31,
   'cola-opus': 34,
+  'desk-neon': 31,
   'desk-opus': 29,
   'exposure-astra': 33,
   'femme-astra': 28,

@@ -13,6 +13,15 @@ import 'fixtures.dart';
 
 S2C _msg(Object json) => S2C.fromJson(jsonDecode(jsonEncode(json)) as Object);
 
+/// What the box says of Desk's one seat (the roster below names it by its key).
+const _deskNeon = {
+  'name': 'Neon',
+  'look': 'desk-neon',
+  'model': 'gemini neon',
+  'effort': 'xhigh',
+  'color': '#8e75f0',
+};
+
 /// A chat id for the [n]th made-up chat.
 String chatId(int n) => '01JD3Q8Z9X4K2M7N5P6R8S${n.toString().padLeft(4, '0')}';
 
@@ -292,6 +301,8 @@ Made made({
         'state': state == 'done' ? 'idle' : state,
         'since': has ? at - minutes * 60000 : null,
         'line': line,
+        // Desk's seat as the box has it now: its key is still `opus`, Neon sits there
+        if (id == 'desk') ..._deskNeon,
       });
     }
     people.add({
