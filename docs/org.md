@@ -52,7 +52,7 @@ an ordinary chat on one model) and a notebook of what the user wants. Every othe
 
 | id | title | seats (`key`: model, effort) |
 |---|---|---|
-| `desk` (top) | Desk | `opus`: opus, medium |
+| `desk` (top) | Desk | `opus` (called Neon): gemini neon, xhigh |
 | `accountant` | Accountant | `qwen`: qwen |
 | `femme` | FEMME | `opus`: opus, medium · `astra`: codex astra, medium |
 | `inference` | Inference | `deepseek`: deepseek · `neon`: gemini neon, high |
@@ -226,7 +226,8 @@ spawned by a manager or a branch is filed where its parent is.
 
 ## Looks
 
-A head is a text grid, `desktop/assets/org/<look>.txt`: a palette (`<char> #rrggbb`, one per line),
+A seat's look is `<person>-<key>` unless the roster names another (Desk's is `desk-neon`). A head is
+a text grid, `desktop/assets/org/<look>.txt`: a palette (`<char> #rrggbb`, one per line),
 a blank line, then the rows, one character per pixel, `.` clear. 32 wide, 32 to 40 high. The box is
 22 rows high: what is above that, counted from the bottom, pokes out of it. `<look>-b.txt`, when there, is the second
 frame of the idle animation.

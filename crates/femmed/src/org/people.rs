@@ -13,9 +13,10 @@ use crate::daemon::Daemon;
 /// One chat of a person: a model with a way of looking at things.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Seat {
+    /// Its folder under the person's, and how it is found again; the user reads `name`.
     pub key: String,
     pub name: String,
-    /// The head drawn for it (`desktop/assets/org/<look>.txt`).
+    /// The head drawn for it (`desktop/assets/org/<look>.txt`): `<person>-<key>`, or one of its own.
     pub look: String,
     pub color: String,
     /// The model by the name it is said ([`crate::models::resolve`]).
@@ -114,7 +115,11 @@ fn roster() -> Vec<Person> {
             "mail and calendar, one-off questions, what everyone is doing right now, and jobs \
              that need two managers at once",
             ANY,
-            vec![seat("opus", "Opus", "desk", CLAY, "claude opus", "medium", "")],
+            // the key stays: it is its folder, and how it finds its chat again
+            vec![Seat {
+                look: "desk-neon".into(),
+                ..seat("opus", "Neon", "desk", "#8e75f0", "gemini neon", "xhigh", "")
+            }],
         ),
         Person {
             rules: SOURCES.into(),
@@ -242,11 +247,21 @@ pub(super) async fn open(
 
 async fn start(d: &Daemon, p: &Person, s: &Seat) -> Result<Sid, (u16, String)> {
     let oops = |e: String| (502, format!("{} could not start: {e}", s.name));
-    let spec = crate::models::resolve(&s.pick, s.effort.as_deref()).map_err(oops)?;
-    let dir = d.org.root.join(&p.id).join(&s.key);
+    let chat = chat(&d.org, &d.cfg.state_dir, p, s).map_err(oops)?;
+    let info = d
+        .create_session(chat)
+        .await
+        .map_err(|e| oops(e.to_string()))?;
+    Ok(info.sid)
+}
+
+/// The chat a seat starts with; `state` knows the newest Claude.
+pub(super) fn chat(org: &Org, state: &Path, p: &Person, s: &Seat) -> Result<CreateSession, String> {
+    let spec = crate::models::resolve(&s.pick, s.effort.as_deref())?;
+    let dir = org.root.join(&p.id).join(&s.key);
     let model = match (&spec.model, spec.agent) {
         (None, femme_proto::state::Agent::Claude) => {
-            Some(crate::models::claude_latest_in(&d.cfg.state_dir, "opus"))
+            Some(crate::models::claude_latest_in(state, "opus"))
         }
         (m, _) => m.clone(),
     };
@@ -254,23 +269,19 @@ async fn start(d: &Daemon, p: &Person, s: &Seat) -> Result<Sid, (u16, String)> {
         1 => p.title.clone(),
         _ => format!("{} · {}", p.title, s.name),
     };
-    let info = d
-        .create_session(CreateSession {
-            cwd: dir.to_string_lossy().into_owned(),
-            agent: spec.agent,
-            mode: Mode::Headless,
-            label: Some(label),
-            name: None,
-            owner: "board".into(),
-            model,
-            resume: None,
-            fork: false,
-            effort: spec.effort,
-            parent: None,
-        })
-        .await
-        .map_err(|e| oops(e.to_string()))?;
-    Ok(info.sid)
+    Ok(CreateSession {
+        cwd: dir.to_string_lossy().into_owned(),
+        agent: spec.agent,
+        mode: Mode::Headless,
+        label: Some(label),
+        name: None,
+        owner: "board".into(),
+        model,
+        resume: None,
+        fork: false,
+        effort: spec.effort,
+        parent: None,
+    })
 }
 
 /// The seat's folder: its instructions, in the file each harness reads by itself, and for the

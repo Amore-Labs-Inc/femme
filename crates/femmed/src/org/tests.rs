@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use super::filing::{named, pairs, unmarked};
-use super::people::{furnish, instructions, seat_everyone};
+use super::people::{chat, furnish, instructions, seat_everyone};
 use super::rounds::parse;
 use super::*;
 
@@ -104,6 +104,47 @@ fn the_file_keeps_filing_and_adds_who_is_new() {
         assert!(st.person("cola").is_some());
         assert_eq!(st.people.iter().filter(|p| p.top).count(), 1);
     });
+}
+
+/// Desk was an Opus. A file from then keeps its chat, which sits in the folder of its key, and takes
+/// the rest from the roster; a new chat there is Neon's.
+#[test]
+fn desk_is_neon_now_and_keeps_its_chat_and_its_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let org = Org::load(dir.path(), dir.path());
+    let sid = Sid::new();
+    org.change(|st| {
+        let s = &mut st.people[0].seats[0];
+        let was = ["Opus", "desk-opus", "#d97757", "claude opus"].map(String::from);
+        [s.name, s.look, s.color, s.pick] = was;
+        (s.effort, s.sid) = (Some("medium".into()), Some(sid));
+    });
+    let again = Org::load(dir.path(), dir.path());
+    let desk = again.read(|st| st.person("desk").unwrap().clone());
+    let [s] = &desk.seats[..] else {
+        panic!("one seat: {:?}", desk.seats)
+    };
+    assert_eq!((s.key.as_str(), s.sid), ("opus", Some(sid)));
+    let shown = [&s.name, &s.look, &s.color];
+    assert_eq!(shown, ["Neon", "desk-neon", "#8e75f0"]);
+
+    let new = chat(&again, dir.path(), &desk, s).unwrap();
+    assert_eq!(new.agent, femme_proto::state::Agent::Antigravity);
+    assert_eq!(new.model.as_deref(), Some("gemini-4-neon-xhigh"));
+    assert!(new.cwd.ends_with("/desk/opus"), "{}", new.cwd);
+    assert_eq!(new.label.as_deref(), Some("Desk"));
+}
+
+/// The others' heads are named after person and key.
+#[test]
+fn only_desk_has_a_look_of_its_own() {
+    for p in &state().people {
+        for s in &p.seats {
+            let own = s.look != format!("{}-{}", p.id, s.key);
+            assert_eq!(own, p.id == "desk", "{}", s.look);
+            assert_eq!(s.name.to_lowercase() != s.key, p.id == "desk", "{}", s.name);
+        }
+    }
 }
 
 #[test]
