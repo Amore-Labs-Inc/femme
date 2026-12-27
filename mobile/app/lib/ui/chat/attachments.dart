@@ -93,7 +93,7 @@ class DraftFiles extends ChangeNotifier {
     if (files.length >= maxFiles) return 'at most $maxFiles files per message';
     if (bytes.isEmpty) return '$name is empty';
     if (bytes.length > maxFileBytes) {
-      return '$name is ${byteSize(bytes.length)}: the limit is 8 MB';
+      return '$name is ${byteSize(bytes.length)}: the limit is ${maxFileBytes ~/ (1024 * 1024)} MB';
     }
     final f = DraftFile(_unique(name), bytes);
     files.add(f);
