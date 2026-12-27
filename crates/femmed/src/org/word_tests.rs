@@ -469,6 +469,21 @@ async fn a_codex_chat_in_which_nothing_waits_moves_its_message() {
     assert!(desk.nth(1).await.text.starts_with("the lease of the flat"));
 }
 
+/// A go failed and had stopped the answer here; then something else waits in the chat. The question
+/// is in no chat any more, so the next go moves it, once.
+#[tokio::test]
+async fn a_go_after_a_failed_one_does_not_look_at_what_waits_since() {
+    let (p, desk) = waiting(None).await;
+    let id = p.d.org.read(|st| st.offers[0].id.clone());
+    *desk.down.lock().unwrap() = Some("its process is gone".into());
+    assert!(super::word::press(&p.d, &id, true).await.is_err());
+    *desk.down.lock().unwrap() = None;
+    *p.astra.waits.lock().unwrap() = Some(String::new());
+    super::word::press(&p.d, &id, true).await.unwrap();
+    assert!(desk.nth(1).await.text.starts_with("the lease of the flat"));
+    assert_eq!(offers(&p), 0);
+}
+
 /// It went to both leads, and only the other one's chat waits with it.
 #[tokio::test]
 async fn a_round_of_which_one_side_waits_is_not_moved() {

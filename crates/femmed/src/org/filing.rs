@@ -426,9 +426,12 @@ pub(super) async fn answer(d: &Daemon, id: &str, go: bool) -> Said {
     let from = d.session(o.from).map_err(oops)?;
     // nothing is stopped here before there is somebody to go to
     ready(d, &o.to).await?;
-    if let Some(until) = waits(d, o.from, o.at).await {
-        taken.done();
-        return Ok(json!({ "stays": stays_put(d, &o.to, &until) }));
+    // kept: a go that failed took it out of the chat, and what waits there since is another one
+    if o.kept.is_none() {
+        if let Some(until) = waits(d, o.from, o.at).await {
+            taken.done();
+            return Ok(json!({ "stays": stays_put(d, &o.to, &until) }));
+        }
     }
     let mut stopped = false;
     let kept = match o.kept {
