@@ -6156,7 +6156,8 @@ mod tests {
     }
 
     /// A chat says that a message of its waits for an account from the limit until the message has run: on
-    /// its way to another account, waiting, on its try, and in the next daemon. Not before and after.
+    /// its way to another account, waiting, on its try, behind others once there is room, and in the next
+    /// daemon. Not before and after.
     #[tokio::test]
     async fn a_chat_says_that_a_message_waits_for_an_account() {
         let mut rig = codex_rig().await;
@@ -6189,6 +6190,46 @@ mod tests {
         codex_turn(&mut rig, "turn/completed", "completed").await;
         assert_eq!(runs_all(&mut rig).await, ["A"]);
         assert_eq!(rig.a.account_waits(&rig.d), None);
+
+        // the first of three runs, two are behind it; then one that waits for a process
+        let mut rig = all_out().await;
+        has_room(&mut rig, 2);
+        rig.a.account_sync(&rig.d).await;
+        assert_eq!(asked(&rig), ["A"]);
+        codex_turn(&mut rig, "turn/started", "inProgress").await;
+        assert!(!rig.a.saved.codex.waits());
+        assert_eq!(rig.a.account_waits(&rig.d).as_deref(), Some(""));
+        codex_turn(&mut rig, "turn/completed", "completed").await;
+        assert_eq!(runs_all(&mut rig).await, ["B", "C"]);
+        rig.a.resend = vec![HeldPrompt {
+            text: "D".into(),
+            how: PromptHow::Queue,
+            queued_at_ms: 1,
+            id: None,
+        }];
+        assert_eq!(rig.a.account_waits(&rig.d).as_deref(), Some(""));
+        rig.a.resend.clear();
+        assert_eq!(rig.a.account_waits(&rig.d), None);
+    }
+
+    /// With no process to ask, a Codex chat is said to wait, unless it is closed or gave up; a chat of
+    /// another agent never.
+    #[tokio::test]
+    async fn a_codex_chat_nobody_can_ask_is_said_to_wait() {
+        let rig = codex_rig().await;
+        for (agent, status, waits) in [
+            (Agent::Codex, SessionStatus::Idle, Some("")),
+            (Agent::Codex, SessionStatus::Interrupted, Some("")),
+            (Agent::Codex, SessionStatus::Failed, None),
+            (Agent::Codex, SessionStatus::Closed, None),
+            (Agent::Claude, SessionStatus::Idle, None),
+        ] {
+            let set = |s: &mut Session| (s.agent, s.status) = (agent, status);
+            rig.d.update(SID, set).unwrap();
+            assert!(rig.d.sessions.head(SID).is_none());
+            let says = rig.d.waits_for_account(SID).await;
+            assert_eq!(says.as_deref(), waits, "{agent:?} {status:?}");
+        }
     }
 
     /// The user holds account 1 by hand and Codex refuses its login here: the box and his hold stay, his

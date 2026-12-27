@@ -25,7 +25,8 @@ use crate::daemon::now_ms;
 
 impl Daemon {
     /// Whether a message in the chat waits for a Codex account, or is on its try meanwhile: until when,
-    /// as its line says it, empty when no time is known. In doubt it does. Asked of the chat itself: an
+    /// as its line says it. Empty when no time is known, or when it only waits for its turn here, behind
+    /// others. In doubt it does. Asked of the chat itself: an
     /// account switch that is under way is decided first.
     pub(crate) async fn waits_for_account(&self, sid: Sid) -> Option<String> {
         let s = self.session(sid).ok()?;
@@ -34,7 +35,8 @@ impl Daemon {
         }
         let doubt = Some(String::new());
         let Some(head) = self.sessions.head(sid) else {
-            return doubt;
+            // a chat that gave up holds nothing
+            return doubt.filter(|_| s.status != SessionStatus::Failed);
         };
         head.waits_for_account().await.unwrap_or(doubt)
     }
@@ -717,7 +719,9 @@ impl Actor {
     /// See [`Daemon::waits_for_account`].
     pub(super) fn account_waits(&self, d: &Daemon) -> Option<String> {
         if self.saved.codex.waits.is_none() && !self.driver.parked() {
-            return None;
+            // with room again they go one after the other: one that is still held runs here too
+            let held = !self.driver.held_prompts().is_empty() || !self.resend.is_empty();
+            return held.then(String::new);
         }
         let picked = self.account_picked_fails(d).map(|p| p.1);
         let until = picked.or_else(|| d.codex_accounts.soonest_reset().map(|r| r.1));
