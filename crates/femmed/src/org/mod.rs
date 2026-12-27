@@ -10,6 +10,7 @@
 //! | `outbox.rs` | what is still to be handed to a co-lead's chat, over a restart too |
 //! | `turns.rs` | a chat read as turns: what it was asked, what it said, how that ended |
 //! | `filing.rs` | which person a chat belongs to, and the offers to move there |
+//! | `word.rs` | an offer answered with `go` or `stay`, in an app without the card |
 //! | `cli.rs` | `femmed org` |
 
 pub(crate) mod cli;
@@ -29,8 +30,11 @@ mod switch_tests;
 mod tests;
 #[cfg(test)]
 mod together_tests;
+#[cfg(test)]
+mod word_tests;
 mod turns;
 pub(crate) mod waiting;
+pub(crate) mod word;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

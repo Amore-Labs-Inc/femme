@@ -3741,7 +3741,7 @@ fn new_item(
     }
 }
 
-fn event_item(sid: Sid, id: String, text: &str, now: i64) -> Item {
+pub(crate) fn event_item(sid: Sid, id: String, text: &str, now: i64) -> Item {
     new_item(
         sid,
         id,

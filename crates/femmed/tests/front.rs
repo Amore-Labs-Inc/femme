@@ -2535,6 +2535,73 @@ async fn a_prompt_sent_again_under_its_id_is_one_message() {
     assert_eq!(said(), 2);
 }
 
+/// `stay` from an enrolled app answers the agent's offer to move, and the agent does not read the word.
+/// The same from a program on this machine, which may be another chat, is a message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_users_own_app_answers_an_offer_with_a_word() {
+    let rig = rig().await;
+    let dev = rig.enroll("phone");
+    let mut phone = rig.desktop(&dev, Cursors::default()).await;
+    let create = Req::SessionCreate {
+        effort: None,
+        parent: None,
+        cwd: rig.home().display().to_string(),
+        agent: Agent::Claude,
+        mode: Mode::Headless,
+        label: None,
+        name: None,
+        prompt: None,
+        model: None,
+        resume: None,
+        fork: false,
+    };
+    let Ok(Resp::Session(sid)) = phone.call(create).await else {
+        panic!("no session")
+    };
+    let offer = || Req::BoardApi {
+        method: "POST".into(),
+        path: "/api/org/move".into(),
+        body: format!(r#"{{"from":"{sid}","to":"desk","why":"it is theirs"}}"#),
+    };
+    let offers = || {
+        let state = std::fs::read_to_string(rig.b.dir.path().join("state/org.json")).unwrap();
+        let state: serde_json::Value = serde_json::from_str(&state).unwrap();
+        state["offers"].as_array().map_or(0, Vec::len)
+    };
+    let said = || {
+        let v = rig.d.store.read(|c| items::page_items(c, sid, None, 100));
+        let of_user = v.unwrap().into_iter().rev();
+        let of_user = of_user.filter(|i| i.kind == ItemKind::UserMessage);
+        of_user.map(|i| i.preview).collect::<Vec<_>>()
+    };
+    let stay = || Req::Prompt {
+        sid,
+        text: "Stay".into(),
+        attachments: vec![],
+        how: PromptHow::Queue,
+    };
+    let sock = rig.front().sock_path().to_path_buf();
+    let stream = tokio::net::UnixStream::connect(&sock).await.unwrap();
+    let (r, w) = stream.into_split();
+    let mut local = Desktop::hello(mux_client(r, w), Cursors::default()).await;
+
+    phone.call(offer()).await.unwrap();
+    assert_eq!(local.call(stay()).await, Ok(Resp::Ok));
+    assert_eq!((offers(), said()), (1, vec!["Stay".to_owned()]));
+
+    phone.call(offer()).await.unwrap();
+    let op = OpId::new();
+    assert_eq!(phone.call_op(op, stay()).await, Ok(Resp::Ok));
+    assert_eq!(phone.call_op(op, stay()).await, Ok(Resp::Ok), "sent again");
+    assert_eq!(offers(), 0);
+    let said = said();
+    assert_eq!((said.len(), &*said[1]), (3, "Stay"), "{said:?}");
+    assert!(
+        said[2].starts_with("(FEMME: the user stays here"),
+        "{said:?}"
+    );
+}
+
 /// The usage log over the wire: what a device does on purpose is written under its name, a
 /// client's own report with it, and what a client asks by itself is not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

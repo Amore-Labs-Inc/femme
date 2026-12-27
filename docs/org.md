@@ -34,6 +34,11 @@ an ordinary chat on one model) and a notebook of what the user wants. Every othe
   this reliably). A manager may offer by itself too. Go stops the turn that started and takes the
   message along; after Stay, that person is not offered there again for six hours. A quick
   question, a follow-up or a doubtful one is never offered.
+- An app without the card (the phone) can answer in words. When the manager offered by itself, its last
+  line says to whom and that `go` or `stay` answers it. Your next message in that chat, when it is only
+  `go` or `stay` (also `git` or `kal`, in any case, with `.` or `!`), then does what the button does,
+  and after Go a line in the chat says where your message went. Anything else you write is a message
+  as always, and after it a `go` is one too. Only your own apps answer this way, never another chat.
 
 ## People
 
@@ -197,7 +202,8 @@ An error is `{ "error": "words for the user" }` with a 4xx status.
 ## Commands for the agents
 
 - `femmed org`: who there is, what each owns, which chats are filed there.
-- `femmed org move <person> "<why>"`: offers the user to move there. The agent then ends its turn.
+- `femmed org move <person> "<why>"`: offers the user to move there. The agent then ends its turn
+  with one line that says to whom, and that `go` or `stay` answers it.
 - `femmed org say <person> "<text>"`: says something to a person as the user would.
 - `femmed org file <chat> <person>`: files a chat.
 - `femmed org notebook [--set]`: prints the notebook of the seat it runs in, or replaces it with stdin.

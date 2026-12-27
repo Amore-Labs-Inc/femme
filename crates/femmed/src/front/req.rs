@@ -196,6 +196,15 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
             attachments,
             how,
         } => {
+            // An enrolled app is the user's; on the socket of this machine a chat may speak too.
+            if attachments.is_empty() && !ctx.device.is_nil() {
+                if let Some(answered) = crate::org::word::answer(d, sid, &text, op).await {
+                    if answered.is_ok() {
+                        d.notifier.wrote(ctx.client, sid);
+                    }
+                    return done(answered);
+                }
+            }
             let pane = main_pane(d, sid)?;
             let sent = d
                 .prompt_attached(&pane, &text, &attachments, how, Some(op))
