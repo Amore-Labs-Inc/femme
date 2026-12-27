@@ -54,15 +54,14 @@ pub(super) struct Rest {
 const WAITS: &str = "every account is out of usage: ";
 
 /// What the line says once they wait no more.
-const WAITED: &str = "every account was out of usage, and messages waited for one";
+const WAITED: &str = "messages waited here for an account";
+
+/// What the line says of the account the user picked by hand, after its number.
+const PICKED: &str = ", picked by hand, does not work in this chat now: ";
 
 /// `n` messages wait for an account, `until` the reset that is known to come first.
 fn wait_line(n: usize, until: Option<i64>, now: i64) -> String {
-    let (what, wait) = if n == 1 {
-        ("message", "waits")
-    } else {
-        ("messages", "wait")
-    };
+    let (what, wait) = messages(n);
     match until {
         Some(at) => format!(
             "{WAITS}{n} {what} {wait} until {}, {}",
@@ -70,6 +69,24 @@ fn wait_line(n: usize, until: Option<i64>, now: i64) -> String {
             distance(at - now)
         ),
         None => format!("{WAITS}{n} {what} {wait} until one has room"),
+    }
+}
+
+/// `n` messages wait for `account`, which the user holds until `until` and which fails this chat.
+fn picked_line(n: usize, account: u32, until: i64, now: i64) -> String {
+    let (what, wait) = messages(n);
+    let (at, away) = (when(until), distance(until - now));
+    format!(
+        "account {account}{PICKED}{n} {what} {wait} for it, at most until {at}, {away}; pick another \
+         account to send sooner"
+    )
+}
+
+fn messages(n: usize) -> (&'static str, &'static str) {
+    if n == 1 {
+        ("message", "waits")
+    } else {
+        ("messages", "wait")
     }
 }
 
@@ -87,7 +104,7 @@ fn distance(secs: i64) -> String {
 
 /// Whether an event's text says that messages wait.
 pub(crate) fn is_wait_line(text: &str) -> bool {
-    text.starts_with(WAITS)
+    text.starts_with(WAITS) || (text.starts_with("account ") && text.contains(PICKED))
 }
 
 /// The chat's messages wait until an account has room.
@@ -344,6 +361,7 @@ impl Actor {
                                 tried again later";
                     self.event(d, text);
                 }
+                self.account_says(d);
             }
             return;
         }
@@ -559,10 +577,14 @@ impl Actor {
     /// Says how many messages wait and until when, in one line that is kept up to date, and saves it
     /// together with them: the next daemon keeps them as well.
     fn account_says(&mut self, d: &Daemon) {
-        let until = d.codex_accounts.soonest_reset().map(|(_, at)| at);
         let mut held = self.driver.held_prompts();
         held.extend(self.resend.iter().cloned());
-        let text = wait_line(held.len(), until, now_ms() / 1000);
+        let (n, now) = (held.len(), now_ms() / 1000);
+        let text = if let Some((account, until)) = self.account_picked_fails(d) {
+            picked_line(n, account, until, now)
+        } else {
+            wait_line(n, d.codex_accounts.soonest_reset().map(|r| r.1), now)
+        };
         let was = self.saved.codex.waits.as_ref();
         if was.is_some_and(|w| w.text == text) && held == self.saved.held {
             return;
@@ -606,12 +628,13 @@ impl Actor {
     }
 
     /// A message was just given while others wait. The user's own is tried at once, one from another chat
-    /// waits: answers whether it goes out.
+    /// waits, and so do both while the account the user picked fails here: answers whether it goes out.
     pub(super) async fn account_new_message(&mut self, d: &Daemon, text: &str) -> bool {
         if !self.driver.waits() {
             return true;
         }
-        if !crate::org::waiting::from_chat(text) && self.driver.try_last(&mut self.out) {
+        let may = !crate::org::waiting::from_chat(text) && self.account_picked_fails(d).is_none();
+        if may && self.driver.try_last(&mut self.out) {
             self.account_tried = true;
             return true;
         }
@@ -661,9 +684,22 @@ impl Actor {
         }
     }
 
-    /// Whether the account the process is on has room, and did not just fail.
+    /// The account the user holds by hand, when it is another than the process's and failed this chat a
+    /// short while ago: its number, and when the hold ends.
+    fn account_picked_fails(&self, d: &Daemon) -> Option<(u32, i64)> {
+        let (n, key, until) = d.codex_accounts.picked()?;
+        let other = self.saved.account.as_deref() != Some(key.as_str());
+        (other && self.account_resting(d, &key)).then_some((n, until))
+    }
+
+    /// Whether the account the process is on has room, and did not just fail. Not when the user holds
+    /// another.
     fn account_own_room(&self, d: &Daemon) -> bool {
         let own = self.saved.account.as_deref();
+        let picked = d.codex_accounts.picked();
+        if picked.is_some_and(|(_, key, _)| own != Some(key.as_str())) {
+            return false;
+        }
         own.is_some_and(|key| !self.account_resting(d, key) && d.codex_accounts.may_run(key))
     }
 
@@ -754,6 +790,14 @@ mod tests {
             "every account is out of usage: 3 messages wait until one has room"
         );
         assert!(is_wait_line(one) && is_wait_line(&more));
+        let picked = picked_line(2, 1, TS, TS - 7200);
+        let says =
+            "account 1, picked by hand, does not work in this chat now: 2 messages wait for it";
+        assert!(
+            picked.starts_with(says) && is_wait_line(&picked),
+            "{picked}"
+        );
+        assert!(picked.ends_with("in about 2 hours; pick another account to send sooner"));
         assert!(!is_wait_line(WAITED));
     }
 

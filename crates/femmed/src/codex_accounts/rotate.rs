@@ -390,6 +390,14 @@ impl CodexAccounts {
         n.and_then(|n| st.signed.get(&n).copied()).unwrap_or(0)
     }
 
+    /// The account the user holds by hand and that may be run on: its number, its key and when the hold
+    /// ends. Only the hold's end or a limit moves the box off it, never one chat it fails.
+    pub fn picked(&self) -> Option<(u32, String, i64)> {
+        let h = self.load().book.hold.clone().filter(|h| h.until > now())?;
+        let key = store::key(h.account, &self.load().book.find(h.account)?.account_id);
+        self.usable(h.account).then_some((h.account, key, h.until))
+    }
+
     /// The tokens of an account that has room now, for a chat whose messages wait for one: none of
     /// `rest`, the keys of those that just failed it.
     pub async fn room(&self, rest: &[String]) -> Option<AccountTokens> {
@@ -412,6 +420,9 @@ impl CodexAccounts {
                     return Some(t);
                 }
             }
+        }
+        if self.picked().is_some_and(|(n, ..)| active == Some(n)) {
+            return None;
         }
         match self.switch_to_best(&skip).await {
             Ok(t) => t,

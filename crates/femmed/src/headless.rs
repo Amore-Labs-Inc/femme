@@ -6139,6 +6139,40 @@ mod tests {
         assert_eq!(runs_all(&mut rig).await[..3], ["A", "B", "C"]);
     }
 
+    /// The user holds account 1 by hand and Codex refuses its login here: the box and his hold stay, his
+    /// messages go out on no other account, and the line says why. Once the hold ends they do.
+    #[tokio::test]
+    async fn an_account_the_user_picked_is_not_left_for_one_chat() {
+        let mut rig = all_out().await;
+        has_room(&mut rig, 1);
+        has_room(&mut rig, 2);
+        let ca = rig.d.codex_accounts.clone();
+        ca.switch(1).await.unwrap();
+        rig.a.account_sync(&rig.d).await;
+        assert_eq!(asked(&rig), ["login"]);
+        let request = open(&rig).unwrap();
+        codex_answers(&mut rig, request, false).await;
+        for _ in 0..3 {
+            rig.a.account_sync(&rig.d).await;
+        }
+        // his next message waits too
+        rig.a
+            .prompt(&rig.d, "D", PromptHow::Queue, None)
+            .await
+            .unwrap();
+        assert_eq!(asked(&rig), [] as [&str; 0]);
+        assert_eq!(kept(&rig), ["A", "B", "C", "D"]);
+        assert_eq!(ca.active_key().as_deref(), Some("1#acc-1"));
+        assert_eq!(ca.picked().map(|p| p.0), Some(1));
+        let says = "account 1, picked by hand, does not work in this chat now: 4 messages wait";
+        assert!(lines(&rig).contains(says), "{}", lines(&rig));
+
+        ca.load().book.hold = None;
+        rig.a.account_sync(&rig.d).await;
+        assert_eq!(runs_all(&mut rig).await[..4], ["A", "B", "C", "D"]);
+        assert!(!lines(&rig).lines().any(is_wait_line), "{}", lines(&rig));
+    }
+
     /// An account whose reading says it may run, while Codex refuses its turns: tried again after pauses
     /// that get longer, not every time the reading says so.
     #[tokio::test]
