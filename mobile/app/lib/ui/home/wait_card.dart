@@ -322,10 +322,14 @@ class WaitCard extends StatelessWidget {
                         margin: const EdgeInsets.symmetric(vertical: 8),
                         color: FemmeColors.lineC.resolveFrom(context),
                       ),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: _answer(i, o),
-                      ),
+                      // what it means is never left off: with a description it is a row
+                      if (answerParts(o).$2 != null)
+                        _row(context, i, o)
+                      else
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: _answer(i, o),
+                        ),
                     ],
                 ],
               ],

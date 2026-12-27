@@ -1420,6 +1420,34 @@ void main() {
     }
   });
 
+  testWidgets('an Always allow that says what it covers says it on the card', (
+    t,
+  ) async {
+    const covers = 'every Bash command in this folder';
+    final store = one()
+      ..apply(
+        msg(leave('git status', ['Allow', 'Always allow — $covers', 'Deny'])),
+      );
+    final link = _Link();
+    await show(t, store, link);
+    expect(find.text('Always allow'), findsOneWidget);
+    expect(find.text(covers), findsOneWidget, reason: 'what it covers');
+    expect(
+      t.getTopLeft(answerAt(1)).dy,
+      greaterThan(t.getBottomLeft(answerAt(0)).dy),
+      reason: 'still apart, under the two',
+    );
+    await t.tap(answerAt(1));
+    await t.pump();
+    await t.pump();
+    expect(
+      link.sent.single,
+      Req.answerQuestion(sid, 'toolu_01ABC', Answer.option(1)),
+    );
+    expect(wentText(t), 'Always allow · sent');
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets('a picked file shows at once, without a tap into the box', (
     t,
   ) async {

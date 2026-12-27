@@ -113,7 +113,7 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   with `Approve`, is only opened; so is leave asked in a shape the card has no rule for, an
   answer that begins with `Allow` or `Accept` on a question that is not Claude's own
   permission (Codex's `Accept`, another agent's `Allow once`): nothing of what it would allow
-  is on the card.
+  is on the card. An `Always allow` that says what it covers says it on the card, as a row.
   A question with several answers to
   tick keeps its ticks to itself.
 - **The menu** (slides in from the left; a swipe to the left closes it), from the top: search;
