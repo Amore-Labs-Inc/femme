@@ -1400,6 +1400,26 @@ void main() {
     },
   );
 
+  testWidgets('leave asked in a shape no rule knows is only opened', (t) async {
+    // Codex names no file, an ACP agent has answer names of its own: nothing of what would be
+    // allowed is on the card
+    for (final (prompt, options) in [
+      ('Allow Codex to change files?', ['Accept', 'Decline']),
+      ('Allow write_file?', ['Allow once', 'Allow always', 'Reject']),
+      ('Run it?', ['No', 'accept for this session']),
+    ]) {
+      final store = one()
+        ..apply(msg(question(sid, 30, ask('r1', prompt, options))));
+      await show(t, store, _Link());
+      expect(find.text(prompt), findsOneWidget, reason: prompt);
+      expect(find.text('Open request'), findsOneWidget, reason: prompt);
+      for (var i = 0; i < options.length; i++) {
+        expect(answerAt(i), findsNothing, reason: '$prompt: ${options[i]}');
+      }
+      await t.pumpWidget(const SizedBox());
+    }
+  });
+
   testWidgets('a picked file shows at once, without a tap into the box', (
     t,
   ) async {

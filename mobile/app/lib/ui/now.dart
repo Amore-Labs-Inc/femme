@@ -319,6 +319,17 @@ class _NowTabState extends State<NowTab> {
           q.options.first == 'Allow' &&
           q.options.contains('Deny'));
 
+  /// Leave asked in a shape no rule here knows: an answer that begins with `Allow` or
+  /// `Accept` on a question that is not Claude's `<call>:ask` (Codex's `Accept`, an ACP
+  /// agent's `Allow once`). What it would allow is not on the card (no input is looked at),
+  /// so it is only opened, as an `Approve` is.
+  static bool _leaveUnknown(Item qi, Question q) =>
+      !_asksLeave(qi, q) &&
+      q.options.any((o) {
+        final l = o.trimLeft().toLowerCase();
+        return l.startsWith('allow') || l.startsWith('accept');
+      });
+
   /// The chat and its waiting request, as one word: what the card and its scroll place are
   /// keyed by.
   String _waitId(Store store, Session s) => '${s.id}/${_request(store, s.id)}';
@@ -360,7 +371,7 @@ class _NowTabState extends State<NowTab> {
       );
     }
     // An approval is given where all of what is approved can be read: never on the card.
-    if (asksApproval(q)) {
+    if (asksApproval(q) || _leaveUnknown(qi, q)) {
       return WaitCard(
         key: key,
         who: '$who asks',
