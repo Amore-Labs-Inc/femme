@@ -25,6 +25,9 @@ import 'demo_fake.dart';
 
 final _dir = Platform.environment['STILLS'];
 
+/// `STILLS_DARK=1`: the same screens as a dark phone shows them (`<name>-dark.png`).
+final _dark = Platform.environment['STILLS_DARK'] != null;
+
 Future<void> _fonts() async {
   final manifest = jsonDecode(
     await rootBundle.loadString('FontManifest.json'),
@@ -71,8 +74,8 @@ void main() {
     Size size = const Size(393, 852),
     double text = 1,
     double keyboard = 0,
-    Brightness brightness = Brightness.light,
   }) async {
+    final brightness = _dark ? Brightness.dark : Brightness.light;
     t.view
       ..devicePixelRatio = ratio
       ..physicalSize = size * ratio
@@ -80,6 +83,7 @@ void main() {
       ..viewPadding = const FakeViewPadding(top: 59 * ratio, bottom: 34 * ratio)
       ..viewInsets = FakeViewPadding(bottom: keyboard * ratio);
     t.platformDispatcher.textScaleFactorTestValue = text;
+    t.platformDispatcher.platformBrightnessTestValue = brightness;
     addTearDown(t.view.reset);
     addTearDown(t.platformDispatcher.clearAllTestValues);
     SharedPreferences.setMockInitialValues({});
@@ -153,7 +157,7 @@ void main() {
       final data = await image.toByteData(format: ui.ImageByteFormat.png);
       return data!.buffer.asUint8List();
     });
-    File('$_dir/$name.png')
+    File('$_dir/$name${_dark ? '-dark' : ''}.png')
       ..createSync(recursive: true)
       ..writeAsBytesSync(png!);
     await t.pumpWidget(const SizedBox());
