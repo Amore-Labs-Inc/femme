@@ -8,6 +8,7 @@ import 'package:femme_mobile/state/org.dart';
 import 'package:femme_mobile/state/prefs.dart';
 import 'package:femme_mobile/state/store.dart';
 import 'package:femme_mobile/ui/chat.dart';
+import 'package:femme_mobile/ui/box/reveal.dart' show SelectText;
 import 'package:femme_mobile/ui/femme.dart';
 import 'package:femme_mobile/ui/home/ask_box.dart';
 import 'package:femme_mobile/ui/home/float_menu.dart';
@@ -571,6 +572,33 @@ void main() {
     );
     await t.pump();
     expect(wentText(t), 'Tuesday · sent');
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a question that is answered here stands whole', (t) async {
+    // one tap answers for real: what is asked is not cut after three lines
+    final asked = [
+      for (var i = 1; i <= 8; i++) 'Stall $i wants a place by the door.',
+      'Who gets it?',
+    ].join(' ');
+    final store = one()
+      ..apply(
+        msg(
+          question(sid, 30, ask('toolu_01ABC', asked, ['Stall 1', 'Stall 2'])),
+        ),
+      );
+    t.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(393, 852);
+    addTearDown(t.view.reset);
+    await show(t, store, _Link());
+    final words = t.widget<SelectText>(
+      find.descendant(of: card, matching: find.byType(SelectText)),
+    );
+    expect(words.text, asked);
+    expect(words.maxLines, isNull);
+    expect(answerAt(0), findsOneWidget);
+    expect(answerAt(1), findsOneWidget);
     await t.pumpWidget(const SizedBox());
   });
 

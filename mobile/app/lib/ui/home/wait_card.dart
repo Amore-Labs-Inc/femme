@@ -19,7 +19,7 @@ enum AnswerPhase { sending, sent, failed }
   return (label, says ? detail : null);
 }
 
-/// The one thing that waits, in the app's soft shape: who asks, the question in a few lines, its
+/// The one thing that waits, in the app's soft shape: who asks, the question, its
 /// answers as round buttons, or as rows when they come with what each one means (one tap answers
 /// for real, so that must be readable here). One tap answers, at once: no hold and no undo. Then the card says
 /// where the answer is ([phase]), with `Try again` when it did not go. The top line opens the chat
@@ -258,11 +258,13 @@ class WaitCard extends StatelessWidget {
                         style: TextStyle(fontSize: 14, color: muted),
                       ),
                     ),
-                  // three lines at most: the top line opens the whole of it
+                  // What can be answered here stands whole (the card scrolls in itself): one
+                  // tap answers for real. Only where the card offers no answer (a command too
+                  // long, a plan) is it cut to its three lines; the top line opens all of it.
                   SelectText(
                     prompt!,
-                    maxLines: _lines,
-                    overflow: TextOverflow.ellipsis,
+                    maxLines: cut ? _lines : null,
+                    overflow: cut ? TextOverflow.ellipsis : null,
                     style: words,
                   ),
                 ] else if (note != null)
