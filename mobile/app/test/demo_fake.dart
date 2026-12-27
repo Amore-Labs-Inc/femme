@@ -49,6 +49,9 @@ const _doing = <(String, int, String)>[
   ('paused', 75, 'waiting for the night rate'),
 ];
 
+/// What the command that asks leave is for, in the agent's words.
+const _leaveFor = 'Publish the new prices on the site';
+
 const question =
     'The printer can deliver the posters on Monday at 10:00 or Tuesday at '
     '14:00. Which slot do I take?';
@@ -235,9 +238,12 @@ Made made({
                   seq: 4,
                   kind: 'ToolCall',
                   status: 'Pending',
-                  body: '{"name":"Bash","input":{"command":"$line"}}',
+                  body: jsonEncode({
+                    'name': 'Bash',
+                    'input': {'command': line, 'description': _leaveFor},
+                  }),
                 ),
-                'preview': line,
+                'preview': 'Bash $line',
               },
             },
             {
@@ -248,10 +254,11 @@ Made made({
                   seq: 5,
                   kind: 'Question',
                   status: 'Pending',
-                  body: _question('toolu_$sid', 'Bash', const [
+                  // worded as Claude does it: from the call's description
+                  body: _question('toolu_$sid', 'Allow $_leaveFor?', const [
                     'Allow',
                     'Deny',
-                  ], free: false),
+                  ], free: true),
                 ),
                 'ts': at - minutes * 60000,
               },
