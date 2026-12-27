@@ -42,8 +42,9 @@ answering it is one tap away from the notification.
 - **The owner, 09:40, walking.** Phone buzzes: *landing-page-copy · needs you*. Lock-screen
   notification shows the question and its first two options. Long-press → taps "yes, fold it".
   Done, phone back in pocket. The app was never opened.
-- **At lunch.** Opens the app: the *Now* screen says two sessions done, one working 14 min, none
-  blocked. Taps the done one, skims the last assistant message, taps 👍 (sends "ok, push it").
+- **At lunch.** Opens the app: Home is empty, so nothing waits. Opens the menu: two chats have a
+  dot (finished), one is working. Taps a finished one, skims the last assistant message, answers
+  it; or holds it in the menu and taps OK.
 - **In a meeting.** A session is blocked on a permission ("Bash: `git push`"). The app shows the
   command in a card with *allow once · allow always · deny*. Taps allow.
 - **On the sofa.** Starts a new chat on a project folder: "page 2 hero section, same style as
@@ -53,18 +54,19 @@ answering it is one tap away from the notification.
 
 ## Information architecture
 
-Four tabs. No hamburger, no drawer.
+Four places in a quiet row of icons at the bottom (each with a spoken name; the chosen one on a
+soft grey pill), and one menu that slides in from the left on Home.
 
 ```
 ┌──────────────────────────────────┐
-│  Now      Chats      Box      Me │   ← bottom tab bar, 4 items
+│  Home     Chats      Box      Me │   ← bottom row, 4 icons
 └──────────────────────────────────┘
 ```
 
-| tab | what | why it earns a tab |
+| place | what | why it earns a place |
 |---|---|---|
-| **Now** | blocked sessions as cards you can answer in place; then done; then working (with elapsed and the last line); a `+` to start a chat | the whole reason the app exists; opens here every time |
-| **Chats** | every live session (as the desktop's left sidebar), grouped by folder, search; a session opens to its transcript | finding one when it isn't on Now |
+| **Home** | almost empty: one figure, one line, a message box for the manager he talks to; one card above the box only while something waits; a button for the menu (managers, then the newest chats) and one for a new chat | the whole reason the app exists; opens here every time |
+| **Chats** | every live session (as the desktop's left sidebar), grouped by folder, search; a session opens to its transcript | finding one when it isn't in the menu |
 | **Box** | the machine: disk, memory, load, femmed/deploy state, Claude version, accounts & caps, PRs waiting (merge/fix with Claude), issues queue | the stuff `box-health` and the PRs page cover on the desktop; on the phone it's the "is everything fine" screen |
 | **Me** | pairing (QR from the desktop's accounts page), notification rules (what pushes: blocked always; done optional; per-session mute), appearance, sign out | settings, once |
 
@@ -74,26 +76,45 @@ context bar, permission mode, cwd, agent sid, close/end).
 
 ## Screens
 
-### 1. Now
-- Top: the wordmark, link status (`quic 41 ms` / `reconnecting…` / `offline, 3 queued`).
-- **Needs you** section: one card per blocked session. The card *is* the question: the
-  session label, the agent's question text, the options as full-width buttons (a `Other…`
-  opens the composer), or a permission card with the tool call summary and allow/deny. Answering
-  removes the card with a swipe-out; the next one slides up.
-- **Done**: sessions with `Attention::Done`, the last assistant paragraph as a two-line preview,
-  a 👍 quick-reply chip (sends `ok`) and `open`.
-- **Working**: label · elapsed · last tool line, a small spinner; tap opens the chat.
-- Pull to refresh (it is live anyway: `Subscribe{Scope::Sessions}`); the list reorders only on
-  attention change, never while you read.
-- Empty state: "Nothing needs you." and the `+ chat` button.
+### 1. Home
+The page is like an assistant app's start: white (dark when the phone is), one thing to do.
+- **Top**: two round buttons, the menu at the left and a new chat at the right. Nothing else. The
+  connection is named (one line under the figure) only while it is not fine.
+- **Middle**: the small figure of the manager the box says first, and one line in the phone's own
+  font. No list.
+- **The box**: `Ask <manager>` with `+`. One tap gives the keyboard; with the focus the box grows
+  and a chip says who gets the words (for two leads which one: `FEMME · Opus`) with model and
+  effort; a tap on the chip picks another manager, in a small menu that keeps to its room. Sending
+  goes to that manager's chat as an ordinary message (the box is asked to open the chat first
+  when there is none) and opens it. On a pair set to both, the first lead alone gets it and no
+  round is started. Only the words that were sent leave the box. While the box has not said who
+  the managers are, nothing is sent; a box that has none starts a new chat. `+` is Camera, Photos,
+  Files, Paste, as a small floating menu; a picked file shows over the words at once.
+- **What waits**: only while something waits, ONE card above the box: `Desk asks`, the question in
+  at most three lines, its answers as round buttons, `n more` for the rest. It is the request that
+  has waited longest, and it keeps its place until it is gone, whatever arrives meanwhile; its
+  answers take no tap for the first 700 ms. One tap answers at once, with no hold and no undo;
+  the card then says `sending…`, `sent`, or `not sent` with `Try again`, and with no connection
+  nothing is kept for later. Only the answers the agent sends are offered; those not drawn are
+  behind `Something else…`. A permission shows the call's whole input, read from the call and not
+  from its one-line preview: when the phone does not have all of it, or it does not fit, the card
+  offers `Open request` and no answer. A plan is only opened. A question with several answers to
+  tick keeps its ticks to itself.
+- **The menu** (slides in from the left; a swipe to the left closes it): search, the managers with
+  their figure and a word for their state (a dot when finished and not looked at), then the newest
+  chats. A long press on a chat gives its actions, `OK` first when it finished; holding a manager
+  whose chat finished offers `OK` too. It says `ok` once.
+- A tap on the empty part, or a drag, puts the keyboard away. Pull to refresh.
 
 ### 2. Chat (a session)
-- Header: label (tap = session info), status dot, context bar (the desktop's XP bar, 4 px, under
-  the header; pink → red past 90 %; a compaction pulses it once). Full is where Claude compacts by
+- Header: back, the name (a tap on it = session info), `…`. State, model and effort head the `…`
+  menu, and `Permissions: <mode>` there moves to the next mode; a line under the header shows
+  only while the chat loads or the connection is down. The context bar (the desktop's XP bar)
+  sits over the message box; red past 90 %; a compaction pulses it once. Full is where Claude compacts by
   itself (`Context.compact_at`, its `autoCompactWindow` minus a buffer) when the session says it,
   else the window; the tap note and session info add `compacts at`.
 - Transcript: the desktop's `Item` rows re-laid for 360 px:
-  - user messages right-aligned in the accent border, attachments as 96 px thumbnails (tap = viewer);
+  - user messages right-aligned in a soft grey bubble, attachments as 96 px thumbnails (tap = viewer);
   - assistant markdown full-width, code blocks horizontally scrollable with a copy button, never
     wider than the screen;
   - tool calls folded to one line (`▸ Bash · cargo test · 2.1 s`), tap to expand, long output capped
@@ -107,8 +128,10 @@ context bar, permission mode, cwd, agent sid, close/end).
   once (the original untouched; the copy keeps its model). It is listed for any headless chat that
   has its conversation (Claude, Codex, pi, Antigravity, opencode), and absent on a shell or a
   terminal chat, as on the desktop's row menu.
-- Composer: one-line input that grows to 5; `+` (camera / library / file / voice note transcribed on
-  device); `/` opens the command sheet (`/model`, `/effort`, `/goal`, `/compact`, `/clear`, …
+- Composer: the same round box as on Home, saying `Ask <manager>` (`Message` in a chat that is
+  nobody's); with the focus it grows and a chip names model and effort (a tap opens the model
+  picker and leaves a draft as it is); `+` is a small floating menu (Camera, Photos, Files, Paste,
+  and Earlier prompts when the chat has some); `/` opens the command sheet (`/model`, `/effort`, `/goal`, `/compact`, `/clear`, …
   from `AgentEvent::Commands`); send. While the agent works, send = **steer** (as the desktop's
   Enter); a red Stop button beside send = Esc/interrupt (or take the prompt back while nothing of
   the reply has shown); long-press send = *interrupt and send*. Both ask first, with a Cupertino
@@ -222,8 +245,9 @@ Mobile / Sherpr / Heeler clients), T3 Code's phone client, and the Claude app's 
 
 Taken into FEMME mobile:
 
-- **Now = inbox in that order**: needs you, done, working, idle (herdr, T3). A question's options
-  sit on the card; one tap answers (nobody else does this on the home screen).
+- **Home shows what waits, one at a time**, the oldest first (the inbox order of herdr and T3,
+  needs you before done before working, is the menu's). A question's options sit on the card; one
+  tap answers (nobody else does this on the home screen).
 - **Push only for what changes what you do next** (needs input, stopped, finished), Time Sensitive,
   deep-linked, with **Allow / Deny as notification actions**, the thing Claude users ask for and
   nobody ships (M2, `PushRegister` in PROTOCOL.md).
@@ -243,24 +267,26 @@ Apple's structure and components, FEMME's colours and type on top (an independen
 2026-11-11 found the first draft, which copied the desktop's hard style into the chat, "reads as
 two different apps"; the desktop's 0-radius, hard-shadow rule is the desktop's, not the phone's):
 
-- **System surfaces**: every tab is a grouped screen on `systemGroupedBackground`, nav bar
-  included, with inset grouped sections (white / dark cards, 10 pt radius); footers are footnote
-  (13 pt, secondary); sheets are real sheets (`showCupertinoSheet`: grabber, swipe-down, card
-  stack) with Cancel / Done.
-- **Pink is "you"**: accent `#D45BB6` fills your own bubbles (white text, 18 pt radius) and the
-  selected tab; neon `#FF4FB4` is pressed/focus and the working spinner; never a resting fill.
-  Assistant text sits unbubbled on the page, as Messages and the Claude app do.
+- **System surfaces**: Home and the chat are plain paper (white; near black when the phone is
+  dark; the Appearance setting stays). The other places are grouped screens with inset sections;
+  footers are footnote (13 pt, secondary); sheets are real sheets (`showCupertinoSheet`: grabber,
+  swipe-down, card stack) with Cancel / Done.
+- **Soft round shapes**: the message box, the card and the round buttons are paper with one hair
+  line and hardly a shadow (`ui/home/shapes.dart`). Ink is the one strong colour: the send button
+  and the count on Home are ink on paper. Your own messages sit in a soft grey bubble; assistant
+  text sits unbubbled on the page. A table has thin lines between rows only.
+- **Figures**: each manager's lead has a small pixel head (`assets/figures`, drawn on whole device
+  pixels); an unknown one gets a plain head in the seat's colour.
 - **Status is a dot and a word**: a filled 8 pt circle in the lane colour, working `#03AA5C`,
   blocked `#F2B33D`, idle `#DEDEDE`, failed `#D93036`, closed `#858585`, PR teal `#09AEA1`,
   with a VoiceOver label and the status word in the row's subtitle, so colour is never the only
   signal. The transcript's working line spins `· ✢ ✳ ✶ ✻ ✽`.
-- **Chips and fields**: capsule chips on `tertiarySystemFill` for mode / model / permission; the
-  composer is a rounded field with a hairline border; code blocks are rounded on
-  `secondarySystemBackground`; no 1.2 px ink borders, no offset shadows.
+- **Chips and fields**: soft grey capsule chips (who gets the words, model and effort); code
+  blocks are rounded on `secondarySystemBackground`; no 1.2 px ink borders, no offset shadows.
 - **Type**: the system font at the HIG scale (large title, headline, body 17, footnote 13,
-  caption 12), following the OS text size; JetBrains-style mono 13 for code and 12 for meta.
-- **Motion**: one curve, 180 ms ease-out, nothing over 200 ms, nothing bounces: a card leaving
-  Now, rows fading in, the context bar pulsing once on a compaction, the `↓ new` pill.
+  caption 12), following the OS text size; JetBrains Mono 13 for code and tool lines only (words
+  about a message, `read 09:13`, are the small system type).
+- **Motion**: one curve, 180 ms ease-out, nothing over 200 ms, nothing bounces: the box growing, the menu sliding in, the context bar pulsing once on a compaction, the `↓ new` pill.
 - **Touch**: 44 pt targets everywhere (a compact glyph may sit in a larger hit area); haptics on
   send, answer, interrupt and destructive confirms; every icon-only button has a VoiceOver
   label; re-tapping the active tab pops to its root, then scrolls to the top.
