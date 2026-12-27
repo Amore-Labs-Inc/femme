@@ -2,6 +2,7 @@
 //! chats still wait, instead of one for each of them.
 
 use super::*;
+use serde::{Deserialize, Serialize};
 
 /// The file the missed questions are kept in, next to [`LATE_FILE`].
 const FILE: &str = "push-missed.json";
@@ -26,10 +27,23 @@ pub(super) const PAUSE: Pause = Pause {
     quiet: Duration::from_secs(60),
 };
 
-/// Each chat whose question got no push, with its label.
+/// A question that got no push.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Question {
+    label: String,
+    /// How the store had the chat when it asked. `None`: the user had seen it and not answered.
+    attention: Attention,
+    /// What tells it from the chat's next one.
+    #[serde(skip)]
+    n: u64,
+}
+
+/// The questions that got no push, by chat: each stands until the user looks at the chat or answers,
+/// whatever others make it do meanwhile.
 #[derive(Default)]
 pub(super) struct Missed {
-    chats: BTreeMap<Sid, (String, Standing)>,
+    pub(super) chats: BTreeMap<Sid, Question>,
+    count: u64,
     /// A task waits for the day to start.
     awaited: bool,
     /// Kept here, so that a restart loses none.
@@ -39,20 +53,13 @@ pub(super) struct Missed {
 impl Missed {
     fn save(&self) {
         let Some(file) = &self.file else { return };
-        let all = self.chats.iter().map(|(sid, (label, _))| (*sid, label));
-        keep(file, all);
+        let chats = self.chats.iter().map(|(sid, q)| (sid.to_string(), q));
+        keep(file, &chats.collect::<BTreeMap<_, _>>());
     }
 
     pub(super) fn forget(&mut self, sid: Sid) {
         if self.chats.remove(&sid).is_some() {
             self.save();
-        }
-    }
-
-    /// Chat `sid` asks again without a push: it still waits, now with `question`.
-    pub(super) fn renew(&mut self, sid: Sid, question: Standing) {
-        if let Some((_, old)) = self.chats.get_mut(&sid) {
-            *old = question;
         }
     }
 }
@@ -69,33 +76,44 @@ impl Notifier {
         let Some(text) = file.and_then(|f| std::fs::read(f).ok()) else {
             return;
         };
-        let kept: BTreeMap<String, String> = serde_json::from_slice(&text).unwrap_or_default();
-        for (sid, label) in kept {
-            let Ok(sid) = sid.parse() else { continue };
-            let row = self.store.as_ref().map(|s| s.read(|c| get_session(c, sid)));
-            let marked = match row {
-                None => Attention::Done,
-                Some(Ok(Some(s))) if s.closed.is_none() => s.attention,
-                Some(_) => continue,
-            };
-            if marked != Attention::None {
-                self.missed(&label, self.standing(sid, marked));
+        let kept: BTreeMap<String, Question> = serde_json::from_slice(&text).unwrap_or_default();
+        for (sid, q) in kept {
+            if let Ok(sid) = sid.parse() {
+                self.missed(sid, &q.label, q.attention);
             }
         }
-        self.missed.lock().unwrap().save();
     }
 
-    /// ntfy's day is used up, and the push of `question` was refused.
-    pub(super) fn missed(&self, label: &str, question: Standing) {
+    /// ntfy's day is used up, and the push of the question of chat `sid` was refused.
+    pub(super) fn missed(&self, sid: Sid, label: &str, attention: Attention) {
         let mut missed = self.missed.lock().unwrap();
+        missed.count += 1;
+        let question = Question {
+            label: label.to_owned(),
+            attention,
+            n: missed.count,
+        };
         // one push goes to several topics
-        missed
-            .chats
-            .insert(question.sid, (label.to_owned(), question));
+        missed.chats.insert(sid, question);
         missed.save();
         if !std::mem::replace(&mut missed.awaited, true) {
             let me = self.clone();
             tokio::spawn(async move { me.tell_missed().await });
+        }
+    }
+
+    /// Whether chat `sid` still waits with `question`: it is open, and nobody saw it since.
+    fn waits(&self, sid: Sid, question: &Question) -> bool {
+        let Some(store) = &self.store else {
+            return true;
+        };
+        match store.read(|c| get_session(c, sid)) {
+            Ok(Some(s)) => {
+                let marked = s.attention != Attention::None;
+                s.closed.is_none() && (marked || question.attention == Attention::None)
+            }
+            Ok(None) => false,
+            Err(_) => true,
         }
     }
 
@@ -124,10 +142,7 @@ impl Notifier {
                 tokio::time::sleep(self.pause.quiet).await;
             }
 
-            let there: Vec<(String, Standing)> = {
-                let missed = self.missed.lock().unwrap();
-                missed.chats.values().cloned().collect()
-            };
+            let there = self.missed.lock().unwrap().chats.clone();
             let mut took = Vec::new();
             for out in self.count(&there) {
                 took.push(post(&self.client, &self.base, out.body()).await);
@@ -139,8 +154,9 @@ impl Notifier {
             let mut missed = self.missed.lock().unwrap();
             if told {
                 // one that was missed since then is another question
-                let old = |q: &Standing| there.iter().any(|(_, t)| t.is(q));
-                missed.chats.retain(|_, (_, q)| !old(q));
+                missed
+                    .chats
+                    .retain(|sid, q| there.get(sid).is_none_or(|t| t.n != q.n));
                 missed.save();
             }
             if missed.chats.is_empty() {
@@ -161,25 +177,35 @@ impl Notifier {
     }
 
     /// The one push for each topic, about those of `missed` that still wait and that it wants.
-    fn count(&self, missed: &[(String, Standing)]) -> Vec<Out> {
+    pub(super) fn count(&self, missed: &BTreeMap<Sid, Question>) -> Vec<Out> {
         self.reload();
-        let phones: Vec<String> = {
+        let hour = chrono::Local::now().hour() as u8;
+        let waits: Vec<(Sid, &Question)> = missed
+            .iter()
+            .filter(|(sid, q)| self.waits(**sid, q))
+            .map(|(sid, q)| (*sid, q))
+            .collect();
+        let phones: Vec<Push> = {
             let regs = self.regs.lock().unwrap();
             let ntfy = regs.iter().filter(|r| r.platform == PushPlatform::Ntfy);
-            ntfy.map(|r| r.token.clone()).collect()
+            ntfy.cloned().collect()
         };
-        let own = self.topic.iter().map(|t| (t.clone(), false));
-        let topics = own.chain(phones.into_iter().map(|t| (t, true)));
-        let out = |(topic, phone): (String, bool)| {
-            let wants = |(_, q): &&(String, Standing)| q.holds(phone.then_some(topic.as_str()));
-            let wait: Vec<&(String, Standing)> = missed.iter().filter(wants).collect();
+        let own = self.topic.iter().map(|t| (t.clone(), None));
+        let topics = own.chain(phones.into_iter().map(|r| (r.token, Some(r.rules))));
+        let out = |(topic, rules): (String, Option<PushRules>)| {
+            let wants = |(sid, q): &&(Sid, &Question)| {
+                let rules = rules.as_ref();
+                rules.is_none_or(|r| wants_push(r, *sid, q.attention, true, hour))
+            };
+            let wait: Vec<&(Sid, &Question)> = waits.iter().filter(wants).collect();
             let title = match wait.len() {
                 0 => return None,
                 1 => "1 chat waits for you".to_owned(),
                 n => format!("{n} chats wait for you"),
             };
-            let labels: Vec<&str> = wait.iter().map(|(label, _)| label.as_str()).collect();
-            let click = (phone && wait.len() == 1).then(|| session_link(wait[0].1.sid));
+            let mut labels: Vec<&str> = wait.iter().map(|(_, q)| q.label.as_str()).collect();
+            labels.sort_unstable();
+            let click = (rules.is_some() && wait.len() == 1).then(|| session_link(wait[0].0));
             Some(Out {
                 topic,
                 title,
