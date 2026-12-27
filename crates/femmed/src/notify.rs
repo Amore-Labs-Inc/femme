@@ -1645,7 +1645,8 @@ pub(crate) mod tests {
         let n = in_the_chat(base);
         done(&n, ID, Ending::Asks);
         n.wrote(7, ID);
-        n.here.says(7, shows(femme_proto::Id(77), true), Instant::now());
+        n.here
+            .says(7, shows(femme_proto::Id(77), true), Instant::now());
         assert_eq!(within(&rx, SOON), None);
     }
 
@@ -1696,6 +1697,9 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn the_log_counts_the_pushes_and_never_says_what_is_in_them() {
+        // With one listener alone, a line that another test's thread comes to first is asked of that
+        // thread, which has none, and is silent from then on in all of them.
+        let _second = tracing::Dispatch::new(tracing_subscriber::fmt().finish());
         let log = Log::default();
         let to = log.clone();
         let _on = tracing::subscriber::set_default(
