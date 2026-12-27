@@ -571,7 +571,10 @@ impl Actor {
             self.account_kept(d);
             return;
         }
-        self.tell_given_up(d, self.waiting.failed_others());
+        // whose turn it was is read after this too
+        if !self.turn_ends {
+            self.tell_given_up(d, self.waiting.failed_others());
+        }
         self.account_release(false).await;
     }
 

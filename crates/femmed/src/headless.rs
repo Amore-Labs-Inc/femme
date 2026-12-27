@@ -809,6 +809,8 @@ struct Actor {
     /// Somebody was told that this chat fails at what others send, and no turn ended well since. After a
     /// restart it is told once more.
     failure_told: Arc<AtomicBool>,
+    /// The end of a turn is being read: the row does not say it yet, and tells of a failure when it does.
+    turn_ends: bool,
     /// The same two for a lead's closing report ([`crate::org::waiting::closes`]).
     said_done: bool,
     done: bool,
@@ -948,6 +950,7 @@ impl Actor {
             ending: Ending::Finished,
             failed_why: String::new(),
             failure_told: Arc::default(),
+            turn_ends: false,
             said_done: false,
             done: false,
             waiting: Default::default(),
@@ -2385,7 +2388,11 @@ impl Actor {
                     _ => {}
                 }
             }
+            self.turn_ends = events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::TurnEnded { .. }));
             self.account_sync(d).await;
+            self.turn_ends = false;
         } else if let Some(AgentEvent::TokensWanted { request }) = events
             .iter()
             .rfind(|e| matches!(e, AgentEvent::TokensWanted { .. }))
@@ -7776,6 +7783,40 @@ mod tests {
             codex_turn(&mut rig, "turn/completed", "failed").await;
             let told = pushed(&rx);
             assert!(told.is_some_and(|t| t.starts_with("failed")));
+        }
+    }
+
+    /// A switch that is refused before it begins, while the turn's end is still being read: the failure is
+    /// told once, not by the refusal and by the chat's row.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_switch_refused_at_once_is_told_once() {
+        const PEER: &str =
+            "[from FEMME chat peer01; answer with: femmed send peer01 \"<text>\"]\nnews";
+        for texts in [&["A"][..], &["A", "B"], &[PEER]] {
+            let (base, rx) = crate::notify::tests::stub();
+            let made = daemon_with(|c| {
+                c.ntfy_topic = "owner".into();
+                c.ntfy_url = base;
+            });
+            let mut rig = codex_over(Rig::over(Mode::Headless, made).await).await;
+            // a process of an older FEMME is given no account
+            rig.a.saved.codex = Default::default();
+            for text in texts {
+                send(&mut rig, text).await;
+            }
+            codex_turn(&mut rig, "turn/started", "inProgress").await;
+            limit(&mut rig).await;
+            assert!(lines(&rig).contains("was not sent again"));
+            assert!(pushed(&rx).is_some_and(|t| t.starts_with("failed")));
+            assert_eq!(pushed(&rx), None, "{texts:?}");
+            // the next turn's failure is another one
+            if texts.len() == 1 {
+                send(&mut rig, "again").await;
+            }
+            codex_turn(&mut rig, "turn/started", "inProgress").await;
+            codex_turn(&mut rig, "turn/completed", "failed").await;
+            assert!(pushed(&rx).is_some_and(|t| t.starts_with("failed")));
+            assert_eq!(pushed(&rx), None, "{texts:?}");
         }
     }
 
