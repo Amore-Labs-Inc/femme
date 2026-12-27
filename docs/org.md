@@ -121,6 +121,7 @@ seat's `key`, or `fight`, the default), so it survives a restart and stays until
   in the chat (`left` in the state keeps it from coming back), and one not sent yet is not sent.
   One that waits for a Codex account, or for its turn behind others there, cannot be moved: Go says so
   in the chat and changes nothing else; the offer is over, and `/api/org/offer` answers 409 with the line.
+  The same when the question is not found any more: a message written after the offer never goes instead.
 - Only a `/` command is a command. A message that begins with a path (`/usr/lib is full`) is saved,
   shown and answered like any other.
 - A message to one lead does not need the other one: it goes though the other cannot start.

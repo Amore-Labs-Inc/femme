@@ -484,6 +484,26 @@ async fn a_go_after_a_failed_one_does_not_look_at_what_waits_since() {
     assert_eq!(offers(&p), 0);
 }
 
+/// What the offer was about is not in the chat any more: what the user wrote since does not go instead,
+/// and nothing is stopped.
+#[tokio::test]
+async fn a_question_that_is_gone_is_not_moved() {
+    let p = Pair::new();
+    let desk = p.desk();
+    let from = p.opus.sid.to_string();
+    p.does("move", json!({ "from": from, "to": "desk", "why": WHY }))
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let body = json!({ "text": "and what is for lunch" });
+    super::switch_tests::row(&p.d, p.opus.sid, "later", ItemKind::UserMessage, body);
+    let id = p.d.org.read(|st| st.offers[0].id.clone());
+    let (status, why) = super::word::press(&p.d, &id, true).await.unwrap_err();
+    let said = "Not moved: your question was not found any more. Send it to Desk yourself.";
+    assert_eq!((status, &*why), (409, said));
+    assert_eq!(line(&p, p.opus.sid), said);
+    assert_eq!((offers(&p), desk.got().len()), (0, 0));
+}
+
 /// It went to both leads, and only the other one's chat waits with it.
 #[tokio::test]
 async fn a_round_of_which_one_side_waits_is_not_moved() {

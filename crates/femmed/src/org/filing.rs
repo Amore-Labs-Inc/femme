@@ -428,9 +428,13 @@ pub(super) async fn answer(d: &Daemon, id: &str, go: bool) -> Said {
     ready(d, &o.to).await?;
     // kept: a go that failed took it out of the chat, and what waits there since is another one
     if o.kept.is_none() {
-        if let Some(until) = waits(d, o.from, o.at).await {
+        let why = match waits(d, o.from, o.at).await {
+            Some(until) => Some(stays_put(d, &o.to, &until)),
+            None => lost(d, &o),
+        };
+        if let Some(why) = why {
             taken.done();
-            return Ok(json!({ "stays": stays_put(d, &o.to, &until) }));
+            return Ok(json!({ "stays": why }));
         }
     }
     let mut stopped = false;
@@ -442,7 +446,7 @@ pub(super) async fn answer(d: &Daemon, id: &str, go: bool) -> Said {
             stopped = works;
             let (text, blobs) = match talk {
                 Some(t) => (t.text, t.blobs),
-                None => (last_words(d, o.from, o.at), Vec::new()),
+                None => (last_words(d, o.from, o.at).unwrap_or_default(), Vec::new()),
             };
             let op = OpId::new().to_string();
             let kept = Kept { text, blobs, op };
@@ -494,7 +498,7 @@ async fn waits(d: &Daemon, from: Sid, by: i64) -> Option<String> {
         all.filter(|s| *s != from).collect::<Vec<_>>()
     });
     let text = last_words(d, from, by);
-    sids.retain(|s| last_words(d, *s, by) == text);
+    sids.retain(|s| text.is_some() && last_words(d, *s, by) == text);
     sids.insert(0, from);
     for sid in sids {
         if let Some(until) = d.waits_for_account(sid).await {
@@ -504,14 +508,31 @@ async fn waits(d: &Daemon, from: Sid, by: i64) -> Option<String> {
     None
 }
 
+/// What the user reads when nothing they wrote before the offer is found any more: a later message is
+/// not what it was about.
+fn lost(d: &Daemon, o: &Offer) -> Option<String> {
+    let talk = d.org.read(|st| st.talk_of(o.from, o.at).is_some());
+    if talk || last_words(d, o.from, o.at).is_some_and(|t| !t.is_empty()) {
+        return None;
+    }
+    let name = title(d, &o.to);
+    Some(format!(
+        "Not moved: your question was not found any more. Send it to {name} yourself."
+    ))
+}
+
+fn title(d: &Daemon, person: &str) -> String {
+    let title = d.org.read(|st| st.person(person).map(|p| p.title.clone()));
+    title.unwrap_or_else(|| person.to_owned())
+}
+
 /// What the user reads when a waiting message is not moved; `until` is empty when nobody knows.
 fn stays_put(d: &Daemon, to: &str, until: &str) -> String {
     let until = until.split(", in ").next().unwrap_or_default();
     if until.is_empty() {
         return "Not moved: messages still wait in this chat and will be answered here.".into();
     }
-    let name = d.org.read(|st| st.person(to).map(|p| p.title.clone()));
-    let name = name.as_deref().unwrap_or(to);
+    let name = title(d, to);
     format!(
         "Not moved: this message waits for a Codex account until {until} and will be answered here. \
          To ask {name} now, write it there."
@@ -559,22 +580,20 @@ async fn leave(d: &Daemon, from: Sid, by: i64) -> (Option<Talk>, bool) {
 /// The last thing the user had written in a chat at the time `by`, without a round's mark: what came
 /// after an offer is not what it was about. Not a command: an app puts an `/effort` of its own behind
 /// a message.
-fn last_words(d: &Daemon, sid: Sid, by: i64) -> String {
+fn last_words(d: &Daemon, sid: Sid, by: i64) -> Option<String> {
     let items = d
         .store
         .read(|c| femme_store::items::page_items(c, sid, None, 1000))
         .unwrap_or_default();
-    let mut said = items
+    items
         .iter()
         .filter(|i| i.kind == ItemKind::UserMessage && i.parent.is_none())
         .filter(|i| !crate::sent::is_ours(&i.item_id))
-        .map(|i| (i.ts, text_of(d, i)))
-        .filter(|(_, t)| !t.starts_with("(FEMME:") && !t.starts_with("[from FEMME chat"))
-        .filter(|(_, t)| !crate::sent::is_command(d, t))
-        .peekable();
-    let newest = said.peek().cloned();
-    let then = said.find(|(at, _)| *at <= by).or(newest);
-    unmarked(&then.map(|(_, t)| t).unwrap_or_default()).to_owned()
+        .filter(|i| i.ts <= by)
+        .map(|i| text_of(d, i))
+        .filter(|t| !t.starts_with("(FEMME:") && !t.starts_with("[from FEMME chat"))
+        .find(|t| !crate::sent::is_command(d, t))
+        .map(|t| unmarked(&t).to_owned())
 }
 
 /// How the note starts that goes with a message the user was moved with.
