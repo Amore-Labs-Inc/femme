@@ -221,6 +221,11 @@ class _NowTabState extends State<NowTab> {
         }
         sid = chat;
       } else {
+        // a new chat of nobody's only on a box that has said it has no managers
+        final watch = f.org;
+        if (watch != null && watch.org == null && !watch.unknown) {
+          throw const FemmeError('Org', 'the managers are still being read');
+        }
         sid = (await f.link.req(
           Req.sessionCreate(cwd: '', model: chatModels.first.$2),
         )).session;
@@ -429,6 +434,8 @@ class _NowTabState extends State<NowTab> {
     final who =
         people.where((p) => p.id == _to).firstOrNull ?? people.firstOrNull;
     final seat = who == null ? null : seatFor(who);
+    // The managers are known (or the box has said it has none, or nobody watches them).
+    final known = org != null || (f.org?.unknown ?? true);
 
     // The oldest request first: the one that has waited longest is the one on the card.
     int since(Session s) =>
@@ -475,52 +482,60 @@ class _NowTabState extends State<NowTab> {
               ),
               // The middle gives way first: to the card, to the box as it grows, to the keyboard.
               Expanded(
-                child: CustomScrollView(
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  slivers: [
-                    CupertinoSliverRefreshControl(onRefresh: _refresh),
-                    SliverFillRemaining(
-                      hasScrollBody: false,
-                      child: Center(
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 24,
-                            vertical: 12,
-                          ),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (seat != null) ...[
-                                Figure(look: seat.look, color: seat.color),
-                                const SizedBox(height: 14),
-                              ],
-                              Text(
-                                'Back at it',
-                                textAlign: TextAlign.center,
-                                // the phone's own font, like all the rest
-                                style: TextStyle(
-                                  fontSize: 26,
-                                  fontWeight: FontWeight.w500,
-                                  height: 1.15,
-                                  color: ink,
-                                ),
-                              ),
-                              // The link is said only when it is not fine.
-                              if (!link.online)
-                                Padding(
-                                  padding: const EdgeInsets.only(top: 6),
-                                  child: LinkLine(
-                                    status: linkLine(link),
-                                    dot: linkColor(link),
-                                    centered: true,
+                // a tap on the empty part, or a drag, puts the keyboard away
+                child: GestureDetector(
+                  key: const ValueKey('home-empty'),
+                  behavior: HitTestBehavior.translucent,
+                  onTap: _focus.unfocus,
+                  child: CustomScrollView(
+                    keyboardDismissBehavior:
+                        ScrollViewKeyboardDismissBehavior.onDrag,
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    slivers: [
+                      CupertinoSliverRefreshControl(onRefresh: _refresh),
+                      SliverFillRemaining(
+                        hasScrollBody: false,
+                        child: Center(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 24,
+                              vertical: 12,
+                            ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (seat != null) ...[
+                                  Figure(look: seat.look, color: seat.color),
+                                  const SizedBox(height: 14),
+                                ],
+                                Text(
+                                  'Back at it',
+                                  textAlign: TextAlign.center,
+                                  // the phone's own font, like all the rest
+                                  style: TextStyle(
+                                    fontSize: 26,
+                                    fontWeight: FontWeight.w500,
+                                    height: 1.15,
+                                    color: ink,
                                   ),
                                 ),
-                            ],
+                                // The link is said only when it is not fine.
+                                if (!link.online)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 6),
+                                    child: LinkLine(
+                                      status: linkLine(link),
+                                      dot: linkColor(link),
+                                      centered: true,
+                                    ),
+                                  ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
               const PushesLine(),
@@ -541,7 +556,9 @@ class _NowTabState extends State<NowTab> {
                   hint: who == null ? 'Ask' : 'Ask ${who.title}',
                   controller: _words,
                   focus: _focus,
-                  enabled: link.online,
+                  // not while the managers are still being read: the words would start a
+                  // chat of nobody's when they were meant for one of them
+                  enabled: link.online && known,
                   open: widget.boxOpen,
                   onSend: (text) => _send(text, who),
                   onPlus: _plus,
