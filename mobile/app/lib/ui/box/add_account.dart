@@ -188,8 +188,10 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
                         ? () => f.submit(_code.text)
                         : null,
                     child: f.phase == LoginPhase.sending
-                        ? const CupertinoActivityIndicator(
-                            color: CupertinoColors.white,
+                        // on the button's fill, which is near white when the phone is dark
+                        ? CupertinoActivityIndicator(
+                            color: CupertinoTheme.of(context)
+                                .primaryContrastingColor,
                           )
                         : const Text('Add account'),
                   ),
