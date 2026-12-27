@@ -248,6 +248,11 @@ impl CodexAccounts {
         own && o.told && o.chats.contains(&sid) && !std::mem::replace(&mut o.over, true)
     }
 
+    /// Whether messages of chat `sid` wait since every account is out.
+    pub(crate) fn is_out(&self, sid: Sid) -> bool {
+        self.outage.lock().unwrap().chats.contains(&sid)
+    }
+
     /// Nothing waits in chat `sid` any more, however that came.
     pub(crate) fn waits_no_more(&self, sid: Sid) {
         let mut o = self.outage.lock().unwrap();

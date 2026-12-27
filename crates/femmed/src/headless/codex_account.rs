@@ -150,6 +150,10 @@ pub(super) struct Logins {
     turn: Option<String>,
     /// Messages wait for an account. The next process keeps this.
     waits: Option<Waits>,
+    /// The message a limit stopped goes again once the process took the login it was given. Nobody was
+    /// told of that failure yet, and a daemon that ends now forgets the message.
+    #[serde(default)]
+    moves: bool,
 }
 
 #[cfg(test)]
@@ -291,12 +295,12 @@ impl Actor {
         self.account_late = None;
         self.account_again = false;
         // what waits for an account is not lost with the process
-        if self.recover.take().is_some() && self.saved.codex.waits.is_none() {
+        if self.account_moved() && self.saved.codex.waits.is_none() {
             let text =
                 "usage limit reached; Codex ended before the account was switched: send the \
                         message again";
             self.event(d, text);
-            self.tell_given_up(d);
+            self.tell_given_up(d, self.waiting.failed_others());
         }
     }
 
@@ -377,9 +381,11 @@ impl Actor {
             self.account_access = None;
         }
         self.save_state(d);
-        let Some(number) = self.recover.take() else {
+        let Some(number) = self.recover else {
             return;
         };
+        self.account_moved();
+        self.save_state(d);
         if self.saved.codex.waits.is_some() {
             self.driver.wait();
             if taken {
@@ -409,7 +415,7 @@ impl Actor {
         };
         self.event(d, &text);
         if !(taken && again) {
-            self.tell_given_up(d);
+            self.tell_given_up(d, self.waiting.failed_others());
         }
     }
 
@@ -435,19 +441,19 @@ impl Actor {
         if let Some(open) = &mut self.saved.codex.open {
             open.late = true;
         }
-        self.save_state(d);
         let waits = self.saved.codex.waits.is_some();
-        let lost = self.recover.take().filter(|_| !waits);
+        let lost = self.account_moved() && !waits;
+        self.save_state(d);
         let text = match lost {
-            Some(_) => {
+            true => {
                 "usage limit reached: Codex did not answer the account switch, and the message was not \
                  sent again"
             }
-            None => "Codex did not answer the account switch; the chat goes on without it",
+            false => "Codex did not answer the account switch; the chat goes on without it",
         };
         self.event(d, text);
-        if lost.is_some() {
-            self.tell_given_up(d);
+        if lost {
+            self.tell_given_up(d, self.waiting.failed_others());
         }
         self.driver.login_given_up(&mut self.out);
         if self.saved.codex.waits.is_some() {
@@ -547,6 +553,8 @@ impl Actor {
         let text = match moved {
             Ok(number) => {
                 self.recover = Some(number);
+                self.saved.codex.moves = true;
+                self.save_state(d);
                 return;
             }
             Err(Stays::Out) => {
@@ -563,7 +571,7 @@ impl Actor {
             self.account_kept(d);
             return;
         }
-        self.tell_given_up(d);
+        self.tell_given_up(d, self.waiting.failed_others());
         self.account_release(false).await;
     }
 
@@ -626,8 +634,8 @@ impl Actor {
         };
         let was = self.saved.codex.waits.as_ref();
         let there = |s| {
-            let gone =
-                |s: Session| matches!(s.status, SessionStatus::Closed | SessionStatus::Failed);
+            use SessionStatus::{Closed, Crashed, Failed};
+            let gone = |s: Session| matches!(s.status, Closed | Failed | Crashed);
             d.session(s).is_ok_and(|s| !gone(s))
         };
         if self.account_picked_fails(d).is_none() && d.codex_accounts.runs_out(self.sid, there) {
@@ -748,6 +756,36 @@ impl Actor {
     /// one, and is run again.
     pub(super) fn account_runs_again(&self) -> bool {
         self.saved.codex.waits.is_some() || self.driver.parked()
+    }
+
+    /// The switch to another account is over, whatever came of it: whether there was one.
+    fn account_moved(&mut self) -> bool {
+        self.saved.codex.moves = false;
+        self.recover.take().is_some()
+    }
+
+    /// The last daemon ended in the middle of a switch, and the message that was to go again after it is
+    /// not known any more: the chat says so, and somebody hears of it.
+    pub(super) fn account_cut_off(&mut self, d: &Daemon) {
+        if self.recover.is_some() || !std::mem::take(&mut self.saved.codex.moves) {
+            return;
+        }
+        self.save_state(d);
+        if self.saved.codex.waits.is_none() {
+            let text = "usage limit reached; FEMME was restarted before the account was switched: \
+                        send the message again";
+            self.event(d, text);
+            self.tell_given_up(d, self.waiting.failed_others());
+        }
+    }
+
+    /// The chat gives up while messages wait for an account, which are lost with it: whether all are
+    /// others' messages, none of the user's among them.
+    pub(super) fn account_loses(&self) -> Option<bool> {
+        self.saved.codex.waits.as_ref()?;
+        let held = self.driver.held_prompts();
+        let mut all = held.iter().chain(&self.resend);
+        Some(!all.any(|h| crate::org::waiting::users(&h.text)))
     }
 
     /// See [`Daemon::waits_for_account`].

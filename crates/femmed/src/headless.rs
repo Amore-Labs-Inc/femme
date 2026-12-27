@@ -832,6 +832,28 @@ enum Src {
     Exit,
 }
 
+/// The phone hears that chat `sid` failed, late: it may be anywhere by now, and that is said of it all the
+/// same. Not when the user has looked at it since.
+fn push_failure(d: &Daemon, sid: Sid, others: bool) {
+    let Ok(s) = d.session(sid) else { return };
+    let seen = s.status == SessionStatus::Idle && s.attention == Attention::None;
+    if seen || s.status == SessionStatus::Closed {
+        return;
+    }
+    let turn = Turn {
+        ending: Ending::Failed,
+        woken: others && crate::org::waiting::in_org(d, sid),
+    };
+    let who = label(&s);
+    // so that neither this one nor what the chat says next passes for a repeat
+    d.notifier.attention(sid, &who, Attention::None);
+    d.notifier
+        .attention_asks(sid, &who, None, Attention::Done, turn);
+    if s.attention != Attention::Done {
+        d.notifier.attention(sid, &who, Attention::None);
+    }
+}
+
 impl Actor {
     fn new(
         d: &Daemon,
@@ -2118,6 +2140,7 @@ impl Actor {
         // now, not at the start: what the agent read while the daemon was away counts too
         let running = self.driver.status() != AgentStatus::Idle;
         self.waiting = crate::org::waiting::Waiting::recall(d, self.sid, running);
+        self.account_cut_off(d);
         for (id, text) in &self.fold.streams {
             if !text.is_empty() {
                 d.hub.publish_delta(self.sid, id.clone(), 0, text.clone());
@@ -2642,42 +2665,27 @@ impl Actor {
         self.waiting.failed_others() && self.failure_told.load(Ordering::Relaxed)
     }
 
-    /// Tells of a turn that failed: a worker's manager when others sent what it failed at, and the phone
-    /// when that was the user or no manager can be reached.
-    fn tell_failure(&self, d: &Daemon, who: String, turn: Turn) {
-        let sid = self.sid;
-        let push = move |d: &Daemon| {
-            d.notifier
-                .attention_asks(sid, &who, None, Attention::Done, turn);
-        };
-        let (true, Some(d)) = (self.waiting.failed_others(), d.me.upgrade()) else {
+    /// Tells of the turn that just failed: a worker's manager when `others` sent what it failed at, and
+    /// the phone when that was the user or no manager can be reached.
+    fn tell_failure(&self, d: &Daemon, others: bool, push: impl FnOnce(&Daemon) + Send + 'static) {
+        let (true, Some(d)) = (others, d.me.upgrade()) else {
             return push(d);
         };
-        let (why, told) = (self.failed_why.clone(), self.failure_told.clone());
-        told.store(true, Ordering::Relaxed);
+        let (sid, why) = (self.sid, self.failed_why.clone());
+        self.failure_told.store(true, Ordering::Relaxed);
         tokio::spawn(async move {
-            if crate::org::waiting::tell_failed(&d, sid, &why).await {
-                return;
-            }
-            // the wait for a busy manager is long: a chat that went on meanwhile says itself how that ends
-            match d.session(sid).is_ok_and(|s| s.attention == Attention::Done) {
-                true => push(&d),
-                false => told.store(false, Ordering::Relaxed),
+            if !crate::org::waiting::tell_failed(&d, sid, &why).await {
+                push(&d);
             }
         });
     }
 
-    /// The message of a turn that failed was to be sent again, and is not: now somebody hears of the
-    /// failure ([`Actor::no_news`] held it back).
-    fn tell_given_up(&self, d: &Daemon) {
-        let Ok(s) = d.session(self.sid) else { return };
-        // one the user has looked at since says it itself
-        if s.attention == Attention::Done && !self.failure_known() {
-            let turn = Turn {
-                ending: Ending::Failed,
-                woken: self.waiting.failed_others(),
-            };
-            self.tell_failure(d, label(&s), turn);
+    /// A message that was to be sent again is not, one that `others` sent or the user: now somebody
+    /// hears of its failure ([`Actor::no_news`] held it back).
+    fn tell_given_up(&self, d: &Daemon, others: bool) {
+        if !(others && self.failure_known()) {
+            let sid = self.sid;
+            self.tell_failure(d, others, move |d| push_failure(d, sid, others));
         }
     }
 
@@ -2703,7 +2711,10 @@ impl Actor {
                             && crate::org::waiting::in_org(d, self.sid),
                     };
                     if done && self.ending == Ending::Failed {
-                        return self.tell_failure(d, who, turn);
+                        let (sid, others) = (self.sid, self.waiting.failed_others());
+                        if others {
+                            return self.tell_failure(d, true, move |d| push_failure(d, sid, true));
+                        }
                     }
                     d.notifier
                         .attention_asks(self.sid, &who, asked, after.attention, turn);
@@ -3110,6 +3121,7 @@ impl Actor {
     async fn fail(&mut self, d: &Daemon, text: &str) {
         self.failed = true;
         self.restart_at = None;
+        let lost = self.account_loses();
         self.account_waited(d);
         // nothing runs now: every saved message still waiting was not got
         self.resend.clear();
@@ -3120,6 +3132,9 @@ impl Actor {
             s.status = SessionStatus::Failed;
             s.attention = Attention::None;
         });
+        if let Some(others) = lost {
+            self.tell_given_up(d, others);
+        }
         crate::org::gave_up(d, self.sid);
         if let Some(r) = self.takeover_reply.take() {
             let _ = r.send(Err(CoreError::Internal(text.into())));
@@ -7813,11 +7828,20 @@ mod tests {
             .unwrap();
     }
 
-    /// Its manager cannot be reached: the phone hears of the failure, unless the worker went on while
-    /// that was tried. Its next turn then says itself how it ends.
+    /// Its manager cannot be reached: the phone hears of the failure, wherever the worker is by the time
+    /// that is known, unless the user has looked at it.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_failure_no_manager_takes_is_pushed_while_it_is_the_last_word() {
-        for goes_on in [false, true] {
+    async fn a_failure_no_manager_takes_is_pushed() {
+        use {Attention as A, SessionStatus as S};
+        let failed = Some("failed (fix-ci)".to_owned());
+        for (row, out, told) in [
+            (Some((S::Idle, A::Done)), false, &failed),
+            (Some((S::Working, A::None)), false, &failed),
+            (Some((S::Starting, A::None)), false, &failed),
+            (Some((S::Idle, A::None)), false, &None),
+            // the manager waits for an account too, and nobody knows until when
+            (None, true, &failed),
+        ] {
             let (mut rig, rx) = org_rig(None, |st| {
                 seat(st, BOSS);
                 st.filed.insert(SID, "femme".into());
@@ -7825,27 +7849,75 @@ mod tests {
             .await;
             let d = Arc::downgrade(&rig.d);
             let on = move |_: String, _, _| {
-                if let (true, Some(d)) = (goes_on, d.upgrade()) {
-                    d.update(SID, |s| s.attention = Attention::None).unwrap();
-                }
+                let Some((status, attention)) = row else {
+                    return Ok(());
+                };
+                let d = d.upgrade().unwrap();
+                d.update(SID, |s| (s.status, s.attention) = (status, attention))
+                    .unwrap();
                 Err(CoreError::NotFound)
             };
             let boss = Head::stand_in(on, || Ok(()), Default::default());
             rig.d.sessions.set_head(BOSS, boss);
             with_pane(&rig, BOSS);
+            if out {
+                rig.d.codex_accounts.still_out(BOSS);
+            }
             let peer =
                 "[from FEMME chat boss01; answer with: femmed send boss01 \"<text>\"]\nfix it";
             let asked = json!({"type": "user", "isReplay": true, "uuid": "u1",
                 "message": {"role": "user", "content": peer}});
-            let failed = json!({"type": "result", "subtype": "error_during_execution",
+            let end = json!({"type": "result", "subtype": "error_during_execution",
                 "is_error": true, "result": "it broke", "duration_ms": 5});
             restarted(&mut rig).await;
             let at = rig.a.recv_end;
-            let lines = Bytes::from(format!("{asked}\n{failed}\n"));
+            let lines = Bytes::from(format!("{asked}\n{end}\n"));
             rig.a.ingest(&rig.d, at, lines).await;
-            let told = (!goes_on).then(|| "failed (fix-ci)".to_owned());
-            assert_eq!(pushed(&rx), told);
-            assert_eq!(rig.a.failure_known(), !goes_on, "not told is not known");
+            assert_eq!(&pushed(&rx), told, "{row:?}");
+            if row.is_some_and(|r| r.0 == S::Working) {
+                // what it does next is news of its own
+                rig.d.notifier.attention(SID, "fix-ci", A::Done);
+                assert_eq!(pushed(&rx).as_deref(), Some("finished (fix-ci)"));
+            }
+        }
+    }
+
+    /// The daemon ends while a message waits for a switch, or the chat gives up while some wait for an
+    /// account: they are lost, and the phone hears it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_message_lost_with_the_daemon_or_its_chat_is_told() {
+        const PEER: &str =
+            "[from FEMME chat peer01; answer with: femmed send peer01 \"<text>\"]\nnews";
+        let rig_and_pushes = || async {
+            let (base, rx) = crate::notify::tests::stub();
+            let made = daemon_with(|c| {
+                c.ntfy_topic = "owner".into();
+                c.ntfy_url = base;
+            });
+            (codex_over(Rig::over(Mode::Headless, made).await).await, rx)
+        };
+        let failed = |t: Option<String>| t.is_some_and(|t| t.starts_with("failed"));
+        let (mut rig, rx) = rig_and_pushes().await;
+        send(&mut rig, "A").await;
+        codex_turn(&mut rig, "turn/started", "inProgress").await;
+        limit(&mut rig).await;
+        assert_eq!(pushed(&rx), None, "it may still go");
+        rig.a.account_cut_off(&rig.d);
+        assert_eq!(pushed(&rx), None, "the same daemon still knows it");
+        rig.a.saved = serde_json::from_str(&rig.a.saved.json()).unwrap();
+        (rig.a.recover, rig.a.driver) = (None, attached(1));
+        for told in [true, false] {
+            rig.a.account_cut_off(&rig.d);
+            assert_eq!(failed(pushed(&rx)), told, "once");
+        }
+        assert!(lines(&rig).contains("send the message again"));
+
+        for texts in [["A", PEER, "C"], [PEER; 3]] {
+            let (rig, rx) = rig_and_pushes().await;
+            let mut rig = all_out_with(rig, texts).await;
+            assert!(pushed(&rx).unwrap().starts_with("Every account"));
+            rig.a.fail(&rig.d, "Codex does not start").await;
+            assert!(failed(pushed(&rx)));
         }
     }
 

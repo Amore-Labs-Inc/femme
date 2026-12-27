@@ -227,10 +227,10 @@ pub(crate) async fn tell_failed(d: &Daemon, sid: Sid, why: &str) -> bool {
     );
     let mut told = false;
     for boss in managers(d, sid) {
-        // One that waits for an account itself would read it too late. One without a time has messages
-        // in front of this at most.
+        // One that waits for an account itself would read it too late. One that says no time and is not
+        // out has messages in front of this at most.
         let waits = d.waits_for_account(boss).await;
-        if waits.is_none_or(|until| until.is_empty()) {
+        if waits.is_none_or(|until| until.is_empty()) && !d.codex_accounts.is_out(boss) {
             told |= super::rounds::send(d, boss, &text, &[], None, None)
                 .await
                 .is_ok();
