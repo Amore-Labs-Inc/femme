@@ -1408,6 +1408,8 @@ void main() {
       ('Allow Codex to change files?', ['Accept', 'Decline']),
       ('Allow write_file?', ['Allow once', 'Allow always', 'Reject']),
       ('Run it?', ['No', 'accept for this session']),
+      // the question alone says it: the answers may be called anything
+      ('Allow write_file?', ['Yes', 'No']),
     ]) {
       final store = one()
         ..apply(msg(question(sid, 30, ask('r1', prompt, options))));

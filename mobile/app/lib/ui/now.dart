@@ -319,16 +319,18 @@ class _NowTabState extends State<NowTab> {
           q.options.first == 'Allow' &&
           q.options.contains('Deny'));
 
-  /// Leave asked in a shape no rule here knows: an answer that begins with `Allow` or
-  /// `Accept` on a question that is not Claude's `<call>:ask` (Codex's `Accept`, an ACP
-  /// agent's `Allow once`). What it would allow is not on the card (no input is looked at),
-  /// so it is only opened, as an `Approve` is.
+  /// Leave asked in a shape no rule here knows: a question that is not Claude's `<call>:ask`
+  /// and that begins with `Allow ` (an ACP agent's `Allow <title>?`, whatever its answers are
+  /// called: `Yes` and `No` will do) or has an answer that begins with `Allow` or `Accept`
+  /// (Codex's `Accept`, `Allow once`). What it would allow is not on the card (no input is
+  /// looked at), so it is only opened, as an `Approve` is.
   static bool _leaveUnknown(Item qi, Question q) =>
       !_asksLeave(qi, q) &&
-      q.options.any((o) {
-        final l = o.trimLeft().toLowerCase();
-        return l.startsWith('allow') || l.startsWith('accept');
-      });
+      (q.prompt.trimLeft().toLowerCase().startsWith('allow ') ||
+          q.options.any((o) {
+            final l = o.trimLeft().toLowerCase();
+            return l.startsWith('allow') || l.startsWith('accept');
+          }));
 
   /// The chat and its waiting request, as one word: what the card and its scroll place are
   /// keyed by.

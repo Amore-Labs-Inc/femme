@@ -110,9 +110,10 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   holds them (`Allow <description>?`) and fits the top line's two lines, they are said there
   only. No input, an empty one, any other key, or a longer command: the
   card offers `Open request` and no answer. A plan, and any question with an answer that begins
-  with `Approve`, is only opened; so is leave asked in a shape the card has no rule for, an
-  answer that begins with `Allow` or `Accept` on a question that is not Claude's own
-  permission (Codex's `Accept`, another agent's `Allow once`): nothing of what it would allow
+  with `Approve`, is only opened; so is leave asked in a shape the card has no rule for: a
+  question that is not Claude's own permission and that begins with `Allow ` or has an answer
+  that begins with `Allow` or `Accept` (Codex's `Accept`, another agent's `Allow <title>?`
+  with `Yes` and `No`): nothing of what it would allow
   is on the card. An `Always allow` that says what it covers says it on the card, as a row.
   A question with several answers to
   tick keeps its ticks to itself.
