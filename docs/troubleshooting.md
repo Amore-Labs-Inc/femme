@@ -43,3 +43,7 @@ A daemon whose tasks do not run for 20 seconds writes one report into its log, b
 - All threads `S` at `futex` and low pressure: the daemon waited for itself, a fault of FEMME's.
 - One thread `R` with much `cpu`: a loop, a fault of FEMME's too.
 - `stall: over` means it went on by itself.
+
+## When a chat does not answer after a restart
+
+The daemon asks each open chat's holder at its start and waits 5 seconds for one. A holder that says nothing holds up nobody: the other chats work, and it is taken over when it answers. It is not stopped, since its chat may be in the middle of a turn. `journalctl --user -u femmed | grep 'holder'` names it: `holder does not answer yet`, and `holder still silent; session interrupted` after 5 minutes. Until it answers a message to that chat is refused. Closing the chat stops the holder.

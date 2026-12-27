@@ -5617,7 +5617,11 @@ mod tests {
         fn start(d: &Daemon, sid: Sid, once: bool) -> FakeHolder {
             let path = d.sessions.dirs.socket(sid);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            let listener = UnixListener::bind(&path).unwrap();
+            FakeHolder::over(UnixListener::bind(&path).unwrap(), sid, once)
+        }
+
+        /// Answers from now on, also who has connected to `listener` before.
+        fn over(listener: UnixListener, sid: Sid, once: bool) -> FakeHolder {
             let info = Arc::new(Mutex::new(HolderInfo {
                 v: HOLDER_VERSION,
                 sid,
@@ -6845,6 +6849,49 @@ mod tests {
             names.push(name().expect("saved at once"));
         }
         assert_eq!(names[0], names[1]);
+    }
+
+    /// A holder that says nothing for long: its chat is called interrupted, and is itself again when
+    /// the holder answers after all (idle here: this agent has printed no turn).
+    #[tokio::test]
+    async fn a_chat_whose_holder_answers_late_is_taken_over() {
+        let (d, _dir) = daemon();
+        let s = session_row(SID, Mode::Headless, SessionStatus::Working);
+        insert_row(&d, &s);
+        let path = d.sessions.dirs.socket(SID);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let listener = UnixListener::bind(&path).unwrap();
+        let lost = Duration::from_millis(50);
+        let me = Arc::downgrade(&d);
+        let job = tokio::spawn(crate::session::take_over::take_over(me, s, true, lost));
+        while d.session(SID).unwrap().status != SessionStatus::Interrupted {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(d.sessions.head(SID).is_none());
+
+        let _fake = FakeHolder::over(listener, SID, false);
+        job.await.unwrap();
+        assert_eq!(d.session(SID).unwrap().status, SessionStatus::Idle);
+        assert!(d.sessions.head(SID).is_some(), "it takes messages again");
+    }
+
+    /// Closed while its holder was silent: it stays closed, and nobody drives it.
+    #[tokio::test]
+    async fn a_chat_closed_before_its_holder_answers_stays_closed() {
+        let (d, _dir) = daemon();
+        let s = session_row(SID, Mode::Headless, SessionStatus::Working);
+        insert_row(&d, &s);
+        let path = d.sessions.dirs.socket(SID);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let listener = UnixListener::bind(&path).unwrap();
+        d.write(|tx, now| tx.close_session(SID, now)).unwrap();
+        let _fake = FakeHolder::over(listener, SID, false);
+        let me = Arc::downgrade(&d);
+        let lost = Duration::from_secs(60);
+        crate::session::take_over::take_over(me, s, true, lost).await;
+        let row = d.store.read(|c| sessions::get_session(c, SID));
+        assert_eq!(row.unwrap().unwrap().status, SessionStatus::Closed);
+        assert!(d.sessions.head(SID).is_none());
     }
 
     /// The org hears that a lead's chat gave up: the message that waited there says so.

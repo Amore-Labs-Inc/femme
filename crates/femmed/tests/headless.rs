@@ -1966,3 +1966,57 @@ async fn a_chat_with_a_deaf_holder_closes_and_goes_on_in_one_process() {
 async fn a_deaf_holders_own_unit_is_stopped() {
     a_deaf_holder_is_stopped(false).await;
 }
+
+/// Signals the holder of `sid`.
+fn signal_holder(sid: Sid, signal: &str) {
+    let holder = format!("[f]emme-holder --sid {sid}");
+    let sent = std::process::Command::new("pkill")
+        .args([&format!("-{signal}"), "-f", &holder])
+        .status();
+    assert!(sent.unwrap().success(), "{signal} {sid}");
+}
+
+/// A daemon starts while one chat's holder is silent in the middle of a turn: the start goes on, the
+/// other chat works at once, and the silent one is not stopped. When it answers, its turn is whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_holder_neither_holds_up_the_start_nor_loses_its_turn() {
+    let b = Box_::new();
+    let (d, stop) = b.start(None).await;
+    let port = port_of(&d);
+    let other = d.create_session(headless(&b.home())).await.unwrap();
+    let idle = |s: Option<&SessionInfo>| s.is_some_and(|s| s.status == SessionStatus::Idle);
+    wait_for(&d, other.sid, "idle", idle).await;
+    let (sid, pane) = slow_turn(&d, &b).await;
+    signal_holder(sid, "STOP");
+    drop(stop);
+    drop(d);
+
+    let (d, _stop) = b.start(Some(port)).await;
+    let began = Instant::now();
+    d.reconcile().await;
+    let took = began.elapsed().as_secs();
+    assert!((4..15).contains(&took), "waited a little: {took} s");
+    d.prompt(&pane_of(&other), "hello").await.unwrap();
+    wait_items(&d, other.sid, "the other chat's answer", |v| {
+        has_text(v, ItemKind::AssistantMessage, "echo: hello")
+    })
+    .await;
+    let row = || d.store.read(|c| get_session(c, sid)).unwrap().unwrap();
+    assert_eq!(row().status, SessionStatus::Working, "as it was");
+    assert!(d.prompt(&pane, "too early").await.is_err());
+
+    signal_holder(sid, "CONT");
+    let v = wait_items(&d, sid, "the end of the turn", |v| {
+        v.iter().any(|i| i.kind == ItemKind::TurnEnd)
+    })
+    .await;
+    assert_eq!(texts_of(&v, ItemKind::UserMessage), ["slow"]);
+    let answers = texts_of(&v, ItemKind::AssistantMessage);
+    assert_eq!(answers.len(), 1, "{:#?}", shape(&v));
+    let whole: Vec<String> = (1..=50).map(|i| format!("tick {i}")).collect();
+    assert_eq!(answers[0].trim().lines().collect::<Vec<_>>(), whole);
+    wait_for(&d, sid, "idle", idle).await;
+    assert_eq!(claude_processes(&b), 2, "neither was started again");
+    d.close_session(sid).await.unwrap();
+    d.close_session(other.sid).await.unwrap();
+}

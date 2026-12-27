@@ -8,7 +8,7 @@
 //! reattaches the open sessions in the store to their holders; a session whose holder is gone
 //! becomes `Interrupted`, a holder no session claims is stopped.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -31,6 +31,8 @@ use crate::headless::{self, Head};
 use crate::holder_client::{stop_deaf, Dirs, Error as HolderError, Holder, Limits, SHUTDOWN_WAIT};
 
 /// Pane 1: the agent's TUI, or the shell.
+pub(crate) mod take_over;
+
 pub(crate) const MAIN: u16 = 1;
 /// A new pane's size until a desktop client owns it (M2); the phone never resizes.
 pub(crate) const COLS: u16 = 120;
@@ -259,6 +261,9 @@ impl Sessions {
 
 /// A session the daemon lost: no holder to reach, or one it could not take over again.
 fn interrupted(s: &mut Session) {
+    if s.closed.is_some() {
+        return;
+    }
     s.status = SessionStatus::Interrupted;
     s.attention = Attention::None;
     s.bg_tasks.clear();
@@ -572,73 +577,6 @@ impl Daemon {
             data: bytes.to_vec(),
         })
         .await
-    }
-
-    /// Reattaches every open session to its holder. No holder → `Interrupted`; holder but a
-    /// dead main pane → closed; a holder no open session claims → stopped.
-    pub async fn reconcile(&self) {
-        let open = self
-            .store
-            .read(|c| sessions::list_sessions(c, false))
-            .unwrap_or_default();
-        let claimed: HashSet<Sid> = open.iter().map(|s| s.id).collect();
-        for s in open {
-            // Born headless (it has attach state): its actor takes it over, whatever mode it is in now.
-            let managed = s.agent != Agent::Shell
-                && self
-                    .store
-                    .read(|c| sessions::agent_state(c, s.id))
-                    .ok()
-                    .flatten()
-                    .is_some();
-            if managed && s.status == SessionStatus::Failed {
-                continue; // nothing runs until the next message to it
-            }
-            match Holder::connect(&self.sessions.dirs, s.id).await {
-                Ok(h) if managed => match headless::reattach(self, &s, h).await {
-                    Ok(()) => tracing::info!(sid = %s.id, "headless session reattached"),
-                    Err(e) => {
-                        // No actor will drive it: its row must not go on saying `working`.
-                        let _ = self.update(s.id, interrupted);
-                        tracing::warn!(sid = %s.id, %e, "headless session not reattached");
-                    }
-                },
-                Ok(h) if h.info.panes.iter().any(|p| p.no == MAIN && p.alive) => {
-                    match self.adopt(h, s.id).await {
-                        Ok(()) => tracing::info!(sid = %s.id, "session reattached"),
-                        Err(e) => tracing::warn!(sid = %s.id, %e, "session not reattached"),
-                    }
-                }
-                Ok(h) => {
-                    let _ = h.shutdown().await;
-                    let _ = self.write(|tx, now| tx.close_session(s.id, now));
-                    tracing::info!(sid = %s.id, "session's pane had exited; closed");
-                }
-                Err(_) if s.status != SessionStatus::Interrupted => {
-                    let _ = self.update(s.id, interrupted);
-                    tracing::warn!(sid = %s.id, "no holder; session interrupted");
-                }
-                Err(_) => {}
-            }
-        }
-        for sid in self.sessions.dirs.live_sockets() {
-            if claimed.contains(&sid) {
-                continue; // reattached above
-            }
-            // A read error counts as unknown: leaving a holder up is recoverable, stopping it is not.
-            let known = matches!(
-                self.store.read(|c| sessions::get_session(c, sid)),
-                Ok(Some(_))
-            );
-            if !sweepable(known, claimed.contains(&sid)) {
-                tracing::info!(%sid, "holder of a session this store never had; leaving it alone");
-                continue;
-            }
-            if let Ok(h) = Holder::connect(&self.sessions.dirs, sid).await {
-                tracing::warn!(%sid, "holder of no open session; stopping it");
-                let _ = h.shutdown().await;
-            }
-        }
     }
 
     pub(crate) async fn open_session(&self, req: CreateSession) -> Result<SessionInfo, CoreError> {
