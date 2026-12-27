@@ -39,7 +39,7 @@ fn addresses(head: &str) -> Vec<String> {
         .collect()
 }
 
-/// The port of an upstream (`127.0.0.1:4121`, `localhost:8787`, `:4140`,
+/// The port of an upstream (`127.0.0.1:9103`, `localhost:9102`, `:4140`,
 /// `http://127.0.0.1:3000`), or nothing for one that names none.
 fn port(upstream: &str) -> Option<u16> {
     let u = upstream
@@ -103,7 +103,7 @@ pub(crate) async fn sites(host: &Host) -> Vec<(String, u16)> {
     }
 }
 
-/// The host port a container's port mapping is published on (`127.0.0.1:4121->8000/tcp`).
+/// The host port a container's port mapping is published on (`127.0.0.1:9103->8000/tcp`).
 fn published(mapping: &str) -> Option<u16> {
     let (outside, _) = mapping.split_once("->")?;
     outside.rsplit_once(':')?.1.parse().ok()
@@ -135,28 +135,28 @@ mod tests {
 \t\t}
 \t}
 }
-femme.exposureai.org {
+app.example.test {
 \tencode zstd gzip
 \t# comment
-\thandle_path /ios-x/* {
-\t\trewrite * /ios{uri}
-\t\treverse_proxy 127.0.0.1:8791
+\thandle_path /mobile-x/* {
+\t\trewrite * /mobile{uri}
+\t\treverse_proxy 127.0.0.1:9101
 \t}
-\treverse_proxy 127.0.0.1:8787
+\treverse_proxy 127.0.0.1:9102
 }
-import /etc/caddy/wilo/*.caddy
-flume-wilo.exposureai.org {
+import /etc/caddy/demo/*.caddy
+split.example.test {
 \ttls internal
 \thandle @first {
-\t\troot * /srv/wilo/splash
+\t\troot * /srv/demo/splash
 \t\tfile_server
 \t}
 \thandle {
-\t\treverse_proxy 127.0.0.1:4121
+\t\treverse_proxy 127.0.0.1:9103
 \t}
 }
-wilo.exposureai.org {
-\troot * /srv/wilo/sites/_index
+static.example.test {
+\troot * /srv/demo/sites/_index
 \tfile_server
 }
 ";
@@ -169,9 +169,9 @@ wilo.exposureai.org {
         assert_eq!(
             parse(CADDYFILE),
             pairs(&[
-                ("femme.exposureai.org", 8791),
-                ("femme.exposureai.org", 8787),
-                ("flume-wilo.exposureai.org", 4121),
+                ("app.example.test", 9101),
+                ("app.example.test", 9102),
+                ("split.example.test", 9103),
             ])
         );
         // Snippets, the global block and a port-only address give nothing; schemes, ports and
@@ -204,23 +204,23 @@ wilo.exposureai.org {
             ..Found::default()
         };
         let mut found = vec![
-            docker("wilo-flume", "darkosxl", &["127.0.0.1:4121->8000/tcp"]),
-            docker("web", "darkosxl", &["0.0.0.0:80->8080/tcp", "8443/tcp"]),
-            docker("elsewhere", "agentbox", &["127.0.0.1:4121->8000/tcp"]),
+            docker("demo-split", "box-a", &["127.0.0.1:9103->8000/tcp"]),
+            docker("web", "box-a", &["0.0.0.0:80->8080/tcp", "8443/tcp"]),
+            docker("elsewhere", "box-b", &["127.0.0.1:9103->8000/tcp"]),
             Found {
                 kind: "systemd".to_owned(),
-                ..docker("unit", "darkosxl", &["127.0.0.1:4121->8000/tcp"])
+                ..docker("unit", "box-a", &["127.0.0.1:9103->8000/tcp"])
             },
         ];
         found[1].domains.push("www.example.org".to_owned());
         let sites = [
-            ("flume-wilo.exposureai.org".to_owned(), 4121),
+            ("split.example.test".to_owned(), 9103),
             ("www.example.org".to_owned(), 80),
             ("example.org".to_owned(), 80),
             ("nobody.example.org".to_owned(), 8080),
         ];
-        apply(&mut found, "darkosxl", &sites);
-        assert_eq!(found[0].domains, vec!["flume-wilo.exposureai.org"]);
+        apply(&mut found, "box-a", &sites);
+        assert_eq!(found[0].domains, vec!["split.example.test"]);
         assert_eq!(found[1].domains, vec!["www.example.org", "example.org"]);
         assert!(found[2].domains.is_empty() && found[3].domains.is_empty());
         assert_eq!(published("[::]:80->8080/tcp"), Some(80));
