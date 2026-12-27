@@ -2446,6 +2446,9 @@ impl Actor {
                 }
                 None => Ending::Finished,
             };
+            if self.waiting.failed() {
+                self.ending = Ending::Failed;
+            }
         }
         if f.turn_ended {
             let _ = self.machine.step(Ev::TurnEnded { now: self.ms() });
@@ -2609,6 +2612,7 @@ impl Actor {
         match self.ending {
             Ending::Finished => manager || self.woken_again(d),
             Ending::Unsure => manager,
+            Ending::Failed => self.waiting.failed_again(),
             // it may be a question for sure, and nobody knows
             Ending::Unread => false,
             // the one it asked is its manager
@@ -7652,6 +7656,44 @@ mod tests {
     fn seat(st: &mut crate::org::State, sid: Sid) {
         let p = st.people.iter_mut().find(|p| p.id == "femme").unwrap();
         p.seats[0].sid = Some(sid);
+    }
+
+    /// A worker at its limit: whoever writes to it, the phone hears of it once, and not that it finished.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_chat_that_goes_on_failing_is_told_once() {
+        async fn fails(rig: &mut Rig, asked: &str) {
+            let at = rig.a.recv_end;
+            let read = json!({"type": "user", "isReplay": true, "uuid": format!("u{at}"),
+                "message": {"role": "user", "content": asked}});
+            let failed = json!({"type": "result", "subtype": "error_during_execution",
+                "is_error": true, "result": "limit", "duration_ms": 5});
+            let lines = Bytes::from(format!("{read}\n{failed}\n"));
+            rig.a.ingest(&rig.d, at, lines).await;
+        }
+        let (mut rig, rx) = org_rig(None, |st| {
+            seat(st, BOSS);
+            st.filed.insert(SID, "femme".into());
+        })
+        .await;
+        let boss = "[from FEMME chat boss01 \"FEMME\"; answer with: femmed send boss01 \"<text>\"]\nfix it";
+        let peer = "[from FEMME chat peer01; answer with: femmed send peer01 \"<text>\"]\nnews";
+        let failed = Some("failed (fix-ci)".to_owned());
+        // each as far from the one before as the phone's pause between two pushes
+        for (asked, told) in [
+            (boss, &failed),
+            (boss, &None),
+            (peer, &None),
+            ("and?", &failed),
+        ] {
+            restarted(&mut rig).await;
+            fails(&mut rig, asked).await;
+            assert_eq!(&pushed(&rx), told, "{asked}");
+        }
+        restarted(&mut rig).await;
+        answers(&mut rig, &rx, boss, "done").await;
+        restarted(&mut rig).await;
+        fails(&mut rig, peer).await;
+        assert_eq!(pushed(&rx), failed, "it had worked in between");
     }
 
     #[tokio::test(flavor = "multi_thread")]

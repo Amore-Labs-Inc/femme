@@ -8,7 +8,7 @@ fixed questions, in about 200 ms.
 |---|---|---|
 | a subagent | Claude calls the `Agent` tool | the model and effort are set on the call |
 | your own message | you stop typing for 600 ms | one line under the composer offers a lower effort; Tab takes it for that message |
-| a finished turn | it ends | its last words are read: a question to you is pushed as `asks you`, not `finished` |
+| a finished turn | it ends | its last words are read: a question to you is pushed as `asks you`, not `finished`; one that ended with an error as `failed`, and in a chat that others write to only once until a turn there ends well |
 | your rating | you click `good`, `fine` or `bad` on a turn's fold line | it is logged, and once a day the ratings may move a kind's effort one step |
 
 ## Subagents

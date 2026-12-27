@@ -2,7 +2,7 @@
 //! the user what came of it. While it is the manager, the worker's `finished` is no news for the
 //! user's phone, nor is a turn that may have asked. Its sure questions still are, unless the turn
 //! wrote to its manager, and so is a turn that failed: a chat that hit a limit cannot tell its
-//! manager.
+//! manager. That is told once, not for every message others send it meanwhile.
 
 use femme_proto::state::{Item, ItemKind, ItemStatus};
 use femme_proto::Sid;
@@ -52,6 +52,10 @@ pub(crate) struct Waiting {
     chore_done: bool,
     /// The chat has read a message, as far as is known.
     begun: bool,
+    /// The turn that ended last failed.
+    failed: bool,
+    /// So did the one before it, and the user was not in the last one.
+    failed_again: bool,
 }
 
 impl Waiting {
@@ -142,6 +146,8 @@ impl Waiting {
         }
         // when no message of it is known, it is not known who began the turn
         self.woken = well && self.begun && !self.user_here;
+        self.failed_again = !well && self.failed && self.begun && !self.user_here;
+        self.failed = !well;
         self.user_here = false;
         self.manager &= well;
     }
@@ -154,6 +160,16 @@ impl Waiting {
     /// Whether the turn that ended only set something or compacted the chat: no news for anyone.
     pub(crate) fn chore_done(&self) -> bool {
         self.chore_done
+    }
+
+    /// Whether the turn that ended failed.
+    pub(crate) fn failed(&self) -> bool {
+        self.failed
+    }
+
+    /// Whether it failed as the one before it did, without the user in it: they have been told.
+    pub(crate) fn failed_again(&self) -> bool {
+        self.failed_again
     }
 
     /// Whether the turn that ended, ended well and without the user in it.
@@ -315,6 +331,25 @@ mod tests {
         assert!(!after(&[&[User]]));
         assert!(!after(&[&[Manager], &[User]]), "the user came to it");
         assert!(after(&[&[User], &[Manager]]), "then the manager did");
+    }
+
+    /// Others go on writing to a chat that is at its limit: each message fails, and the first says it.
+    #[test]
+    fn a_failure_is_told_once_until_a_turn_ends_well() {
+        use Whose::*;
+        let mut w = Waiting::default();
+        let mut fails = |whose, well| {
+            w.read(whose);
+            w.turn_ended(well);
+            (w.failed(), w.failed_again())
+        };
+        assert_eq!(fails(Manager, false), (true, false));
+        assert_eq!(fails(Manager, false), (true, true));
+        assert_eq!(fails(Other, false), (true, true));
+        assert_eq!(fails(User, false), (true, false), "the user's own");
+        assert_eq!(fails(Other, false), (true, true));
+        assert_eq!(fails(Other, true), (false, false));
+        assert_eq!(fails(Other, false), (true, false), "a new one");
     }
 
     #[test]

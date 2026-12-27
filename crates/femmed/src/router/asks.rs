@@ -52,6 +52,8 @@ pub enum Ending {
     Unsure,
     /// The same, by the look of it: the router did not say.
     Unread,
+    /// The turn failed: pushed as `failed`, and held back less.
+    Failed,
     /// It waits for the user's answer.
     Asks,
 }

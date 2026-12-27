@@ -60,6 +60,8 @@ const DAY_USED_UP: u64 = 42908;
 /// What is said of a turn that ended and asks nothing: the one push that can be missed, since the
 /// chat shows it and nothing waits for the user.
 const FINISHED: &str = "finished";
+/// What is said of one that ended with an error.
+const FAILED: &str = "failed";
 /// What is said of one that asks in plain text, and its priority.
 const ASKS: &str = "asks you";
 const ASKS_AT: u8 = 5;
@@ -523,6 +525,8 @@ impl Notifier {
             (msg, change)
         };
         let Some((text, priority)) = msg else { return };
+        let failed = text == FINISHED && turn.ending == Ending::Failed;
+        let said = if failed { FAILED } else { text };
         if next == Attention::Done && self.here.writing(sid, Instant::now()) {
             match asks {
                 true => self.wait(sid, label),
@@ -531,8 +535,8 @@ impl Notifier {
             return;
         }
         let (title, message) = match asked {
-            Some(q) => (format!("{label}: {q}"), format!("{text}: {q}")),
-            None => (label.to_string(), format!("{text} ({label})")),
+            Some(q) => (format!("{label}: {q}"), format!("{said}: {q}")),
+            None => (label.to_string(), format!("{said} ({label})")),
         };
         let question = (text != FINISHED).then(|| Standing {
             sid,
@@ -698,6 +702,7 @@ impl Notifier {
         let kept = turn.kept();
         let kind = match turn.ending {
             Ending::Finished => FINISHED,
+            Ending::Failed => FAILED,
             _ => "unsure",
         };
         let (client, base, left) = (self.client.clone(), self.base.clone(), self.left.clone());
