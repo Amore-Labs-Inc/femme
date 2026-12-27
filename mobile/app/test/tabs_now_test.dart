@@ -207,6 +207,8 @@ void main() {
         child: const CupertinoApp(home: NowTab()),
       ),
     );
+    // a request new on the card takes no tap for its first moments
+    await t.pump(const Duration(milliseconds: 750));
     expect(find.text('Fold it into one lesson?'), findsOneWidget);
     expect(find.text('☐  yes, fold it'), findsOneWidget);
     expect(find.text('☐  split in three'), findsOneWidget);
@@ -263,6 +265,7 @@ void main() {
         child: const CupertinoApp(home: NowTab()),
       ),
     );
+    await t.pump(const Duration(milliseconds: 750));
     expect(find.textContaining('☐'), findsNothing);
     await t.tap(find.text('no, keep two'));
     await t.pump();
