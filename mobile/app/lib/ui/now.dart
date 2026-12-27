@@ -319,6 +319,10 @@ class _NowTabState extends State<NowTab> {
           q.options.first == 'Allow' &&
           q.options.contains('Deny'));
 
+  /// The chat and its waiting request, as one word: what the card and its scroll place are
+  /// keyed by.
+  String _waitId(Store store, Session s) => '${s.id}/${_request(store, s.id)}';
+
   Widget _card(Femme f, Org? org, List<Session> waiting) {
     final store = f.store;
     final s = waiting.first;
@@ -333,7 +337,7 @@ class _NowTabState extends State<NowTab> {
     }
 
     // one card per request: nothing of the one before (ticks, a tapped answer) carries over
-    final key = ValueKey('card-${s.id}/${q?.requestId ?? ''}');
+    final key = ValueKey('card-${_waitId(store, s)}');
     if (qi == null || q == null) {
       return WaitCard(
         key: key,
@@ -600,6 +604,10 @@ class _NowTabState extends State<NowTab> {
                 // when there is more of it (answers with long descriptions, very large words),
                 // and its lower edge then fades to say so.
                 MoreBelow(
+                  // by request, as the card in it: the next one starts at its top, not where
+                  // the one before was scrolled to (its answers would be live with its
+                  // question above the edge)
+                  key: ValueKey('more-${_waitId(store, waiting.first)}'),
                   maxHeight: page.maxHeight * 0.5,
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
                   child: _card(f, org, waiting),

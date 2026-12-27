@@ -97,7 +97,8 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   what they mean (`Label — description`) are rows as wide as the card instead: the label, and
   under it the description, small, grey and never cut; one that only repeats its label is left
   out. The card takes half the page at most and scrolls in itself past that; its lower edge then
-  fades into the page while there is more below. It is the request that
+  fades into the page while there is more below; each request starts at its own top, never
+  where the one before was scrolled to. It is the request that
   has waited longest, and it keeps its place until it is gone, whatever arrives meanwhile; its
   answers take no tap for the first 700 ms. One tap answers at once, with no hold and no undo;
   the card then says `sending…`, `sent`, or `not sent` with `Try again`, and with no connection
@@ -109,7 +110,8 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   holds them (`Allow <description>?`) and fits the top line's two lines, they are said there
   only. No input, an empty one, any other key, or a longer command: the
   card offers `Open request` and no answer. A plan, and any question with an answer that begins
-  with `Approve`, is only opened. A question with several answers to
+  with `Approve`, is only opened.
+  A question with several answers to
   tick keeps its ticks to itself.
 - **The menu** (slides in from the left; a swipe to the left closes it), from the top: search;
   `Managers`, in the order the box has them, each with its figure and a word for its state (a dot

@@ -1334,6 +1334,72 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
+  testWidgets(
+    'the next request starts at its top, not where the last was read',
+    (t) async {
+      addTearDown(t.view.reset);
+      t.view
+        ..devicePixelRatio = 1
+        ..physicalSize = const Size(320, 568);
+      String long(String request, String what) => ask(
+        request,
+        [for (var i = 1; i <= 8; i++) '$what $i wants a place by the door.']
+            .join(' '),
+        [
+          '$what 1 — it came first and has the widest table',
+          '$what 2 — it sells the hot drinks the queue is for',
+          'Nobody',
+        ],
+      );
+      Object item(String id, int seq, String body, {bool done = false}) => {
+        'Item': itemJson(
+          id: id,
+          seq: seq,
+          kind: 'Question',
+          status: done ? 'Done' : 'Pending',
+          body: done
+              ? jsonEncode({
+                  ...jsonDecode(body) as Map<String, dynamic>,
+                  'answered': {'Option': 2},
+                })
+              : body,
+        ),
+      };
+      final store = one()
+        ..apply(
+          msg(
+            changes({'Session': sid}, 30, [item('q1', 5, long('r1', 'Stall'))]),
+          ),
+        );
+      await show(t, store, _Link());
+      Finder inCard() =>
+          find.ancestor(of: card, matching: find.byType(Scrollable)).first;
+      double at() => t.state<ScrollableState>(inCard()).position.pixels;
+      await t.scrollUntilVisible(answerAt(2), 60, scrollable: inCard());
+      await t.pump();
+      expect(at(), greaterThan(0), reason: 'read down to its answers');
+
+      // answered; the chat asks the next thing, as long as the first
+      store.apply(
+        msg(
+          changes(
+            {'Session': sid},
+            31,
+            [
+              item('q1', 5, long('r1', 'Stall'), done: true),
+              item('q2', 6, long('r2', 'Cart')),
+            ],
+          ),
+        ),
+      );
+      await t.pump();
+      await t.pump(settled);
+      expect(find.textContaining('Cart 1 wants'), findsOneWidget);
+      expect(at(), 0, reason: 'its question is in view before its answers are');
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets('a picked file shows at once, without a tap into the box', (
     t,
   ) async {
