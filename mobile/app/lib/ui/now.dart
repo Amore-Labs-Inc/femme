@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 
 import '../net/models.dart' hide Row;
@@ -8,7 +10,8 @@ import '../state/store.dart';
 import 'chat/attachments.dart';
 import 'chat/look.dart' show toast;
 import 'chat/media.dart' show ChatScope;
-import 'chat/question.dart' show QuestionBody, isPermission;
+import 'chat/question.dart' show QuestionBody, isPermission, isPlanApproval;
+import 'chat/tool_summary.dart' show inputText;
 import 'femme.dart';
 import 'home/ask_box.dart';
 import 'home/figure.dart';
@@ -58,6 +61,42 @@ class _NowTabState extends State<NowTab> {
   /// until that question is gone, so a second tap cannot send a second answer.
   final _went = <String, ({String request, int i, AnswerPhase phase})>{};
 
+  /// The request on the card. It keeps its place until it is gone, whatever arrives meanwhile,
+  /// so the card never changes under a finger; and for [_settle] after it came its answers take
+  /// no tap ([_armed]).
+  ({String sid, String request})? _shown;
+  bool _armed = false;
+  Timer? _arm;
+  static const _settle = Duration(milliseconds: 700);
+
+  /// The id of the open request of [sid], '' while the phone has not read it.
+  String _request(Store store, String sid) =>
+      pendingQuestionItem(store.items(sid))?.question?.requestId ?? '';
+
+  /// [waiting] (oldest first) with the request on the card in front. Notes a new one.
+  List<Session> _placed(Store store, List<Session> waiting) {
+    final was = _shown;
+    if (was != null) {
+      final at = waiting.indexWhere(
+        (s) => s.id == was.sid && _request(store, s.id) == was.request,
+      );
+      if (at >= 0) return [waiting[at], ...waiting]..removeAt(at + 1);
+    }
+    _arm?.cancel();
+    _arm = null;
+    if (waiting.isEmpty) {
+      _shown = null;
+      return waiting;
+    }
+    final s = waiting.first;
+    _shown = (sid: s.id, request: _request(store, s.id));
+    _armed = false;
+    _arm = Timer(_settle, () {
+      if (mounted) setState(() => _armed = true);
+    });
+    return waiting;
+  }
+
   /// Per waiting session, the chat's question state, for the multi-select card.
   final _chats = <String, ChatController>{};
   final _words = TextEditingController();
@@ -106,6 +145,7 @@ class _NowTabState extends State<NowTab> {
 
   @override
   void dispose() {
+    _arm?.cancel();
     _org?.watch(this, false);
     _files
       ?..removeListener(_redraw)
@@ -135,6 +175,8 @@ class _NowTabState extends State<NowTab> {
   /// connection it is `not sent`, and `Try again` is his to tap.
   Future<void> _answer(Session s, Question q, int i) async {
     final link = Femme.of(context).link;
+    // only the request that is on the card, and not in its first moments there
+    if (!_armed || _shown != (sid: s.id, request: q.requestId)) return;
     final was = _went[s.id];
     if (was != null &&
         was.request == q.requestId &&
@@ -282,10 +324,25 @@ class _NowTabState extends State<NowTab> {
       pushChat(context, s.id);
     }
 
+    // one card per request: nothing of the one before (ticks, a tapped answer) carries over
+    final key = ValueKey('card-${s.id}/${q?.requestId ?? ''}');
     if (qi == null || q == null) {
       return WaitCard(
+        key: key,
         who: '$who waits',
         note: store.isSubscribed(s.id) ? 'waiting on you' : 'loading…',
+        more: more,
+        onOpen: open,
+      );
+    }
+    // A plan is read where all of it is: the card only opens it.
+    if (isPlanApproval(qi, items)) {
+      return WaitCard(
+        key: key,
+        who: '$who has a plan',
+        prompt: q.prompt,
+        mustOpen: true,
+        openLabel: 'Open plan',
         more: more,
         onOpen: open,
       );
@@ -294,10 +351,16 @@ class _NowTabState extends State<NowTab> {
     if (q.multi) {
       final c = _chats.putIfAbsent(s.id, () => ChatController(s.id, f.link));
       return WaitCard(
+        key: key,
         who: '$who asks',
+        armed: _armed,
         more: more,
         onOpen: open,
-        body: ChatScope(controller: c, child: QuestionBody(qi, items)),
+        body: ChatScope(
+          controller: c,
+          // its ticks are this request's alone
+          child: QuestionBody(qi, items, key: ValueKey('ticks-${key.value}')),
+        ),
       );
     }
     final went = switch (_went[s.id]) {
@@ -307,15 +370,22 @@ class _NowTabState extends State<NowTab> {
     if (_asksLeave(qi, q)) {
       final callId = qi.itemId.substring(0, qi.itemId.length - 4);
       final call = items.where((i) => i.itemId == callId).firstOrNull;
-      final what = call?.preview.trim() ?? '';
+      // What leave is asked for is the call's input. The preview is only its first line, so
+      // it is never what an Allow is given on: without the input the request is opened.
+      final body = call?.bodyJson;
+      final known = body != null && body.containsKey('input');
+      final input = known ? inputText(body['input']).trim() : '';
+      final first = call?.preview.trim() ?? '';
+      final what = known ? input : first;
       return WaitCard(
-        who: what.isEmpty || q.prompt.isEmpty
-            ? '$who asks'
-            : '$who · ${q.prompt}',
-        prompt: what.isEmpty ? q.prompt : what,
+        key: key,
+        who: q.prompt.isEmpty ? '$who asks' : '$who · ${q.prompt}',
+        prompt: what.isEmpty ? null : what,
         code: true,
         // a command is approved only where all of it can be read
         whole: true,
+        mustOpen: !known,
+        armed: _armed,
         options: q.options,
         // `Always allow`, when the agent offers it: on its own row
         apart: {
@@ -331,10 +401,13 @@ class _NowTabState extends State<NowTab> {
       );
     }
     return WaitCard(
+      key: key,
       who: '$who asks',
       prompt: q.prompt,
+      armed: _armed,
+      // three answers are drawn; more, or words of his own, are behind the pill beside them
       options: q.options.take(3).toList(),
-      other: q.options.length > 3 || q.freeText,
+      other: q.options.length > 3 || q.freeText || q.options.isEmpty,
       phase: went?.phase,
       chosen: went == null ? null : q.options[went.i],
       onRetry: went == null ? null : () => _answer(s, q, went.i),
@@ -360,11 +433,13 @@ class _NowTabState extends State<NowTab> {
     // The oldest request first: the one that has waited longest is the one on the card.
     int since(Session s) =>
         pendingQuestionItem(store.items(s.id))?.ts ?? (1 << 62);
-    final waiting = [...store.needsYou]
-      ..sort((a, b) {
+    final waiting = _placed(
+      store,
+      [...store.needsYou]..sort((a, b) {
         final by = since(a).compareTo(since(b));
         return by != 0 ? by : a.id.compareTo(b.id);
-      });
+      }),
+    );
 
     final model = switch (seat) {
       Seat(:final model?) when model.isNotEmpty => modelLabel(model),

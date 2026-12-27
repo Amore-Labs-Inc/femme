@@ -19,6 +19,9 @@ class WaitCard extends StatelessWidget {
     this.prompt,
     this.code = false,
     this.whole = false,
+    this.mustOpen = false,
+    this.openLabel = 'Open request',
+    this.armed = true,
     this.options = const [],
     this.onAnswer,
     this.apart = const {},
@@ -43,6 +46,15 @@ class WaitCard extends StatelessWidget {
   /// The answers are offered only while all of [prompt] shows: one that is cut (a long command)
   /// gets `Open request` in their place, and is answered in the chat, where all of it is.
   final bool whole;
+
+  /// The answers are not offered here whatever fits: the card does not have all of what is asked
+  /// (a command it knows the first line of, a plan). [openLabel] opens it in their place.
+  final bool mustOpen;
+  final String openLabel;
+
+  /// False for the first moments of a request that has just come onto the card: its answers
+  /// take no tap then, so a finger on its way to the request before does not answer this one.
+  final bool armed;
 
   /// The answers the agent gave, as they came; only these.
   final List<String> options;
@@ -87,14 +99,15 @@ class WaitCard extends StatelessWidget {
       builder: (context, box) {
         // the card's own padding: 16 left, 8 + 8 right
         final cut =
+            mustOpen ||
             whole &&
-            prompt != null &&
-            (TextPainter(
-              text: TextSpan(text: prompt, style: words),
-              textDirection: TextDirection.ltr,
-              textScaler: scaler,
-              maxLines: _lines,
-            )..layout(maxWidth: box.maxWidth - 34)).didExceedMaxLines;
+                prompt != null &&
+                (TextPainter(
+                  text: TextSpan(text: prompt, style: words),
+                  textDirection: TextDirection.ltr,
+                  textScaler: scaler,
+                  maxLines: _lines,
+                )..layout(maxWidth: box.maxWidth - 34)).didExceedMaxLines;
         return _card(context, words, cut);
       },
     );
@@ -165,7 +178,7 @@ class WaitCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 if (body != null)
-                  body!
+                  IgnorePointer(ignoring: !armed, child: body!)
                 else if (prompt != null)
                   // three lines at most: the top line opens the whole of it
                   SelectText(
@@ -184,7 +197,7 @@ class WaitCard extends StatelessWidget {
                   Align(
                     alignment: Alignment.centerLeft,
                     child: Pill(
-                      'Open request',
+                      openLabel,
                       key: const ValueKey('waits-read'),
                       outlined: true,
                       onPressed: onOpen,
@@ -198,7 +211,14 @@ class WaitCard extends StatelessWidget {
                     children: [
                       for (final (i, o) in options.indexed)
                         if (!apart.contains(i)) _answer(i, o),
-                      if (other) Pill('Something else…', onPressed: onOpen),
+                      // with no answer drawn the way to the rest must still say what it is
+                      if (other)
+                        Pill(
+                          options.isEmpty
+                              ? 'Answer in the chat'
+                              : 'Something else…',
+                          onPressed: onOpen,
+                        ),
                     ],
                   ),
                   for (final (i, o) in options.indexed)
@@ -226,7 +246,7 @@ class WaitCard extends StatelessWidget {
     o,
     key: ValueKey('answer-$i'),
     outlined: true,
-    onPressed: onAnswer == null ? null : () => onAnswer!(i),
+    onPressed: onAnswer == null || !armed ? null : () => onAnswer!(i),
   );
 
   /// In place of the answers once one was tapped: `Allow · sending…`, `Allow · sent`, or

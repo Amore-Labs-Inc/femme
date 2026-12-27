@@ -79,7 +79,8 @@ class QuestionRow extends StatelessWidget {
           color: CupertinoColors.secondarySystemBackground.resolveFrom(context),
           borderRadius: BorderRadius.circular(cardRadius),
         ),
-        child: QuestionBody(item, all),
+        // its ticks and typed words are this request's alone
+        child: QuestionBody(item, all, key: ValueKey('q-${item.itemId}')),
       ),
     );
   }
@@ -417,7 +418,8 @@ class _QuestionSheetState extends State<_QuestionSheet> {
                 style: mono(context, size: 12, color: muted(context)),
               ),
               const SizedBox(height: 6),
-              if (item != null) QuestionBody(item, all),
+              if (item != null)
+                QuestionBody(item, all, key: ValueKey('q-${item.itemId}')),
             ],
           ),
         ),
