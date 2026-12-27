@@ -3,7 +3,6 @@
 //! `Busy` and `Conflict` are 409, `Bad` is 400, `Internal` is 502.
 
 use std::path::Path;
-use std::time::Instant;
 
 use femme_proto::rpc::{
     Err as WireErr, ErrCode, GoogleOp, IssueField, KeyOp, PushPlatform, PushRules, Req, Resp,
@@ -384,7 +383,7 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
         Req::BoardApi { path, body, .. } if path == crate::here::API => {
             let status = match serde_json::from_str(&body) {
                 Ok(shows) => {
-                    d.notifier.here.says(ctx.client, shows, Instant::now());
+                    d.notifier.shows(ctx.client, shows);
                     200
                 }
                 Err(_) => 400,

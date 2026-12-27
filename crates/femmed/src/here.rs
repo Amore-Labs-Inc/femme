@@ -31,6 +31,13 @@ pub(crate) struct Shows {
     front: bool,
 }
 
+impl Shows {
+    /// The chat the user has in front of them.
+    pub(crate) fn chat(&self) -> Option<Sid> {
+        self.sid.filter(|_| self.front)
+    }
+}
+
 /// An app that is connected.
 #[derive(Default)]
 struct App {

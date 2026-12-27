@@ -7,7 +7,11 @@
 //!
 //! ntfy.sh takes 250 messages a day from one address and refuses the rest (429) until the next day.
 //! The last of them are not spent on turns that just ended ([`Turn::kept`], [`spare`]): a question
-//! still gets through.
+//! still gets through. When the day is used up all the same, one push says at the start of the next
+//! how many chats wait ([`missed`]).
+//!
+//! A chat that asked and was neither answered nor looked at since is not pushed as `asks you` again
+//! for an hour ([`ASKED_FOR`]).
 //!
 //! A transition goes to the box's own `NTFY_TOPIC` and to every phone that registered an ntfy
 //! topic (`Req::PushRegister`) whose rules let it through ([`wants`]). The registrations are read
@@ -21,11 +25,11 @@
 //! tool only delivers through Remote Control, which a FEMME chat does not have.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::here::Here;
+use crate::here::{Here, Shows};
 use crate::hub::ClientId;
 use crate::router::asks::Ending;
 use chrono::Timelike;
@@ -33,6 +37,8 @@ use femme_proto::rpc::{PushPlatform, PushRules};
 use femme_proto::state::Attention;
 use femme_proto::Sid;
 use femme_store::{push, sessions::get_session, Push, Store};
+
+mod missed;
 
 pub const DEBOUNCE: Duration = Duration::from_secs(10);
 const NTFY: &str = "https://ntfy.sh/";
@@ -65,6 +71,8 @@ const FAILED: &str = "failed";
 /// What is said of one that asks in plain text, and its priority.
 const ASKS: &str = "asks you";
 const ASKS_AT: u8 = 5;
+/// How long an `asks you` stands for the chat's next ones, while the user did not look.
+const ASKED_FOR: Duration = Duration::from_secs(60 * 60);
 
 /// The day's last messages, which a turn does not take that others began and that only finished.
 const KEPT: u64 = 150;
@@ -211,6 +219,10 @@ struct Standing {
 }
 
 impl Standing {
+    fn is(&self, other: &Standing) -> bool {
+        (self.sid, self.change) == (other.sid, other.change)
+    }
+
     /// The chat still waits, and `phone` (a phone's topic) still wants to hear of it: it may have
     /// been revoked, or the session muted, since.
     fn holds(&self, phone: Option<&str>) -> bool {
@@ -275,16 +287,18 @@ impl Late {
 
     fn save(&self) {
         let Some(file) = &self.file else { return };
-        let all: BTreeMap<String, &String> = self
-            .waits
-            .iter()
-            .map(|(sid, (_, label))| (sid.to_string(), label))
-            .collect();
-        let tmp = file.with_extension("json.tmp");
-        let text = serde_json::to_vec(&all).unwrap_or_default();
-        if let Err(e) = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, file)) {
-            tracing::warn!(%e, "the questions that wait for the user are not saved");
-        }
+        let all = self.waits.iter().map(|(sid, (_, label))| (*sid, label));
+        keep(file, all);
+    }
+}
+
+/// Writes chats that wait for the user, each with its label, to `file`.
+fn keep<'a>(file: &Path, chats: impl Iterator<Item = (Sid, &'a String)>) {
+    let all: BTreeMap<String, &String> = chats.map(|(sid, l)| (sid.to_string(), l)).collect();
+    let tmp = file.with_extension("json.tmp");
+    let text = serde_json::to_vec(&all).unwrap_or_default();
+    if let Err(e) = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, file)) {
+        tracing::warn!(%e, "the questions that wait for the user are not saved");
     }
 }
 
@@ -315,6 +329,10 @@ pub struct Notifier {
     late: Arc<Mutex<Late>>,
     /// [`LATE`], and how often a wait looks whether the user is still there.
     late_for: (Duration, Duration),
+    /// When a chat's `asks you` last went out that the user has not looked at.
+    asked: Arc<Mutex<HashMap<Sid, Instant>>>,
+    missed: Arc<Mutex<missed::Missed>>,
+    pause: missed::Pause,
 }
 
 impl Notifier {
@@ -336,6 +354,9 @@ impl Notifier {
             here: Arc::default(),
             late: Arc::default(),
             late_for: (LATE, Duration::from_secs(1)),
+            asked: Arc::default(),
+            missed: Arc::default(),
+            pause: missed::PAUSE,
         }
     }
 
@@ -355,8 +376,10 @@ impl Notifier {
         self
     }
 
-    /// Keeps the questions that wait for the user in `file`.
+    /// Keeps the questions that wait for the user in `file`, and those a used-up day took no push
+    /// of next to it.
     pub(crate) fn with_late(self, file: PathBuf) -> Notifier {
+        self.missed.lock().unwrap().file = Some(Self::missed_file(&file));
         self.late.lock().unwrap().file = Some(file);
         self
     }
@@ -364,6 +387,7 @@ impl Notifier {
     /// Sends the questions that waited when the last daemon ended: nobody knows whether the user is
     /// still there.
     pub(crate) fn send_late(&self) {
+        self.load_missed();
         let file = self.late.lock().unwrap().file.clone();
         let Some(text) = file.and_then(|f| std::fs::read(f).ok()) else {
             return;
@@ -388,6 +412,27 @@ impl Notifier {
     /// The user wrote in chat `sid`: what it asked is answered.
     pub(crate) fn answered(&self, sid: Sid) {
         self.late.lock().unwrap().end(sid, None);
+        self.looked(sid);
+    }
+
+    /// App `client` shows this from now on.
+    pub(crate) fn shows(&self, client: ClientId, shows: Shows) {
+        if let Some(sid) = shows.chat() {
+            self.looked(sid);
+        }
+        self.here.says(client, shows, Instant::now());
+    }
+
+    /// The user has seen what chat `sid` asked.
+    fn looked(&self, sid: Sid) {
+        self.asked.lock().unwrap().remove(&sid);
+        self.missed.lock().unwrap().forget(sid);
+    }
+
+    /// Whether chat `sid` was pushed as `asks you` a while ago and the user has not looked since.
+    fn asked_before(&self, sid: Sid) -> bool {
+        let asked = self.asked.lock().unwrap().get(&sid).copied();
+        asked.is_some_and(|t| t.elapsed() < ASKED_FOR) && !self.here.shown(sid, Instant::now())
     }
 
     /// The question of chat `sid`, which the user has in front of them, waits for their answer.
@@ -423,35 +468,36 @@ impl Notifier {
         }
         // seen in the app it is no longer marked, and still not answered
         let marked = row.flatten().map_or(Attention::Done, |s| s.attention);
-        // after a restart nothing was told yet, and a send that fails is tried again only for
-        // what was
-        let change = {
-            let mut last = self.last.lock().unwrap();
-            let told = last.entry(sid).or_insert(Told {
-                attention: marked,
-                at: Instant::now() - DEBOUNCE,
-                change: 0,
-            });
-            told.change
-        };
-        let question = Standing {
-            sid,
-            attention: marked,
-            change,
-            last: self.last.clone(),
-            store: self.store.clone(),
-        };
+        let question = self.standing(sid, marked);
         let hour = chrono::Local::now().hour() as u8;
         let text = format!("{ASKS} ({label})");
         let say = (label.to_owned(), text, ASKS_AT);
         self.send(
-            sid,
+            (sid, label),
             say,
             Attention::Done,
             hour,
             Ending::Asks.into(),
             Some((ASKS, question)),
         );
+    }
+
+    /// The question of chat `sid`, which the store has as `marked`. After a restart nothing was told
+    /// yet, and a send that fails is tried again only for what was.
+    fn standing(&self, sid: Sid, marked: Attention) -> Standing {
+        let mut last = self.last.lock().unwrap();
+        let told = last.entry(sid).or_insert(Told {
+            attention: marked,
+            at: Instant::now() - DEBOUNCE,
+            change: 0,
+        });
+        Standing {
+            sid,
+            attention: marked,
+            change: told.change,
+            last: self.last.clone(),
+            store: self.store.clone(),
+        }
     }
 
     /// Reads the registrations again (after a register or an unregister). A failed read keeps
@@ -545,15 +591,29 @@ impl Notifier {
             last: self.last.clone(),
             store: self.store.clone(),
         });
+        if let Some(q) = question.as_ref().filter(|_| text == ASKS) {
+            if self.asked_before(sid) {
+                tracing::info!(%sid, "push held back: the chat's last question was not looked at");
+                self.missed.lock().unwrap().renew(sid, q.clone());
+                return;
+            }
+        }
         let say = (title, message, priority);
-        self.send(sid, say, next, hour, turn, question.map(|q| (text, q)));
+        self.send(
+            (sid, label),
+            say,
+            next,
+            hour,
+            turn,
+            question.map(|q| (text, q)),
+        );
     }
 
     /// Sends a title, a message and its priority to everyone who wants it. `question`: what it is
     /// called, and what it asks.
     fn send(
         &self,
-        sid: Sid,
+        (sid, label): (Sid, &str),
         (title, message, priority): (String, String, u8),
         next: Attention,
         hour: u8,
@@ -597,7 +657,7 @@ impl Notifier {
         };
         said(sid, text, outs.len());
         for out in outs {
-            self.ask(out, question.clone());
+            self.ask(out, question.clone(), label.to_owned());
         }
     }
 
@@ -722,8 +782,15 @@ impl Notifier {
 
     /// Posts a question's push in its own task, and again while ntfy did not take it and the
     /// `question` stands.
-    fn ask(&self, out: Out, question: Standing) {
+    fn ask(&self, out: Out, question: Standing, label: String) {
         let (client, base, again) = (self.client.clone(), self.base.clone(), self.again.clone());
+        let me = self.clone();
+        let asked = move |q: &Standing| {
+            if q.attention != Attention::Blocked {
+                me.asked.lock().unwrap().insert(q.sid, Instant::now());
+            }
+        };
+        let me = self.clone();
         tokio::spawn(async move {
             let phone = out.click.is_some().then_some(out.topic.as_str());
             let body = out.body();
@@ -737,9 +804,14 @@ impl Notifier {
                     false => Some(false),
                 };
                 match there {
-                    Some(true) => return,
+                    Some(true) => return asked(&question),
                     Some(false) => match post(&client, &base, body.clone()).await {
-                        Outcome::Taken | Outcome::Refused => return,
+                        Outcome::Taken => return asked(&question),
+                        Outcome::DayOver => {
+                            asked(&question);
+                            return me.missed(&label, question);
+                        }
+                        Outcome::Refused => return,
                         Outcome::Unclear => unclear = true,
                         Outcome::Missed => {}
                     },
@@ -825,7 +897,9 @@ fn cut(text: &str, max: usize) -> String {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Outcome {
     Taken,
-    /// ntfy will not take it later either: the day is used up, or the push is wrong.
+    /// The day is used up.
+    DayOver,
+    /// ntfy will not take it later either: the push is wrong.
     Refused,
     /// It did not reach ntfy, or ntfy is busy.
     Missed,
@@ -846,6 +920,7 @@ async fn post(client: &reqwest::Client, base: &str, body: serde_json::Value) -> 
             match status.as_u16() {
                 // one that does not say why counts as the day's end
                 429 if code.is_some_and(|c| c != DAY_USED_UP) => Outcome::Missed,
+                429 => Outcome::DayOver,
                 500.. => Outcome::Unclear,
                 _ => Outcome::Refused,
             }
@@ -1462,6 +1537,193 @@ pub(crate) mod tests {
         let n = quick(base);
         n.attention_at(ID, "docs", None, Attention::Done, 12, Ending::Finished);
         assert_eq!(posts(&rx).len(), 1);
+    }
+
+    /// Chat `sid` goes on and ends asking something.
+    fn asks(n: &Notifier, sid: Sid, label: &str) {
+        n.attention_at(sid, label, None, Attention::None, 12, Ending::Finished);
+        // as if the pause between two pushes were over
+        if let Some(t) = n.last.lock().unwrap().get_mut(&sid) {
+            t.at -= DEBOUNCE;
+        }
+        n.attention_at(sid, label, None, Attention::Done, 12, Ending::Asks);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_chat_that_asked_unseen_does_not_ask_again_for_an_hour() {
+        let (base, rx) = stub();
+        let n = Notifier::new(Some("owner".into())).with_base(base);
+        let told = || {
+            let said = within(&rx, Duration::from_millis(700));
+            // the server hears of a push before the notifier knows that it was taken
+            std::thread::sleep(Duration::from_millis(100));
+            said
+        };
+        n.here.came(7);
+        let asked = Some("asks you (docs)".to_owned());
+        asks(&n, ID, "docs");
+        assert_eq!(told(), asked);
+        asks(&n, ID, "docs");
+        assert_eq!(told(), None);
+        // another chat's question, and one that blocks it, go out
+        asks(&n, femme_proto::Id(2), "site");
+        assert_eq!(told().as_deref(), Some("asks you (site)"));
+        n.last.lock().unwrap().get_mut(&ID).unwrap().at -= DEBOUNCE;
+        blocked(&n);
+        assert_eq!(told().as_deref(), Some("needs you (docs)"));
+        // the user looked, or answered, or the hour is over
+        n.shows(7, shows(ID, true));
+        n.shows(7, shows(femme_proto::Id(3), true));
+        asks(&n, ID, "docs");
+        assert_eq!(told(), asked);
+        n.answered(ID);
+        asks(&n, ID, "docs");
+        assert_eq!(told(), asked);
+        *n.asked.lock().unwrap().get_mut(&ID).unwrap() -= ASKED_FOR;
+        asks(&n, ID, "docs");
+        assert_eq!(told(), asked);
+    }
+
+    /// An ntfy whose day is used up until `new` says so, and says it starts `at`. Out of the
+    /// channel: what it took.
+    fn used_up(
+        new: Arc<std::sync::atomic::AtomicBool>,
+        at: Option<i64>,
+    ) -> (String, mpsc::Receiver<serde_json::Value>) {
+        let (tx, rx) = mpsc::channel();
+        let base = stub_by(move |first, body| {
+            let new = new.load(std::sync::atomic::Ordering::SeqCst);
+            if first.starts_with("GET ") {
+                let left = if new { 250 } else { 0 };
+                let stats = serde_json::json!({"messages_remaining": left, "reset_at": at});
+                return Some((200, serde_json::json!({ "stats": stats }).to_string()));
+            }
+            if !new {
+                return Some((429, r#"{"code":42908}"#.to_owned()));
+            }
+            let _ = tx.send(body.clone());
+            Some((200, String::new()))
+        });
+        (base, rx)
+    }
+
+    const SHORT: missed::Pause = missed::Pause {
+        start: Duration::from_millis(100),
+        unknown: Duration::from_millis(400),
+        quiet: Duration::from_millis(100),
+    };
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_day_says_once_how_many_chats_wait() {
+        let new = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let at = chrono::Utc::now().timestamp() + 3;
+        let (base, rx) = used_up(new.clone(), Some(at));
+        let mut n = Notifier::new(Some("owner".into())).with_base(base);
+        n.pause = SHORT;
+        n.set_registrations(vec![reg("phone", PushRules::default())]);
+        let chat = |i| femme_proto::Id(i);
+        for (i, label) in [(1, "docs"), (2, "site"), (3, "seen"), (4, "goes on")] {
+            asks(&n, chat(i), label);
+        }
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        n.answered(chat(3));
+        n.attention_at(
+            chat(4),
+            "goes on",
+            None,
+            Attention::None,
+            12,
+            Ending::Finished,
+        );
+        // held back within the hour, and it still waits
+        asks(&n, chat(2), "site");
+        new.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut got: Vec<serde_json::Value> = Vec::new();
+        while let Ok(v) = rx.recv_timeout(Duration::from_secs(5)) {
+            got.push(v);
+            if got.len() == 2 {
+                break;
+            }
+        }
+        assert!(chrono::Utc::now().timestamp() >= at);
+        let topics: Vec<&str> = got.iter().filter_map(|v| v["topic"].as_str()).collect();
+        assert_eq!(topics, ["owner", "phone"]);
+        for v in &got {
+            assert_eq!(v["title"], "2 chats wait for you");
+            assert_eq!(v["message"], "docs, site");
+        }
+        assert!(rx.recv_timeout(Duration::from_millis(900)).is_err());
+        // the next used-up day is waited for again
+        new.store(false, std::sync::atomic::Ordering::SeqCst);
+        asks(&n, chat(5), "later");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        new.store(true, std::sync::atomic::Ordering::SeqCst);
+        let v = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(v["title"], "1 chat waits for you");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_day_in_the_quiet_hours_is_told_at_their_end() {
+        let new = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (base, rx) = used_up(new.clone(), None);
+        let mut n = Notifier::new(Some("owner".into())).with_base(base);
+        n.pause = SHORT;
+        let phone = |quiet| {
+            let rules = PushRules {
+                quiet,
+                ..PushRules::default()
+            };
+            vec![reg("phone", rules)]
+        };
+        n.set_registrations(phone(Some((22, 8))));
+        assert!(n.quiet_now(23) && n.quiet_now(7) && !n.quiet_now(8));
+        // one that is always quiet has no end to wait for
+        n.set_registrations(phone(Some((0, 24))));
+        assert!(!n.quiet_now(3));
+
+        // quiet for the test's hour and the ones next to it
+        let hour = chrono::Local::now().hour() as u8;
+        n.set_registrations(phone(Some(((hour + 23) % 24, (hour + 2) % 24))));
+        let (one, two) = (femme_proto::Id(1), femme_proto::Id(2));
+        asks(&n, one, "docs");
+        asks(&n, two, "site");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        new.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(rx.recv_timeout(Duration::from_millis(1500)).is_err());
+        // counted at the end of the quiet hours, not at the start of the day
+        n.answered(two);
+        n.set_registrations(phone(None));
+        for _ in 0..2 {
+            let v = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(v["title"], "1 chat waits for you");
+            assert_eq!(v["message"], "docs");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_missed_questions_outlive_the_daemon() {
+        let dir = tempfile::tempdir().unwrap();
+        let new = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let far = chrono::Utc::now().timestamp() + 9000;
+        let (base, rx) = used_up(new.clone(), Some(far));
+        let daemon = || {
+            let n = Notifier::new(Some("owner".into())).with_base(base.clone());
+            let mut n = n.with_late(dir.path().join(LATE_FILE));
+            n.pause = SHORT;
+            n
+        };
+        let n = daemon();
+        asks(&n, ID, "docs");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(rx.try_recv().is_err());
+        // the next daemon starts when the new day has begun
+        new.store(true, std::sync::atomic::Ordering::SeqCst);
+        daemon().send_late();
+        let v = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(v["message"], "docs");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        daemon().send_late();
+        assert!(rx.recv_timeout(Duration::from_millis(700)).is_err());
     }
 
     #[tokio::test(flavor = "multi_thread")]

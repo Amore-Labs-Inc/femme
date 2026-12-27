@@ -7849,6 +7849,8 @@ mod tests {
         let mut ends = |ending, wrote: Option<(&str, Sid)>| {
             rig.a
                 .update(&rig.d, None, |s| s.attention = Attention::None);
+            // the user looks in between, or a second question within the hour is not pushed
+            rig.d.notifier.answered(SID);
             if let Some(from) = wrote {
                 crate::org::waiting::wrote(&rig.d, from.0, from.1);
             }
