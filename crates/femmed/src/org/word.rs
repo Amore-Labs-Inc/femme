@@ -1,12 +1,11 @@
-//! An offer to move answered in the user's own words: an app without the card (the phone) shows only
-//! what the agent says, and the user writes back `go` or `stay`.
+//! An offer to move answered in the user's own words: in an app without the card the user sees only
+//! what the agent says, and writes back `go` or `stay`.
 
 use femme_proto::state::{Item, ItemKind, ItemStatus};
 use femme_proto::{OpId, Sid};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::filing;
-use super::turns::text_of;
 use super::Offer;
 use crate::core::CoreError;
 use crate::daemon::Daemon;
@@ -26,21 +25,29 @@ pub(super) fn reads(text: &str) -> Option<bool> {
 /// The offer the user's next message in `sid` may answer: one its agent told them of, with nothing
 /// from them since. A later `go` is the answer to something else.
 pub(super) fn open(d: &Daemon, sid: Sid) -> Option<Offer> {
-    let o = d
-        .org
-        .read(|st| st.offers.iter().find(|o| o.from == sid && o.asked).cloned())?;
-    let items = d
-        .store
-        .read(|c| femme_store::items::page_items(c, sid, None, 1000))
-        .ok()?;
-    let theirs = |i: &Item| {
-        i.kind == ItemKind::UserMessage
-            && i.parent.is_none()
-            && i.ts > o.at
-            && !is_ours(&i.item_id)
-            && !super::waiting::from_chat(&text_of(d, i))
-    };
-    (!items.iter().any(theirs)).then_some(o)
+    let open = |o: &&Offer| o.from == sid && o.asked && !o.passed;
+    d.org.read(|st| st.offers.iter().find(open).cloned())
+}
+
+/// The user wrote `text` in chat `sid`, or its agent read it only now: from here on a `go` answers
+/// that, and no offer made before.
+pub(crate) fn wrote(d: &Daemon, sid: Sid, text: &str) {
+    if text.starts_with("(FEMME:") || super::waiting::from_chat(text) {
+        return;
+    }
+    d.org.change_if(|st| {
+        let mut of = st.offers.iter_mut().filter(|o| o.from == sid && !o.passed);
+        of.next().is_some_and(|o| {
+            o.passed = true;
+            true
+        })
+    });
+}
+
+/// Whether the item is such a word: it was no message to the agent, and began no turn.
+pub(super) fn is_answer(i: &Item) -> bool {
+    let body = || serde_json::from_str::<Value>(i.body.as_deref()?).ok();
+    is_ours(&i.item_id) && body().is_some_and(|b| !b["offer"].is_null())
 }
 
 /// Answers the open offer of chat `sid` when `text`, a message of the user's, does, exactly as the
@@ -56,7 +63,7 @@ pub(crate) async fn answer(
     let o = open(d, sid)?;
     let id = our_id();
     let saved = d.write_items(|tx, now, out| {
-        let body = json!({ "text": text, "op": op.to_string(), "read_at": now });
+        let body = json!({ "text": text, "op": op.to_string(), "read_at": now, "offer": o.id });
         out.push(tx.put_item(&Item {
             sid,
             item_id: id.clone(),

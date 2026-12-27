@@ -2183,6 +2183,7 @@ impl Actor {
                     self.asked.echoed(text);
                     if self.waiting.heard(d, self.sid, &item.item_id, text, false) {
                         d.notifier.answered(self.sid);
+                        crate::org::word::wrote(d, self.sid, text);
                     }
                 }
                 ItemKind::PeerMessage => {
@@ -7372,6 +7373,23 @@ mod tests {
         assert_eq!(told(&mut rig, &rx, "Build the thing.").await, None);
         restarted(&mut rig).await;
         assert_eq!(told(&mut rig, &rx, peer).await, None);
+    }
+
+    /// A message the user sent before an offer to move, and the agent read after it: a `go` of theirs
+    /// answers what the agent says to that one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_the_agent_reads_after_an_offer_closes_it_for_words() {
+        let peer = "[from FEMME chat peer01; answer with: femmed send peer01 \"<text>\"]\nnews";
+        for (text, closed) in [("and the docs?", true), (peer, false)] {
+            let (mut rig, rx) = org_rig(None, |_| {}).await;
+            let offer = json!({"from": SID.to_string(), "to": "desk", "why": "it is theirs"});
+            let (status, _) =
+                crate::org::call(&rig.d, "POST", "/api/org/move", &offer.to_string()).await;
+            assert_eq!(status, 200);
+            told(&mut rig, &rx, text).await;
+            let passed = rig.d.org.read(|st| st.offers[0].passed);
+            assert_eq!(passed, closed, "{text}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

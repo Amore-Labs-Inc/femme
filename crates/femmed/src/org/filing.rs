@@ -7,7 +7,7 @@ use femme_proto::state::{Agent, ItemKind};
 use femme_proto::Sid;
 use serde_json::{json, Value};
 
-use super::rounds::{oops, say, send};
+use super::rounds::{oops, ready, say, send};
 use super::solo::Talk;
 use super::turns::text_of;
 use super::{at, bad, new_id, Offer, Round, Said, State};
@@ -324,30 +324,67 @@ fn put(d: &Daemon, from: Sid, to: &str, why: &str, asked: bool) -> Said {
             why: why.chars().take(200).collect(),
             at: at(),
             asked,
+            passed: false,
+            kept: None,
+            taken: false,
         });
         Ok(json!({ "id": id }))
     })
 }
 
-/// The user pressed Go or Stay.
-pub(super) async fn answer(d: &Daemon, id: &str, go: bool) -> Said {
-    let taken = d.org.change(|st| {
-        let i = st.offers.iter().position(|o| o.id == id)?;
-        let o = st.offers.remove(i);
-        if !go {
-            let now = at();
-            st.stayed.retain(|s| now - s.at < STAYED_MS);
-            st.stayed.push(super::Stayed {
-                from: o.from,
-                to: o.to.clone(),
-                at: now,
-            });
+/// An offer that is being answered. Whatever becomes of the answer, it is open again when this goes,
+/// unless it was [`Taken::done`].
+struct Taken<'a> {
+    d: &'a Daemon,
+    o: Offer,
+    done: bool,
+}
+
+impl Taken<'_> {
+    /// Takes offer `id`; an error when it is gone, or when somebody else is just answering it.
+    fn take<'a>(d: &'a Daemon, id: &str) -> Result<Taken<'a>, (u16, String)> {
+        let mut found = None;
+        d.org.change_if(|st| {
+            let Some(o) = st.offers.iter_mut().find(|o| o.id == id) else {
+                return false;
+            };
+            found = Some((o.taken, o.clone()));
+            !std::mem::replace(&mut o.taken, true)
+        });
+        match found {
+            None => Err((404, "that offer is gone".to_owned())),
+            Some((true, _)) => Err((409, "it is being answered already".to_owned())),
+            Some((false, o)) => Ok(Taken { d, o, done: false }),
         }
-        Some(o)
-    });
-    let Some(o) = taken else {
-        return Err((404, "that offer is gone".to_owned()));
-    };
+    }
+
+    /// The answer worked: the offer goes.
+    fn done(mut self) {
+        self.done = true;
+        let id = &self.o.id;
+        self.d.org.change(|st| st.offers.retain(|o| o.id != *id));
+    }
+}
+
+impl Drop for Taken<'_> {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let kept = self.o.kept.take();
+        self.d.org.change(|st| {
+            if let Some(o) = st.offers.iter_mut().find(|o| o.id == self.o.id) {
+                o.taken = false;
+                o.kept = kept;
+            }
+        });
+    }
+}
+
+/// The user pressed Go or Stay. One that fails leaves the offer open, to be answered again.
+pub(super) async fn answer(d: &Daemon, id: &str, go: bool) -> Said {
+    let mut taken = Taken::take(d, id)?;
+    let o = taken.o.clone();
     if !go {
         if o.asked {
             let text = format!(
@@ -359,14 +396,32 @@ pub(super) async fn answer(d: &Daemon, id: &str, go: bool) -> Said {
                 .await
                 .map_err(oops)?;
         }
+        let now = at();
+        d.org.change(|st| {
+            st.stayed.retain(|s| now - s.at < STAYED_MS);
+            st.stayed.push(super::Stayed {
+                from: o.from,
+                to: o.to.clone(),
+                at: now,
+            });
+        });
+        taken.done();
         return Ok(json!({}));
     }
     let from = d.session(o.from).map_err(oops)?;
-    // before it is stopped: a message still on its way is not in the chat
-    let (said, blobs) = match leave(d, o.from).await {
-        Some(t) => (t.text, t.blobs),
-        None => (last_words(d, o.from), Vec::new()),
-    };
+    // nothing is stopped here before there is somebody to go to
+    ready(d, &o.to).await?;
+    let mut stopped = false;
+    if taken.o.kept.is_none() {
+        // before it is stopped: a message still on its way is not in the chat
+        let (talk, works) = leave(d, o.from).await;
+        stopped = works;
+        taken.o.kept = Some(match talk {
+            Some(t) => (t.text, t.blobs),
+            None => (last_words(d, o.from), Vec::new()),
+        });
+    }
+    let (said, blobs) = taken.o.kept.clone().unwrap_or_default();
     let note = format!(
         "{MOVED} from chat {} \"{}\": {}. `femmed read {}` shows what was said there.)",
         from.handle,
@@ -374,12 +429,22 @@ pub(super) async fn answer(d: &Daemon, id: &str, go: bool) -> Said {
         o.why,
         from.handle,
     );
-    say(d, (&o.to, None), &said, blobs, &[], &note, None).await
+    let went = say(d, (&o.to, None), &said, blobs, &[], &note, None).await;
+    let went = went.map_err(|(status, why)| match stopped {
+        true => (
+            status,
+            format!("{why} (the answer in this chat was stopped)"),
+        ),
+        false => (status, why),
+    })?;
+    taken.done();
+    Ok(went)
 }
 
 /// The user goes elsewhere with their message: whoever works on it here stops, both leads if it
-/// was a round, and the round goes, or the message to one lead alone, which is given back.
-async fn leave(d: &Daemon, from: Sid) -> Option<Talk> {
+/// was a round, and the round goes, or the message to one lead alone, which is given back. Also
+/// whether somebody was stopped.
+async fn leave(d: &Daemon, from: Sid) -> (Option<Talk>, bool) {
     let (talk, sids) = d.org.change(|st| {
         if let Some(t) = st.leave_talk(from) {
             return (Some(t), vec![from]);
@@ -399,17 +464,19 @@ async fn leave(d: &Daemon, from: Sid) -> Option<Talk> {
         }
         (None, sids)
     });
+    let mut stopped = false;
     for sid in sids {
         let works = d
             .session(sid)
             .is_ok_and(|s| s.status == femme_proto::state::SessionStatus::Working);
         if works {
-            if let Err(e) = d.interrupt(sid).await {
-                tracing::debug!(%sid, %e, "not stopped");
+            match d.interrupt(sid).await {
+                Ok(()) => stopped = true,
+                Err(e) => tracing::debug!(%sid, %e, "not stopped"),
             }
         }
     }
-    talk
+    (talk, stopped)
 }
 
 /// The last thing the user wrote in a chat, without a round's mark.

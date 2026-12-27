@@ -34,11 +34,14 @@ an ordinary chat on one model) and a notebook of what the user wants. Every othe
   this reliably). A manager may offer by itself too. Go stops the turn that started and takes the
   message along; after Stay, that person is not offered there again for six hours. A quick
   question, a follow-up or a doubtful one is never offered.
-- An app without the card (the phone) can answer in words. When the manager offered by itself, its last
-  line says to whom and that `go` or `stay` answers it. Your next message in that chat, when it is only
-  `go` or `stay` (also `git` or `kal`, in any case, with `.` or `!`), then does what the button does,
-  and after Go a line in the chat says where your message went. Anything else you write is a message
-  as always, and after it a `go` is one too. Only your own apps answer this way, never another chat.
+- An offer can also be answered in words, for an app that shows no card. When the manager offered by
+  itself, its last line says what each word does. Your next message in that chat, when it is only `go`
+  or `stay` (also `git` or `kal`, in any case, with `.` or `!`), then does what the button does, and
+  after Go a line in the chat says where your message went. Anything else you write there is a message
+  as always and closes the offer for words: a later `go` is a message too, and only the card still
+  answers the offer. Only your own apps answer this way, never another chat.
+- A Go or Stay that fails says why and leaves the offer open, so it can be given again. Nothing is
+  stopped in the old chat before the other one is there to take the message.
 
 ## People
 

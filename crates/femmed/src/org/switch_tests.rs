@@ -70,8 +70,12 @@ fn item_of(sid: Sid, id: &str, body: &Value) -> Item {
 }
 
 impl Lead {
-    /// Gives the seat `key` a chat, and the chat an agent that reads whatever it is handed.
     fn sit(d: &Arc<Daemon>, key: &str, agent: Agent) -> Lead {
+        Lead::sit_at(d, WHO, key, agent)
+    }
+
+    /// Gives the seat `key` of `who` a chat, and the chat an agent that reads whatever it is handed.
+    fn sit_at(d: &Arc<Daemon>, who: &str, key: &str, agent: Agent) -> Lead {
         let session = Session {
             id: Id(0),
             handle: String::new(),
@@ -111,7 +115,7 @@ impl Lead {
             })
             .unwrap();
         d.org.change(|st| {
-            let p = st.people.iter_mut().find(|p| p.id == WHO).unwrap();
+            let p = st.people.iter_mut().find(|p| p.id == who).unwrap();
             p.seats.iter_mut().find(|s| s.key == key).unwrap().sid = Some(sid);
         });
         Lead::attend(d, sid)
@@ -381,6 +385,15 @@ impl Pair {
             astra,
             dir,
         }
+    }
+
+    /// The manager of the desk, who has a chat from now on.
+    pub fn desk(&self) -> Lead {
+        let key = self
+            .d
+            .org
+            .read(|st| st.person("desk").unwrap().seats[0].key.clone());
+        Lead::sit_at(&self.d, "desk", &key, Agent::Claude)
     }
 
     pub async fn post(&self, what: &str, body: Value) -> (u16, Value) {
@@ -721,8 +734,9 @@ async fn a_message_the_user_moved_elsewhere_does_not_come_back() {
     solo::hear(&p.d, p.opus.sid);
     let offer = json!({ "from": p.opus.sid.to_string(), "to": "desk", "why": "it is theirs" });
     let offer = p.does("move", offer).await["id"].clone();
-    // nobody can start at the desk here: what matters is what stays behind
-    p.post("offer", json!({ "id": offer, "go": true })).await;
+    let desk = p.desk();
+    p.does("offer", json!({ "id": offer, "go": true })).await;
+    assert!(desk.nth(1).await.text.starts_with("the lease of the flat"));
     assert!(p.talks().is_empty());
 
     p.opus.ends(json!("Interrupted"));
@@ -742,7 +756,9 @@ async fn a_message_moved_before_it_was_sent_is_not_sent() {
     p.opus.was_asked().await;
     let offer = json!({ "from": p.opus.sid.to_string(), "to": "desk", "why": "it is theirs" });
     let offer = p.does("move", offer).await["id"].clone();
-    p.post("offer", json!({ "id": offer, "go": true })).await;
+    let desk = p.desk();
+    p.does("offer", json!({ "id": offer, "go": true })).await;
+    assert!(desk.nth(1).await.text.starts_with("the lease of the flat"));
     *p.opus.busy.lock().unwrap() = None;
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert!(p.opus.got().is_empty() && p.talks().is_empty());

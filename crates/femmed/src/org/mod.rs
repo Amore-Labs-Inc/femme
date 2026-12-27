@@ -30,11 +30,11 @@ mod switch_tests;
 mod tests;
 #[cfg(test)]
 mod together_tests;
-#[cfg(test)]
-mod word_tests;
 mod turns;
 pub(crate) mod waiting;
 pub(crate) mod word;
+#[cfg(test)]
+mod word_tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -74,6 +74,20 @@ pub(crate) struct Offer {
     /// The agent itself offered and ended its turn: a Stay has to tell it to go on.
     #[serde(default)]
     pub asked: bool,
+    /// The user wrote something else in the chat since: a `go` there answers that now, and only the
+    /// card's buttons still answer the offer. Also when it is not known.
+    #[serde(default = "yes")]
+    pub passed: bool,
+    /// The message a Go took out of its chat and could not deliver: the next Go takes this one.
+    #[serde(default)]
+    pub kept: Option<(String, Vec<Attachment>)>,
+    /// A Go or Stay is on its way. Not saved: after a restart the offer is open again.
+    #[serde(skip)]
+    pub taken: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// The user chose to stay: that chat, the person not to offer for a while, and when.
@@ -511,7 +525,7 @@ pub(crate) fn view(d: &Daemon) -> Value {
             .collect();
         json!({
             "v": 1, "rev": st.rev, "people": people, "filed": filed, "talks": talks,
-            "offers": st.offers.iter().map(|o| json!({
+            "offers": st.offers.iter().filter(|o| !o.taken).map(|o| json!({
                 "id": o.id, "from": o.from.to_string(), "to": o.to, "why": o.why, "at": o.at,
             })).collect::<Vec<_>>(),
             "rounds": rounds,

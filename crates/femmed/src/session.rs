@@ -1013,6 +1013,7 @@ impl Daemon {
         before: Option<String>,
     ) -> Result<(), CoreError> {
         let (mut s, p) = self.resolve(pane)?;
+        crate::org::word::wrote(self, s.id, text);
         // `/model codex` in a shell or in a chat shown as a terminal: said, not typed into it
         if (s.agent == Agent::Shell || s.mode != Mode::Headless)
             && matches!(

@@ -73,7 +73,9 @@ impl Waiting {
         let (mut queued, mut users) = (0_usize, false);
         let mut silent = true;
         // one that still waits is read later
-        let read = |i: &&Item| i.parent.is_none() && i.status == ItemStatus::Completed;
+        let read = |i: &&Item| {
+            i.parent.is_none() && i.status == ItemStatus::Completed && !super::word::is_answer(i)
+        };
         let items: Vec<&Item> = items.iter().rev().filter(read).collect();
         let steps = unmarked_steps(&items);
         for i in items {

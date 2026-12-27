@@ -302,6 +302,23 @@ impl State {
     }
 }
 
+/// The seats of `person`, and which of them the user's next message goes to ([`FIGHT`]: all).
+fn whom(d: &Daemon, person: &str) -> (Vec<String>, String) {
+    d.org.read(|st| {
+        let p = st.person(person).into_iter();
+        let keys = p.flat_map(|p| p.seats.iter().map(|s| s.key.clone()));
+        let stands = st.alone(person).unwrap_or(FIGHT).to_owned();
+        (keys.collect(), stands)
+    })
+}
+
+/// Makes sure that `person` has the chats a message of the user's goes to now.
+pub(super) async fn ready(d: &Daemon, person: &str) -> Result<(), (u16, String)> {
+    let (keys, stands) = whom(d, person);
+    let to = Some(&*stands).filter(|to| keys.len() > 1 && *to != FIGHT);
+    open(d, person, to).await.map(|_| ())
+}
+
 /// Sends the user's words: to both leads as a round, to one of them alone or to a single manager
 /// as they are. `to` is what the switch showed when they were sent, else it is where it stands.
 /// `note` is FEMME's own, for the agents alone: a round shows what the user said and nothing else.
@@ -318,12 +335,7 @@ pub(super) async fn say(
     if let Some(answer) = d.org.read(|st| st.taken(id)) {
         return Ok(answer);
     }
-    let (keys, stands) = d.org.read(|st| {
-        let p = st.person(person).into_iter();
-        let keys = p.flat_map(|p| p.seats.iter().map(|s| s.key.clone()));
-        let stands = st.alone(person).unwrap_or(FIGHT).to_owned();
-        (keys.collect::<Vec<_>>(), stands)
-    });
+    let (keys, stands) = whom(d, person);
     let to = Some(to.unwrap_or(&stands)).filter(|to| keys.len() > 1 && *to != FIGHT);
     if let Some(to) = to.filter(|to| !keys.iter().any(|k| k == to)) {
         return bad(format!("{to}: nobody on that side"));

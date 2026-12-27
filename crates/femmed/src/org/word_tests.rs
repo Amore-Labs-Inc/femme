@@ -5,30 +5,19 @@ use femme_proto::{Id, OpId};
 use serde_json::{json, Value};
 
 use super::filing::STAYS;
-use super::switch_tests::Pair;
+use super::switch_tests::{Lead, Pair};
 use super::word::{answer, reads};
 
 const WHY: &str = "the lease is theirs";
 
-/// Opus has the user's message; Astra's chat is the one of the desk.
-async fn pair() -> Pair {
+/// Opus has the user's message; the desk has a chat of its own.
+async fn pair() -> (Pair, Lead) {
     let p = Pair::new();
+    let desk = p.desk();
     p.turn_to("opus").await;
     p.say("the lease of the flat").await;
     p.opus.nth(1).await;
-    p.d.org.change(|st| {
-        for who in &mut st.people {
-            for s in &mut who.seats {
-                if s.sid == Some(p.astra.sid) {
-                    s.sid = None;
-                }
-            }
-            if who.id == "desk" {
-                who.seats[0].sid = Some(p.astra.sid);
-            }
-        }
-    });
-    p
+    (p, desk)
 }
 
 /// Opus offers to move the user to the desk and ends its turn.
@@ -95,11 +84,11 @@ fn only_the_one_word_is_an_answer() {
 
 #[tokio::test]
 async fn go_takes_the_message_there_as_the_button_does() {
-    let p = pair().await;
+    let (p, desk) = pair().await;
     offered(&p).await;
     assert_eq!(says(&p, "Go").await, Some(Ok(())));
     assert_eq!(offers(&p), 0);
-    let got = p.astra.nth(1).await;
+    let got = desk.nth(1).await;
     assert!(got.text.starts_with("the lease of the flat"), "{got:?}");
     assert_eq!(p.opus.got().len(), 1, "its agent does not read the word");
 
@@ -110,24 +99,24 @@ async fn go_takes_the_message_there_as_the_button_does() {
     let note = notes
         .iter()
         .find(|i| i.kind == ItemKind::Event && i.preview.starts_with("moved"));
-    let desk = p.d.org.read(|st| st.person("desk").unwrap().title.clone());
-    assert!(note.unwrap().preview.contains(&desk), "{note:?}");
+    let title = p.d.org.read(|st| st.person("desk").unwrap().title.clone());
+    assert!(note.unwrap().preview.contains(&title), "{note:?}");
 }
 
 #[tokio::test]
 async fn stay_tells_the_agent_to_go_on() {
-    let p = pair().await;
+    let (p, desk) = pair().await;
     offered(&p).await;
     assert_eq!(says(&p, "kal").await, Some(Ok(())));
     assert_eq!(offers(&p), 0);
     assert!(p.opus.nth(2).await.text.starts_with(STAYS));
-    assert!(p.astra.got().is_empty());
+    assert!(desk.got().is_empty());
     assert_eq!(sent(&p).unwrap().status, ItemStatus::Completed);
 }
 
 #[tokio::test]
 async fn without_an_offer_the_word_is_a_message() {
-    let p = pair().await;
+    let (p, _desk) = pair().await;
     p.opus.answers("Shall I deploy it?");
     assert_eq!(says(&p, "go").await, None);
     offered(&p).await;
@@ -139,7 +128,7 @@ async fn without_an_offer_the_word_is_a_message() {
 /// may answer what the agent asks at the end.
 #[tokio::test]
 async fn an_offer_the_agent_did_not_tell_of_is_not_answered_by_a_word() {
-    let p = pair().await;
+    let (p, _desk) = pair().await;
     offered(&p).await;
     p.d.org.change(|st| st.offers[0].asked = false);
     assert_eq!(says(&p, "go").await, None);
@@ -148,7 +137,7 @@ async fn an_offer_the_agent_did_not_tell_of_is_not_answered_by_a_word() {
 
 #[tokio::test]
 async fn only_the_next_message_answers() {
-    let p = pair().await;
+    let (p, _desk) = pair().await;
     offered(&p).await;
     // another chat's is none of the user's
     let sid = p.opus.sid;
@@ -167,31 +156,27 @@ async fn only_the_next_message_answers() {
 
 #[tokio::test]
 async fn another_chats_message_does_not_use_up_the_users_next_one() {
-    let p = pair().await;
+    let (p, desk) = pair().await;
     offered(&p).await;
     let peer = "[from FEMME chat peer01; answer with: femmed send peer01 \"<text>\"]\nnews";
     let sent = super::rounds::send(&p.d, p.opus.sid, peer, &[], None, None);
     sent.await.unwrap();
     p.opus.answers("Noted.");
     assert_eq!(says(&p, "go").await, Some(Ok(())));
-    assert!(p
-        .astra
-        .nth(1)
-        .await
-        .text
-        .starts_with("the lease of the flat"));
+    let got = desk.nth(1).await.text;
+    assert!(got.starts_with("the lease of the flat"), "{got}");
 }
 
 #[tokio::test]
 async fn after_the_card_was_answered_the_word_is_a_message() {
     for go in [true, false] {
-        let p = pair().await;
+        let (p, desk) = pair().await;
         offered(&p).await;
         let id = p.d.org.read(|st| st.offers[0].id.clone());
         p.does("offer", json!({ "id": id, "go": go })).await;
-        let there = p.astra.got().len();
+        let there = desk.got().len();
         assert_eq!(says(&p, "go").await, None, "{go}");
-        assert_eq!((p.astra.got().len(), sent(&p)), (there, None), "{go}");
+        assert_eq!((desk.got().len(), sent(&p)), (there, None), "{go}");
     }
 }
 
@@ -199,24 +184,135 @@ async fn after_the_card_was_answered_the_word_is_a_message() {
 #[tokio::test]
 async fn the_word_does_not_wait_for_the_turn_to_end() {
     for (word, there) in [("go", 1), ("stay", 0)] {
-        let p = pair().await;
+        let (p, desk) = pair().await;
         let from = p.opus.sid.to_string();
         p.does("move", json!({ "from": from, "to": "desk", "why": WHY }))
             .await;
         let status = p.d.session(p.opus.sid).unwrap().status;
         assert_eq!(status, femme_proto::state::SessionStatus::Working);
         assert_eq!(says(&p, word).await, Some(Ok(())));
-        assert_eq!((offers(&p), p.astra.got().len()), (0, there), "{word}");
+        assert_eq!((offers(&p), desk.got().len()), (0, there), "{word}");
         assert!(p.opus.got().iter().all(|g| g.text != word), "{word}");
     }
 }
 
+/// The offer is open to words only until the user writes something else, however short that is, and
+/// however much the agent does after it.
+#[tokio::test]
+async fn a_long_turn_after_a_short_no_does_not_open_the_offer_again() {
+    let (p, desk) = pair().await;
+    offered(&p).await;
+    let sid = p.opus.sid;
+    let no = "no, do it yourself";
+    super::rounds::send(&p.d, sid, no, &[], None, None)
+        .await
+        .unwrap();
+    let steps = p.d.write_items(|tx, now, _| {
+        for n in 0..1100 {
+            tx.put_item(&Item {
+                sid,
+                item_id: format!("step{n}"),
+                seq: 0,
+                rev: 0,
+                kind: ItemKind::ToolCall,
+                status: ItemStatus::Completed,
+                preview: "a step".into(),
+                body: None,
+                blob_hash: None,
+                ts: now,
+                parent: Some("task".into()),
+            })?;
+        }
+        Ok(())
+    });
+    steps.unwrap();
+    p.opus.answers("Done. Shall I push it?");
+    assert_eq!(says(&p, "go").await, None);
+    assert!(desk.got().is_empty());
+    // the card still answers it, and a restart changes neither
+    let again = p.killed(|_| ());
+    assert_eq!(says(&again, "go").await, None);
+    assert_eq!(offers(&again), 1);
+}
+
+#[tokio::test]
+async fn an_offer_of_an_older_daemon_is_not_answered_by_a_word() {
+    let (p, _desk) = pair().await;
+    offered(&p).await;
+    let again = p.killed(|v| {
+        v["offers"][0].as_object_mut().unwrap().remove("passed");
+    });
+    assert_eq!(
+        says(&again, "go").await,
+        None,
+        "nobody knows what came after it"
+    );
+}
+
+#[tokio::test]
+async fn a_go_that_fails_can_be_said_again() {
+    let (p, desk) = pair().await;
+    offered(&p).await;
+    *desk.down.lock().unwrap() = Some("its process is gone".into());
+    let why = says(&p, "go").await.unwrap().unwrap_err();
+    assert!(why.contains("its process is gone"), "{why}");
+    assert_eq!((offers(&p), sent(&p)), (1, None));
+    // also by a daemon that was started meanwhile
+    let kept = p.d.org.read(|st| st.offers[0].kept.clone()).unwrap();
+    assert_eq!(kept.0, "the lease of the flat");
+    let again = p.killed(|_| ());
+    assert_eq!(again.d.org.read(|st| st.offers[0].kept.clone()), Some(kept));
+
+    *desk.down.lock().unwrap() = None;
+    assert_eq!(says(&p, "go").await, Some(Ok(())));
+    assert!(desk.nth(1).await.text.starts_with("the lease of the flat"));
+    assert_eq!(offers(&p), 0);
+    assert_eq!(says(&p, "go").await, None, "moved once");
+}
+
+/// Two at once, by the card and in words: one moves the message, the other hears of it.
+#[tokio::test]
+async fn an_offer_is_answered_once_at_a_time() {
+    let (p, desk) = pair().await;
+    offered(&p).await;
+    desk.is_busy();
+    let id = p.d.org.read(|st| st.offers[0].id.clone());
+    let d = p.d.clone();
+    let first = tokio::spawn(async move { super::filing::answer(&d, &id, true).await });
+    desk.was_asked().await;
+    let (_, shown) = super::call(&p.d, "GET", "/api/org", "").await;
+    let shown: Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(shown["offers"], json!([]), "no card meanwhile");
+    let why = says(&p, "go").await.unwrap().unwrap_err();
+    assert!(why.contains("already"), "{why}");
+    *desk.busy.lock().unwrap() = None;
+    first.await.unwrap().unwrap();
+    assert_eq!((desk.got().len(), offers(&p)), (1, 0));
+}
+
+/// The word is in the chat, and no turn of the agent's began with it.
+#[tokio::test]
+async fn the_word_begins_no_turn_after_a_restart() {
+    let (p, _desk) = pair().await;
+    offered(&p).await;
+    assert_eq!(says(&p, "go").await, Some(Ok(())));
+    assert!(super::word::is_answer(&sent(&p).unwrap()));
+    let w = super::waiting::Waiting::recall(&p.d, p.opus.sid, true);
+    let without = {
+        let (p, _desk) = pair().await;
+        offered(&p).await;
+        super::waiting::Waiting::recall(&p.d, p.opus.sid, true)
+    };
+    assert_eq!(format!("{w:?}"), format!("{without:?}"));
+}
+
 #[tokio::test]
 async fn a_go_that_fails_says_why_and_leaves_no_message() {
-    let p = pair().await;
+    let (p, _desk) = pair().await;
     offered(&p).await;
     p.d.org.change(|st| st.offers[0].to = "nobody".into());
     let why = says(&p, "go").await.unwrap().unwrap_err();
     assert!(!why.is_empty());
     assert_eq!(sent(&p), None, "the app keeps it as not sent");
+    assert_eq!(p.opus.got().len(), 1);
 }
