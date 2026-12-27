@@ -167,6 +167,28 @@ async fn another_chats_message_does_not_use_up_the_users_next_one() {
     assert!(got.starts_with("the lease of the flat"), "{got}");
 }
 
+/// The daemon's own look at the same message comes back after the agent has offered.
+#[tokio::test]
+async fn the_small_model_does_not_replace_the_offer_the_agent_told_of() {
+    let (p, desk) = pair().await;
+    offered(&p).await;
+    super::filing::put(&p.d, p.opus.sid, "cola", "another guess", false).unwrap();
+    assert_eq!(p.d.org.read(|st| st.offers[0].to.clone()), "desk");
+    assert_eq!(says(&p, "go").await, Some(Ok(())));
+    assert_eq!((desk.got().len(), offers(&p)), (1, 0));
+
+    // nor does it take the offer away when a worker's report begins a turn
+    offered(&p).await;
+    let before = p.d.org.read(|st| st.offers.clone());
+    super::filing::forget_old(&p.d, p.opus.sid);
+    assert_eq!(p.d.org.read(|st| st.offers.clone()), before);
+
+    // once the user wrote something else, its guess about that is the newer one
+    super::word::wrote(&p.d, p.opus.sid, "and the other contract?");
+    super::filing::put(&p.d, p.opus.sid, "cola", "another guess", false).unwrap();
+    assert_eq!(p.d.org.read(|st| st.offers[0].to.clone()), "cola");
+}
+
 #[tokio::test]
 async fn after_the_card_was_answered_the_word_is_a_message() {
     for go in [true, false] {

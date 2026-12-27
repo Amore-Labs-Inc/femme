@@ -236,8 +236,7 @@ pub(super) async fn look(d: &Daemon, from: Sid, text: &str) {
     if text.chars().count() < FEW || ours.iter().any(|o| text.starts_with(o)) {
         return;
     }
-    // what was offered for the message before is of no use for this one
-    d.org.change(|st| st.offers.retain(|o| o.from != from));
+    forget_old(d, from);
     let Some((here, ask)) = d.org.read(|st| {
         let here = st.seat_of(from)?.0;
         Some((here.id.clone(), whose(st, here, text)))
@@ -263,6 +262,13 @@ pub(super) async fn look(d: &Daemon, from: Sid, text: &str) {
     if !stayed {
         let _ = put(d, from, &to, why.trim().trim_end_matches('.'), false);
     }
+}
+
+/// What was offered for the message before is of no use for the next one. A turn that something else
+/// began, a worker's report say, is looked over with the message the agent has offered for already.
+pub(super) fn forget_old(d: &Daemon, from: Sid) {
+    d.org
+        .change(|st| st.offers.retain(|o| o.from != from || told(o, from)));
 }
 
 /// The question whose a message is, as the small model reads it.
@@ -301,7 +307,7 @@ pub(super) fn offer(d: &Daemon, from: Sid, to: &str, why: &str) -> Said {
     put(d, from, to, why, true)
 }
 
-fn put(d: &Daemon, from: Sid, to: &str, why: &str, asked: bool) -> Said {
+pub(super) fn put(d: &Daemon, from: Sid, to: &str, why: &str, asked: bool) -> Said {
     let parent = |s: Sid| d.session(s).ok().and_then(|s| s.parent);
     d.org.change(|st| {
         if st.person(to).is_none() {
@@ -313,6 +319,12 @@ fn put(d: &Daemon, from: Sid, to: &str, why: &str, asked: bool) -> Said {
         }
         if st.person_of(from, parent) == Some(to) {
             return bad("the user is there already");
+        }
+        // the agent has told the user of its own offer, and what a word does: the small model, which
+        // thinks about the same message, comes too late with another
+        let open = st.offers.iter().find(|o| told(o, from));
+        if let Some(o) = open.filter(|_| !asked) {
+            return Ok(json!({ "id": o.id }));
         }
         // one card per chat: a newer offer replaces the older
         st.offers.retain(|o| o.from != from);
@@ -330,6 +342,11 @@ fn put(d: &Daemon, from: Sid, to: &str, why: &str, asked: bool) -> Said {
         });
         Ok(json!({ "id": id }))
     })
+}
+
+/// Whether the agent of `from` told the user of this offer, and nothing was written since.
+fn told(o: &Offer, from: Sid) -> bool {
+    o.from == from && o.asked && !o.passed
 }
 
 /// An offer that is being answered. Whatever becomes of the answer, it is open again when this goes,

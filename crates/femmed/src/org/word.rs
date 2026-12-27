@@ -32,7 +32,9 @@ pub(super) fn open(d: &Daemon, sid: Sid) -> Option<Offer> {
 /// The user wrote `text` in chat `sid`, or its agent read it only now: from here on a `go` answers
 /// that, and no offer made before.
 pub(crate) fn wrote(d: &Daemon, sid: Sid, text: &str) {
-    if text.starts_with("(FEMME:") || super::waiting::from_chat(text) {
+    // an effort is no question that a `go` could answer: the app sets it back behind a message
+    let sets = crate::headless::effort_switch(text).is_some();
+    if sets || text.starts_with("(FEMME:") || super::waiting::from_chat(text) {
         return;
     }
     d.org.change_if(|st| {

@@ -3321,7 +3321,7 @@ fn codex_effort(text: &str) -> Option<String> {
 }
 
 /// The level an `/effort <level>` prompt sets.
-fn effort_switch(text: &str) -> Option<String> {
+pub(crate) fn effort_switch(text: &str) -> Option<String> {
     let level = text.trim().strip_prefix("/effort ")?.trim();
     (!level.is_empty() && !level.contains(char::is_whitespace)).then(|| level.to_lowercase())
 }
@@ -7385,7 +7385,13 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn what_the_agent_reads_after_an_offer_closes_it_for_words() {
         let peer = "[from FEMME chat peer01; answer with: femmed send peer01 \"<text>\"]\nnews";
-        for (text, closed) in [("and the docs?", true), (peer, false)] {
+        // the app puts the last one behind a message whose effort suggestion was taken
+        let all = [
+            ("and the docs?", true),
+            (peer, false),
+            ("/effort medium", false),
+        ];
+        for (text, closed) in all {
             let (mut rig, rx) = org_rig(None, |_| {}).await;
             let offer = json!({"from": SID.to_string(), "to": "desk", "why": "it is theirs"});
             let (status, _) =

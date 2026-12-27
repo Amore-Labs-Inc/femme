@@ -400,6 +400,7 @@ pub(super) async fn say(
 
 /// Whose the message is, on a task of its own: an offer to move may come of it.
 fn look_over(d: &Daemon, from: Sid, text: &str) {
+    super::word::wrote(d, from, text);
     let (me, said) = (d.me.clone(), text.to_owned());
     tokio::spawn(async move {
         let Some(d) = me.upgrade() else { return };
