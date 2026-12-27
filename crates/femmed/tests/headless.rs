@@ -2003,7 +2003,11 @@ async fn a_silent_holder_neither_holds_up_the_start_nor_loses_its_turn() {
     .await;
     let row = || d.store.read(|c| get_session(c, sid)).unwrap().unwrap();
     assert_eq!(row().status, SessionStatus::Working, "as it was");
-    assert!(d.prompt(&pane, "too early").await.is_err());
+    let refused = d.prompt(&pane, "too early").await.unwrap_err();
+    assert!(
+        format!("{refused:?}").contains("not back yet"),
+        "{refused:?}"
+    );
 
     signal_holder(sid, "CONT");
     let v = wait_items(&d, sid, "the end of the turn", |v| {

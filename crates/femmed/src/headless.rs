@@ -620,7 +620,13 @@ impl Daemon {
                 self.sessions.head(s.id).ok_or_else(stopped)
             }
             SessionStatus::Failed => self.taken_up(s).await,
-            _ => self.sessions.head(s.id).ok_or_else(gone),
+            SessionStatus::Interrupted | SessionStatus::Crashed => {
+                self.sessions.head(s.id).ok_or_else(gone)
+            }
+            _ => {
+                let away = || CoreError::Internal(NOT_BACK.into());
+                self.sessions.head(s.id).ok_or_else(away)
+            }
         }
     }
 
@@ -637,6 +643,10 @@ impl Daemon {
 /// Why a message in a lead's own chat did not reach it: only its button starts a lead that gave up.
 const LEAD_STOPPED: &str = "this lead stopped and did not start again, so it did not get this \
     message. Send it from the org chart: \"say it again\" there starts it.";
+
+/// Why a message did not reach a chat whose holder has not answered since the daemon started.
+const NOT_BACK: &str = "FEMME has just restarted and this chat is not back yet, so it did not get \
+    this message. Send it again in a moment.";
 
 /// Why a message did not reach a chat whose process did not start.
 const NOT_STARTED: &str =
