@@ -24,6 +24,12 @@ class RecordingLink extends Link {
   RecordingLink() : super(clientInstance: 1);
   final sent = <String>[];
 
+  /// Whether the box can be reached.
+  bool online = true;
+
+  @override
+  bool get isOnline => online;
+
   @override
   Future<Resp> req(
     Object req, {
@@ -181,6 +187,42 @@ void main() {
     expect(link.sent, isEmpty);
     await done(tester, link);
   });
+
+  testWidgets('with no connection Stop says so at once and sends nothing', (
+    tester,
+  ) async {
+    final link = await pumpWorking(tester);
+    link.online = false;
+    await tester.tap(find.bySemanticsLabel('interrupt'));
+    await tester.pump();
+    expect(find.text('not stopped: not connected'), findsOneWidget);
+    expect(find.text(question), findsNothing, reason: 'nothing to confirm');
+    expect(link.sent, isEmpty);
+
+    // and nothing goes out later, when the link is back
+    link.online = true;
+    await tester.pump(const Duration(seconds: 40));
+    await tester.pumpAndSettle();
+    expect(link.sent, isEmpty);
+    await done(tester, link);
+  });
+
+  test(
+    'a Stop or a take-back with no connection is not kept for later',
+    () async {
+      final link = RecordingLink()..online = false;
+      final c = ChatController(sid, link);
+      expect(await c.run(Req.interrupt(sid)), 'not connected');
+      await expectLater(c.takeBack(), throwsA(isA<LinkLost>()));
+      expect(link.sent, isEmpty);
+
+      link.online = true;
+      expect(await c.run(Req.interrupt(sid)), isNull);
+      expect(link.sent, ['Interrupt']);
+      c.dispose();
+      link.close();
+    },
+  );
 
   test('stopsToo names what stops', () {
     expect(stopsToo([]), 'Background agents stop too.');

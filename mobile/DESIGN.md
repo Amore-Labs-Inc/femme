@@ -162,7 +162,9 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   what stops with it from the session's `bg_tasks` ("2 background agents stop too.", `shells` when
   all are shells, `tasks` when mixed; "Background agents stop too." when there are none), because Claude Code stops the session's background agents with the turn and a second
   tap meant for send must not land on Stop. Plain send and steer never ask. (No swipe gesture
-  interrupts.) The outbox state shows under your bubble: `queued · read · not received ↻`.
+  interrupts.) With no connection Stop asks nothing and says `not stopped: not connected` at
+  once: a Stop, a take-back, a resend or `⇣ background` is sent now or not at all, never kept
+  for when the link is back (it would hit whatever runs by then). The outbox state shows under your bubble: `queued · read · not received ↻`.
 - When the chat's manager says a message belongs to another manager, a card over the box asks
   `This is <manager>'s. Move you there?` with `Stay` and `Go` (the words can be typed too): Go
   moves the message and opens that manager's chat, Stay has this chat answer it. On a box too old

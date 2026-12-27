@@ -123,6 +123,9 @@ String? stringField(String json, String key) {
 
 // ---- the controller ----
 
+/// What a request says that was not sent because there is no connection.
+const notConnected = 'not connected';
+
 /// The answer state of one question this phone answered.
 class AnswerState {
   AnswerState({this.sending = false, this.error});
@@ -378,7 +381,7 @@ class ChatController extends ChangeNotifier {
   /// the answers can be tapped again.
   Future<void> answer(Item item, String requestId, Answer a) async {
     if (!link.isOnline) {
-      answers[item.itemId] = AnswerState(error: 'not sent: not connected');
+      answers[item.itemId] = AnswerState(error: 'not sent: $notConnected');
       _changed();
       return;
     }
@@ -397,8 +400,11 @@ class ChatController extends ChangeNotifier {
 
   // ---- simple requests ----
 
-  /// Runs [req]; returns null or the error's text.
+  /// Runs [req], now or not at all; returns null or the error's text. With no connection it
+  /// is not kept for later: a Stop that left the phone half a minute after the tap would hit
+  /// whatever runs by then.
   Future<String?> run(Object req) async {
+    if (!link.isOnline) return notConnected;
     try {
       await link.req(req, resend: false);
       return null;
@@ -409,8 +415,11 @@ class ChatController extends ChangeNotifier {
 
   /// Stop right after sending (`TakeBack`): the newest prompt's text when the agent gave it up
   /// and its rows are gone, null when the turn was only interrupted.
-  Future<String?> takeBack() async =>
-      (await link.req(Req.takeBack(sid), resend: false)).takenBack;
+  /// With no connection it is not sent (see [run]): it throws [LinkLost].
+  Future<String?> takeBack() async {
+    if (!link.isOnline) throw const LinkLost(notConnected);
+    return (await link.req(Req.takeBack(sid), resend: false)).takenBack;
+  }
 
   // ---- drafts ----
 

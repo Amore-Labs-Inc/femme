@@ -333,11 +333,16 @@ class _ComposerState extends State<Composer> {
   /// Stop: only once confirmed ([confirmStop]), so a stray tap next to send stops nothing.
   Future<void> _interrupt() async {
     HapticFeedback.mediumImpact();
+    final chat = ChatScope.of(context);
+    // with no connection nothing is stopped: said at once, before anything is asked
+    if (!chat.link.isOnline) {
+      toast(context, 'not stopped: $notConnected');
+      return;
+    }
     if (!await confirmStop(context, _session?.bgTasks ?? const []) ||
         !mounted) {
       return;
     }
-    final chat = ChatScope.of(context);
     final items = Femme.of(context).store.items(widget.sid);
     if (_session?.agent == Agent.claude && takesBack(items)) {
       try {
@@ -349,11 +354,12 @@ class _ComposerState extends State<Composer> {
         }
         return;
       } catch (_) {
-        // an older daemon does not know the request: interrupt as before
+        // an older daemon does not know the request: interrupt as before (with the link
+        // gone meanwhile that says 'not connected' and sends nothing)
       }
     }
     final err = await chat.run(Req.interrupt(widget.sid));
-    if (err != null && mounted) toast(context, 'interrupt failed: $err');
+    if (err != null && mounted) toast(context, 'not stopped: $err');
   }
 
   /// Long-press on send/steer: stops the turn and sends now, once confirmed ([confirmStop]).
