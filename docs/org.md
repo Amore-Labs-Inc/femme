@@ -36,10 +36,10 @@ an ordinary chat on one model) and a notebook of what the user wants. Every othe
   question, a follow-up or a doubtful one is never offered.
 - An offer can also be answered in words, for an app that shows no card. When the manager offered by
   itself, its last line says what each word does. Your next message in that chat, when it is only `go`
-  or `stay` (also `git` or `kal`, in any case, with `.` or `!`), then does what the button does, and
-  after Go a line in the chat says where your message went. Anything else you write there is a message
-  as always and closes the offer for words: a later `go` is a message too, and only the card still
-  answers the offer. Only your own apps answer this way, never another chat.
+  or `stay` (also `git` or `kal`, in any case, with `.` or `!`), then does what the button does.
+  After Go, typed or pressed, a line in the chat says where your message went. Anything else you
+  write there is a message as always and closes the offer for words: a later `go` is a message too,
+  and only the card still answers the offer. Only your own apps answer this way, never another chat.
 - A Go or Stay that fails says why and leaves the offer open, so it can be given again. After a typed
   one the reason is a line in the chat too; the word itself stands there only once it worked. Nothing is
   stopped in the old chat before the other one is there to take the message. The message keeps its id

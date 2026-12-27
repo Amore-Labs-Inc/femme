@@ -432,7 +432,7 @@ async fn post(d: &Daemon, what: &str, v: &Value) -> Said {
         "run" => rounds::run(d, field(v, "round")?, v["winner"].as_str()).await,
         "talk" => solo::turn_to(d, field(v, "person")?, field(v, "to")?),
         "again" => solo::again(d, field(v, "talk")?),
-        "offer" => filing::answer(d, field(v, "id")?, v["go"].as_bool().unwrap_or(false)).await,
+        "offer" => word::press(d, field(v, "id")?, v["go"].as_bool().unwrap_or(false)).await,
         "move" => filing::offer(d, sid_in(v, "from")?, field(v, "to")?, field(v, "why")?),
         "file" => filing::file(d, sid_in(v, "sid")?, v["person"].as_str()),
         "open" => {

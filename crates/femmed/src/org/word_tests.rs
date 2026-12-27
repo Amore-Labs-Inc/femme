@@ -184,6 +184,12 @@ async fn a_phone_reads_little_and_go_names_the_chat() {
 
     let went = p.does("offer", json!({ "id": o["id"], "go": true })).await;
     assert_eq!(went["sid"], json!(desk_chat.sid.to_string()));
+    let line = &items(&p)[0].0;
+    assert_eq!(line.kind, ItemKind::Event);
+    assert_eq!(
+        line.preview,
+        format!("moved to {desk}: your message is in their chat")
+    );
     assert_eq!(read("/api/org/small").await["offers"], json!([]));
 }
 

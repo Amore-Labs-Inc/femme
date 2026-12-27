@@ -89,11 +89,7 @@ pub(crate) async fn answer(
         }
         return Some(Err(CoreError::Internal(why)));
     }
-    let to = d.org.read(|st| st.person(&o.to).map(|p| p.title.clone()));
-    let note = format!(
-        "moved to {}: your message is in their chat",
-        to.unwrap_or(o.to)
-    );
+    let note = moved(d, &o);
     let put = d.write_items(|tx, now, out| {
         let body = json!({ "text": text, "op": op.to_string(), "read_at": now, "offer": o.id });
         out.push(tx.put_item(&Item {
@@ -119,6 +115,25 @@ pub(crate) async fn answer(
         tracing::warn!(%sid, %e, "the user's answer to an offer is not in the chat");
     }
     Some(Ok(()))
+}
+
+/// Go or Stay on the card. After a Go the chat says where the message went, as after a typed one: an
+/// app that slept meanwhile did not hear the answer.
+pub(super) async fn press(d: &Daemon, id: &str, go: bool) -> super::Said {
+    let o = d
+        .org
+        .read(|st| st.offers.iter().find(|o| o.id == id).cloned());
+    let went = filing::answer(d, id, go).await?;
+    if let Some(o) = o.filter(|_| go) {
+        say(d, o.from, &moved(d, &o));
+    }
+    Ok(went)
+}
+
+fn moved(d: &Daemon, o: &Offer) -> String {
+    let to = d.org.read(|st| st.person(&o.to).map(|p| p.title.clone()));
+    let to = to.as_deref().unwrap_or(&o.to);
+    format!("moved to {to}: your message is in their chat")
 }
 
 /// A line of FEMME's own in the chat: an app that waits no longer shows it too.
