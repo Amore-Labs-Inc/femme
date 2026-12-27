@@ -130,42 +130,80 @@ class _MenuPanelState extends State<MenuPanel> {
           padding: const EdgeInsets.symmetric(horizontal: 20),
           minimumSize: const Size(44, 48),
           onPressed: onTap,
-          child: Row(
-            children: [
-              if (leading != null) ...[
-                SizedBox(width: 32, child: Center(child: leading)),
-                const SizedBox(width: 12),
-              ],
-              Expanded(
-                child: Text(
-                  title,
+          child: LayoutBuilder(
+            builder: (context, row) {
+              const name = TextStyle(fontSize: 17);
+              final said = TextStyle(
+                fontSize: 14,
+                fontWeight: loud ? FontWeight.w600 : FontWeight.w400,
+              );
+              // A quiet word (working, paused, ...) gives way to a small grey dot before the
+              // name is cut for it, as happens with large text. `asks` never does: the name
+              // is cut instead, since that word is the one that matters.
+              var quiet = false;
+              if (word.isNotEmpty && !loud) {
+                final base = DefaultTextStyle.of(context).style;
+                final scaler = MediaQuery.textScalerOf(context);
+                double wide(String t, TextStyle st) => (TextPainter(
+                  text: TextSpan(text: t, style: base.merge(st)),
+                  textDirection: TextDirection.ltr,
+                  textScaler: scaler,
                   maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 17, color: ink),
-                ),
-              ),
-              if (word.isNotEmpty)
-                Text(
-                  word,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: loud ? FontWeight.w600 : FontWeight.w400,
-                    color: loud ? ink : muted,
-                  ),
-                ),
-              if (dot)
-                Padding(
-                  padding: const EdgeInsets.only(left: 8),
-                  child: Container(
-                    width: 8,
-                    height: 8,
-                    decoration: BoxDecoration(
-                      color: ink,
-                      shape: BoxShape.circle,
+                )..layout()).width;
+                quiet =
+                    wide(title, name) + 8 + wide(word, said) >
+                    row.maxWidth - (leading == null ? 0 : 44);
+              }
+              return Row(
+                children: [
+                  if (leading != null) ...[
+                    SizedBox(width: 32, child: Center(child: leading)),
+                    const SizedBox(width: 12),
+                  ],
+                  Expanded(
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: name.copyWith(color: ink),
                     ),
                   ),
-                ),
-            ],
+                  if (word.isNotEmpty && !quiet)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 8),
+                      child: Text(
+                        word,
+                        style: said.copyWith(color: loud ? ink : muted),
+                      ),
+                    ),
+                  if (quiet)
+                    Padding(
+                      key: ValueKey('menu-quiet-$title'),
+                      padding: const EdgeInsets.only(left: 8),
+                      child: Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          color: muted,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    ),
+                  if (dot)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 8),
+                      child: Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          color: ink,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
           ),
         ),
       ),
