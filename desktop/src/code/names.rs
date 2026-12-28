@@ -11,6 +11,7 @@ use serde::Deserialize;
 
 use super::model::{answer, TOO_OLD};
 use super::wire::Wire;
+use crate::net::BoxId;
 
 /// The words of a screenful are drawn one after the other: they go in one call.
 const TOGETHER: Duration = Duration::from_millis(150);
@@ -34,8 +35,9 @@ struct Names {
     /// The views that drew such words: they are drawn again when an answer comes.
     readers: HashSet<EntityId>,
     asking: Option<Task<()>>,
-    /// The box cannot say: its FEMME is older.
-    never: bool,
+    /// The boxes that cannot say, as their FEMME is older. One is asked again after it was away: a
+    /// new version starts it again.
+    old: HashSet<BoxId>,
 }
 
 impl Global for Names {}
@@ -49,7 +51,7 @@ pub(crate) fn install(wire: Wire, cx: &mut App) {
         open: HashMap::new(),
         readers: HashSet::new(),
         asking: None,
-        never: false,
+        old: HashSet::new(),
     });
 }
 
@@ -67,10 +69,23 @@ pub(crate) fn on_screen(shown: Option<Sid>, beside: Vec<(EntityId, Sid)>, cx: &m
     readers.into_iter().for_each(|view| cx.notify(view));
 }
 
+/// The connection to `on` is up, for the first time or again: it may be a newer FEMME now, and what was
+/// not found may only not have been answered.
+pub(crate) fn connected(on: BoxId, cx: &mut App) {
+    if cx.try_global::<Names>().is_none() {
+        return;
+    }
+    let names = cx.global_mut::<Names>();
+    names.old.remove(&on);
+    names.known.retain(|_, (there, _)| *there);
+    let readers = names.readers.clone();
+    readers.into_iter().for_each(|view| cx.notify(view));
+}
+
 /// Whether `word`, in a message that `view` draws, is a file or a commit of its chat's repositories.
 /// Not known yet is no; the view is drawn again when it is.
 pub(crate) fn is_there(view: EntityId, word: &str, cx: &mut App) -> bool {
-    if cx.try_global::<Names>().is_none_or(|n| n.never) {
+    if cx.try_global::<Names>().is_none() {
         return false;
     }
     let names = cx.global_mut::<Names>();
@@ -79,6 +94,11 @@ pub(crate) fn is_there(view: EntityId, word: &str, cx: &mut App) -> bool {
     let Some(sid) = beside.map(|(_, sid)| *sid).or(names.shown) else {
         return false;
     };
+    let wire = names.wire.clone();
+    if cx.global::<Names>().old.contains(&wire.box_of(sid, cx)) {
+        return false;
+    }
+    let names = cx.global_mut::<Names>();
     let known = names.known.get(&(sid, word.to_owned()));
     let there = known.is_some_and(|(there, _)| *there);
     if there || known.is_some_and(|(_, at)| at.elapsed() < AGAIN) {
@@ -128,8 +148,11 @@ fn ask(cx: &mut App) -> Vec<Call> {
 }
 
 fn learn(sid: Sid, words: BTreeSet<String>, said: Result<There, String>, cx: &mut App) {
+    let on = cx.global::<Names>().wire.clone().box_of(sid, cx);
     let names = cx.global_mut::<Names>();
-    names.never = said.as_ref().is_err_and(|why| why == TOO_OLD);
+    if said.as_ref().is_err_and(|why| why == TOO_OLD) {
+        names.old.insert(on);
+    }
     let there = said.map(|s| s.there).unwrap_or_default();
     let now = Instant::now();
     let any = !there.is_empty();
@@ -151,6 +174,7 @@ mod tests {
     use femme_proto::Id;
     use gpui::{AppContext as _, TestAppContext};
 
+    use super::super::wire::LOCAL;
     use super::*;
 
     #[gpui::test]
@@ -185,23 +209,40 @@ mod tests {
     }
 
     #[gpui::test]
-    fn an_older_box_is_asked_once(cx: &mut TestAppContext) {
+    fn an_older_box_is_asked_once_until_it_was_away(cx: &mut TestAppContext) {
         let asked = Rc::new(RefCell::new(0));
         let asks = asked.clone();
-        let wire = Wire::Fake(Rc::new(move |_, _| {
+        let newer = Rc::new(RefCell::new(false));
+        let is_newer = newer.clone();
+        // the remote box is old at first, the local one is not
+        let wire = Wire::Fake(Rc::new(move |_, body| {
+            let local = body.contains(&LOCAL.to_string());
+            if local || *is_newer.borrow() {
+                return (200, r#"{"there":["a.rs","b.rs"]}"#.to_owned());
+            }
             *asks.borrow_mut() += 1;
             (404, String::new())
         }));
         let view = cx.new(|_| ()).entity_id();
-        cx.update(|cx| {
-            install(wire, cx);
-            on_screen(Some(Id(7)), Vec::new(), cx);
-        });
-        for word in ["a.rs", "b.rs"] {
-            assert!(!cx.update(|cx| is_there(view, word, cx)));
+        let is = |cx: &mut TestAppContext, sid: Sid, word: &str| {
+            cx.update(|cx| {
+                on_screen(Some(sid), Vec::new(), cx);
+                is_there(view, word, cx);
+            });
             cx.executor().advance_clock(TOGETHER);
             cx.run_until_parked();
-        }
+            cx.update(|cx| is_there(view, word, cx))
+        };
+        cx.update(|cx| install(wire, cx));
+        assert!(!is(cx, Id(7), "a.rs") && !is(cx, Id(7), "b.rs"));
+        assert_eq!(*asked.borrow(), 1);
+        assert!(is(cx, LOCAL, "a.rs"), "the other box is asked all the same");
+        assert!(!is(cx, Id(7), "b.rs"));
+        // its daemon was updated, which cuts the connection
+        *newer.borrow_mut() = true;
+        assert!(!is(cx, Id(7), "a.rs"));
+        cx.update(|cx| connected(BoxId::Remote, cx));
+        assert!(is(cx, Id(7), "a.rs"));
         assert_eq!(*asked.borrow(), 1);
     }
 }

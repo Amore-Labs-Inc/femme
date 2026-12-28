@@ -711,6 +711,9 @@ impl FemmeApp {
     /// start is asked again. The menu also checks the box's commit: a deploy restarts femmed, so the
     /// reconnect after a merge is when a new commit is there, and the updater starts at once.
     fn on_client_event(&mut self, net: &Entity<Net>, ev: &ClientEvent, cx: &mut Context<Self>) {
+        if matches!(ev.0, Event::Connected { .. }) {
+            crate::code::names::connected(ev.1, cx);
+        }
         if matches!((&ev.0, ev.1), (Event::Connected { .. }, BoxId::Remote)) {
             session::open_at_start(net, cx);
             self.menu.update(cx, |m, cx| m.check_updates(cx));

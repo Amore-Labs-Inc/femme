@@ -6,13 +6,17 @@ use femme_proto::rpc::{Req, Resp};
 use femme_proto::Sid;
 use gpui::{App, Entity, Task};
 
-use crate::net::Net;
+use crate::net::{BoxId, Net};
 
 /// How long a call may take; a `watch` is answered after 10 s at the latest.
 const LIMIT: Duration = Duration::from_secs(40);
 
 #[cfg(test)]
 pub(crate) type Said = std::rc::Rc<dyn Fn(&str, &str) -> (u16, String)>;
+
+/// The chat that runs on this machine, in tests.
+#[cfg(test)]
+pub(crate) const LOCAL: Sid = femme_proto::Id(77_000);
 
 #[derive(Clone)]
 pub(crate) enum Wire {
@@ -26,6 +30,18 @@ pub(crate) enum Wire {
 }
 
 impl Wire {
+    /// The box the chat `sid` runs on.
+    pub(crate) fn box_of(&self, sid: Sid, cx: &App) -> BoxId {
+        match self {
+            Wire::Nobody => BoxId::default(),
+            Wire::Net(net) => net.read(cx).model.box_of(sid),
+            #[cfg(test)]
+            Wire::Fake(_) if sid == LOCAL => BoxId::Local,
+            #[cfg(test)]
+            Wire::Fake(_) => BoxId::default(),
+        }
+    }
+
     /// Asks the box the chat `sid` runs on.
     pub(crate) fn ask(
         &self,
