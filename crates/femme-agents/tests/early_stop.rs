@@ -3,8 +3,8 @@
 //! twice.
 
 use femme_agents::{
-    agy::AgyDriver, claude::ClaudeDriver, codex::CodexDriver, pi::PiDriver, AgentEvent, Driver,
-    Launch, Out,
+    agy::AgyDriver, claude::ClaudeDriver, codex::CodexDriver, pi::PiDriver, AgentEvent, Attach,
+    Driver, Launch, Out,
 };
 use femme_proto::rpc::PromptHow::{self, InterruptThenSend, Queue, Steer};
 use femme_proto::state::ItemKind;
@@ -649,4 +649,42 @@ fn a_prompt_the_agent_runs_by_itself_keeps_its_message() {
             ["look at the build", "Loop tick", "look at the tests"]
         );
     }
+}
+
+/// A driver made after a daemon restart reads the turn again, with the prompt agy said back in it.
+#[test]
+fn a_prompt_said_back_is_one_message_after_a_restart_too() {
+    let mut r = Rig::new(Agy);
+    r.says("A", Queue);
+    let marker = r.id_of("_femme/mark");
+    let mut d: Box<dyn Driver> = Box::new(AgyDriver::new());
+    let attach = Attach {
+        agent_sid: Some("s".into()),
+        epoch: 1,
+        ..Default::default()
+    };
+    d.attach(&Launch::default(), &attach, &mut Out::default());
+    let update = |kind: &str, text: &str| {
+        json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s",
+        "update":{"sessionUpdate":kind,"content":{"type":"text","text":text}}}})
+    };
+    let lines = [
+        json!({"jsonrpc":"2.0","id":marker,"error":{"code":-32601,"message":"Method not found"}}),
+        update("user_message_chunk", "A"),
+        update("agent_message_chunk", "."),
+    ];
+    let mut ev = Vec::new();
+    for (at, line) in (0u64..).zip(lines) {
+        ev.extend(d.on_line(at * 1000, line.to_string().as_bytes(), &mut Out::default()));
+    }
+    let mine = |e: &&AgentEvent| {
+        matches!(
+            e,
+            AgentEvent::ItemCompleted {
+                kind: ItemKind::UserMessage,
+                ..
+            }
+        )
+    };
+    assert_eq!(ev.iter().filter(mine).count(), 1, "{ev:#?}");
 }

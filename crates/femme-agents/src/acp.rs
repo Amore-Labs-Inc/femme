@@ -374,7 +374,7 @@ impl<F: Flavor> AcpDriver<F> {
         let text = h.text.clone();
         self.said = false;
         self.cancels = 0;
-        self.asked = [self.asked[1].take(), Some(text.clone())];
+        self.remember(&text);
         let pid = self.send(out, "session/prompt", p, Req::Prompt(h));
         out.line(&json!({"jsonrpc": "2.0", "id": format!("{pid}:turn:{text}"), "method": MARK}));
     }
@@ -419,6 +419,14 @@ impl<F: Flavor> AcpDriver<F> {
             Some(pid) if !self.said => Stop::Early(pid),
             _ => Stop::Told,
         };
+    }
+
+    /// `text` is the last prompt written. A driver made after a daemon restart learns it from the
+    /// marker it replays.
+    fn remember(&mut self, text: &str) {
+        if self.asked[1].as_deref() != Some(text) {
+            self.asked = [self.asked[1].take(), Some(text.to_owned())];
+        }
     }
 
     /// agy now and then says a prompt back, also a stopped one when the next is already written. Its
@@ -492,6 +500,7 @@ impl<F: Flavor> AcpDriver<F> {
     /// The marker of the prompt `pid` was answered: its turn opens (unless content opened it) and
     /// the prompt's echo goes out.
     fn on_marker(&mut self, offset: u64, pid: &str, text: &str, ev: &mut Vec<AgentEvent>) {
+        self.remember(text);
         if self.done.iter().any(|d| d == pid) {
             return;
         }
