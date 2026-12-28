@@ -8,11 +8,12 @@ import 'package:femme_mobile/state/chat.dart';
 import 'package:femme_mobile/state/prefs.dart';
 import 'package:femme_mobile/ui/app.dart';
 import 'package:femme_mobile/ui/chat/composer.dart';
-import 'package:femme_mobile/ui/chat/look.dart';
 import 'package:femme_mobile/ui/chat/strips.dart';
 import 'package:femme_mobile/ui/chat/transcript.dart';
 import 'package:femme_mobile/ui/femme.dart';
 import 'package:femme_mobile/ui/theme.dart';
+import 'package:femme_mobile/ui/widgets.dart';
+import 'package:femme_mobile/ui/desk.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -161,6 +162,149 @@ void main() {
       // and the first answer is the deep fill with its own colour on it
       final first = t.widget<Text>(find.text('Monday 10:00').last);
       expect(first.style!.color!.toARGB32(), at(FemmeColors.onDeepC, b));
+    });
+
+    testWidgets('the other places are paper on the desk too (${b.name})', (
+      t,
+    ) async {
+      await show(t, made(others: 3), b);
+      for (final place in ['Chats', 'Box', 'Me']) {
+        await t.tap(find.byKey(ValueKey('place-$place')));
+        await t.pump(const Duration(milliseconds: 300));
+        await t.pump(const Duration(milliseconds: 300));
+        final page = find.byType(TabPage);
+        expect(page, findsOneWidget, reason: place);
+        int shown(Color c) =>
+            CupertinoDynamicColor.resolve(c, t.element(page)).toARGB32();
+        final ground = t.widget<CupertinoPageScaffold>(
+          find
+              .descendant(
+                of: page,
+                matching: find.byType(CupertinoPageScaffold),
+              )
+              .first,
+        );
+        expect(shown(ground.backgroundColor!), at(FemmeColors.deskC, b));
+        final sheet = t.widget<DecoratedSliver>(
+          find.descendant(of: page, matching: find.byType(DecoratedSliver)),
+        );
+        expect(
+          shown((sheet.decoration as BoxDecoration).color!),
+          at(FemmeColors.paperC, b),
+          reason: place,
+        );
+        // the line that says how the link does is read on the paper, not on the pink
+        expect(
+          find.descendant(
+            of: find.byType(SliverPaper),
+            matching: find.byKey(const ValueKey('link-line')),
+          ),
+          findsOneWidget,
+          reason: place,
+        );
+      }
+    });
+
+    testWidgets('a menu and a question that come up are paper (${b.name})', (
+      t,
+    ) async {
+      final done = <String>[];
+      await t.pumpWidget(
+        CupertinoApp(
+          theme: femmeTheme(b),
+          home: Builder(
+            builder: (context) => Column(
+              children: [
+                CupertinoButton(
+                  onPressed: () => showCupertinoModalPopup<void>(
+                    context: context,
+                    builder: (c) => MenuSheet(
+                      title: const Text('Which one'),
+                      actions: [
+                        MenuAction(
+                          isDestructiveAction: true,
+                          onPressed: () {
+                            done.add('gone');
+                            Navigator.pop(c);
+                          },
+                          child: const Text('Remove'),
+                        ),
+                      ],
+                      cancelButton: MenuAction(
+                        onPressed: () => Navigator.pop(c),
+                        child: const Text('Cancel'),
+                      ),
+                    ),
+                  ),
+                  child: const Text('menu'),
+                ),
+                CupertinoButton(
+                  onPressed: () => showCupertinoDialog<void>(
+                    context: context,
+                    builder: (c) => AskDialog(
+                      title: const Text('Sure?'),
+                      actions: [
+                        const AskAction(child: Text('Not now')),
+                        AskAction(
+                          onPressed: () {
+                            done.add('yes');
+                            Navigator.pop(c);
+                          },
+                          child: const Text('Yes'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  child: const Text('ask'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      Color ground(Finder of) => t
+          .widget<ColoredBox>(
+            find.descendant(of: of, matching: find.byType(ColoredBox)).first,
+          )
+          .color;
+      Color ink(String label) => t
+          .widget<DefaultTextStyle>(
+            find
+                .ancestor(
+                  of: find.text(label),
+                  matching: find.byType(DefaultTextStyle),
+                )
+                .first,
+          )
+          .style
+          .color!;
+
+      await t.tap(find.text('menu'));
+      await t.pumpAndSettle();
+      expect(
+        ground(find.byType(MenuSheet)).toARGB32(),
+        at(FemmeColors.paperC, b),
+      );
+      expect(ink('Remove').toARGB32(), at(FemmeColors.badC, b));
+      expect(ink('Which one').toARGB32(), at(FemmeColors.mutedC, b));
+      await t.tap(find.text('Remove'));
+      await t.pumpAndSettle();
+      expect(find.byType(MenuSheet), findsNothing);
+
+      await t.tap(find.text('ask'));
+      await t.pumpAndSettle();
+      expect(
+        ground(find.byType(AskDialog)).toARGB32(),
+        at(FemmeColors.paperC, b),
+      );
+      // an answer that cannot be given is quiet and does nothing
+      expect(ink('Not now').toARGB32(), at(FemmeColors.mutedC, b));
+      await t.tap(find.text('Not now'));
+      await t.pumpAndSettle();
+      expect(find.byType(AskDialog), findsOneWidget);
+      await t.tap(find.text('Yes'));
+      await t.pumpAndSettle();
+      expect(done, ['gone', 'yes']);
     });
   }
 }

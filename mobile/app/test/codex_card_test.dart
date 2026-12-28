@@ -6,6 +6,7 @@ import 'package:femme_mobile/state/prefs.dart';
 import 'package:femme_mobile/state/store.dart';
 import 'package:femme_mobile/ui/box/codex_accounts.dart';
 import 'package:femme_mobile/ui/femme.dart';
+import 'package:femme_mobile/ui/desk.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -157,7 +158,7 @@ void main() {
     final link = await _pump(t);
     await t.tap(find.text('Remove').last);
     await t.pump();
-    await t.tap(find.widgetWithText(CupertinoDialogAction, 'Remove'));
+    await t.tap(find.widgetWithText(AskAction, 'Remove'));
     await t.pump();
     await t.pump();
     final del = link.calls.where((c) => c.$1 == 'DELETE').single;

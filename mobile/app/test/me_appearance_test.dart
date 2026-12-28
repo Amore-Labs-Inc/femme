@@ -22,7 +22,10 @@ void main() {
     await t.pump();
     final picker = find.byKey(const ValueKey('appearance'));
     final screen = t.getSize(find.byType(MeTab)).width;
-    // the inset card (20 a side) less the row's own 16 a side
-    expect(t.getSize(picker).width, closeTo(screen - 2 * 20 - 2 * 16, 1));
+    // the sheet of paper (8 a side), the inset card (20) and the row's own 16
+    expect(
+      t.getSize(picker).width,
+      closeTo(screen - 2 * 8 - 2 * 20 - 2 * 16, 1),
+    );
   });
 }

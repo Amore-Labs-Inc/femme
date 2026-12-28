@@ -3,6 +3,7 @@ import 'package:femme_mobile/ui/box/app_delete.dart';
 import 'package:femme_mobile/ui/box/app_detail.dart';
 import 'package:femme_mobile/ui/box/app_env.dart';
 import 'package:femme_mobile/ui/box/app_pages.dart';
+import 'package:femme_mobile/ui/desk.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -72,13 +73,13 @@ void main() {
     await settle(t);
     expect(find.text('Stop shop?'), findsOneWidget);
     expect(box.writes, isEmpty);
-    await t.tap(find.widgetWithText(CupertinoDialogAction, 'Cancel'));
+    await t.tap(find.widgetWithText(AskAction, 'Cancel'));
     await settle(t);
     expect(box.writes, isEmpty);
 
     await t.tap(find.widgetWithText(CupertinoButton, 'Stop'));
     await settle(t);
-    await t.tap(find.widgetWithText(CupertinoDialogAction, 'Stop'));
+    await t.tap(find.widgetWithText(AskAction, 'Stop'));
     await settle(t);
     expect(box.writes, ['POST /api/apps/shop/action']);
     expect(box.sent['POST /api/apps/shop/action'], {'action': 'stop'});
@@ -94,7 +95,7 @@ void main() {
     await settle(t);
     expect(find.text('Deploy shop?'), findsOneWidget);
     expect(box.writes, isEmpty);
-    await t.tap(find.widgetWithText(CupertinoDialogAction, 'Cancel'));
+    await t.tap(find.widgetWithText(AskAction, 'Cancel'));
     await settle(t);
 
     await t.tap(find.widgetWithText(CupertinoButton, 'Restart'));
@@ -114,7 +115,7 @@ void main() {
     await settle(t);
     expect(find.text('Restart failed'), findsOneWidget);
     expect(find.text('hosta carries other apps'), findsOneWidget);
-    await t.tap(find.widgetWithText(CupertinoDialogAction, 'OK'));
+    await t.tap(find.widgetWithText(AskAction, 'OK'));
     await settle(t);
     await closeBox(t);
   });

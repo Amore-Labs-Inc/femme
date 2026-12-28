@@ -67,7 +67,7 @@ void main() {
   });
 
   for (final b in Brightness.values) {
-    testWidgets('a tab page is the wash of the desk all over ($b)', (t) async {
+    testWidgets('a tab page is the desk, its header too ($b)', (t) async {
       await t.pumpWidget(
         _app(
           const TabPage(title: 'Box', status: 'online', slivers: []),
@@ -75,8 +75,8 @@ void main() {
         ),
       );
       final want = b == Brightness.light
-          ? FemmeColors.washC.color
-          : FemmeColors.washC.darkColor;
+          ? FemmeColors.deskC.color
+          : FemmeColors.deskC.darkColor;
       final scaffold = t.widget<CupertinoPageScaffold>(
         find.byType(CupertinoPageScaffold),
       );
