@@ -211,9 +211,12 @@ pub(super) async fn line(root: &Path, args: &[&str]) -> Said<Option<String>> {
     Ok(Some(line).filter(|l| !l.is_empty()))
 }
 
-/// The trimmed answer of git in `root`, for the rest of the daemon. `None`: it said no; an error: it
-/// gave no answer (not started, or stopped at its time limit).
+/// The trimmed answer of git in `root`, for the rest of the daemon. `None`: it said no, or there is no
+/// such folder; an error: it gave no answer (not started, or stopped at its time limit).
 pub(crate) async fn ask(root: &Path, args: &[&str]) -> Said<Option<String>> {
+    if !root.is_dir() {
+        return Ok(None);
+    }
     let out = run(root, args, b"").await?;
     let said = String::from_utf8_lossy(&out.out).trim().to_owned();
     Ok((out.code == Some(0)).then_some(said))

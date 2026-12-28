@@ -129,13 +129,12 @@ pub(super) async fn verdict(app: &Arc<App>, req: &mut Req, name: &str, verdict: 
         Ok(p) => p,
         Err(r) => return r,
     };
-    let (cfg, dir) = (app.cfg().clone(), app.cfg().work_root().join(name));
-    let branch =
-        match blocking(move || git(&cfg, &dir, &["rev-parse", "--abbrev-ref", "HEAD"])).await {
-            Ok(Some(b)) => b,
-            Ok(None) => return err(400, "this session has no repo"),
-            Err(r) => return r,
-        };
+    let dir = app.cfg().work_root().join(name);
+    let branch = match ask_git(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await {
+        Ok(Some(b)) => b,
+        Ok(None) => return err(400, "this session has no repo"),
+        Err((status, why)) => return err(status, &why),
+    };
     let note = req
         .json(super::MAX_BODY)
         .await
@@ -187,12 +186,11 @@ async fn send(app: &Arc<App>, name: &str, pane: PaneRef, text: String) -> Respon
     if dir.join(".git").is_dir() && !text.starts_with("Push request") {
         text += " Do not commit or push: that comes as a separate push request.";
     }
-    let head = match blocking(move || git(&cfg, &dir, &["rev-parse", "HEAD"])).await {
-        Ok(h) => h,
-        Err(r) => return r,
-    };
-    if let Some(head) = head {
-        lock(&app.heads).insert(name.to_string(), head);
+    match ask_git(&dir, &["rev-parse", "HEAD"]).await {
+        Ok(Some(head)) => drop(lock(&app.heads).insert(name.to_string(), head)),
+        Ok(None) => {}
+        // unknown, as after a daemon restart: the HEAD of an earlier task is not this one's
+        Err(_) => drop(lock(&app.heads).remove(name)),
     }
     match app.core.prompt(&pane, &text).await {
         Ok(()) => {
@@ -244,7 +242,8 @@ async fn clone_state(dir: &Path) -> Option<[Option<String>; 5]> {
 /// What a task came to, for the caller: read off the clone's git state once Claude stopped.
 /// Pushed = clean tree with HEAD on its remote branch (a push moves origin/<branch> too, so no
 /// fetch) and HEAD moved since the task was sent (`before`; unknown after a daemon restart).
-/// Git is coding mode's: the clone's own filters and monitor are not run, and it has a time limit.
+/// Git is coding mode's: the clone's own filters and monitor are not run (a submodule's filters are),
+/// and it has a time limit.
 pub(super) async fn outcome(dir: &Path, before: Option<&str>, status: &str, name: &str) -> Value {
     let no = |m: &str| json!({"message": m, "pushed": false});
     match status {

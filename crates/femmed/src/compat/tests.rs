@@ -249,6 +249,15 @@ async fn outcome_runs_nothing_of_the_clone() {
     assert!(!ran.exists(), "a command of the clone ran");
 }
 
+/// From here on every git in the clone `dir` waits for somebody to write into a pipe.
+fn never_answers(dir: &std::path::Path) {
+    let pipe = dir.join("pipe");
+    let made = StdCommand::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let config = format!("[include]\n\tpath = {}\n", pipe.display());
+    fs::write(dir.join(".git/config"), config).unwrap();
+}
+
 /// A git that never answers is stopped, and nothing is said of changes it did not look at.
 #[tokio::test(start_paused = true)]
 async fn outcome_does_not_wait_for_ever() {
@@ -259,15 +268,7 @@ async fn outcome_does_not_wait_for_ever() {
         assert!(done.unwrap().success());
     };
     git(&["init", "-q"]);
-    let pipe = dir.join("pipe");
-    assert!(StdCommand::new("mkfifo")
-        .arg(&pipe)
-        .status()
-        .unwrap()
-        .success());
-    // every git here waits for somebody to write into it
-    let config = format!("[include]\n\tpath = {}\n", pipe.display());
-    fs::write(dir.join(".git/config"), config).unwrap();
+    never_answers(dir);
     let t0 = tokio::time::Instant::now();
     let v = agents::outcome(dir, None, "idle", "x").await;
     assert_eq!(v["message"], "finished: read the screen");
@@ -2344,6 +2345,29 @@ async fn a_turn_that_ends_while_the_agent_is_looked_at_is_done() {
 }
 
 const STOPPED: &str = "changes ready, not pushed to main: read the report, then POST /api/agents/instinct/push or /discard";
+
+/// A git that never answers holds up neither a message nor the ones after it, and a push says why not.
+#[tokio::test(start_paused = true)]
+async fn a_task_is_sent_past_a_git_that_never_answers() {
+    let h = setup();
+    let key = h.key("instinct").await;
+    let dir = h.clone_dir("instinct");
+    instinct_session(&h, "instinct", "7");
+    never_answers(&dir);
+    for text in ["one", "two"] {
+        let body = json!({ "text": text }).to_string();
+        let r = h.post("/api/agents/instinct", &body).bearer(&key);
+        assert_eq!(r.send().await.status, 200);
+        assert!(h.core.prompts().pop().unwrap().1.starts_with(text));
+    }
+    let r = h.post("/api/agents/instinct/push", "{}").bearer(&key);
+    let r = r.send().await;
+    assert_eq!(
+        (r.status, r.json()["error"].as_str()),
+        (500, Some("git took too long for this repository"))
+    );
+    assert_eq!(h.core.prompts().len(), 2, "no push request went in");
+}
 
 #[tokio::test]
 async fn a_task_goes_from_send_to_report_to_push() {
