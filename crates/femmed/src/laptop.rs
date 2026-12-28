@@ -105,9 +105,10 @@ fn sock(name: &str, usual: &str) -> anyhow::Result<String> {
 }
 
 /// Whether this chat runs on the laptop itself: in the daemon the app runs there, which names its
-/// socket to its chats.
-pub(crate) fn is_here() -> bool {
-    std::env::var("FEMME_SOCK").is_ok_and(|s| s.ends_with("/femme-local/femmed.sock"))
+/// socket to its chats. A machine that has a laptop is not it, though a `femmed local` may run there.
+pub(crate) async fn is_here() -> bool {
+    let local = std::env::var("FEMME_SOCK").is_ok_and(|s| s.ends_with("/femme-local/femmed.sock"));
+    local && !linked().await
 }
 
 /// Whether `s` means itself in a shell, quoted or not.

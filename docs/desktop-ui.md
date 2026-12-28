@@ -212,8 +212,7 @@ Keep it current: when your module's public API changes, edit your section in the
   back when it opens. `femmed wait` sits out a restart; after 15 seconds it says that FEMME on the
   laptop was closed and ends with exit code 1, and run again later it finds the answer. A chat that
   has a question or needs a permission shows it with its choices in `femmed wait` and `read`: you
-  answer it in the app, or another chat takes it back with `femmed stop` and answers with
-  `femmed send`. Code: `crates/femmed/src/laptop.rs`.
+  answer it in the app. Code: `crates/femmed/src/laptop.rs`.
 - **Several chats on screen**: drag a chat's row from the sidebar onto the centre and it opens
   beside the one shown, in a tile of its own: its name and model tile, its transcript, its own
   composer (`app/split.rs`). While it is dragged a chip follows the pointer and the centre is

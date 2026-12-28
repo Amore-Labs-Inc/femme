@@ -405,6 +405,20 @@ fn a_laptop_that_cannot_be_reached_is_an_error_and_nothing_starts_here() {
 
     std::fs::write(two.flag("away"), "").unwrap();
     refuses(&two, "the laptop does not answer", &spawn);
+    // nor from a `femmed local` on the box in its usual folder, whose socket ends as the laptop's
+    let usual = two.home("box").join("x/femme-local");
+    std::fs::create_dir(two.home("box").join("x")).unwrap();
+    std::os::unix::fs::symlink(two.state("box"), &usual).unwrap();
+    let mut cmd = two.command("box", &two.manager.0, &spawn);
+    let o = cmd
+        .env("FEMME_SOCK", usual.join("femmed.sock"))
+        .output()
+        .unwrap();
+    let why = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(
+        !o.status.success() && why.contains("does not answer"),
+        "{why}"
+    );
     refuses(&two, "the laptop does not answer", &["read", &id]);
     refuses(&two, "the laptop does not answer", &["wait", &id]);
     let list = two.ok("box", &["chats"]);
@@ -619,7 +633,7 @@ fn a_worker_that_asks_shows_its_manager_the_question() {
         assert!(shown.contains("it waits for an answer"), "{shown}");
     }
     assert!(two.ok("box", &["chats"]).contains("Blocked"));
-    // the way it names works
+    // stopped, it takes messages again
     two.ok("box", &["stop", &id]);
     two.until("the question is taken back", || {
         two.run("box", &["send", &id, "take b"]).status.success()

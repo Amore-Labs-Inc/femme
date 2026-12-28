@@ -76,7 +76,7 @@ pub async fn spawn(
     task: String,
 ) -> anyhow::Result<String> {
     // on the laptop itself, here is there
-    let local = local && !laptop::is_here();
+    let local = local && !laptop::is_here().await;
     let specs = names
         .iter()
         .map(|n| models::resolve(n, effort.as_deref()))
@@ -181,8 +181,8 @@ fn local_note(parent: &str) -> String {
 pub async fn chat(tool: &str, mut args: Value) -> anyhow::Result<String> {
     let srv = crate::mcp::connect("femmed chat").await;
     // an agent on the laptop works on while the app, and its daemon with it, is closed
-    let closed = tool == "send_message" && laptop::is_here();
-    let srv = srv.map_err(|e| if closed { laptop::back::closed() } else { e })?;
+    let on_laptop = tool == "send_message" && laptop::is_here().await;
+    let srv = srv.map_err(|e| if on_laptop { laptop::back::closed() } else { e })?;
     let mut parent = None;
     if tool == "list_chats" {
         let here = srv.call(tool, &args).await?;
@@ -205,7 +205,7 @@ pub async fn chat(tool: &str, mut args: Value) -> anyhow::Result<String> {
     }
     let chat = args["chat"].as_str().unwrap_or_default();
     let here = srv.has(chat).await;
-    if let Some(parent) = parent.filter(|_| !here && laptop::is_here()) {
+    if let Some(parent) = parent.filter(|_| !here && on_laptop) {
         // one that a chat here started has its parent here
         if srv.session(parent).await.is_none() {
             return laptop::back::send(parent, chat, &args).await;
@@ -295,16 +295,14 @@ pub(crate) async fn text(client: &Client, item: &Item) -> String {
         .unwrap_or_else(|| item.preview.clone())
 }
 
-/// A question as the one who reads it from another chat needs it: its choices, and while it waits,
-/// how it is answered.
+/// A question as the one who reads it from another chat needs it: its choices, and that it waits.
 pub(crate) async fn asked(client: &Client, item: &Item) -> String {
     let body = body(client, item).await;
     let q = crate::headless::question_lines(item, &body.unwrap_or(Value::Null));
     match item.status {
-        ItemStatus::Pending => format!(
-            "{q}\n(it waits for an answer, which the user gives in the FEMME app. To answer it from another \
-             chat: `femmed stop <chat>`, then `femmed send <chat> \"<answer>\"`)"
-        ),
+        ItemStatus::Pending => {
+            format!("{q}\n(it waits for an answer, which the user gives in the FEMME app)")
+        }
         _ => q,
     }
 }
