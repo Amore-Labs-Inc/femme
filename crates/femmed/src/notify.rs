@@ -327,6 +327,8 @@ pub struct Notifier {
     late_for: (Duration, Duration),
     /// When a chat's `asks you` last went out that the user has not looked at.
     asked: Arc<Mutex<HashMap<Sid, Instant>>>,
+    /// When the user last looked at a chat or wrote in it. Only changed under `asked`'s lock.
+    seen: Arc<Mutex<HashMap<Sid, Instant>>>,
     missed: Arc<Mutex<missed::Missed>>,
     pause: missed::Pause,
 }
@@ -351,6 +353,7 @@ impl Notifier {
             late: Arc::default(),
             late_for: (LATE, Duration::from_secs(1)),
             asked: Arc::default(),
+            seen: Arc::default(),
             missed: Arc::default(),
             pause: missed::PAUSE,
         }
@@ -421,8 +424,28 @@ impl Notifier {
 
     /// The user has seen what chat `sid` asked.
     fn looked(&self, sid: Sid) {
-        self.asked.lock().unwrap().remove(&sid);
+        {
+            let mut asked = self.asked.lock().unwrap();
+            asked.remove(&sid);
+            self.seen.lock().unwrap().insert(sid, Instant::now());
+        }
         self.missed.lock().unwrap().forget(sid);
+    }
+
+    /// Whether the user has seen chat `sid` since its question was pushed at `began`. ntfy's word on
+    /// the push may come after their answer.
+    fn seen_since(&self, sid: Sid, began: Instant) -> bool {
+        let seen = self.seen.lock().unwrap().get(&sid).copied();
+        seen.is_some_and(|t| t >= began)
+    }
+
+    /// The question of chat `sid`, pushed at `began`, holds back its next ones from now on, unless the
+    /// user has seen it meanwhile.
+    fn stands(&self, sid: Sid, began: Instant) {
+        let mut asked = self.asked.lock().unwrap();
+        if !self.seen_since(sid, began) {
+            asked.insert(sid, Instant::now());
+        }
     }
 
     /// Whether chat `sid` was pushed as `asks you` a while ago and the user has not looked since.
@@ -808,16 +831,16 @@ impl Notifier {
     fn ask(&self, out: Out, question: Standing, label: String) {
         let (client, base, again) = (self.client.clone(), self.base.clone(), self.again.clone());
         let me = self.clone();
-        let asked = move |q: &Standing| {
-            if q.attention != Attention::Blocked {
-                me.asked.lock().unwrap().insert(q.sid, Instant::now());
-            }
-        };
-        let me = self.clone();
+        let began = Instant::now();
         tokio::spawn(async move {
+            // a chat that is blocked may ask again
+            let asked = |q: &Standing| {
+                if q.attention != Attention::Blocked {
+                    me.stands(q.sid, began);
+                }
+            };
             let phone = out.click.is_some().then_some(out.topic.as_str());
             let body = out.body();
-            let began = Instant::now();
             // an attempt ntfy may have taken without our hearing of it
             let mut unclear = false;
             let mut waits = again.into_iter();
@@ -832,7 +855,10 @@ impl Notifier {
                         Outcome::Taken => return asked(&question),
                         Outcome::DayOver => {
                             asked(&question);
-                            return me.missed(question.sid, &label, question.attention);
+                            if !me.seen_since(question.sid, began) {
+                                me.missed(question.sid, &label, question.attention);
+                            }
+                            return;
                         }
                         Outcome::Refused => return,
                         Outcome::Unclear => unclear = true,
@@ -1605,6 +1631,36 @@ pub(crate) mod tests {
         *n.asked.lock().unwrap().get_mut(&ID).unwrap() -= ASKED_FOR;
         asks(&n, ID, "docs");
         assert_eq!(told(), asked);
+    }
+
+    /// The user answers while the push is under way, before ntfy's word on it is back: the chat's next
+    /// question is not held back as one they have not looked at.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_question_answered_before_ntfy_took_it_does_not_silence_the_next() {
+        let (tx, rx) = mpsc::channel();
+        let (go, wait) = mpsc::channel::<()>();
+        let n = Notifier::new(Some("owner".into())).with_base(stub_by(move |_, body| {
+            let _ = tx.send(body["message"].as_str().unwrap().to_owned());
+            let _ = wait.recv();
+            Some((200, String::new()))
+        }));
+        let told = || rx.recv_timeout(Duration::from_secs(5)).ok();
+        let heard = || {
+            go.send(()).unwrap();
+            // the notifier hears of it a moment after the server has said it
+            std::thread::sleep(Duration::from_millis(300));
+        };
+        let asked = Some("asks you (docs)".to_owned());
+        asks(&n, ID, "docs");
+        assert_eq!(told(), asked);
+        n.answered(ID);
+        heard();
+        asks(&n, ID, "docs");
+        assert_eq!(told(), asked, "the first one was answered");
+        // this one is not
+        heard();
+        asks(&n, ID, "docs");
+        assert_eq!(rx.recv_timeout(Duration::from_millis(700)).ok(), None);
     }
 
     /// An ntfy whose day is used up until `new` says so, and says it starts `at`. Out of the
