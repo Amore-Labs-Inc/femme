@@ -302,6 +302,10 @@ impl Actor {
             return;
         };
         r.resume = true;
+        // its end closes what was open, too: a stop now would be for the step on its way
+        if !self.turn {
+            return;
+        }
         if let Err(e) = self.driver.interrupt(&mut self.out) {
             tracing::warn!(sid = %self.sid, %e, "a turn that began on Haiku was not stopped");
         }

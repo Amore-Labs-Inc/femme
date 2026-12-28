@@ -779,6 +779,8 @@ struct Actor {
     stop_again_at: Option<Instant>,
     /// The agent is on Haiku and nobody asked for it ([`Actor::takes_model`]).
     astray: bool,
+    /// A turn runs: not only a message on its way, which makes the driver's status Working too.
+    turn: bool,
     /// The turn that runs began by itself (a background task ended, a scheduled fire).
     unasked: bool,
     /// The user asked for Haiku; the agent has not said yet that it is on it.
@@ -954,6 +956,7 @@ impl Actor {
             stopped: false,
             stop_again_at: None,
             astray: false,
+            turn: false,
             unasked: false,
             haiku_asked: false,
             reconnecting: false,
@@ -2507,6 +2510,7 @@ impl Actor {
                 d.org.came_back(self.sid);
             }
         }
+        self.turn = (self.turn || f.turn_started) && !f.turn_ended;
         if f.turn_started {
             // the one that begins may be the one the user stopped before it did
             self.stopped = self.driver.stopping();
@@ -6083,7 +6087,7 @@ mod tests {
         rig
     }
 
-    /// Codex prints `v`.
+    /// The agent prints `v`.
     async fn says(rig: &mut Rig, v: Value) {
         let line = v.to_string();
         let events = rig.a.driver.on_line(0, line.as_bytes(), &mut rig.a.out);
@@ -7836,6 +7840,86 @@ mod tests {
         assert_eq!(given(&rig), ["/compact", "held"]);
         assert!(rig.a.resend.is_empty());
         assert_eq!(rig.item(&held.item_id).status, ItemStatus::Pending);
+    }
+
+    /// What the agent of `rig` was given: its lines.
+    fn given(rig: &Rig) -> String {
+        let writes = rig.fake.asked().into_iter().filter_map(|r| match r {
+            HolderReq::AgentWrite(b) => Some(b),
+            _ => None,
+        });
+        String::from_utf8(writes.flatten().collect()).unwrap()
+    }
+
+    fn stops(rig: &Rig) -> usize {
+        given(rig).matches(r#""subtype":"interrupt""#).count()
+    }
+
+    /// A Claude chat in a compaction on Haiku whose `step` is written and has not begun: its uuid.
+    async fn at_step(step: Step, id: Option<String>) -> (Rig, Value) {
+        let mut rig = Rig::new(Mode::Headless).await;
+        rig.row();
+        rig.a.spawn_process(&rig.d, None).await.unwrap();
+        rig.a.live = true;
+        says(&mut rig, json!({"type": "control_response", "response": {"subtype": "success", "request_id": "femme-init", "response": {}}})).await;
+        let before = match step {
+            Step::Restoring => Step::Compacting,
+            Step::Compacting => Step::Effort,
+            _ => Step::Stopping,
+        };
+        rig.a.recompact = Some(Recompact {
+            step: before,
+            model: None,
+            effort: Some("high".into()),
+            command: "/compact".into(),
+            id,
+            resume: true,
+            compacted: false,
+        });
+        rig.a.recompact_step(&rig.d).await;
+        assert_eq!(rig.a.recompact.as_ref().unwrap().step, step);
+        let all = given(&rig);
+        let mut lines = all
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap());
+        let last = lines.rfind(|v| v["type"] == "user").unwrap();
+        (rig, last["uuid"].clone())
+    }
+
+    async fn begins(rig: &mut Rig, uuid: &Value) {
+        for state in ["queued", "started"] {
+            says(
+                rig,
+                json!({"type": "command_lifecycle", "command_uuid": uuid, "state": state}),
+            )
+            .await;
+        }
+    }
+
+    /// A turn nobody asked for begins before the `/compact` that is on its way. It is stopped, its
+    /// open block is closed by its result, and that does not stop the `/compact`.
+    #[tokio::test]
+    async fn the_end_of_a_stopped_turn_does_not_stop_the_compaction_after_it() {
+        let (mut rig, uuid) = at_step(Step::Compacting, None).await;
+        let event =
+            |e: Value| json!({"type": "stream_event", "event": e, "parent_tool_use_id": null});
+        for e in [
+            json!({"type": "message_start", "message": {"id": "m1", "model": "claude-haiku-5-5", "usage": {}}}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "so"}}),
+        ] {
+            says(&mut rig, event(e)).await;
+        }
+        assert_eq!(stops(&rig), 1, "it would work on Haiku");
+        says(
+            &mut rig,
+            json!({"type": "result", "subtype": "error_during_execution", "is_error": true}),
+        )
+        .await;
+        assert!(!rig.a.driver.stopping());
+        begins(&mut rig, &uuid).await;
+        assert_eq!(stops(&rig), 1, "the compaction was stopped");
+        assert!(rig.a.recompact.as_ref().unwrap().resume);
     }
 
     #[tokio::test]
