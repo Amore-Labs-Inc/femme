@@ -85,6 +85,12 @@
     }
   },
   {
+    "Context": {
+      "used": 1020,
+      "window": 128000
+    }
+  },
+  {
     "ItemCompleted": {
       "id": "o17016",
       "kind": "UserMessage",
@@ -115,6 +121,12 @@
       "body": {
         "text": "FOLLOWUP"
       }
+    }
+  },
+  {
+    "Context": {
+      "used": 1040,
+      "window": 128000
     }
   },
   {

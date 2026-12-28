@@ -72,6 +72,12 @@
     }
   },
   {
+    "Context": {
+      "used": 1020,
+      "window": 128000
+    }
+  },
+  {
     "TurnEnded": {
       "stop": "EndTurn",
       "usage": {
@@ -153,6 +159,12 @@
       "body": {
         "text": "ok"
       }
+    }
+  },
+  {
+    "Context": {
+      "used": 1040,
+      "window": 128000
     }
   },
   {

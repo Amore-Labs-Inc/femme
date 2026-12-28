@@ -43,6 +43,12 @@
     }
   },
   {
+    "Context": {
+      "used": 1020,
+      "window": 128000
+    }
+  },
+  {
     "QuestionAsked": {
       "item_id": "63dce6fd-dc6c-4529-945d-2c3bbf9648ea",
       "q": {
@@ -129,6 +135,12 @@
       "body": {
         "text": "You picked blue."
       }
+    }
+  },
+  {
+    "Context": {
+      "used": 1040,
+      "window": 128000
     }
   },
   {

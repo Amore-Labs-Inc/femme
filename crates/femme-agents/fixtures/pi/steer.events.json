@@ -109,6 +109,12 @@
     }
   },
   {
+    "Context": {
+      "used": 1020,
+      "window": 128000
+    }
+  },
+  {
     "ItemCompleted": {
       "id": "o18038",
       "kind": "UserMessage",
@@ -139,6 +145,12 @@
       "body": {
         "text": "STEERED"
       }
+    }
+  },
+  {
+    "Context": {
+      "used": 1040,
+      "window": 128000
     }
   },
   {

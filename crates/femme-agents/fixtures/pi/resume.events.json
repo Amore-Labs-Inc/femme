@@ -43,6 +43,12 @@
     }
   },
   {
+    "Context": {
+      "used": 1040,
+      "window": 128000
+    }
+  },
+  {
     "TurnEnded": {
       "stop": "EndTurn",
       "usage": {

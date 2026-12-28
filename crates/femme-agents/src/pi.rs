@@ -70,8 +70,8 @@
 //! # Daemon restart (re-attach)
 //!
 //! The daemon calls [`Driver::attach`] on a fresh driver and replays the spool. `attach` hands over
-//! the committed offset, the session id and model (pi says neither again on its own; without a
-//! session id the driver asks `get_state`), and the answers given to dialogs. Pi never echoes an
+//! the committed offset, the session id and model (pi says neither again on its own, nor the model's
+//! window: the driver asks `get_state`), and the answers given to dialogs. Pi never echoes an
 //! answer, so a replay from before one meets the dialog again: a dialog whose id is among the
 //! answers is not asked again (no `QuestionAsked`, no `Blocked`) and [`Driver::answer`] refuses it;
 //! [`Driver::pending_answers`] lists the answers a replay from [`Driver::resume_offset`] can still
@@ -114,7 +114,9 @@ pub struct PiDriver {
     announced: bool,
     /// A `compact` command (a typed `/compact`) is running: pi answers it once it is done.
     compacting: bool,
-    /// Its text, until pi says it began.
+    /// The model's context window, as pi has it.
+    window: Option<u64>,
+    /// The text of a typed `/compact`, until pi says it began.
     compact_typed: Option<String>,
     /// A `compaction_end` came since it was sent.
     compact_told: bool,
@@ -397,6 +399,7 @@ impl PiDriver {
                 self.flush(out);
             }
             "set_model" if ok => {
+                self.learn_window(data);
                 if let Some(m) = model_name(data) {
                     self.model = Some(m.clone());
                     ev.push(AgentEvent::ModelChanged(m));
@@ -438,6 +441,7 @@ impl PiDriver {
 
     fn on_state(&mut self, data: &Value, ev: &mut Vec<AgentEvent>) {
         let sid = str_of(data, "sessionId");
+        self.learn_window(&data["model"]);
         let model = model_name(&data["model"]);
         if !sid.is_empty() && (!self.started || self.sid.as_deref() != Some(sid)) {
             self.started = true;
@@ -674,6 +678,16 @@ impl PiDriver {
             t.output = t.output.saturating_add(num(&u["output"]));
             t.cache_read = t.cache_read.saturating_add(num(&u["cacheRead"]));
             t.cache_write = t.cache_write.saturating_add(num(&u["cacheWrite"]));
+            // what this call read is the conversation so far; a failed one read nothing
+            let used = ["input", "cacheRead", "cacheWrite"].map(|k| num(&u[k]));
+            let used = used.iter().fold(0u64, |a, n| a.saturating_add(*n));
+            if used > 0 {
+                ev.push(AgentEvent::Context {
+                    used,
+                    window: self.window,
+                    compact_at: None,
+                });
+            }
         }
         self.turn.stop = Some(stop);
         self.turn.saw(
@@ -686,6 +700,10 @@ impl PiDriver {
         self.msg = None;
         self.blocks.clear();
         self.msg_tools.clear();
+    }
+
+    fn learn_window(&mut self, model: &Value) {
+        self.window = model["contextWindow"].as_u64().filter(|w| *w > 0);
     }
 
     // -- tools ----------------------------------------------------------------------------------
@@ -1016,8 +1034,9 @@ impl Driver for PiDriver {
         self.send(out, json!({"type": "get_state"}));
     }
 
-    /// Re-attach (see the module docs). Pi says its session id and model only when asked, so a
-    /// driver that was not given them asks `get_state`; its answer becomes `Started`.
+    /// Re-attach (see the module docs). Pi says its session id, its model and that model's window only
+    /// when asked: the driver asks `get_state`, whose answer becomes `Started` when it was not given
+    /// the first two.
     fn attach(&mut self, _l: &Launch, a: &Attach, out: &mut Out) {
         self.epoch = a.epoch.max(1);
         self.off.start_at(a.resume_offset);
@@ -1033,9 +1052,7 @@ impl Driver for PiDriver {
             .iter()
             .map(|(id, ans)| (id.clone(), (a.resume_offset, ans.clone())))
             .collect();
-        if a.agent_sid.is_none() {
-            self.send(out, json!({"type": "get_state"}));
-        }
+        self.send(out, json!({"type": "get_state"}));
     }
 
     fn on_line(&mut self, offset: u64, line: &[u8], out: &mut Out) -> Vec<AgentEvent> {

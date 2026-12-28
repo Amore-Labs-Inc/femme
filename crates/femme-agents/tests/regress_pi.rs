@@ -624,7 +624,8 @@ mod new_api {
             d.answer("q1", &Answer::Option(1), &mut out),
             Err(Error::UnknownRequest(_))
         ));
-        assert!(out.stdin.is_empty());
+        let w = written(&mut out);
+        assert!(w.iter().all(|w| w["type"] == "get_state"), "{w:?}");
         assert_eq!(
             d.pending_answers().len(),
             1,
@@ -679,14 +680,32 @@ mod new_api {
     // ---- findings 7 and 8 ---------------------------------------------------------------------
 
     /// `attach` hands over the offset, the session id and the model. Pi says neither again on its
-    /// own, so without a session id the driver asks `get_state` (its answer is `Started`), with one
-    /// it asks nothing and a bare model id still completes into `provider/id`.
+    /// own, nor the model's window, so the driver asks `get_state`: its answer is `Started` when no
+    /// session id was given, else nothing new. A bare model id still completes into `provider/id`.
     #[test]
     fn attach_carries_the_session_and_the_model() {
         let (mut d, mut out) = attached(4096, Some("s1"), vec![], 1);
         assert_eq!(d.resume_offset(), 4096);
         assert_eq!(d.agent_session_id(), Some("s1"));
-        assert!(out.stdin.is_empty());
+        let w = written(&mut out);
+        assert_eq!((w.len(), w[0]["type"].as_str()), (1, Some("get_state")));
+        let answer = json!({"id": w[0]["id"], "type": "response", "command": "get_state",
+            "success": true, "data": {"sessionId": "s1",
+            "model": {"provider": "mock", "id": "mock-a", "contextWindow": 128_000}}});
+        let ev = d.on_line(4096, answer.to_string().as_bytes(), &mut out);
+        assert!(
+            !ev.iter().any(|e| matches!(e, AgentEvent::Started { .. })),
+            "{ev:?}"
+        );
+        let call = json!({"type": "message_end", "message": {"role": "assistant", "content": [],
+            "stopReason": "stop", "usage": {"input": 1000, "cacheRead": 200, "output": 5}}});
+        let ev = d.on_line(5000, call.to_string().as_bytes(), &mut out);
+        let context = AgentEvent::Context {
+            used: 1200,
+            window: Some(128_000),
+            compact_at: None,
+        };
+        assert!(ev.contains(&context), "{ev:?}");
         d.set_model("mock-b", &mut out).unwrap();
         let w = written(&mut out);
         assert_eq!(

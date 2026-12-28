@@ -609,6 +609,8 @@ when no end comes. Nothing in the daemon reads those words. Tests: `tests/compac
 - Codex: `/compact` as a prompt is text for the model. `thread/compact/start {threadId}` answers at
   once with nothing; `turn/started`, the item, the count and `turn/completed` follow, with no
   `userMessage`: the driver says the typed message itself.
+- pi: the context bar is the last call's `usage` (input and both cache counts) against
+  `model.contextWindow` of `get_state`.
 - pi: a typed compaction runs outside `agent_start`…`agent_settled`; the driver makes a turn of it. A
   refused one says so twice (`compaction_end` and the response): said once.
 - Antigravity: the call that writes the summary is counted (`usage_update`) with no text or thought

@@ -257,12 +257,23 @@ fn check_invariants(case: &str, events: &[AgentEvent]) {
 }
 
 /// A fresh driver replaying from `resume_offset()` (daemon restart at any line) produces the same
-/// events afterwards as the driver that saw everything; replay never writes to stdin.
+/// events afterwards as the driver that saw everything; replay never writes to stdin. Only the window
+/// is pi's to say again: until then the chat keeps the one it has.
 #[test]
 fn restart_at_every_line_replays_the_same() {
     let not_started = |evs: Vec<AgentEvent>| -> Vec<AgentEvent> {
         evs.into_iter()
             .filter(|e| !matches!(e, AgentEvent::Started { .. }))
+            .map(|e| match e {
+                AgentEvent::Context {
+                    used, compact_at, ..
+                } => AgentEvent::Context {
+                    used,
+                    window: None,
+                    compact_at,
+                },
+                e => e,
+            })
             .collect()
     };
     for case in CASES {
