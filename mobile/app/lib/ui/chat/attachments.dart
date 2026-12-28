@@ -16,7 +16,6 @@ import '../../net/link.dart';
 import '../../net/rpc.dart';
 import '../../state/chat.dart';
 import '../../state/store.dart';
-import '../keyboard.dart';
 import '../media/actions.dart';
 import '../media/lightbox.dart';
 import '../media/sniff.dart';
@@ -266,7 +265,6 @@ Future<List<String>> pickInto(
     markUsed(context, 'attach from: $source');
   }
   final notes = <String>[];
-  KeepsKeyboard.isCovered.value = true;
   try {
     final picked = <(String, Uint8List)>[];
     switch (source) {
@@ -295,8 +293,6 @@ Future<List<String>> pickInto(
     }
   } catch (e) {
     notes.add('could not pick: $e');
-  } finally {
-    KeepsKeyboard.isCovered.value = false;
   }
   return notes;
 }

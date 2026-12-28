@@ -75,7 +75,7 @@ class _NotePageState extends State<NotePage> {
   /// The rev of the note whose words are on show. A higher one that is known has more to show:
   /// it came while a word was being composed, or while something typed was not sent yet.
   int _rev = 0;
-  late int _era = _notes.era;
+  late int _era;
 
   /// Runs while he types, and then has the words put in that waited for it.
   Timer? _typing;
@@ -91,6 +91,7 @@ class _NotePageState extends State<NotePage> {
   @override
   void initState() {
     super.initState();
+    _era = _notes.era;
     _notes.show(widget.id, _onNote);
     _focus.addListener(_redraw);
     final d = _notes.draft(widget.id);

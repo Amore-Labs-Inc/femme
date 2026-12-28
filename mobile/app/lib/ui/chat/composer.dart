@@ -8,7 +8,6 @@ import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
 
-import '../keyboard.dart';
 import '../../net/link.dart';
 import '../../net/models.dart' hide Row;
 import '../../net/rpc.dart';
@@ -594,7 +593,7 @@ class _ComposerState extends State<Composer> {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      KeepsKeyboard(focus: _focus, child: field),
+                      field,
                       const SizedBox(height: 6),
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.end,

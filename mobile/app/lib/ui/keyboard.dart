@@ -11,10 +11,6 @@ class KeepsKeyboard extends StatefulWidget {
   final FocusNode focus;
   final Widget child;
 
-  /// A page of the phone's own lies over the app (the file picker), and a keyboard that comes up
-  /// is for the search there.
-  static final isCovered = ValueNotifier(false);
-
   @override
   State<KeepsKeyboard> createState() => _KeepsKeyboardState();
 }
@@ -24,14 +20,13 @@ class _KeepsKeyboardState extends State<KeepsKeyboard>
   double _height = 0;
 
   /// The field lost the keyboard while its page was on top, and no other has been since: a page
-  /// or sheet over it may bring up a keyboard for a field of its own, or of a file picker.
+  /// or sheet over it may bring up a keyboard for a field of its own.
   bool _lost = false;
 
   @override
   void initState() {
     super.initState();
     widget.focus.addListener(_onFocus);
-    KeepsKeyboard.isCovered.addListener(_onCover);
     WidgetsBinding.instance.addObserver(this);
   }
 
@@ -53,7 +48,6 @@ class _KeepsKeyboardState extends State<KeepsKeyboard>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    KeepsKeyboard.isCovered.removeListener(_onCover);
     widget.focus.removeListener(_onFocus);
     super.dispose();
   }
@@ -69,12 +63,12 @@ class _KeepsKeyboardState extends State<KeepsKeyboard>
     if (_height > was) _take();
   }
 
-  void _onCover() {
-    if (_height > 0) _take();
-  }
-
   void _take() {
-    if (_lost && !KeepsKeyboard.isCovered.value) widget.focus.requestFocus();
+    if (!_lost) return;
+    // it came up for another field
+    final other = FocusManager.instance.primaryFocus?.context;
+    if (other?.findAncestorWidgetOfExactType<EditableText>() != null) return;
+    widget.focus.requestFocus();
   }
 
   @override

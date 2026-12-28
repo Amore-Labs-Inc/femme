@@ -48,15 +48,35 @@ void main() {
     expect(find.text('still here'), findsOneWidget);
   });
 
-  testWidgets('the search of a file picker gets its own keyboard', (t) async {
-    final focus = await show(t);
-    KeepsKeyboard.isCovered.value = true;
-    await dialog(t);
-    expect(focus.hasFocus, isFalse);
-    // picked: iOS brings the keyboard back for the field
-    KeepsKeyboard.isCovered.value = false;
+  testWidgets('a keyboard for another field stays with that', (t) async {
+    addTearDown(t.view.reset);
+    final (own, other) = (FocusNode(), FocusNode());
+    addTearDown(own.dispose);
+    addTearDown(other.dispose);
+    await t.pumpWidget(
+      CupertinoApp(
+        home: CupertinoPageScaffold(
+          child: Column(
+            children: [
+              KeepsKeyboard(
+                focus: own,
+                child: CupertinoTextField(focusNode: own),
+              ),
+              CupertinoTextField(focusNode: other),
+            ],
+          ),
+        ),
+      ),
+    );
+    own.requestFocus();
     await t.pump();
-    expect(focus.hasFocus, isTrue);
+    own.unfocus();
+    await t.pump();
+    other.requestFocus();
+    await t.pump();
+    t.view.viewInsets = up;
+    await t.pump();
+    expect([own.hasFocus, other.hasFocus], [false, true]);
   });
 
   testWidgets('a field of a page over it keeps the keyboard', (t) async {
