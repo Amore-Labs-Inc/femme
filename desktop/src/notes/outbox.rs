@@ -76,11 +76,56 @@ pub struct Outbox {
 }
 
 impl Outbox {
-    /// The outbox kept in `file`, with what is still in there.
+    /// The outbox kept in `file`, with what is still in there. A file with something in it that does not
+    /// read is put aside as it is, and the notes that do read go on.
     pub fn open(file: Option<PathBuf>) -> Self {
-        let read = |f: &Path| serde_json::from_slice(&std::fs::read(f).ok()?).ok();
-        let drafts = file.as_deref().and_then(read).unwrap_or_default();
-        Outbox { file, drafts }
+        let bytes = file.as_deref().map(std::fs::read);
+        let bytes = match bytes {
+            Some(Ok(bytes)) => bytes,
+            Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Vec::new(),
+            _ => {
+                return Outbox {
+                    file,
+                    ..Outbox::default()
+                }
+            }
+        };
+        let all: Option<BTreeMap<String, serde_json::Value>> = serde_json::from_slice(&bytes).ok();
+        let mut whole = all.is_some();
+        let mut drafts = BTreeMap::new();
+        for (id, v) in all.unwrap_or_default() {
+            match serde_json::from_value::<Draft>(v) {
+                Ok(mut d) => {
+                    // A call may have been on its way when the app ended: look before saving over it.
+                    d.unsure |= !d.tried.is_empty();
+                    drafts.insert(id, d);
+                }
+                Err(_) => whole = false,
+            }
+        }
+        let out = Outbox { file, drafts };
+        if !whole {
+            if let Err(e) = out.set_aside() {
+                eprintln!("femme-desktop: a bad file of unsaved notes stays where it is: {e}");
+            }
+        }
+        out
+    }
+
+    /// Moves the file out of the way of the next [`Outbox::keep`], and writes what could be read of it.
+    fn set_aside(&self) -> std::io::Result<()> {
+        let Some(file) = &self.file else {
+            return Ok(());
+        };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let aside = format!("bad-{}.json", now.unwrap_or_default().as_millis());
+        std::fs::rename(file, file.with_extension(aside))?;
+        self.keep()
+    }
+
+    /// The notes the daemon has none of yet, by their id.
+    pub fn unmade(&self) -> impl Iterator<Item = (&String, &Draft)> {
+        self.drafts.iter().filter(|(_, d)| d.base.is_none())
     }
 
     pub fn get(&self, id: &str) -> Option<&Draft> {

@@ -192,3 +192,80 @@ fn what_waits_outlives_the_app() {
     back.keep().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A file of its own, gone with the test.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("femme-notes-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Dir(dir)
+    }
+
+    fn file(&self) -> PathBuf {
+        self.0.join("unsaved.json")
+    }
+
+    /// What was put aside.
+    fn aside(&self) -> Vec<String> {
+        let all = std::fs::read_dir(&self.0).unwrap();
+        all.map(|f| f.unwrap().path())
+            .filter(|f| *f != self.file())
+            .map(|f| std::fs::read_to_string(f).unwrap())
+            .collect()
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+#[test]
+fn what_does_not_read_is_put_aside_and_the_rest_goes_on() {
+    let dir = Dir::new("bad");
+    let mut out = Outbox::open(Some(dir.file()));
+    out.write("good", &to(), false, None, "good");
+    out.keep().unwrap();
+    let one = std::fs::read_to_string(dir.file()).unwrap();
+    let two = one.replacen('{', r#"{"odd":{"text":7},"#, 1);
+    std::fs::write(dir.file(), &two).unwrap();
+    let out = Outbox::open(Some(dir.file()));
+    assert_eq!(out.ids(), ["good"]);
+    assert_eq!(dir.aside(), [two]);
+    assert_eq!(std::fs::read_to_string(dir.file()).unwrap(), one);
+
+    let dir = Dir::new("torn");
+    std::fs::write(dir.file(), &one[..20]).unwrap();
+    assert!(Outbox::open(Some(dir.file())).ids().is_empty());
+    assert_eq!(dir.aside(), [&one[..20]]);
+}
+
+/// The app ended with a save on its way, and the line was typed over since.
+#[test]
+fn after_a_restart_it_looks_before_it_saves() {
+    let dir = Dir::new("again");
+    let mut box_ = Fake::default();
+    box_.store("T\nmil");
+    let base = Base {
+        text: "T\nmil".into(),
+        rev: 1,
+    };
+    let mut out = Outbox::open(Some(dir.file()));
+    out.write("n", &to(), false, Some(&base), "T\nmilk");
+    let req = out.next("n").unwrap();
+    box_.answer(req).unwrap();
+    out.write("n", &to(), false, Some(&base), "T\nbread");
+    out.keep().unwrap();
+    let mut out = Outbox::open(Some(dir.file()));
+    while let Some(req) = out.next("n") {
+        let answer = box_.answer(req);
+        out.answered("n", answer);
+    }
+    assert_eq!(
+        (box_.note.unwrap().0.as_str(), box_.merges),
+        ("T\nbread", 0)
+    );
+}
