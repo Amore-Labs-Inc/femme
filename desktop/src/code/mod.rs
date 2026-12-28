@@ -12,6 +12,7 @@
 pub(crate) mod comments;
 pub(crate) mod diff;
 pub(crate) mod model;
+pub(crate) mod names;
 pub(crate) mod panel;
 #[cfg(test)]
 mod panel_tests;

@@ -6,12 +6,12 @@
 
 use gpui::{
     div, px, relative, AnyElement, FontStyle, FontWeight, HighlightStyle, Hsla, IntoElement,
-    ParentElement as _, Rgba, SharedString, StrikethroughStyle, Styled as _, UnderlineStyle,
+    ParentElement as _, Rgba, SharedString, StrikethroughStyle, Styled as _,
 };
 
 use super::markdown::{Align, Block, Doc, Inline, ListItem, Style};
-use super::select::{Join, Sel, Selectable, Slot};
-use crate::theme::{accent_text, ink, muted, panel, FONT_MONO, RULE};
+use super::select::{link_line, Join, Sel, Selectable, Slot};
+use crate::theme::{ink, muted, panel, FONT_MONO, RULE};
 use crate::ui::{meta, ruled, ruled_sides};
 
 /// Size of the code in a block and in a span.
@@ -227,11 +227,7 @@ fn highlight(s: Style) -> HighlightStyle {
         });
     }
     if s.link {
-        h.underline = Some(UnderlineStyle {
-            thickness: px(1.),
-            color: Some(Hsla::from(accent_text())),
-            wavy: false,
-        });
+        h.underline = Some(link_line());
     }
     if s.dim {
         h.color = Some(Hsla::from(muted()));

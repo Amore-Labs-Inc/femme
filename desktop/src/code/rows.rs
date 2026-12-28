@@ -15,6 +15,7 @@ use gpui_component::input::Textarea;
 use super::comments::{place, Comment, GONE};
 use super::diff::{changed_part, Mark, RowKind, Which};
 use super::panel::{Panel, Pick, Row};
+use super::text::over;
 use crate::theme::{
     accent_soft, accent_text, bad, ink, muted, neon, panel, paper, success, BODY_SIZE, FONT_MONO,
     FONT_UI, META_SIZE,
@@ -314,13 +315,13 @@ impl Panel {
                 Which::Old => tint(bad(), 0.30),
                 Which::New => tint(success(), 0.34),
             };
-            runs = with_ground(&runs, part, bg);
+            runs = over(&runs, part, ground(bg));
         }
         let blank = text.is_empty();
         if let Some(part) = &marked {
             let part = part.start.min(text.len())..part.end.min(text.len());
             if !part.is_empty() {
-                runs = with_ground(&runs, part, select::selection());
+                runs = over(&runs, part, ground(select::selection()));
             }
         }
         let text = StyledText::new(text).with_highlights(runs);
@@ -492,6 +493,13 @@ fn were(c: &Comment) -> Option<Div> {
     })
 }
 
+fn ground(bg: Rgba) -> impl Fn(HighlightStyle) -> HighlightStyle {
+    move |style| HighlightStyle {
+        background_color: Some(bg.into()),
+        ..style
+    }
+}
+
 /// The room a comment stands in, between the lines.
 fn boxed() -> Div {
     div()
@@ -553,79 +561,9 @@ fn shaded<E: Styled>(el: E, look: Look) -> E {
     }
 }
 
-/// `runs` with a background on `part`: the runs are cut at its edges, and the gaps in it filled.
-fn with_ground(
-    runs: &[(Range<usize>, HighlightStyle)],
-    part: Range<usize>,
-    bg: Rgba,
-) -> Vec<(Range<usize>, HighlightStyle)> {
-    let on = |style: HighlightStyle| HighlightStyle {
-        background_color: Some(bg.into()),
-        ..style
-    };
-    let mut out = Vec::with_capacity(runs.len() + 4);
-    let mut at = part.start;
-    for (r, style) in runs {
-        let inside = r.start.max(part.start)..r.end.min(part.end);
-        if inside.is_empty() {
-            if r.start >= part.end && at < part.end {
-                out.push((at..part.end, on(HighlightStyle::default())));
-                at = part.end;
-            }
-            out.push((r.clone(), *style));
-            continue;
-        }
-        if r.start < inside.start {
-            out.push((r.start..inside.start, *style));
-        }
-        if at < inside.start {
-            out.push((at..inside.start, on(HighlightStyle::default())));
-        }
-        out.push((inside.clone(), on(*style)));
-        at = inside.end;
-        if inside.end < r.end {
-            out.push((inside.end..r.end, *style));
-        }
-    }
-    if at < part.end {
-        out.push((at..part.end, on(HighlightStyle::default())));
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_marked_part_cuts_the_colours_and_fills_the_gaps() {
-        let red = HighlightStyle {
-            color: Some(gpui::red()),
-            ..HighlightStyle::default()
-        };
-        let runs = [(0..4, red), (8..12, red), (14..16, red)];
-        let out = with_ground(&runs, 2..10, neon());
-        let seen: Vec<_> = out
-            .iter()
-            .map(|(r, s)| (r.clone(), s.color.is_some(), s.background_color.is_some()))
-            .collect();
-        assert_eq!(
-            seen,
-            [
-                (0..2, true, false),
-                (2..4, true, true),
-                (4..8, false, true),
-                (8..10, true, true),
-                (10..12, true, false),
-                (14..16, true, false),
-            ]
-        );
-        // no colours at all, and a part between two of them
-        assert_eq!(with_ground(&[], 1..3, neon()).len(), 1);
-        let between = with_ground(&runs, 5..7, neon());
-        assert_eq!(between[1].0, 5..7);
-        assert!(between.windows(2).all(|w| w[0].0.end <= w[1].0.start));
-    }
 
     #[test]
     fn an_edit_glows_and_settles_to_a_mark() {

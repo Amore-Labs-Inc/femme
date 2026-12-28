@@ -50,7 +50,11 @@ fn rows_of(n: usize) -> Vec<usize> {
 impl Split {
     /// Whether the view with this id is its transcript.
     pub(super) fn shows(&self, view: gpui::EntityId) -> bool {
-        self.transcript.entity_id() == view
+        self.view() == view
+    }
+
+    pub(super) fn view(&self) -> gpui::EntityId {
+        self.transcript.entity_id()
     }
 
     pub(super) fn composer(&self) -> &Entity<Composer> {

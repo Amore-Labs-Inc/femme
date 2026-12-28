@@ -1,6 +1,9 @@
 //! One version of a file, cut into lines and coloured. Made off the window's thread.
 
+use std::ops::Range;
 use std::sync::Arc;
+
+use gpui::HighlightStyle;
 
 use crate::viewer::highlight::{Highlighter, Span, Spans};
 
@@ -68,9 +71,79 @@ impl Text {
     }
 }
 
+/// `runs` with `on` laid over `part`: the runs are cut at its edges, and the gaps in it filled.
+pub(crate) fn over(
+    runs: &[(Range<usize>, HighlightStyle)],
+    part: Range<usize>,
+    on: impl Fn(HighlightStyle) -> HighlightStyle,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut out = Vec::with_capacity(runs.len() + 4);
+    let mut at = part.start;
+    for (r, style) in runs {
+        let inside = r.start.max(part.start)..r.end.min(part.end);
+        if inside.is_empty() {
+            if r.start >= part.end && at < part.end {
+                out.push((at..part.end, on(HighlightStyle::default())));
+                at = part.end;
+            }
+            out.push((r.clone(), *style));
+            continue;
+        }
+        if r.start < inside.start {
+            out.push((r.start..inside.start, *style));
+        }
+        if at < inside.start {
+            out.push((at..inside.start, on(HighlightStyle::default())));
+        }
+        out.push((inside.clone(), on(*style)));
+        at = inside.end;
+        if inside.end < r.end {
+            out.push((inside.end..r.end, *style));
+        }
+    }
+    if at < part.end {
+        out.push((at..part.end, on(HighlightStyle::default())));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_marked_part_cuts_the_colours_and_fills_the_gaps() {
+        let red = HighlightStyle {
+            color: Some(gpui::red()),
+            ..HighlightStyle::default()
+        };
+        let on = |s| HighlightStyle {
+            background_color: Some(gpui::blue()),
+            ..s
+        };
+        let runs = [(0..4, red), (8..12, red), (14..16, red)];
+        let out = over(&runs, 2..10, on);
+        let seen: Vec<_> = out
+            .iter()
+            .map(|(r, s)| (r.clone(), s.color.is_some(), s.background_color.is_some()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (0..2, true, false),
+                (2..4, true, true),
+                (4..8, false, true),
+                (8..10, true, true),
+                (10..12, true, false),
+                (14..16, true, false),
+            ]
+        );
+        // no colours at all, and a part between two of them
+        assert_eq!(over(&[], 1..3, on).len(), 1);
+        let between = over(&runs, 5..7, on);
+        assert_eq!(between[1].0, 5..7);
+        assert!(between.windows(2).all(|w| w[0].0.end <= w[1].0.start));
+    }
 
     #[test]
     fn a_text_is_cut_into_its_lines_and_coloured() {

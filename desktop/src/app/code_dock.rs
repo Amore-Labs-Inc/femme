@@ -8,19 +8,20 @@
 //! back as it was when the code leaves the screen or goes back to its usual width.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use femme_proto::Sid;
 use gpui::{
     div, px, App, AppContext as _, Axis, Context, DragMoveEvent, Empty, Entity, EntityId,
     EventEmitter, Global, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Subscription, Window,
+    Styled as _, Subscription, Task, Window,
 };
 use gpui_component::resizable::HandleEdge;
 use gpui_component::resize_handle;
 
 use super::dock::{clamp, fits, half, on_screen, span, Room};
 use super::FemmeApp;
-use crate::code::{Panel, ToApp, Wire};
+use crate::code::{names, Panel, ToApp, Wire};
 use crate::frame::Centre;
 use crate::sidebar;
 
@@ -56,6 +57,8 @@ pub(super) struct CodeDock {
     room: Room,
     /// The widths dragged to, of the usual layout and of the wide one.
     widths: [Option<f32>; 2],
+    /// A link that was clicked once and may be clicked again.
+    waiting: Option<Task<()>>,
 }
 
 impl EventEmitter<Asks> for CodeDock {}
@@ -82,6 +85,7 @@ impl CodeDock {
             on: None,
             room: Room::default(),
             widths: [None; 2],
+            waiting: None,
         }
     }
 
@@ -223,15 +227,41 @@ struct Installed(Entity<CodeDock>);
 impl Global for Installed {}
 
 pub(super) fn install(wire: Wire, cx: &mut App) -> Entity<CodeDock> {
+    names::install(wire.clone(), cx);
     let dock = cx.new(|_| CodeDock::new(wire));
     cx.set_global(Installed(dock.clone()));
     dock
 }
 
-/// A link that names a file or a commit was clicked in a message that `view` draws.
-pub(crate) fn clicked(view: EntityId, word: &str, cx: &mut App) {
+/// How long a second click may take to make the first one a double click.
+const DOUBLE: Duration = Duration::from_millis(420);
+
+/// A link that names a file or a commit was clicked in a message that `view` draws. It opens when the
+/// click can no longer be the first of two, which select the word; `at_once` (ctrl held) it opens now.
+pub(crate) fn clicked(view: EntityId, word: &str, at_once: bool, cx: &mut App) {
+    let Some(dock) = cx.try_global::<Installed>().map(|g| g.0.clone()) else {
+        return;
+    };
+    let word = word.to_owned();
+    dock.update(cx, |d, cx| {
+        d.waiting = (!at_once).then(|| {
+            let word = word.clone();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(DOUBLE).await;
+                this.update(cx, |_, cx| cx.emit(Asks::Word(view, word)))
+                    .ok();
+            })
+        });
+        if at_once {
+            cx.emit(Asks::Word(view, word));
+        }
+    });
+}
+
+/// It was the first of two clicks: nothing opens.
+pub(crate) fn unclick(cx: &mut App) {
     if let Some(dock) = cx.try_global::<Installed>().map(|g| g.0.clone()) {
-        dock.update(cx, |_, cx| cx.emit(Asks::Word(view, word.to_owned())));
+        dock.update(cx, |d, _| d.waiting = None);
     }
 }
 
@@ -288,6 +318,8 @@ impl FemmeApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let beside = self.splits.iter().map(|s| (s.view(), s.sid)).collect();
+        names::on_screen(self.shown.sid, beside, cx);
         let covered = self.dock.read(cx).is_visible();
         let held = self.code_panel(cx);
         self.code
@@ -406,7 +438,11 @@ impl FemmeApp {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use femme_proto::Id;
+    use gpui::TestAppContext;
 
     use super::*;
 
@@ -419,6 +455,39 @@ mod tests {
         assert_eq!(chosen(&open, None, Some(c), &[b, a]), Some(b));
         assert_eq!(chosen(&open, Some(a), Some(c), &[]), None);
         assert_eq!(chosen(&[], Some(a), Some(a), &[]), None);
+    }
+
+    #[gpui::test]
+    fn a_link_opens_after_one_click_and_not_after_two(cx: &mut TestAppContext) {
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let dock = cx.update(|cx| install(Wire::Nobody, cx));
+        let opens = opened.clone();
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&dock, move |_, ev: &Asks, _| {
+                if let Asks::Word(_, word) = ev {
+                    opens.borrow_mut().push(word.clone());
+                }
+            })
+        });
+        let click = |cx: &mut TestAppContext, word: &str, ctrl: bool| {
+            cx.update(|cx| clicked(dock.entity_id(), word, ctrl, cx));
+            cx.run_until_parked();
+        };
+        let wait = |cx: &mut TestAppContext| {
+            cx.executor().advance_clock(DOUBLE);
+            cx.run_until_parked();
+        };
+        click(cx, "a.rs", false);
+        assert!(opened.borrow().is_empty());
+        cx.update(unclick);
+        wait(cx);
+        assert!(opened.borrow().is_empty(), "the word was selected");
+        click(cx, "b.rs", false);
+        wait(cx);
+        click(cx, "c.rs", true);
+        assert_eq!(*opened.borrow(), ["b.rs", "c.rs"]);
+        wait(cx);
+        assert_eq!(opened.borrow().len(), 2);
     }
 
     #[test]

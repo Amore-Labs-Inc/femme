@@ -36,7 +36,8 @@ use gpui::{
     fill, px, App, Bounds, ClickEvent, ClipboardItem, CursorStyle, DispatchPhase, Element,
     ElementId, EntityId, GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior,
     InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Rgba, SharedString, StyledText, Subscription, Window,
+    MouseUpEvent, Pixels, Point, Rgba, SharedString, StyledText, Subscription, UnderlineStyle,
+    Window,
 };
 use gpui_base::{
     TextSelection, TextSelectionEvent, TextSelectionHandle, TextSelectionRegistration,
@@ -45,7 +46,8 @@ use gpui_base::{
 use gpui_component::input::AnyInputState;
 use gpui_component::WindowExt as _;
 
-use crate::theme::hover;
+use crate::code::text::over;
+use crate::theme::{accent_text, hover};
 
 /// How many low bits of an element id and of a document order number the texts of one row.
 const ROW_BITS: u32 = 24;
@@ -295,6 +297,7 @@ pub struct Selectable {
     slot: Slot,
     text: SharedString,
     styled: StyledText,
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
     links: Vec<(Range<usize>, String)>,
     join: Join,
 }
@@ -307,6 +310,7 @@ impl Selectable {
             slot,
             styled: StyledText::new(text.clone()),
             text,
+            highlights: Vec::new(),
             links: Vec::new(),
             join: Join::Block,
         }
@@ -317,7 +321,7 @@ impl Selectable {
         mut self,
         highlights: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>,
     ) -> Self {
-        self.styled = self.styled.with_highlights(highlights);
+        self.highlights = highlights.into_iter().collect();
         self
     }
 
@@ -342,6 +346,33 @@ impl Selectable {
     pub fn join(mut self, join: Join) -> Self {
         self.join = join;
         self
+    }
+
+    /// A name of a file or a commit is a link, and looks like one, when the box has it.
+    fn keep_links_that_are_there(&mut self, view: EntityId, cx: &mut App) {
+        let highlights = &mut self.highlights;
+        self.links.retain(|(range, link)| {
+            let Some(word) = crate::code::wanted(link) else {
+                return true;
+            };
+            let there = crate::code::names::is_there(view, word, cx);
+            if there {
+                *highlights = over(highlights, range.clone(), |style| HighlightStyle {
+                    underline: Some(link_line()),
+                    ..style
+                });
+            }
+            there
+        });
+    }
+}
+
+/// The line under the words of a link.
+pub fn link_line() -> UnderlineStyle {
+    UnderlineStyle {
+        thickness: px(1.),
+        color: Some(accent_text().into()),
+        wavy: false,
     }
 }
 
@@ -380,6 +411,9 @@ impl Element for Selectable {
                 (kept.clone(), kept)
             },
         );
+        self.keep_links_that_are_there(view, cx);
+        let styled = std::mem::replace(&mut self.styled, StyledText::new(""));
+        self.styled = styled.with_highlights(std::mem::take(&mut self.highlights));
         let (layout, ()) = self.styled.request_layout(id, inspector_id, window, cx);
         (layout, retained)
     }
@@ -493,7 +527,11 @@ impl Element for Selectable {
                 hitbox.clone(),
                 retained.press.clone(),
             );
-            move |event: &MouseDownEvent, phase, window, _| {
+            move |event: &MouseDownEvent, phase, window, cx| {
+                if event.click_count > 1 {
+                    // a double click selects a word: the first of the two was no click on a link
+                    crate::app::code_dock::unclick(cx);
+                }
                 if phase == DispatchPhase::Bubble
                     && event.button == MouseButton::Left
                     && hitbox.is_hovered(window)
@@ -526,7 +564,10 @@ impl Element for Selectable {
                 let link = &links[down.link].1;
                 match crate::code::wanted(link) {
                     // a file or a commit: the code beside the chat
-                    Some(word) => crate::app::code_dock::clicked(view, word, cx),
+                    Some(word) => {
+                        let at_once = event.modifiers.secondary(cx);
+                        crate::app::code_dock::clicked(view, word, at_once, cx);
+                    }
                     None => cx.open_url(link),
                 }
                 // The press began a selection, and its end is not told of the release below: without
