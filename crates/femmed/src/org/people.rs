@@ -285,7 +285,7 @@ pub(super) fn chat(org: &Org, state: &Path, p: &Person, s: &Seat) -> Result<Crea
 }
 
 /// The seat's folder: its instructions, in the file each harness reads by itself, and for the
-/// Claude and Qwen harnesses the rules that take its editing tools away.
+/// Claude, Qwen and Antigravity harnesses the rules that take its editing tools away.
 pub(super) fn furnish(org: &Org, p: &Person, s: &Seat, others: &[Person]) -> std::io::Result<()> {
     let home = org.root.join(&p.id);
     let dir = home.join(&s.key);
@@ -320,7 +320,17 @@ neither you nor a worker changes anything outside that folder: tell them so in t
         std::fs::write(dir.join(of).join("settings.json"), format!("{v:#}\n"))
     };
     settings(".claude", claude_settings())?;
-    settings(".qwen", qwen_settings())
+    settings(".qwen", qwen_settings())?;
+    let agent = crate::models::resolve(&s.pick, s.effort.as_deref()).map(|m| m.agent);
+    if agent == Ok(femme_proto::state::Agent::Antigravity) {
+        let at = dir.join(".agents");
+        std::fs::create_dir_all(&at)?;
+        std::fs::write(
+            at.join("hooks.json"),
+            format!("{:#}\n", antigravity_hooks()),
+        )?;
+    }
+    Ok(())
 }
 
 /// What a manager's job needs of the shell. Qwen Code asks the user before every other command.
@@ -350,6 +360,20 @@ fn qwen_settings() -> serde_json::Value {
         "permissions": { "allow": ORG_COMMANDS, "deny": NO_TOOLS },
         "memory": { "enableManagedAutoMemory": false },
     })
+}
+
+/// The same for Antigravity, whose deny list counts for every chat of the user: a hook in the
+/// manager's own folder refuses the tools instead. A hook that fails or runs out of time lets the
+/// tool through, so this one is a bare `echo`.
+fn antigravity_hooks() -> serde_json::Value {
+    let no = serde_json::json!({
+        "decision": "deny",
+        "reason": "A manager does not edit files or start subagents: start a worker with femmed spawn.",
+    });
+    serde_json::json!({ "manager": { "PreToolUse": [{
+        "matcher": "write_file|edit_file|invoke_subagent",
+        "hooks": [{ "type": "command", "command": format!("echo '{no}'"), "timeout": 5 }],
+    }] } })
 }
 
 /// The notebooks quote private chats.

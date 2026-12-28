@@ -23,9 +23,10 @@ an ordinary chat on one model) and a notebook of what the user wants. Every othe
   makes up no records and takes none that were made up as a source.
 - A worker whose turn failed cannot say so itself: FEMME writes its manager one line with the
   reason, and no more until a turn of the worker ends well.
-- Workers are FEMME chats the user can open, never a manager's own subagents. In the Claude and
-  Qwen harnesses a manager's editing and subagent tools are taken away (`.claude/settings.json` and
-  `.qwen/settings.json` in its folder); on the other harnesses its instructions say so.
+- Workers are FEMME chats the user can open, never a manager's own subagents. In the
+  Claude, Qwen and Antigravity harnesses a manager's editing and subagent tools are taken away
+  (`.claude/settings.json`, `.qwen/settings.json` and `.agents/hooks.json` in its folder); on the
+  other harnesses its instructions say so. The shell stays open on all of them.
 - Qwen asks the user before it runs a command. A manager on Qwen may run the ones its job is made of
   without asking (`femmed org`, `chats`, `read`, `send`, `spawn`, `wait`); the rest still ask.
   Qwen's automatic memory is off for a manager: it is one memory for all Qwen chats, and a manager

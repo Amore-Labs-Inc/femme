@@ -258,6 +258,44 @@ fn a_seats_folder_takes_the_editing_tools_away_in_both_harnesses() {
     assert_eq!(qwen["memory"]["enableManagedAutoMemory"], json!(false));
 }
 
+/// Antigravity reads its rules from a hook file, which only a seat on that harness gets.
+#[test]
+fn only_an_antigravity_seat_gets_the_hook_that_refuses_editing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut org = Org::load(dir.path(), dir.path());
+    org.root = dir.path().join("org");
+    let people = org.read(|st| st.people.clone());
+    let mut with = Vec::new();
+    for p in &people {
+        for s in &p.seats {
+            furnish(&org, p, s, &people).unwrap();
+            let at = org.root.join(&p.id).join(&s.key).join(".agents/hooks.json");
+            let Ok(text) = std::fs::read_to_string(at) else {
+                continue;
+            };
+            with.push(format!("{}/{}", p.id, s.key));
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let rule = &v["manager"]["PreToolUse"][0];
+            assert_eq!(rule["matcher"], "write_file|edit_file|invoke_subagent");
+            // what the harness gets when it runs the command as it stands in the file
+            let out = std::process::Command::new("sh")
+                .args(["-c", rule["hooks"][0]["command"].as_str().unwrap()])
+                .output()
+                .unwrap();
+            let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert!(out.status.success());
+            assert_eq!(said["decision"], "deny");
+            assert!(said["reason"].as_str().unwrap().contains("femmed spawn"));
+        }
+    }
+    assert_eq!(with, ["desk/opus", "inference/neon"]);
+    // above a seat's folder there is none, and a worker is never started inside one
+    assert!(!org.root.join(".agents").exists());
+    assert!(people
+        .iter()
+        .all(|p| !org.root.join(&p.id).join(".agents").exists()));
+}
+
 #[test]
 fn files_are_uploads_or_paths() {
     let hex = "0f".repeat(32);
