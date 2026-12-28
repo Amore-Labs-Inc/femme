@@ -491,33 +491,33 @@ Keep it current: when your module's public API changes, edit your section in the
 - **Chat ↔ terminal**: the desktop has no button or shortcut for handing a Claude chat to its own TUI
   (it had `open in terminal` and mod+shift+t; both are gone). The daemon still answers
   `Req::Takeover { sid, to }`.
-- **Dictation**: the menu's "Dictation" switch loads a speech model on this computer
-  (Duyu-small: Turkish, English or both in one sentence; on the processor, no graphics memory)
-  and unloads it again; the choice is kept in `$XDG_STATE_HOME/femme/dictation`. Its English is
-  clearly weaker than its Turkish: about one English word in five comes out wrong, against one
-  Turkish word in fifteen (table below), and none of its settings changes that. While it is on,
-  holding Ctrl+Alt (and nothing else) in a message box records the microphone (`pw-record`), and
-  letting go writes what was said at the caret, or at the end of
-  that chat's draft when another chat is on show by then. Esc, or any other key, drops the recording, and so
-  does letting go within 0.3 s. Meanwhile the box has a neon border and a small moving sound wave
-  over the input (drawn from the clock, not the microphone's level), which lies flat while the text
-  is being written. The Fn key cannot be used: the laptop's keyboard does not report it to Linux.
-  The model is not part of FEMME: the first switch-on downloads it (about 100 MB, about 20 s on a
-  good line; about 190 MB on disk) to `$XDG_DATA_HOME/femme/duyu-small` (`FEMME_DUYU_DIR`):
-  the data files of `KaanAydinli/Duyu-small` on Hugging Face (Apache License 2.0) at a pinned
-  revision, each checked by SHA-256, and a Python of its own with pinned packages, made with `uv`,
-  or with Python 3.12 to 3.14 where there is no `uv` (`desktop/src/dictation/install.py`). No code
-  is taken from there: the engine is `desktop/src/dictation/engine.py`. Until it is ready the row's
-  tooltip says what goes on ("downloading the speech model, 34 of 56 MB"). When it cannot start, a
-  red dot, the tooltip and Ctrl+Alt say why; switching off and on starts clean. When the
-  switch was left on, that download starts by itself with FEMME. The model is served by
-  `desktop/src/dictation/server.py` on `127.0.0.1:8177`, for one running FEMME at a time: a second
-  one says that dictation is on in the first, a left-over server of the model before this one
-  (Odesa) is named as that, and a recording is only ever sent to FEMME's own server. The
-  recording and the log are `femme-dictation-<pid>.wav` and `.log` in `$XDG_RUNTIME_DIR`; the
-  recording is deleted once it is written down, and kept, its name said, when that failed. `FEMME_DICTATION_QUANT` picks the precision
-  (`int8`, `q4`, `fp32`) and `FEMME_DICTATION_LANG` the language (`mix`, `tr`, `en`, `auto`). What
-  is said never leaves the computer.
+- **Dictation**: the menu's "Dictation" switch loads a speech model on this computer (Duyu-small:
+  Turkish, English or both in one sentence; on the processor, no graphics memory) and unloads it
+  again; the choice is kept in `$XDG_STATE_HOME/femme/dictation`. Its English is clearly weaker than
+  its Turkish: about one English word in five comes out wrong, against one Turkish word in fifteen
+  (table below), and none of its settings changes that. While it is on, holding Ctrl+Alt (and
+  nothing else) in a message box records the microphone (`pw-record`), and letting go writes what
+  was said at the caret, or at the end of that chat's draft when another chat is on show by then.
+  Esc, or any other key, drops the recording, and so does letting go within 0.3 s. Meanwhile the box
+  has a neon border and a small moving sound wave over the input (drawn from the clock, not the
+  microphone's level), which lies flat while the text is being written. The Fn key cannot be used:
+  the laptop's keyboard does not report it to Linux. The model is not part of FEMME: the first
+  switch-on downloads it (about 100 MB, about 20 s on a good line; about 190 MB on disk) to
+  `$XDG_DATA_HOME/femme/duyu-small` (`FEMME_DUYU_DIR`): the data files of `KaanAydinli/Duyu-small`
+  on Hugging Face (Apache License 2.0) at a pinned revision, each checked by SHA-256, and a Python
+  of its own with pinned packages, made with `uv`, or with Python 3.12 to 3.14 where there is no
+  `uv` (`desktop/src/dictation/install.py`). No code is taken from there: the engine is
+  `desktop/src/dictation/engine.py`. Until it is ready the row's tooltip says what goes on
+  ("downloading the speech model, 34 of 56 MB"). When it cannot start, a red dot, the tooltip and
+  Ctrl+Alt say why; switching off and on starts clean. When the switch was left on, that download
+  starts by itself with FEMME. The model is served by `desktop/src/dictation/server.py` on
+  `127.0.0.1`, on whatever port is free (a line in its log says which), so another FEMME or a server
+  left behind by an older one is not in the way; a recording is only ever sent to the server this
+  FEMME started. The recording and the log are `femme-dictation-<pid>.wav` and `.log` in
+  `$XDG_RUNTIME_DIR`; the recording is deleted once it is written down, and kept, its name said,
+  when that failed. `FEMME_DICTATION_QUANT` picks the precision (`int8`, `q4`, `fp32`) and
+  `FEMME_DICTATION_LANG` the language (`mix`, `tr`, `en`, `auto`). What is said never leaves the
+  computer.
   Against Odesa-1 Mini, the model before it, on the same 140 recordings on the laptop (RTX 4050;
   2026-12-28; FLEURS test clips of real speakers, the rest made with a speech program):
 

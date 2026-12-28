@@ -1,22 +1,19 @@
 """FEMME dictation: Duyu-small (Turkish and English, on the CPU) behind one local HTTP endpoint.
 
 POST /transcribe with a 16 kHz mono wav as the body answers {"text": "..."}; GET /health answers
-{"ok": true, "pid": ...} once the model is loaded: the pid tells FEMME that it is its own server
-that answers and not another program on the port. Started by install.py with the Python it set up, as one
-program: engine.py, then this.
+{"ok": true, "pid": ...}: the pid tells FEMME that it is its own server that answers. The line
+"port: ..." in the log says where, once the model is loaded. Started by install.py with the Python
+it set up, as one program: engine.py, then this.
 
-  python -c <engine.py + server.py> <model dir> <port> <int8|q4|fp32> <tr|en|mix|auto>
+  python -c <engine.py + server.py> <model dir> <int8|q4|fp32> <tr|en|mix|auto>
 """
 import json  # noqa: E402 (engine.py is above)
 import os
 import struct
 import sys
-import time
-import urllib.request
-from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-model_dir, port, quant, lang = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+model_dir, quant, lang = sys.argv[1:4]
 
 
 def samples(wav: bytes):
@@ -73,35 +70,6 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-def taken() -> None:
-    """Says who has the port, by the answer to /health. Nothing else is ever sent there."""
-    who = f"another program has port {port}"
-    try:
-        straight = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with straight.open(f"http://127.0.0.1:{port}/health", timeout=3) as r:
-            health = json.loads(r.read(1000))
-        if health == {"ok": True}:  # FEMME's server until 2026-12: no pid, and it outlived a crash
-            who = "Odesa, the old speech model, was left running (restarting the computer ends it)"
-        elif isinstance(health, dict) and "pid" in health:
-            who = "dictation is on in a second FEMME"
-    except (OSError, ValueError, HTTPException):
-        pass
-    print(f"femme: {who}", flush=True)
-    sys.exit(1)
-
-
-# The port is taken before the model is loaded and listened on after it: a port in use is said soon,
-# and nothing answers /health before the model can. A FEMME that is just closing gets 5 s to let go.
-http = ThreadingHTTPServer(("127.0.0.1", port), Handler, bind_and_activate=False)
-for left in range(10, -1, -1):
-    try:
-        http.server_bind()
-        break
-    except OSError:
-        if not left:
-            taken()
-        time.sleep(0.5)
-
 print("now: loading the speech model", flush=True)
 model = DuyuSmall(
     model_dir,
@@ -110,9 +78,8 @@ model = DuyuSmall(
     lang=None if lang == "auto" else lang,
 )
 model.transcribe(np.zeros(SAMPLE_RATE, np.float32))  # the first run is the slowest: not the user's
-try:
-    http.server_activate()
-except OSError:  # two that started together can both bind; only one can listen
-    taken()
-print("ready", flush=True)
+# Any free port: nothing that runs already can be in the way. FEMME reads it here, and asks /health
+# there for the pid before it believes it.
+http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+print(f"port: {http.server_port}", flush=True)
 http.serve_forever()

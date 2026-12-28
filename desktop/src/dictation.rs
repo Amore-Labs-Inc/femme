@@ -23,8 +23,6 @@ const SERVER: &str = concat!(
     "\n\n",
     include_str!("dictation/server.py")
 );
-/// Where the server listens, on this computer only.
-const PORT: u16 = 8177;
 /// How long the model may go without a new line in its log before the switch says it is in
 /// trouble. Loading takes about a second; it is a download that may be slow, and that one prints
 /// as it goes.
@@ -41,6 +39,15 @@ impl Drop for Proc {
         self.0.kill().ok();
         self.0.wait().ok();
     }
+}
+
+/// Where our own server answers, on this computer only.
+#[derive(Clone, Copy, Debug)]
+struct At {
+    /// Its process: /health must name it.
+    pid: u32,
+    /// Any free port, as its log says.
+    port: u16,
 }
 
 /// What the switch and the composer see.
@@ -60,7 +67,8 @@ pub enum State {
 pub struct Dictation {
     on: bool,
     server: Option<Proc>,
-    ready: bool,
+    /// Set once the model is ready.
+    at: Option<At>,
     trouble: Option<String>,
     /// What the scripts are doing until the model is ready.
     now: Option<String>,
@@ -82,7 +90,7 @@ impl Dictation {
         let mut this = Dictation {
             on: false,
             server: None,
-            ready: false,
+            at: None,
             trouble: None,
             now: None,
             rec: None,
@@ -111,7 +119,7 @@ impl Dictation {
 
     /// What Ctrl+Alt would do now.
     pub fn state(&self) -> State {
-        match (self.on, self.ready, self.rec.is_some()) {
+        match (self.on, self.at.is_some(), self.rec.is_some()) {
             (false, _, _) => State::Off,
             (true, false, _) if self.trouble.is_none() => State::Loading,
             (true, false, _) => State::Ready,
@@ -142,7 +150,7 @@ impl Dictation {
         self.loading = None;
         self.drop_recording();
         self.server = None;
-        self.ready = false;
+        self.at = None;
         self.now = None;
     }
 
@@ -155,9 +163,13 @@ impl Dictation {
             loop {
                 cx.background_executor().timer(step).await;
                 let pid = this.read_with(cx, |t, _| t.server.as_ref().map(|p| p.0.id()));
-                let pid = pid.ok().flatten();
-                let up = cx.background_spawn(async move { ours(pid) }).await;
                 let log = std::fs::read_to_string(log_path()).unwrap_or_default();
+                let port = last(&log, "port: ").and_then(|p| p.parse().ok());
+                let at = match (pid, port) {
+                    (Ok(Some(pid)), Some(port)) => Some(At { pid, port }),
+                    _ => None,
+                };
+                let up = cx.background_spawn(async move { ours(at) }).await;
                 quiet = if log.len() == written {
                     quiet + step
                 } else {
@@ -169,7 +181,7 @@ impl Dictation {
                     if exited {
                         t.now = None;
                     } else if up {
-                        t.ready = true;
+                        t.at = at;
                         t.now = None;
                         t.trouble = None;
                     } else if quiet >= QUIET_FOR && t.trouble.is_none() {
@@ -202,7 +214,7 @@ impl Dictation {
         };
         let log = std::fs::read_to_string(log_path()).unwrap_or_default();
         self.server = None;
-        self.ready = false;
+        self.at = None;
         self.trouble = Some(why_not(&log, code));
         true
     }
@@ -210,10 +222,10 @@ impl Dictation {
     /// Starts recording the microphone.
     pub fn record(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         // a server that died since is said before anything is spoken
-        if self.ready && self.ended() {
+        if self.at.is_some() && self.ended() {
             cx.notify();
         }
-        if let (false, Some(why)) = (self.ready, &self.trouble) {
+        if let (None, Some(why)) = (self.at, &self.trouble) {
             return Err(why.clone());
         }
         if self.state() != State::Ready {
@@ -255,7 +267,7 @@ impl Dictation {
     /// Ends the recording and resolves to what was said, never to nothing: the user is told.
     pub fn finish(&mut self, cx: &mut Context<Self>) -> Task<Result<String, String>> {
         let rec = self.rec.take();
-        let pid = self.server.as_ref().map(|p| p.0.id());
+        let at = self.at;
         cx.notify();
         cx.background_spawn(async move {
             let (mut proc, wav) = rec.ok_or("nothing is being recorded")?;
@@ -263,19 +275,21 @@ impl Dictation {
             let id = proc.0.id().to_string();
             Command::new("kill").args(["-INT", &id]).status().ok();
             proc.0.wait().ok();
-            written(&wav, pid)
+            written(&wav, at)
         })
     }
 }
 
-/// What was said in `wav`, by the server `pid`. The recording is deleted when it was read, and kept
+/// What was said in `wav`, by the server `at`. The recording is deleted when it was read, and kept
 /// under a name of its own when it was not: it may be minutes of speech.
-fn written(wav: &Path, pid: Option<u32>) -> Result<String, String> {
-    let said = if ours(pid) {
-        let file = format!("@{}", wav.display());
-        curl(TAKE_FOR, &["--data-binary", &file, "/transcribe"]).and_then(|body| text_of(&body))
-    } else {
-        Err("the speech model did not answer".into())
+fn written(wav: &Path, at: Option<At>) -> Result<String, String> {
+    let said = match at.filter(|at| ours(Some(*at))) {
+        Some(at) => {
+            let file = format!("@{}", wav.display());
+            curl(at.port, TAKE_FOR, &["--data-binary", &file, "/transcribe"])
+                .and_then(|body| text_of(&body))
+        }
+        None => Err("the speech model did not answer".into()),
     };
     match said {
         Ok(text) => {
@@ -301,11 +315,13 @@ fn written(wav: &Path, pid: Option<u32>) -> Result<String, String> {
     }
 }
 
-/// Whether the server that answers is the process `pid` (python replaces itself, so the pid stays):
-/// another program on the port must not be taken for the model, nor be sent a recording.
-fn ours(pid: Option<u32>) -> bool {
-    let answer = curl(Duration::from_secs(5), &["-f", "/health"]).unwrap_or_default();
-    pid.is_some() && pid == pid_of(&answer)
+/// Whether it is our process that answers at `at` (python replaces itself, so the pid stays):
+/// another program must not be taken for the model, nor be sent a recording.
+fn ours(at: Option<At>) -> bool {
+    at.is_some_and(|at| {
+        curl(at.port, Duration::from_secs(5), &["-f", "/health"])
+            .is_ok_and(|answer| pid_of(&answer) == Some(at.pid))
+    })
 }
 
 fn pid_of(health: &str) -> Option<u32> {
@@ -315,13 +331,13 @@ fn pid_of(health: &str) -> Option<u32> {
 
 /// One request to the server; the last argument is the path. Its body when the server answered.
 /// Without the user's curl settings and proxies: what is said stays on this computer.
-fn curl(limit: Duration, args: &[&str]) -> Result<String, String> {
+fn curl(port: u16, limit: Duration, args: &[&str]) -> Result<String, String> {
     let (path, rest) = args.split_last().ok_or("no path")?;
     let out = Command::new("curl")
         .args(["-q", "--noproxy", "*", "-s", "-m"])
         .arg(limit.as_secs().to_string())
         .args(rest)
-        .arg(format!("http://127.0.0.1:{PORT}{path}"))
+        .arg(format!("http://127.0.0.1:{port}{path}"))
         .output()
         .map_err(|e| format!("curl: {e}"))?;
     if !out.status.success() {
@@ -341,7 +357,7 @@ fn text_of(body: &str) -> Result<String, String> {
 }
 
 /// Starts the server, installing the model first when it is missing; its output in [`log_path`].
-/// `setpriv` ends it with FEMME however FEMME ends: one left behind would keep the port.
+/// `setpriv` ends it with FEMME however FEMME ends: one left behind would keep its memory.
 fn serve() -> Result<Child, String> {
     let log = std::fs::File::create(log_path()).map_err(|e| e.to_string())?;
     let err = log.try_clone().map_err(|e| e.to_string())?;
@@ -350,7 +366,6 @@ fn serve() -> Result<Child, String> {
         .arg(model_dir().ok_or("no home directory")?)
         .arg(env_or("FEMME_DICTATION_QUANT", "int8"))
         .arg(env_or("FEMME_DICTATION_LANG", "mix"))
-        .arg(PORT.to_string())
         .arg(SERVER)
         .stdin(Stdio::null())
         .stdout(log)
@@ -470,7 +485,7 @@ mod tests {
         let mut d = Dictation {
             on: true,
             server: None,
-            ready: false,
+            at: None,
             trouble: None,
             now: None,
             rec: None,

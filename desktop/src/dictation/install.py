@@ -1,6 +1,6 @@
 """Puts Duyu-small on this computer when it is not there yet, then becomes its server.
 
-  python3 -c install.py <dir> <int8|q4|fp32> <tr|en|mix|auto> <port> <the server's source>
+  python3 -c install.py <dir> <int8|q4|fp32> <tr|en|mix|auto> <the server's source>
 
 Run by the desktop's Dictation switch, with any Python 3 and nothing but its standard library.
 <dir> gets two folders, both built beside their final name and renamed when complete, so an
@@ -171,7 +171,7 @@ def why(e: OSError) -> str:
 
 
 def main() -> None:
-    root, quant, lang, port, server = Path(sys.argv[1]).absolute(), *sys.argv[2:6]
+    root, quant, lang, server = Path(sys.argv[1]).absolute(), *sys.argv[2:5]
     if quant not in GRAPHS:
         stop(f"FEMME_DICTATION_QUANT is {quant!r}, not one of {', '.join(GRAPHS)}")
     model = root / f"model-{REVISION[:8]}-{quant}"
@@ -186,7 +186,7 @@ def main() -> None:
         except OSError as e:
             stop(why(e))
     python = str(venv / "bin/python")
-    os.execv(python, [python, "-I", "-c", server, str(model), port, quant, lang])
+    os.execv(python, [python, "-I", "-c", server, str(model), quant, lang])
 
 
 main()
