@@ -433,7 +433,7 @@ void main() {
     n.bin(id(1));
     expect([n.gone, n.unsent, n.all()], [null, 0, isEmpty]);
     // the same where the app was ended over it
-    n.typed(id(2), to: 'chat:a', text: '😀a');
+    n.typed(id(2), to: 'chat:a', text: '👨‍👩‍👧ı');
     n.typed(id(2), to: 'chat:a', text: '');
     // and one letter more is something
     n.typed(id(3), to: 'chat:a', text: 'çay');

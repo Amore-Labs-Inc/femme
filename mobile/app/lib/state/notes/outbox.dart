@@ -9,7 +9,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart'
+    show StringCharacters, debugPrint, immutable;
 
 import 'api.dart';
 
@@ -65,7 +66,7 @@ class NoteDraft {
   /// What it said before letters were last taken away from it, one after the other or at once.
   String _full;
 
-  /// The most letters it has had here.
+  /// The most letters it has had here, as they are seen: an emoji of several parts is one.
   int _most = 0;
 
   /// Deleted here: once the box has the text, so that it can be brought back, the note goes.
@@ -110,7 +111,7 @@ class NoteDraft {
       final had = base?.text ?? '';
       words = had.length > _full.length ? had : _full;
     }
-    _most = math.max(_most, now.trim().runes.length);
+    _most = math.max(_most, now.trim().characters.length);
     text = now;
   }
 
@@ -347,8 +348,9 @@ class NoteOutbox {
     }
   }
 
-  /// The call [next] gave was answered with [note].
-  Came answered(String id, Note note) {
+  /// The call [next] gave was answered with [note]. [seen] is the highest rev of it that is known:
+  /// the base has rev 0 where the box is to merge.
+  Came answered(String id, Note note, {int seen = 0}) {
     final d = _drafts[id];
     if (d == null) return const CameMore();
     final sent = d._sending;
@@ -356,7 +358,9 @@ class NoteOutbox {
       .._sending = null
       ..unsure = false;
     // an answer from before the base says nothing of what was sent since
-    final known = note.rev >= (d.base?.rev ?? 0) && d.tried.contains(note.body);
+    final known =
+        note.rev >= math.max(seen, d.base?.rev ?? 0) &&
+        d.tried.contains(note.body);
     final text = sent?.text;
     if (text != null && (note.body == text || d.base != null)) {
       if (d.text == text && !d._emptied) return _landed(id, note);

@@ -67,8 +67,9 @@ class _NotePageState extends State<NotePage> {
   /// The text as [Notes] was told last.
   String _told = '';
 
-  /// What came from another device while the keyboard was composing a word.
-  Note? _due;
+  /// The rev of the note whose words are on show. A higher one that is known has more to show:
+  /// it came while a word was being composed, or while something typed was not sent yet.
+  int _rev = 0;
 
   /// Why the text is not here.
   String? _trouble;
@@ -99,6 +100,7 @@ class _NotePageState extends State<NotePage> {
   void _start(String text, NoteBase? base) {
     text = tidy(text);
     _base = base;
+    _rev = base?.rev ?? 0;
     _told = text;
     _text = NoteController(text: text)..addListener(_changed);
   }
@@ -119,18 +121,22 @@ class _NotePageState extends State<NotePage> {
     final c = _text!;
     if (c.text != _told) {
       _told = c.text;
-      _notes.typed(widget.id, to: widget.scope, base: _base, text: c.text);
+      _notes.typed(
+        widget.id,
+        to: widget.scope,
+        base: _base,
+        text: c.text,
+        isComposing: c.isComposing,
+      );
     }
-    final due = _due;
-    if (due == null || c.isComposing) return;
-    // Typed on since: the save of that brings the other words with it.
-    if (_notes.draft(widget.id) != null) {
-      _due = null;
-      return;
-    }
+    // While something waits to be sent, the answer to it brings the other words. Taken back
+    // before it was sent, there is no answer.
+    if (c.isComposing || _notes.draft(widget.id) != null) return;
+    final n = _notes[widget.id];
+    if (n == null || n.rev <= _rev) return;
     // not from within the field's own change
     scheduleMicrotask(() {
-      if (mounted && _due == due) _onNote(due);
+      if (mounted) _onNote(n);
     });
   }
 
@@ -140,26 +146,21 @@ class _NotePageState extends State<NotePage> {
     if (!mounted || c == null || _done) return;
     if (_notes.draft(widget.id) != null) return;
     // an answer that a save has overtaken
-    if (n.rev < (_base?.rev ?? 0)) return;
+    if (n.rev < _rev) return;
     if (n.isDeleted) {
       _notes.deletedElsewhere(n);
       return _leave();
     }
     final body = tidy(n.body);
-    if (body == c.text) {
-      _due = null;
-      _base = NoteBase.of(n);
-      return;
-    }
+    final was = _told;
     _told = body;
-    if (c.take(body)) {
-      _due = null;
+    if (body == c.text || c.take(body)) {
       _base = NoteBase.of(n);
+      _rev = n.rev;
     } else {
-      // What is typed next is typed over what is on show, which the box has moved on from: with
-      // rev 0 it is merged there.
-      _told = c.text;
-      _due = n;
+      // What is typed next is typed over what is on show (nothing waits, so it is what was sent
+      // last), which the box has moved on from: with rev 0 it is merged there.
+      _told = was;
       _base = NoteBase(c.text, 0);
     }
   }

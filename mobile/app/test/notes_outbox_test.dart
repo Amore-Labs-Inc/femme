@@ -101,6 +101,33 @@ void main() {
     expect(out[id]!.base, const NoteBase('a', 5));
   });
 
+  test('typed on before a merged answer: typed over what was sent', () {
+    final (out, b) = (NoteOutbox(null), Fake()..store('T\nab'));
+    write(out, 'T\nabc', const NoteBase('T\nab', 1));
+    final sent = out.next(id)!;
+    write(out, 'T\nabcde', const NoteBase('T\nab', 1));
+    b.store('T\nab\nphone');
+    expect(out.answered(id, b.answer(sent)), isA<CameMore>());
+    // the next change is in another line
+    write(out, 'T!\nabcde', const NoteBase('T\nab', 1));
+    expect(out.next(id)!.body, {
+      'body': 'T!\nabcde',
+      'base': 'T\nabc',
+      'base_rev': 1,
+    });
+  });
+
+  test('where the box is to merge, an old answer is known by its rev', () {
+    final out = NoteOutbox(null);
+    write(out, 'ab', const NoteBase('a', 0));
+    out.next(id);
+    out.failed(id, const NoteLost('no answer'));
+    out.next(id);
+    const late = Note(id: id, scope: 'org:x', body: 'ab', rev: 3, updated: 0);
+    expect(out.answered(id, late, seen: 5), isA<CameMore>());
+    expect(out[id]!.base, const NoteBase('a', 0));
+  });
+
   test('a refused text waits for the next change', () {
     final out = NoteOutbox(null);
     write(out, 'long');

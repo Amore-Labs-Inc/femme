@@ -219,7 +219,7 @@ void main() {
       composing: TextRange(start: 2, end: 5),
     );
     s.t.testTextInput.updateEditingValue(composing);
-    await s.wait();
+    await s.wait(2100);
     expect(s.box.texts, ['T\nmil']);
     s.box.put('n1', chat, 'T\nbread\nmil');
     await s.wait();
@@ -247,6 +247,54 @@ void main() {
     );
     await s.wait();
     expect(s.text, 'new');
+  }, box: () => one('T'));
+
+  run('taken back before it was sent, the other device’s words still come', (
+    s,
+  ) async {
+    await s.tap('note-n1');
+    await s.t.tap(find.byType(NoteField));
+    await s.wait();
+    await s.select(1);
+    await s.type('x');
+    s.box.put('n1', chat, 'T\nphone');
+    await s.t.pump(const Duration(milliseconds: 50));
+    expect(s.text, 'Tx');
+    s.t.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: 'T',
+        selection: TextSelection.collapsed(offset: 1),
+      ),
+    );
+    await s.wait();
+    expect(s.text, 'T\nphone');
+    expect(
+      [s.box.merges, s.box.texts],
+      [
+        0,
+        ['T\nphone'],
+      ],
+    );
+  }, box: () => one('T'));
+
+  run('a word that is being composed is in its file at once, and sent later', (
+    s,
+  ) async {
+    await s.tap('note-n1');
+    await s.t.tap(find.byType(NoteField));
+    await s.wait();
+    s.t.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: 'Tka',
+        selection: TextSelection.collapsed(offset: 3),
+        composing: TextRange(start: 1, end: 3),
+      ),
+    );
+    await s.wait(900);
+    expect(s.box.texts, ['T']);
+    expect(s.notes.unsent, 1);
+    await s.wait(1500);
+    expect(s.box.texts, ['Tka'], reason: 'but not held for ever');
   }, box: () => one('T'));
 
   run('the way back: letters, a button, and never into other words', (s) async {

@@ -63,6 +63,9 @@ typedef GoneNote = ({String id, String title, bool elsewhere});
 
 /// How long after the last letter a note is sent.
 const _pause = Duration(milliseconds: 400);
+
+/// The same while the keyboard is still composing a word: half of it is of no use to the others.
+const _pauseComposing = Duration(seconds: 2);
 const _again = Duration(seconds: 4);
 const _againMost = Duration(seconds: 60);
 
@@ -279,12 +282,14 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
   /// The id of a new note. There is none until something is typed into it.
   static String newId() => Ulid.next();
 
-  /// Note [id] reads [text] now, typed over [base]. Kept on the phone when this returns.
+  /// Note [id] reads [text] now, typed over [base]. Kept on the phone when this returns, a word
+  /// that is still being composed too.
   void typed(
     String id, {
     required String to,
     NoteBase? base,
     required String text,
+    bool isComposing = false,
   }) {
     _out.write(
       id,
@@ -296,7 +301,7 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
     );
     _keep(id);
     _waiting?.cancel();
-    _waiting = Timer(_pause, flush);
+    _waiting = Timer(isComposing ? _pauseComposing : _pause, flush);
     notifyListeners();
   }
 
@@ -345,7 +350,7 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
       final note = await askNote(_link, call);
       if (_disposed) return;
       _put(note);
-      came = _out.answered(id, note);
+      came = _out.answered(id, note, seen: _notes[id]?.rev ?? 0);
     } on NoteTrouble catch (e) {
       if (_disposed) return;
       came = _out.failed(id, e);
