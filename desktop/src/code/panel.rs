@@ -2,6 +2,7 @@
 //! comments and the versions to step back to. While it is on screen one call waits at the daemon for
 //! the repository to change; off screen nothing runs.
 
+mod marking;
 mod review;
 mod stepping;
 
@@ -26,6 +27,7 @@ use super::text::Text;
 use super::versions::{Seen, Version};
 use super::wire::Wire;
 use crate::google::when;
+use marking::{Drawn, Marking};
 use review::{Draft, Pinned};
 
 /// How long the panel waits before it asks again after the box did not answer, and the longest that
@@ -166,6 +168,12 @@ pub(crate) struct Panel {
     pub(super) confirm: bool,
     pub(super) restoring: Option<Task<()>>,
 
+    /// Text selected with the mouse, what of the last frame that needs, and what scrolls the list on
+    /// while the pointer is held over its edge.
+    marking: Option<Marking>,
+    drawn: Drawn,
+    pushing: Option<Task<()>>,
+
     pinned: Vec<Pinned>,
     next_id: u64,
     pub(super) pick: Option<Pick>,
@@ -240,6 +248,9 @@ impl Panel {
             now_text: None,
             confirm: false,
             restoring: None,
+            marking: None,
+            drawn: Drawn::default(),
+            pushing: None,
             pinned: Vec::new(),
             next_id: 0,
             pick: None,
@@ -515,6 +526,8 @@ impl Panel {
         self.put_away(cx);
         self.unmet = None;
         self.stepped_from = None;
+        self.marking = None;
+        self.pushing = None;
         self.shown = None;
         self.rows.clear();
         self.list.reset(0);
@@ -676,6 +689,7 @@ impl Panel {
         self.now_text = read.now;
         self.list_versions();
         self.follow_comments(cx);
+        self.follow_marking(before.as_ref());
         // An edit above the lines on screen must not move them.
         let moved = before
             .as_ref()

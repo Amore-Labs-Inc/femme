@@ -3,11 +3,12 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    deferred, div, list, px, relative, AnyElement, App, ClickEvent, Context, Div, ElementId,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, Render, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window,
+    canvas, deferred, div, list, px, relative, AnyElement, App, ClickEvent, Context, Div,
+    ElementId, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, Render, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window,
 };
+use gpui_component::input::Copy as CopyAction;
 use gpui_component::scroll::Scrollbar;
 use gpui_component::tooltip::Tooltip;
 
@@ -21,6 +22,7 @@ use crate::theme::{
     accent_soft, bad, bar_dim, goal_met, ink, muted, panel, paper, warn_text, BODY_SIZE, FONT_MONO,
     FONT_UI, META_SIZE,
 };
+use crate::transcript::select::input_has_selection;
 use crate::ui::{
     button_box, button_dark, button_held, icon, menu, menu_item, name_bar, ruled_sides, win, Glyph,
 };
@@ -769,7 +771,27 @@ impl Panel {
                 .pb(px(12.)),
             )
             .child(Scrollbar::vertical(&self.list))
+            // The pointer of a drag is followed wherever it goes, over the edge of the list too.
+            .child(
+                canvas(|_, _, _| (), {
+                    let panel = cx.entity();
+                    move |_, _, window, _| {
+                        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                            if phase.bubble() && ev.pressed_button == Some(MouseButton::Left) {
+                                panel.update(cx, |p, cx| p.drag_text(ev.position, cx));
+                            }
+                        });
+                    }
+                })
+                .absolute()
+                .size_0(),
+            )
             .into_any_element()
+    }
+
+    fn let_go(&mut self, _: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_text();
+        self.drop_line(window, cx);
     }
 
     fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -778,10 +800,12 @@ impl Panel {
             gpui::Focusable::focus_handle(d.editor.read(cx), cx).contains_focused(window, cx)
         });
         match ev.keystroke.key.as_str() {
-            // One thing at a time: the menu, the question, the comment box, then the panel.
+            // One thing at a time: the menu, the question, selected text, the comment box, the panel.
             "escape" => {
                 if self.menu.take().is_some() || std::mem::take(&mut self.confirm) {
                     cx.notify();
+                } else if self.unmark(cx) {
+                    cx.stop_propagation();
                 } else if self.pick.is_some() {
                     self.cancel(window, cx);
                 } else {
@@ -805,6 +829,7 @@ impl Panel {
 
 impl Render for Panel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.begin_frame();
         let files = self.files(cx);
         let (beside, above) = if self.wide {
             (files, None)
@@ -844,18 +869,25 @@ impl Render for Panel {
             .line_height(relative(1.3))
             .text_color(ink())
             .on_key_down(cx.listener(Self::key))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|p, _: &MouseUpEvent, window, cx| p.drop_line(window, cx)),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|p, _: &MouseUpEvent, window, cx| p.drop_line(window, cx)),
-            )
+            // As over a transcript: ctrl-c copies what is selected.
+            .capture_action(cx.listener(|p, _: &CopyAction, window, cx| {
+                if !input_has_selection(window, cx) && p.copy_marked(cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            // A press elsewhere in the window selects there.
+            .on_mouse_down_out(cx.listener(|p, _, _, cx| {
+                p.unmark(cx);
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::let_go))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::let_go))
             .on_mouse_move(cx.listener(|p, ev: &MouseMoveEvent, window, cx| {
                 // Let go outside the window: no release came.
-                if p.dragging && ev.pressed_button.is_none() {
-                    p.drop_line(window, cx);
+                if ev.pressed_button.is_none() {
+                    p.drop_text();
+                    if p.dragging {
+                        p.drop_line(window, cx);
+                    }
                 }
             }))
             .child(self.head(cx))

@@ -19,12 +19,15 @@ use crate::theme::{
     accent_soft, accent_text, bad, ink, muted, neon, panel, paper, success, BODY_SIZE, FONT_MONO,
     FONT_UI, META_SIZE,
 };
+use crate::transcript::select;
 use crate::ui::{button_box, ruled};
 use crate::viewer::text::layout_line;
 
 /// Text size and the height of a line that does not wrap.
 const SIZE: f32 = 12.5;
 const LINE: f32 = 18.;
+/// The hover group of a line: its gutter offers a comment while the pointer is on it.
+const LINE_GROUP: &str = "code-line";
 /// How long an edit that landed glows before it settles to its mark.
 const PULSE: Duration = Duration::from_millis(1800);
 
@@ -149,8 +152,8 @@ impl Panel {
         Some(glow(t))
     }
 
-    /// One line of code: its gutter and its text. A press picks it for a comment, a drag its
-    /// neighbours too.
+    /// One line of code: its gutter and its text. A press on the gutter picks it for a comment, a drag
+    /// along the gutter its neighbours too; the text is the mouse's to select, as in the transcript.
     #[allow(clippy::too_many_arguments)]
     fn cell(
         &self,
@@ -178,56 +181,100 @@ impl Panel {
         let commented = self
             .comments_here()
             .any(|(c, _)| c.which == which && !c.gone && (c.from..=c.to).contains(&line));
-        let side = usize::from(which == Which::New);
+        let key = line * 2 + usize::from(which == Which::New);
+        let marked = self.marked(ix, which);
+        let sign = div()
+            .relative()
+            .flex_none()
+            .w(px(14.))
+            .text_center()
+            .text_color(match mark {
+                Mark::Old => bad(),
+                Mark::New => success(),
+                Mark::Same => muted(),
+            })
+            .child(sign)
+            // over the sign while the pointer is on the line: here a comment begins
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .h(px(LINE))
+                    .bg(ink())
+                    .text_color(paper())
+                    .child("+")
+                    .invisible()
+                    .group_hover(LINE_GROUP, |s| s.visible()),
+            );
+        let handle = div()
+            .id(("code-gutter", key))
+            .debug_selector(move || format!("gutter-{key}"))
+            .flex_none()
+            .flex()
+            .cursor_pointer()
+            .hover(|s| s.bg(accent_soft()))
+            // The edge: an edit that just landed, else a line with a comment.
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(3.))
+                    .min_h(px(LINE))
+                    .h_full()
+                    .when(commented, |d| d.bg(accent_text()))
+                    .when(look.fresh.is_some(), |d| d.bg(neon())),
+            )
+            .child(gutter)
+            .child(sign)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |p, ev: &MouseDownEvent, window, cx| {
+                    // Not the start of a selection.
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    p.unmark(cx);
+                    if !p.written(cx) {
+                        p.take_keyboard(window, cx);
+                    }
+                    p.press_line(which, line, ev.modifiers.shift, cx);
+                }),
+            );
         shaded(
             div()
-                .id(("code-line", ix * 2 + side))
+                .id(("code-line", key))
+                .group(LINE_GROUP)
                 .w_full()
                 .flex()
-                .items_start()
+                .items_stretch()
                 .min_h(px(LINE))
                 .font_family(FONT_MONO)
                 .text_size(px(SIZE))
                 .line_height(px(LINE))
-                .text_color(ink())
-                .cursor_pointer(),
+                .text_color(ink()),
             look,
         )
-        // The edge: an edit that just landed, else a line with a comment.
+        .child(handle)
         .child(
             div()
-                .flex_none()
-                .w(px(3.))
-                .min_h(px(LINE))
-                .h_full()
-                .when(commented, |d| d.bg(accent_text()))
-                .when(look.fresh.is_some(), |d| d.bg(neon())),
-        )
-        .child(gutter)
-        .child(
-            div()
-                .flex_none()
-                .w(px(14.))
-                .text_center()
-                .text_color(match mark {
-                    Mark::Old => bad(),
-                    Mark::New => success(),
-                    Mark::Same => muted(),
-                })
-                .child(sign),
-        )
-        .child(
-            div()
+                .id(("code-text", key))
+                .debug_selector(move || format!("text-{key}"))
                 .flex_1()
                 .min_w_0()
                 .pr(px(8.))
-                .child(self.code(which, line, mark)),
-        )
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |p, ev: &MouseDownEvent, _, cx| {
-                p.press_line(which, line, ev.modifiers.shift, cx);
-            }),
+                .cursor_text()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |p, ev: &MouseDownEvent, window, cx| {
+                        // The panel selects its own text (`panel/marking.rs`), not the window.
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        if !p.has_keyboard(window, cx) {
+                            p.take_keyboard(window, cx);
+                        }
+                        let shift = ev.modifiers.shift;
+                        p.press_text(which, ev.position, ev.click_count, shift, cx);
+                    }),
+                )
+                .child(self.code(which, line, mark, marked)),
         )
         .on_mouse_move(cx.listener(move |p, ev: &MouseMoveEvent, _, cx| {
             if p.dragging && ev.pressed_button == Some(MouseButton::Left) {
@@ -237,9 +284,15 @@ impl Panel {
     }
 
     /// The text of a line in its colours; of a replaced line the part that changed is marked.
-    fn code(&self, which: Which, line: usize, mark: Mark) -> StyledText {
+    fn code(
+        &self,
+        which: Which,
+        line: usize,
+        mark: Mark,
+        marked: Option<Range<usize>>,
+    ) -> AnyElement {
         let Some(side) = self.side(which) else {
-            return StyledText::new("");
+            return div().into_any_element();
         };
         let (text, mut runs) = layout_line(side.line(line), side.spans(line));
         let shown = self.shown.as_ref();
@@ -261,9 +314,23 @@ impl Panel {
                 Which::Old => tint(bad(), 0.30),
                 Which::New => tint(success(), 0.34),
             };
-            runs = marked(&runs, part, bg);
+            runs = with_ground(&runs, part, bg);
         }
-        StyledText::new(text).with_highlights(runs)
+        let blank = text.is_empty();
+        if let Some(part) = &marked {
+            let part = part.start.min(text.len())..part.end.min(text.len());
+            if !part.is_empty() {
+                runs = with_ground(&runs, part, select::selection());
+            }
+        }
+        let text = StyledText::new(text).with_highlights(runs);
+        self.drew(which, line, text.layout().clone());
+        if blank && marked.is_some() {
+            // A blank line among the selected ones shows that it is one of them.
+            let mark = div().w(px(5.)).h(px(LINE)).bg(select::selection());
+            return mark.child(text).into_any_element();
+        }
+        text.into_any_element()
     }
 
     /// Unchanged lines left out: a click shows them.
@@ -487,7 +554,7 @@ fn shaded<E: Styled>(el: E, look: Look) -> E {
 }
 
 /// `runs` with a background on `part`: the runs are cut at its edges, and the gaps in it filled.
-fn marked(
+fn with_ground(
     runs: &[(Range<usize>, HighlightStyle)],
     part: Range<usize>,
     bg: Rgba,
@@ -537,7 +604,7 @@ mod tests {
             ..HighlightStyle::default()
         };
         let runs = [(0..4, red), (8..12, red), (14..16, red)];
-        let out = marked(&runs, 2..10, neon());
+        let out = with_ground(&runs, 2..10, neon());
         let seen: Vec<_> = out
             .iter()
             .map(|(r, s)| (r.clone(), s.color.is_some(), s.background_color.is_some()))
@@ -554,8 +621,8 @@ mod tests {
             ]
         );
         // no colours at all, and a part between two of them
-        assert_eq!(marked(&[], 1..3, neon()).len(), 1);
-        let between = marked(&runs, 5..7, neon());
+        assert_eq!(with_ground(&[], 1..3, neon()).len(), 1);
+        let between = with_ground(&runs, 5..7, neon());
         assert_eq!(between[1].0, 5..7);
         assert!(between.windows(2).all(|w| w[0].0.end <= w[1].0.start));
     }

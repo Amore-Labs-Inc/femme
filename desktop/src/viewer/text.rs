@@ -106,6 +106,32 @@ impl Doc {
     }
 }
 
+/// The part of `line` that `drawn`, a stretch of what [`layout_line`] made of it, stands for. A tab
+/// that is taken in part is taken whole, and so is the rest of a line that was cut.
+pub(crate) fn drawn_part(line: &str, drawn: Range<usize>) -> Range<usize> {
+    let (mut at, mut col) = (0, 0);
+    let (mut start, mut end) = (line.len(), line.len());
+    for (i, ch) in line.char_indices() {
+        if i + ch.len_utf8() > MAX_LINE_BYTES {
+            start = start.min(i);
+            break;
+        }
+        let (bytes, cols) = match ch {
+            '\t' => (TAB - col % TAB, TAB - col % TAB),
+            _ => (ch.len_utf8(), 1),
+        };
+        if start == line.len() && at + bytes > drawn.start {
+            start = i;
+        }
+        if at >= drawn.end {
+            end = i;
+            break;
+        }
+        (at, col) = (at + bytes, col + cols);
+    }
+    start.min(end)..end
+}
+
 /// `line` as it is drawn: cut at [`MAX_LINE_BYTES`], tabs expanded to spaces, and the highlight
 /// spans (in bytes of the original line) moved to match.
 pub(crate) fn layout_line(line: &str, spans: &[Span]) -> (SharedString, Vec<(Range<usize>, HighlightStyle)>) {
@@ -586,6 +612,16 @@ mod tests {
         assert_eq!(text.as_ref(), "    x");
         assert_eq!(runs, vec![(4..5, style_of(Class::Keyword))]);
 
+        let (drawn, _) = layout_line("a\té\tb", &[]);
+        assert_eq!(drawn.as_ref(), "a   é   b");
+        assert_eq!(drawn_part("a\té\tb", 0..drawn.len()), 0..6);
+        assert_eq!(drawn_part("a\té\tb", 4..6), 2..4);
+        assert_eq!(drawn_part("a\té\tb", 2..3), 1..2, "part of a tab is the tab");
+        assert_eq!(drawn_part("a\té\tb", 9..10), 5..6);
+        assert_eq!(drawn_part("", 0..0), 0..0);
+        let long = "x".repeat(MAX_LINE_BYTES + 50);
+        assert_eq!(drawn_part(&long, 10..MAX_LINE_BYTES + 3), 10..long.len());
+        assert_eq!(drawn_part(&long, 10..20), 10..20);
         let (text, _) = layout_line("ab\tc", &[]);
         assert_eq!(text.as_ref(), "ab  c");
 

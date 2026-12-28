@@ -2,6 +2,7 @@
 //! nothing but shows itself, that comments follow their lines, and that nothing is put back unasked.
 
 mod keeping;
+mod mouse;
 
 use std::cell::RefCell;
 use std::collections::HashMap;

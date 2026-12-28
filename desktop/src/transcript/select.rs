@@ -56,7 +56,7 @@ pub const TAIL: u64 = (1 << (64 - ROW_BITS)) - 1;
 /// The highlight of selected text: the palette's pink (`hover`, the colour of the composer's
 /// selection), thin enough to leave ink and the grey of a code span readable under it, in the light
 /// palette and in the dark one.
-fn selection() -> Rgba {
+pub fn selection() -> Rgba {
     Rgba { a: 0.55, ..hover() }
 }
 
@@ -158,7 +158,7 @@ pub fn on_copy(window: &mut Window, cx: &mut App) -> bool {
 
 /// Whether the focused input (the composer) has selected text. Its ctrl-c copies that, and a
 /// transcript selection waits; without one the input takes the key and copies nothing.
-fn input_has_selection(window: &mut Window, cx: &mut App) -> bool {
+pub fn input_has_selection(window: &mut Window, cx: &mut App) -> bool {
     match window.focused_input(cx) {
         Some(AnyInputState::Input(state)) => state.read(cx).is_copyable(),
         Some(AnyInputState::Textarea(state)) => state.read(cx).is_copyable(),

@@ -112,6 +112,20 @@ impl Diff {
         self.ops.last().map_or(line, |op| op.new_range().end)
     }
 
+    /// Where the old version's line `line` is in the new one, when it is there as it was.
+    pub(crate) fn same_line(&self, line: usize) -> Option<usize> {
+        self.ops.iter().find_map(|op| match *op {
+            DiffOp::Equal {
+                old_index,
+                new_index,
+                len,
+            } => (old_index..old_index + len)
+                .contains(&line)
+                .then(|| new_index + (line - old_index)),
+            _ => None,
+        })
+    }
+
     /// Where the old version's lines `from..=to` are in the new one: from the first of them that is
     /// still there to the last. `None` when they are gone. A line that was only edited is there; one
     /// that another took the place of is not, and a bracket or an empty line says nothing by itself.
