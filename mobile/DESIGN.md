@@ -65,7 +65,7 @@ soft grey pill), and one menu that slides in from the left on Home.
 
 | place | what | why it earns a place |
 |---|---|---|
-| **Home** | almost empty: one figure, one line, a message box for the manager he talks to; one card above the box only while something waits; a button for the menu (managers, then the newest chats) and one for a new chat | the whole reason the app exists; opens here every time |
+| **Home** | almost empty: one figure, one line, a message box for the manager he talks to; one card above the box only while something waits; a button for the menu (managers, `Notes`, then the newest chats) and one for a new chat | the whole reason the app exists; opens here every time |
 | **Chats** | every live session (as the desktop's left sidebar), grouped by folder, search; a session opens to its transcript | finding one when it isn't in the menu |
 | **Box** | the machine: disk, memory, load, femmed/deploy state, Claude version, accounts & caps, PRs waiting (merge/fix with Claude), issues queue | the stuff `box-health` and the PRs page cover on the desktop; on the phone it's the "is everything fine" screen |
 | **Me** | pairing (QR from the desktop's accounts page), notification rules (what pushes: blocked always; done optional; per-session mute), appearance, sign out | settings, once |
@@ -195,6 +195,8 @@ The page is like an assistant app's start: white (dark when the phone is), one t
 The user's own notes (`docs/notes.md`), the same as on the desktop. No agent sees them.
 - **The way in** is one small icon in a chat's header, left of the `…`. It is there only on a box that
   knows notes; an older one shows nothing and no error.
+  `Notes` in Home's menu opens all of them, of every chat: when the app starts without a connection it lists
+  no chat, and that is the way to read them.
 - **The page** has a switch, `This chat` and `All notes`. A chat's own notes come first and, under a
   head of their own (`Manager notes · <name>`, with its own `+`), its manager's. All notes has the search
   (in any case, with or without Turkish dots) and at its foot `Recently deleted`, those of the last 30
@@ -217,7 +219,7 @@ The user's own notes (`docs/notes.md`), the same as on the desktop. No agent see
   words. While he types, and for a second after, and while the keyboard is composing a word, nothing is
   changed under it. A letter the keyboard sent before it heard of the change is put into the new text,
   however late it comes. A dialog of iOS (a shake asks whether to undo) takes the keyboard from the note: it
-  gets it back when the keyboard comes up again. Undo does not go back over other words;
+  gets it back when the keyboard comes up again (`KeepsKeyboard`; the chat's message field too). Undo does not go back over other words;
   the phone's own undo (a shake, three fingers) is the same one, and there is no redo. Dashes and quotes
   stay as they are typed.
 - **Deleting** asks nothing and offers `Bring back`. A note with words the box does not have yet goes once

@@ -14,6 +14,7 @@ import '../chat/markdown.dart' show openLink;
 import '../desk.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import '../keyboard.dart';
 import 'controller.dart';
 import 'editor.dart';
 import 'look.dart';
@@ -60,7 +61,7 @@ class NotePage extends StatefulWidget {
 /// moment late, and what is typed in that moment is about the text before.
 const _quiet = Duration(seconds: 1);
 
-class _NotePageState extends State<NotePage> with WidgetsBindingObserver {
+class _NotePageState extends State<NotePage> {
   /// Null until the note's text is here.
   NoteController? _text;
   final _focus = FocusNode();
@@ -92,7 +93,6 @@ class _NotePageState extends State<NotePage> with WidgetsBindingObserver {
     super.initState();
     _notes.show(widget.id, _onNote);
     _focus.addListener(_redraw);
-    WidgetsBinding.instance.addObserver(this);
     final d = _notes.draft(widget.id);
     final n = _notes[widget.id];
     if (d != null) {
@@ -125,23 +125,6 @@ class _NotePageState extends State<NotePage> with WidgetsBindingObserver {
   }
 
   void _redraw() => setState(() {});
-
-  double _keyboard = 0;
-
-  /// iOS takes the keyboard from the field while it shows a dialog of its own (a shake asks
-  /// whether to undo), and brings it back with no field behind it: what is typed then goes
-  /// nowhere. So a keyboard that comes up over the note gets it.
-  @override
-  void didChangeMetrics() {
-    final now = View.of(context).viewInsets.bottom, was = _keyboard;
-    _keyboard = now;
-    if (now > was &&
-        !_focus.hasFocus &&
-        _text != null &&
-        (ModalRoute.of(context)?.isCurrent ?? true)) {
-      _focus.requestFocus();
-    }
-  }
 
   /// Another database at the box: its revs start anew, and nothing it says is older than what is
   /// on show. What was typed over is merged there.
@@ -270,7 +253,6 @@ class _NotePageState extends State<NotePage> with WidgetsBindingObserver {
       }
       notes.left(id);
     });
-    WidgetsBinding.instance.removeObserver(this);
     _typing?.cancel();
     _text?.dispose();
     _focus.dispose();
@@ -352,11 +334,14 @@ class _NotePageState extends State<NotePage> with WidgetsBindingObserver {
             slivers: [
               if (whose != null) SliverToBoxAdapter(child: whose),
               SliverToBoxAdapter(
-                child: NoteField(
-                  controller: c,
+                child: KeepsKeyboard(
                   focus: _focus,
-                  autofocus: widget.isNew,
-                  onLink: (url) => openLink(url),
+                  child: NoteField(
+                    controller: c,
+                    focus: _focus,
+                    autofocus: widget.isNew,
+                    onLink: (url) => openLink(url),
+                  ),
                 ),
               ),
               // the paper under the words: a tap there goes on writing
