@@ -48,6 +48,14 @@ pub(super) async fn put(d: &Daemon, v: &Value) -> Said<Value> {
         return no(400, "a file that is not shown here is not put back either");
     }
 
+    let bytes = match v["rev"].as_str() {
+        None => text.into_bytes(),
+        Some(rev) => {
+            let name = v["name"].as_str().unwrap_or(&path);
+            as_checked_out(&root, &path, (rev, name), text).await?
+        }
+    };
+
     let _one = ONE.lock().await;
     let busy = known::at_work(d, &root).await?;
     if let Some(first) = busy.first() {
@@ -73,9 +81,46 @@ pub(super) async fn put(d: &Daemon, v: &Value) -> Said<Value> {
         None => None,
     };
     let runs = old.is_none() && ran(&root, &path).await;
-    blocking(move || replace(&at, text.as_bytes(), &expect, runs)).await?;
+    let git_dir = git::git(&root, &["rev-parse", "--absolute-git-dir"]).await?;
+    let git_dir = PathBuf::from(String::from_utf8_lossy(&git_dir).trim_end_matches('\n'));
+    blocking(move || replace(&at, &git_dir, &bytes, &expect, runs)).await?;
     tracing::info!(root = %root.display(), path, was, "coding mode: a version was put back");
     Ok(json!({ "was": was }))
+}
+
+/// The file `name` of commit `rev` as git would write it to `path`: with the line ends and the encoding
+/// it has on the disk. `text`, what the user saw, has to be that version.
+async fn as_checked_out(
+    root: &Path,
+    path: &str,
+    (rev, name): (&str, &str),
+    text: String,
+) -> Said<Vec<u8>> {
+    place::inside(name)?;
+    if secret::is_secret(name) {
+        return no(400, "a file that is not shown here is not put back either");
+    }
+    let blob = format!("{}:{name}", git::known(root, rev).await?);
+    let kept = git::git(root, &["cat-file", "blob", &blob]).await?;
+    if kept != text.as_bytes() {
+        return no(
+            409,
+            "that is not the text of this version: look at it again",
+        );
+    }
+    // `<path>\0filter\0<value>\0`
+    let said = git::git(root, &["check-attr", "-z", "filter", "--", path]).await?;
+    let said = String::from_utf8_lossy(&said);
+    let filter = said.split('\0').nth(2).unwrap_or_default();
+    if !["unspecified", "unset"].contains(&filter) {
+        // With LFS the commit holds a pointer to the file, not the file.
+        return no(
+            400,
+            format!("git keeps this file through a filter ({filter}): put it back with git itself"),
+        );
+    }
+    let path = format!("--path={path}");
+    git::git(root, &["cat-file", "--filters", &path, &blob]).await
 }
 
 fn changed<T>() -> Said<T> {
@@ -163,18 +208,47 @@ fn swap(a: &Path, b: &Path) -> std::io::Result<()> {
     Ok(renameat_with(CWD, a, CWD, b, RenameFlags::EXCHANGE)?)
 }
 
-/// Writes beside the file and swaps the two: whoever reads it finds the old one or the new one.
-fn replace(at: &Path, text: &[u8], expect: &Is, runs: bool) -> Said<()> {
-    let name = format!(".femme-{}", ulid::Ulid::generate());
-    let temp = Temp(at.with_file_name(name));
-    let mut new = std::fs::File::create_new(&temp.0).or_else(failed)?;
-    let mut mode = new.metadata().or_else(failed)?.permissions();
-    if let Ok(old) = at.symlink_metadata() {
-        mode = old.permissions();
-    } else if runs {
-        // for whoever may read it
-        mode.set_mode(mode.mode() | (mode.mode() & 0o444) >> 2);
-    }
+/// A new file to write in, for nobody else to read until it is in its place. It is in git's own folder,
+/// where one that a crash leaves behind is not added to a commit; beside `at` only when that folder is
+/// on another disk, from where nothing can be swapped in.
+fn temp(at: &Path, git_dir: &Path) -> Said<(Temp, std::fs::File)> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let disk = |p: &Path| p.metadata().map(|m| m.dev()).ok();
+    let beside = at.parent().unwrap_or(at);
+    let dir = match disk(git_dir) {
+        Some(d) if Some(d) == disk(beside) => git_dir,
+        _ => beside,
+    };
+    let temp = dir.join(format!(".femme-{}", ulid::Ulid::generate()));
+    let mut options = std::fs::OpenOptions::new();
+    let file = options.write(true).create_new(true).mode(0o600).open(&temp);
+    Ok((Temp(temp), file.or_else(failed)?))
+}
+
+/// What a new file may be read and written by: as this process makes them.
+fn usual_mode() -> u32 {
+    // the umask can only be read by setting it, which every thread would feel
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let line = status.lines().find_map(|l| l.strip_prefix("Umask:"));
+    let umask = line.and_then(|m| u32::from_str_radix(m.trim(), 8).ok());
+    0o666 & !umask.unwrap_or(0o077)
+}
+
+/// Writes elsewhere and swaps the two: whoever reads the file finds the old one or the new one.
+fn replace(at: &Path, git_dir: &Path, text: &[u8], expect: &Is, runs: bool) -> Said<()> {
+    let (temp, mut new) = temp(at, git_dir)?;
+    let mode = match at.symlink_metadata() {
+        Ok(old) => old.permissions(),
+        Err(_) => {
+            let mode = usual_mode();
+            // it may be run by whoever may read it
+            PermissionsExt::from_mode(if runs {
+                mode | (mode & 0o444) >> 2
+            } else {
+                mode
+            })
+        }
+    };
     new.write_all(text).or_else(failed)?;
     new.set_permissions(mode).or_else(failed)?;
     new.sync_all().or_else(failed)?;
@@ -209,17 +283,17 @@ fn exchange(at: &Path, temp: Temp, text: &[u8], expect: &Is) -> Said<()> {
         return changed();
     }
     // Deleted, or written once more, in that moment too. The newest stays where it is, and the one
-    // before it beside it.
+    // before it where our text was written.
     if back.is_ok() {
         let _ = swap(&temp.0, at);
     }
     let left = temp.0.clone();
     std::mem::forget(temp);
     tracing::warn!(path = %at.display(), left = %left.display(), "coding mode: written twice meanwhile");
-    let name = left.file_name().unwrap_or_default().to_string_lossy();
+    let left = left.display();
     no(
         409,
-        format!("the file changed meanwhile: what it was a moment ago is beside it as {name}"),
+        format!("the file changed meanwhile: what it was a moment ago is kept as {left}"),
     )
 }
 
@@ -249,6 +323,20 @@ mod tests {
         let (said, is, left) = swapped(b"just written", b"seen");
         assert_eq!(said.unwrap_err().0, 409);
         assert_eq!((is, left), (b"just written".to_vec(), 1));
+    }
+
+    #[test]
+    fn the_text_is_nobody_elses_to_read_and_never_among_the_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let (git, at) = (dir.path().join(".git"), dir.path().join("a"));
+        std::fs::create_dir(&git).unwrap();
+        let (made, file) = temp(&at, &git).unwrap();
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(made.0.parent(), Some(git.as_path()));
+        // no such folder to write in: beside the file, as private
+        let (made, file) = temp(&at, &dir.path().join("none")).unwrap();
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(made.0.parent(), Some(dir.path()));
     }
 
     #[test]

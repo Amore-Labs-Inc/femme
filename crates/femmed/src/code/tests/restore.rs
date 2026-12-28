@@ -147,3 +147,54 @@ async fn of_two_at_once_one_wins() {
     all.sort();
     assert_eq!(all, [200, 409]);
 }
+
+#[tokio::test]
+async fn a_folder_that_is_gone_from_a_repository_inside_is_not_made_there() {
+    let b = Box::new();
+    let r = b.repo("r");
+    let inner = r.at("lib");
+    std::fs::create_dir_all(&inner).unwrap();
+    r.git(&["init", "-q", "lib"]);
+    r.write(".gitignore", "out/\n");
+    for path in ["lib/gone/x.txt", "lib/x.txt", "out/deep/x.txt"] {
+        assert_eq!(put(&b, &r, path, "x\n", "none").await.0, 400, "{path}");
+        assert!(!r.at(path).parent().unwrap().join("x.txt").exists());
+    }
+    assert!(!inner.join("gone").exists() && !r.at("out").exists());
+}
+
+#[tokio::test]
+async fn a_version_of_a_commit_is_written_as_git_checks_it_out() {
+    let b = Box::new();
+    let r = b.repo("r");
+    r.write(".gitattributes", "*.bat eol=crlf\n*.bin filter=lfs\n");
+    r.write("run.bat", "one\r\n");
+    let hash = r.commit("first");
+    r.write("run.bat", "two\r\n");
+    let ask = |path: &str, text: &str, now: &str| {
+        let body = json!({
+            "root": r.root(), "path": path, "text": text, "expect": sha(now),
+            "rev": hash, "name": path,
+        });
+        let b = &b;
+        async move { b.ask("POST", "restore", &body.to_string()).await }
+    };
+    // not the text of that commit
+    assert_eq!(ask("run.bat", "other\n", "two\r\n").await.0, 409);
+    let (status, v) = ask("run.bat", "one\n", "two\r\n").await;
+    assert_eq!((status, r.read("run.bat")), (200, "one\r\n".into()), "{v}");
+    assert_eq!(r.git(&["status", "--porcelain"]), "");
+
+    // the commit has the filter's word for the file, not the file
+    let pointer = "version https://git-lfs.example/spec/v1\n";
+    r.write("a.bin", pointer);
+    r.git(&["-c", "filter.lfs.clean=cat", "add", "a.bin"]);
+    r.git(&["commit", "-q", "-m", "pointer"]);
+    let body = json!({
+        "root": r.root(), "path": "a.bin", "text": pointer, "expect": sha(pointer),
+        "rev": r.git(&["rev-parse", "HEAD"]), "name": "a.bin",
+    });
+    let (status, v) = b.ask("POST", "restore", &body.to_string()).await;
+    assert!(status == 400 && v.to_string().contains("lfs"), "{v}");
+    assert_eq!(names(&r), [".gitattributes", "a.bin", "run.bat"]);
+}

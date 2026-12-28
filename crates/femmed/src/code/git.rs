@@ -43,15 +43,16 @@ pub(super) struct Out {
     err: String,
 }
 
-/// The commands that read the work tree, and so would run its files through the filters named for
-/// them (`filter.<name>.clean`).
-const FILTERS: [&str; 2] = ["status", "diff"];
+/// The commands that read the work tree or write as it is written, and so would run a file through the
+/// filters named for it (`filter.<name>.clean`, `.smudge`).
+const FILTERS: [&str; 3] = ["status", "diff", "cat-file"];
 
 /// Runs git in `root`, giving it `input`. What it says by its exit status is the caller's to read.
 pub(super) async fn run(root: &Path, args: &[&str], input: &[u8]) -> Said<Out> {
     let _turn = AT_ONCE.acquire().await;
     let mut set = Vec::new();
-    if args.first().is_some_and(|a| FILTERS.contains(a)) {
+    let filters = args.first().is_some_and(|a| FILTERS.contains(a));
+    if filters && (args[0] != "cat-file" || args.contains(&"--filters")) {
         let names = ["--name-only", "--get-regexp", r"^filter\."];
         let asked = [&["config", "-z", "--show-scope"][..], &names].concat();
         let out = start(root, &asked, b"", &[]).await?;
@@ -78,7 +79,12 @@ fn without_filters(out: &[u8]) -> Vec<(String, &'static str)> {
         .collect();
     names.sort_unstable();
     names.dedup();
-    const OFF: [(&str, &str); 3] = [("clean", ""), ("process", ""), ("required", "false")];
+    const OFF: [(&str, &str); 4] = [
+        ("clean", ""),
+        ("smudge", ""),
+        ("process", ""),
+        ("required", "false"),
+    ];
     let off = |n: &&str| OFF.map(|(key, v)| (format!("filter.{n}.{key}"), v));
     names.iter().flat_map(off).collect()
 }
