@@ -9,15 +9,25 @@ pub(super) struct Pinned {
     /// The text its lines were last seen in.
     basis: Arc<str>,
     /// The text it was followed to, and the line there that it stands under.
-    now: Arc<str>,
+    /// `None`: it comes from an earlier run and its file was not on show since.
+    now: Option<Arc<str>>,
     under: usize,
 }
 
 impl Pinned {
+    fn back(s: &Saved) -> Self {
+        Pinned {
+            comment: s.comment.clone(),
+            basis: s.basis.clone(),
+            now: (!s.comment.gone).then(|| s.basis.clone()),
+            under: s.comment.to,
+        }
+    }
+
     /// Goes with its lines to where they are in `text`. When they are gone it keeps what they were,
     /// and stands where they stood; when they come back so does it.
     fn follow(&mut self, text: &Arc<str>) {
-        if self.now == *text {
+        if self.now.as_ref() == Some(text) {
             return;
         }
         let (was, is): (Vec<_>, Vec<_>) = (self.basis.lines().collect(), text.lines().collect());
@@ -36,7 +46,7 @@ impl Pinned {
                 self.under = diff.carry(c.to).min(is.len().saturating_sub(1));
             }
         }
-        self.now = text.clone();
+        self.now = Some(text.clone());
     }
 }
 
@@ -74,7 +84,7 @@ impl Panel {
         self.is_of_file(&p.comment)
             && self
                 .side(p.comment.which)
-                .is_some_and(|t| *t.text() == p.now)
+                .is_some_and(|t| Some(t.text()) == p.now.as_ref())
     }
 
     fn is_of_file(&self, c: &Comment) -> bool {
@@ -186,7 +196,7 @@ impl Panel {
                 gone: false,
             },
             basis: side.text().clone(),
-            now: side.text().clone(),
+            now: Some(side.text().clone()),
             under: to,
         })
     }
@@ -277,6 +287,18 @@ impl Panel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let draft = Self::write(pinned, editing, window, cx);
+        draft.editor.update(cx, |e, cx| e.focus(window, cx));
+        self.draft = Some(draft);
+    }
+
+    /// A box with the words of `pinned` in it. The keyboard stays where it is.
+    fn write(
+        pinned: Pinned,
+        editing: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Draft {
         let editor = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 10)
@@ -284,18 +306,15 @@ impl Panel {
                 .placeholder("what should change here?")
         });
         let text = pinned.comment.text.clone();
-        editor.update(cx, |e, cx| {
-            if !text.is_empty() {
-                e.set_value(text, window, cx);
-            }
-            e.focus(window, cx);
-        });
-        self.draft = Some(Draft {
+        if !text.is_empty() {
+            editor.update(cx, |e, cx| e.set_value(text, window, cx));
+        }
+        Draft {
             pinned,
             _sub: cx.subscribe_in(&editor, window, Self::on_editor),
             editor,
             editing,
-        });
+        }
     }
 
     /// Changes the comment `id`: its text goes back into the box.
@@ -411,7 +430,75 @@ impl Panel {
         }
         let text = comments::message(&self.comments());
         self.pinned.clear();
+        self.handed = true;
         self.lay_rows(cx);
         cx.emit(ToApp::Message(self.sid, text));
+    }
+
+    /// The comments an earlier run left, for a panel that is made.
+    pub(super) fn bring_back(&mut self) {
+        let all = self.store.as_ref().map_or(&[][..], Store::all);
+        self.next_id = all.iter().map(|s| s.comment.id + 1).max().unwrap_or(0);
+        let (begun, done): (Vec<&Saved>, _) = all.iter().partition(|s| s.unfinished);
+        self.pinned = done.into_iter().map(Pinned::back).collect();
+        let begun = begun.into_iter().map(|s| (Pinned::back(s), s.editing));
+        self.asleep = begun.collect();
+    }
+
+    /// Gives the half-written ones of an earlier run their boxes, which only a window can.
+    pub(in crate::code) fn wake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asleep.is_empty() {
+            return;
+        }
+        for (pinned, editing) in std::mem::take(&mut self.asleep) {
+            let draft = Self::write(pinned, editing, window, cx);
+            self.kept.push(draft);
+        }
+        self.follow_comments(cx);
+        self.lay_rows(cx);
+    }
+
+    /// Something of the panel changed: the comments that are not sent are on the disk as they are now.
+    pub(super) fn save(&mut self, cx: &mut Context<Self>) {
+        if self.store.is_none() {
+            return;
+        }
+        // The message box has them on the disk only after this: until then they stay here.
+        if std::mem::take(&mut self.handed) {
+            cx.spawn(async move |this, cx| this.update(cx, |p, cx| p.save(cx)).ok())
+                .detach();
+            return;
+        }
+        let now = self.unsent(cx);
+        let kept = self.store.as_mut().map(|s| s.keep(now));
+        // As with a message's draft: lost only when the app ends, and not worth a notice.
+        if let Some(Err(e)) = kept {
+            eprintln!(
+                "femme-desktop: code comments of {} not saved: {e}",
+                self.sid
+            );
+        }
+    }
+
+    fn unsent(&self, cx: &App) -> Vec<Saved> {
+        let saved = |p: &Pinned, unfinished, editing| Saved {
+            comment: p.comment.clone(),
+            basis: p.basis.clone(),
+            unfinished,
+            editing,
+        };
+        let done = self.pinned.iter().map(|p| saved(p, false, None));
+        let asleep = self.asleep.iter().map(|(p, e)| saved(p, true, *e));
+        let boxes = self.draft.iter().chain(&self.kept);
+        let begun = boxes.filter_map(|d| {
+            let text = d.editor.read(cx).value().to_string();
+            // opened for a change and nothing changed yet
+            let of = d.editing.and_then(|id| self.comment(id));
+            let same = of.is_some_and(|c| c.text == text);
+            let mut s = saved(&d.pinned, true, d.editing);
+            s.comment.text = text;
+            (!same && !s.comment.text.trim().is_empty()).then_some(s)
+        });
+        done.chain(asleep).chain(begun).collect()
     }
 }

@@ -7,6 +7,7 @@ mod review;
 mod stepping;
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -23,6 +24,7 @@ use super::diff::{Diff, Layout, RowKind, Which};
 use super::model::{
     self, answer, short, Changes, Found, Log, Range, Repo, Repos, Sides, Watched, TOO_OLD,
 };
+use super::saved::{Saved, Store};
 use super::text::Text;
 use super::versions::{Seen, Version};
 use super::wire::Wire;
@@ -182,6 +184,13 @@ pub(crate) struct Panel {
     pub(super) draft: Option<Draft>,
     /// Those the user left unfinished, on this file or another.
     kept: Vec<Draft>,
+    /// Those an earlier run left, until there is a window to give them a box.
+    asleep: Vec<(Pinned, Option<u64>)>,
+    /// Where the comments that are not sent are kept between runs.
+    store: Option<Store>,
+    /// They were just given to the message box.
+    handed: bool,
+    _saves: Subscription,
 
     pub(super) focus: FocusHandle,
     listing: Option<Task<()>>,
@@ -213,8 +222,9 @@ struct Read {
 }
 
 impl Panel {
-    pub(crate) fn new(wire: Wire, sid: Sid, cx: &mut Context<Self>) -> Self {
-        Panel {
+    /// `drafts`: the folder of the chats' drafts, where comments that are not sent outlive the panel.
+    pub(crate) fn new(wire: Wire, sid: Sid, drafts: Option<&Path>, cx: &mut Context<Self>) -> Self {
+        let mut panel = Panel {
             wire,
             sid,
             on: false,
@@ -257,6 +267,10 @@ impl Panel {
             dragging: false,
             draft: None,
             kept: Vec::new(),
+            asleep: Vec::new(),
+            store: drafts.map(|dir| Store::open(dir, sid)),
+            handed: false,
+            _saves: cx.observe_self(Self::save),
             focus: cx.focus_handle(),
             listing: None,
             asking: None,
@@ -268,7 +282,9 @@ impl Panel {
             pause: AGAIN,
             unmet: None,
             stepped_from: None,
-        }
+        };
+        panel.bring_back();
+        panel
     }
 
     /// It came on the screen or left it. On the screen it reads again and watches; off it nothing runs.
@@ -836,7 +852,7 @@ impl Panel {
         let Some(shown) = &self.shown else {
             self.rows.clear();
             self.list.reset(0);
-            return;
+            return cx.notify();
         };
         let code = shown.diff.rows(self.layout(), &self.open);
         let mut rows = Vec::with_capacity(code.len() + 4);

@@ -37,7 +37,7 @@ fn window<'a>(cx: &'a mut TestAppContext, old: &[&str], new: &[&str]) -> Window<
     let made = Rc::new(RefCell::new(None));
     let keep = made.clone();
     let (_, cx) = cx.add_window_view(|window, cx| {
-        let panel = cx.new(|cx| Panel::new(wire, SID, cx));
+        let panel = cx.new(|cx| Panel::new(wire, SID, None, cx));
         *keep.borrow_mut() = Some(panel.clone());
         Root::new(panel, window, cx)
     });

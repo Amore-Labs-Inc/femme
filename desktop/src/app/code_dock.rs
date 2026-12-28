@@ -1,13 +1,14 @@
 //! Coding mode's tile: the code panel (`crate::code`) in the centre's right part, where a picture
 //! stands too (`dock.rs`, whose measures it uses). Every chat keeps its own panel for as long as the
 //! app runs: closing it, or going to another chat, keeps its file, its place and the comments that
-//! wait. At most one is drawn, and only that one asks the box anything.
+//! wait, which outlive the chat and the app too (`code/saved.rs`). At most one is drawn, and only that one asks the box anything.
 //!
 //! A picture opened over it steps in front; when the picture closes, the code is back. The wide
 //! layout ("coding mode") folds the sidebar and gives the code most of the room; the sidebar comes
 //! back as it was when the code leaves the screen or goes back to its usual width.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use femme_proto::Sid;
@@ -22,6 +23,7 @@ use gpui_component::resize_handle;
 use super::dock::{clamp, fits, half, on_screen, span, Room};
 use super::FemmeApp;
 use crate::code::{names, Panel, ToApp, Wire};
+use crate::composer::disk;
 use crate::frame::Centre;
 use crate::sidebar;
 
@@ -59,6 +61,8 @@ pub(super) struct CodeDock {
     widths: [Option<f32>; 2],
     /// A link that was clicked once and may be clicked again.
     waiting: Option<Task<()>>,
+    /// Where the chats' drafts are, and their comments that are not sent.
+    drafts: Option<PathBuf>,
 }
 
 impl EventEmitter<Asks> for CodeDock {}
@@ -86,6 +90,8 @@ impl CodeDock {
             room: Room::default(),
             widths: [None; 2],
             waiting: None,
+            // the tests' chats have none of the user's
+            drafts: (!cfg!(test)).then(disk::default_dir).flatten(),
         }
     }
 
@@ -114,7 +120,8 @@ impl CodeDock {
             return c.panel.clone();
         }
         let wire = self.wire.clone();
-        let panel = cx.new(|cx| Panel::new(wire, sid, cx));
+        let drafts = self.drafts.as_deref();
+        let panel = cx.new(|cx| Panel::new(wire, sid, drafts, cx));
         let sub = cx.subscribe(&panel, move |d, _, ev: &ToApp, cx| match ev {
             ToApp::Message(sid, text) => cx.emit(Asks::Message(*sid, text.clone())),
             ToApp::Close => d.close(sid, cx),
@@ -150,7 +157,7 @@ impl CodeDock {
         cx.notify();
     }
 
-    /// Forgets the panels of chats that are closed.
+    /// Forgets the panels of chats that are closed. Their comments are on the disk.
     pub(super) fn keep_live(&mut self, live: &[Sid], cx: &mut Context<Self>) {
         let before = self.codes.len();
         self.codes.retain(|sid, _| live.contains(sid));

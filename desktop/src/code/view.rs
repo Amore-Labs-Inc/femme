@@ -828,7 +828,8 @@ impl Panel {
 }
 
 impl Render for Panel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.wake(window, cx);
         self.begin_frame();
         let files = self.files(cx);
         let (beside, above) = if self.wide {

@@ -3,9 +3,11 @@
 
 mod keeping;
 mod mouse;
+mod outlive;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::Path;
 use std::rc::Rc;
 
 use femme_proto::{Id, Sid};
@@ -122,6 +124,11 @@ fn text(lines: &[String]) -> String {
 /// The panel in a window, off the screen yet; `a.rs` has `work` on the disk and 80 plain lines in
 /// the commit.
 fn stage<'a>(cx: &'a mut TestAppContext, work: &str) -> Stage<'a> {
+    stage_with(cx, work, None)
+}
+
+/// The same with the folder its comments are kept in.
+fn stage_with<'a>(cx: &'a mut TestAppContext, work: &str, drafts: Option<&Path>) -> Stage<'a> {
     cx.update(gpui_component::init);
     let disk = Rc::new(RefCell::new(Disk::default()));
     disk.borrow_mut().put(HEAD, "a.rs", &text(&lines(80)));
@@ -130,7 +137,7 @@ fn stage<'a>(cx: &'a mut TestAppContext, work: &str) -> Stage<'a> {
     let wire = Wire::Fake(Rc::new(move |path, body| {
         said.borrow_mut().answer(path, body)
     }));
-    let (panel, cx) = cx.add_window_view(|_, cx| Panel::new(wire, SID, cx));
+    let (panel, cx) = cx.add_window_view(|_, cx| Panel::new(wire, SID, drafts, cx));
     let told = Rc::new(RefCell::new(Vec::new()));
     let tells = told.clone();
     cx.update(|_, cx| {
