@@ -83,11 +83,13 @@ class PlacesBar extends CupertinoTabBar {
   @override
   Widget build(BuildContext context) {
     final ink = FemmeColors.inkC.resolveFrom(context);
-    final muted = FemmeColors.mutedC.resolveFrom(context);
-    final soft = FemmeColors.panelC.resolveFrom(context);
+    // the row lies on the desk: quiet marks in the desk's own quiet colour, the place one is at
+    // a lit shape
+    final muted = FemmeColors.onDeskC.resolveFrom(context);
+    final soft = FemmeColors.placeC.resolveFrom(context);
     final bottom = MediaQuery.viewPaddingOf(context).bottom;
     return ColoredBox(
-      color: FemmeColors.paperC.resolveFrom(context),
+      color: FemmeColors.deskC.resolveFrom(context),
       child: Padding(
         padding: EdgeInsets.only(bottom: bottom),
         child: SizedBox(
@@ -157,14 +159,14 @@ class _Marked extends StatelessWidget {
             constraints: const BoxConstraints(minWidth: 18),
             padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
             decoration: BoxDecoration(
-              color: FemmeColors.inkC.resolveFrom(context),
+              color: FemmeColors.deepC.resolveFrom(context),
               borderRadius: BorderRadius.circular(9),
             ),
             child: Text(
               count > 99 ? '99+' : '$count',
               textAlign: TextAlign.center,
               style: TextStyle(
-                color: FemmeColors.paperC.resolveFrom(context),
+                color: FemmeColors.onDeepC.resolveFrom(context),
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
               ),
@@ -182,8 +184,9 @@ class _Marked extends StatelessWidget {
                     key: const ValueKey('box-attention'),
                     width: 8,
                     height: 8,
-                    decoration: const BoxDecoration(
-                      color: CupertinoColors.systemRed,
+                    // on the desk a red dot is lost in the pink: the desk's own mark colour
+                    decoration: BoxDecoration(
+                      color: FemmeColors.onDeskC.resolveFrom(context),
                       shape: BoxShape.circle,
                     ),
                   ),

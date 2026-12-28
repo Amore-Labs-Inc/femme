@@ -192,7 +192,8 @@ class LinkLine extends StatelessWidget {
   /// A coloured dot before [status] (the link's phase).
   final Color? dot;
 
-  /// In the middle of its row, as wide as its words (the home's one status line).
+  /// In the middle of its row, as wide as its words (the home's one status line). The home is
+  /// the desk, so its words take the desk's quiet colour.
   final bool centered;
 
   @override
@@ -204,7 +205,8 @@ class LinkLine extends StatelessWidget {
       textAlign: centered ? TextAlign.center : TextAlign.start,
       style: TextStyle(
         fontSize: 13,
-        color: FemmeColors.mutedC.resolveFrom(context),
+        color: (centered ? FemmeColors.onDeskC : FemmeColors.mutedC)
+            .resolveFrom(context),
       ),
     );
     return GestureDetector(
@@ -451,6 +453,7 @@ Future<String?> textSheet(
             controller: ctl,
             autofocus: true,
             placeholder: placeholder,
+            decoration: fieldBox(c),
             clearButtonMode: OverlayVisibilityMode.editing,
             onSubmitted: (v) => Navigator.of(c).pop(v),
           ),

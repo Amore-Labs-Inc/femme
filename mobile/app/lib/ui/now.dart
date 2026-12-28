@@ -543,7 +543,7 @@ class _NowTabState extends State<NowTab> {
     };
 
     return CupertinoPageScaffold(
-      backgroundColor: FemmeColors.paperC.resolveFrom(context),
+      backgroundColor: FemmeColors.deskC.resolveFrom(context),
       child: SafeArea(
         bottom: false,
         child: LayoutBuilder(

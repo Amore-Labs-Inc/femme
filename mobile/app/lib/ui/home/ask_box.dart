@@ -144,7 +144,7 @@ class _AskBoxState extends State<AskBox> {
         placeholder: widget.hint,
         placeholderStyle: TextStyle(fontSize: 17, color: muted),
         style: TextStyle(fontSize: 17, color: ink),
-        cursorColor: ink,
+        cursorColor: FemmeColors.linkC.resolveFrom(context),
         decoration: null,
         padding: EdgeInsets.symmetric(
           horizontal: open ? 8 : 6,

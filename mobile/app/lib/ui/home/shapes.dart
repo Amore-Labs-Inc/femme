@@ -50,7 +50,9 @@ class RoundButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ink = FemmeColors.inkC.resolveFrom(context);
-    final paper = FemmeColors.paperC.resolveFrom(context);
+    // the one thing to do is the deep pink, with its own colour on it
+    final deep = FemmeColors.deepC.resolveFrom(context);
+    final onDeep = FemmeColors.onDeepC.resolveFrom(context);
     final soft = FemmeColors.panelC.resolveFrom(context);
     final muted = FemmeColors.mutedC.resolveFrom(context);
     final on = onPressed != null;
@@ -68,14 +70,14 @@ class RoundButton extends StatelessWidget {
           width: size,
           height: size,
           decoration: filled
-              ? BoxDecoration(color: on ? ink : soft, shape: BoxShape.circle)
+              ? BoxDecoration(color: on ? deep : soft, shape: BoxShape.circle)
               : plain
               ? BoxDecoration(color: soft, shape: BoxShape.circle)
               : softBox(context, radius: size / 2),
           child: Icon(
             icon,
             size: size * 0.5,
-            color: filled ? (on ? paper : muted) : (on ? ink : muted),
+            color: filled ? (on ? onDeep : muted) : (on ? ink : muted),
           ),
         ),
       ),
