@@ -218,11 +218,11 @@ impl Outbox {
         // With a base the caller has not heard of there is one more call to make: its answer says it.
         let settled = d.sending.is_none() && d.tried.is_empty() && d.base.as_ref() == base;
         let nothing_new = match &d.base {
-            Some(base) => base.text == text,
-            // A note nobody wrote anything in is none.
-            None => is_blank(text),
+            Some(base) => base.text == text && !d.is_emptied(),
+            // A note nobody wrote anything in is none, and a stray letter or two are not either.
+            None => is_blank(text) && d.fullest().is_none_or(|t| says_little(t)),
         };
-        if settled && nothing_new && !d.is_emptied() {
+        if settled && nothing_new {
             let full = self.drafts.remove(id).and_then(|d| d.full);
             self.passed = full.map(|full| (id.to_owned(), full));
         }
@@ -385,6 +385,13 @@ impl Outbox {
         write_private(&tmp, &serde_json::to_vec(&drafts)?)?;
         std::fs::rename(tmp, file)
     }
+}
+
+/// At most two letters, marks aside.
+fn says_little(text: &str) -> bool {
+    let lines = super::text::lines(text);
+    let words = |l: &super::text::Line| text[l.words..l.range.end].trim().chars().count();
+    lines.iter().map(words).sum::<usize>() <= 2
 }
 
 fn is_blank(text: &str) -> bool {

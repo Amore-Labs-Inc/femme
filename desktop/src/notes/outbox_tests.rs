@@ -483,3 +483,31 @@ fn a_note_cleared_with_backspace_held_down_keeps_all_of_it() {
     erase(&mut out, Some(&base), more.clone());
     assert_eq!(out.words("n"), Some(&*more));
 }
+
+#[test]
+fn a_stray_letter_in_a_new_note_goes_without_a_trace() {
+    for (text, kept) in [
+        ("a", false),
+        ("- [ ] ab", false),
+        ("şı\n", false),
+        ("abc", true),
+    ] {
+        let mut out = Outbox::default();
+        out.write("n", &to(), false, None, text);
+        out.write("n", &to(), false, None, "");
+        assert_eq!(out.words("n").is_some(), kept, "{text}");
+        assert_eq!(out.ids().len(), usize::from(kept));
+    }
+    // Not when the box may have it by now, and not one it had before.
+    let mut out = Outbox::default();
+    out.write("n", &to(), false, None, "a");
+    out.next("n").unwrap();
+    out.write("n", &to(), false, None, "");
+    assert_eq!(out.words("n"), Some("a"));
+    let base = Base {
+        text: "a".into(),
+        rev: 1,
+    };
+    out.write("m", &to(), false, Some(&base), "");
+    assert_eq!(out.words("m"), Some("a"));
+}
