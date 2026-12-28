@@ -503,7 +503,7 @@ Keep it current: when your module's public API changes, edit your section in the
   over the input (drawn from the clock, not the microphone's level), which lies flat while the text
   is being written. The Fn key cannot be used: the laptop's keyboard does not report it to Linux.
   The model is not part of FEMME: the first switch-on downloads it (about 100 MB, about 20 s on a
-  good line; about 190 MB on disk) to `$XDG_DATA_HOME/femme/duyu-small` (`FEMME_DICTATION_DIR`):
+  good line; about 190 MB on disk) to `$XDG_DATA_HOME/femme/duyu-small` (`FEMME_DUYU_DIR`):
   the data files of `KaanAydinli/Duyu-small` on Hugging Face (Apache License 2.0) at a pinned
   revision, each checked by SHA-256, and a Python of its own with pinned packages, made with `uv`,
   or with Python 3.12 to 3.14 where there is no `uv` (`desktop/src/dictation/install.py`). No code

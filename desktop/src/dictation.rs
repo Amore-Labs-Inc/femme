@@ -5,7 +5,7 @@
 //! computer.
 //!
 //! The model is not part of FEMME: the first switch-on downloads it with [`INSTALL`] to
-//! `$XDG_DATA_HOME/femme/duyu-small` (`FEMME_DICTATION_DIR`). `FEMME_DICTATION_QUANT` picks its
+//! `$XDG_DATA_HOME/femme/duyu-small` (`FEMME_DUYU_DIR`). `FEMME_DICTATION_QUANT` picks its
 //! precision (`int8`, `q4`, `fp32`) and `FEMME_DICTATION_LANG` the language (`mix`, `tr`, `en`,
 //! `auto`).
 
@@ -366,10 +366,10 @@ fn env_or(name: &str, default: &str) -> String {
         .unwrap_or_else(|| default.into())
 }
 
-/// Where the model is installed: `$FEMME_DICTATION_DIR`, else `$XDG_DATA_HOME/femme/duyu-small`.
+/// Where the model is installed: `$FEMME_DUYU_DIR`, else `$XDG_DATA_HOME/femme/duyu-small`.
 fn model_dir() -> Option<PathBuf> {
     let set = |name| std::env::var_os(name).filter(|v| !v.is_empty());
-    if let Some(dir) = set("FEMME_DICTATION_DIR") {
+    if let Some(dir) = set("FEMME_DUYU_DIR") {
         return Some(dir.into());
     }
     let data = set("XDG_DATA_HOME")
