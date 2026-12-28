@@ -313,22 +313,49 @@ neither you nor a worker changes anything outside that folder: tell them so in t
         ));
     }
     for name in ["CLAUDE.md", "AGENTS.md", "GEMINI.md"] {
-        std::fs::write(dir.join(name), &text)?;
+        put(&dir.join(name), &text)?;
     }
     let settings = |of: &str, v: serde_json::Value| {
         std::fs::create_dir_all(dir.join(of))?;
-        std::fs::write(dir.join(of).join("settings.json"), format!("{v:#}\n"))
+        put(&dir.join(of).join("settings.json"), &format!("{v:#}\n"))
     };
     settings(".claude", claude_settings())?;
     settings(".qwen", qwen_settings())?;
     // for every seat like the others: a seat's chat can be switched to another harness by hand
     let at = dir.join(".agents");
     std::fs::create_dir_all(&at)?;
-    std::fs::write(
-        at.join("hooks.json"),
-        format!("{:#}\n", antigravity_hooks()),
-    )?;
-    Ok(())
+    put(
+        &at.join("hooks.json"),
+        &format!("{:#}\n", antigravity_hooks()),
+    )
+}
+
+/// Writes `text` to `at` when it says something else. In one step: a chat at work may read it at
+/// this moment, and agy lets a tool through when it cannot read its hooks.
+fn put(at: &Path, text: &str) -> std::io::Result<()> {
+    if std::fs::read(at).is_ok_and(|is| is == text.as_bytes()) {
+        return Ok(());
+    }
+    let new = at.with_extension("new");
+    std::fs::write(&new, text)?;
+    std::fs::rename(&new, at)
+}
+
+/// Brings the folders of the seats that have a chat up to date, so that what a new FEMME says there
+/// holds from its start and not from the user's next click. Starts nobody: a seat without a chat
+/// gets its folder when it is opened.
+pub(super) fn furnish_seated(d: &Daemon) {
+    let people = d.org.read(|st| st.people.clone());
+    for p in &people {
+        for s in &p.seats {
+            if !s.sid.is_some_and(|sid| d.session(sid).is_ok()) {
+                continue;
+            }
+            if let Err(e) = furnish(&d.org, p, s, &people) {
+                tracing::warn!(person = %p.id, seat = %s.key, error = %e, "a manager's folder is not written");
+            }
+        }
+    }
 }
 
 /// What a manager's job needs of the shell. Qwen Code asks the user before every other command.

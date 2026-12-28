@@ -1,7 +1,7 @@
 //! The daemon dies in the middle of things, as at every deploy, and another one starts on what it
 //! left.
 
-use super::switch_tests::{form, until, Pair};
+use super::switch_tests::{form, until, Pair, WHO};
 use super::*;
 use femme_proto::state::Mode;
 
@@ -17,6 +17,52 @@ fn texts(l: &super::switch_tests::Lead) -> Vec<String> {
 /// Long enough for a second send to show, were there one.
 async fn a_while() {
     tokio::time::sleep(Duration::from_millis(1500)).await;
+}
+
+/// A release takes hold at the start, not at the user's next click; and it starts nobody.
+#[tokio::test]
+async fn the_folders_of_those_who_have_a_chat_are_written_at_the_start() {
+    let p = Pair::new();
+    let root = p.d.org.root.clone();
+    let hooks = |seat: &str| root.join(WHO).join(seat).join(".agents/hooks.json");
+    started(&p.d);
+    assert!(hooks("opus").exists() && hooks("astra").exists());
+    // nobody else has a chat, so nobody else has a folder, and none was started
+    let there: Vec<_> = std::fs::read_dir(&root).unwrap().collect();
+    assert_eq!(there.len(), 1, "{there:?}");
+    let chats = |p: &Pair| {
+        p.d.store
+            .read(|c| femme_store::sessions::list_sessions(c, false))
+    };
+    assert_eq!(chats(&p).unwrap().len(), 2);
+
+    // what says the same is left alone, what does not is put right
+    let stamp = || {
+        std::fs::metadata(hooks("opus"))
+            .unwrap()
+            .modified()
+            .unwrap()
+    };
+    let (was, old) = (stamp(), std::fs::read(hooks("astra")).unwrap());
+    std::fs::write(hooks("astra"), "{").unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    started(&p.d);
+    assert_eq!(stamp(), was);
+    assert_eq!(std::fs::read(hooks("astra")).unwrap(), old);
+    let left = std::fs::read_dir(hooks("astra").parent().unwrap()).unwrap();
+    assert_eq!(left.count(), 1);
+
+    // a seat whose chat is gone is not furnished, and not given a new one
+    let p = p.killed(|v| {
+        for person in v["people"].as_array_mut().unwrap() {
+            if person["id"] == WHO {
+                person["seats"][1]["sid"] = json!(Sid::new());
+            }
+        }
+    });
+    started(&p.d);
+    let seats = p.d.org.root.join(WHO);
+    assert!(seats.join("opus").exists() && !seats.join("astra").exists());
 }
 
 #[tokio::test]
