@@ -84,7 +84,7 @@ use femme_proto::rpc::{Answer, PromptHow};
 use femme_proto::state::{Agent, ItemKind, ItemStatus, Question, Usage};
 use serde_json::{json, Value};
 
-use crate::common::{self, Offsets};
+use crate::common::{self, Offsets, Stop};
 use crate::items::{self, body};
 use crate::{
     AgentEvent, AgentStatus, Attach, Driver, DropReason, Error, HeldPrompt, Launch, Out, Spawn,
@@ -112,6 +112,8 @@ pub struct PiDriver {
     in_turn: bool,
     /// Pi answered `started` to a prompt whose run has not settled yet.
     announced: bool,
+    /// The user's stop.
+    stop: Stop<()>,
     /// A `compact` command (a typed `/compact`) is running: pi answers it once it is done.
     compacting: bool,
     /// The model's context window, as pi has it.
@@ -273,6 +275,22 @@ impl PiDriver {
         self.cancel_dialogs(out);
         self.send(out, json!({"type": "clear_queue"}));
         self.send(out, json!({"type": "abort"}));
+        if self.in_turn {
+            self.stop = Stop::Told;
+        } else if self.announced || !self.pending.is_empty() {
+            self.stop = Stop::Early(());
+        }
+    }
+
+    /// A run began. An abort before that hit nothing: it is said once more. Until pi has taken the
+    /// message the run may be another one, and the stop stays.
+    fn stop_begun(&mut self, out: &mut Out) {
+        if self.stop == Stop::Early(()) {
+            if self.pending.is_empty() {
+                self.stop = Stop::Told;
+            }
+            self.send(out, json!({"type": "abort"}));
+        }
     }
 
     /// Send the next held prompt once pi is idle.
@@ -280,6 +298,9 @@ impl PiDriver {
         if !self.busy() {
             if let Some(h) = self.retry.pop_front().or_else(|| self.queue.pop_front()) {
                 self.send_prompt(h, false, out);
+                if self.stop == Stop::Front {
+                    self.send_interrupt(out);
+                }
             }
         }
     }
@@ -340,6 +361,13 @@ impl PiDriver {
         self.msg = None;
         self.blocks.clear();
         self.msg_tools.clear();
+        // the run that ended may be one pi had not reported: the message to be stopped is still on
+        // its way, or was turned down and is given again
+        self.stop = match self.stop {
+            Stop::Early(()) if !self.pending.is_empty() => Stop::Early(()),
+            Stop::Early(()) if !self.retry.is_empty() => Stop::Front,
+            _ => Stop::None,
+        };
         self.update_status(ev);
         self.flush(out);
     }
@@ -359,8 +387,13 @@ impl PiDriver {
                     .position(|(id, _)| id == str_of(v, "id"))
                     .map(|i| self.pending.remove(i).1);
                 if ok {
+                    if self.in_turn && self.stop == Stop::Early(()) {
+                        self.stop = Stop::Told;
+                    }
                     if str_of(data, "disposition") == "started" {
                         self.announced = true;
+                    } else if !self.busy() {
+                        self.stop = Stop::None; // no run comes of it
                     }
                 } else if self.in_turn {
                     // Pi was already running something we had not seen start: try again after it
@@ -369,6 +402,9 @@ impl PiDriver {
                         self.retry.push_back(h);
                     }
                 } else {
+                    if !self.busy() {
+                        self.stop = Stop::None;
+                    }
                     ev.push(note(
                         offset,
                         format!("pi did not take the prompt: {}", str_of(v, "error")),
@@ -1071,7 +1107,10 @@ impl Driver for PiDriver {
         };
         match str_of(&v, "type") {
             "response" => self.on_response(offset, &v, &mut ev, out),
-            "agent_start" => self.begin_turn(offset, &mut ev),
+            "agent_start" => {
+                self.begin_turn(offset, &mut ev);
+                self.stop_begun(out);
+            }
             "agent_settled" => self.end_turn(v["aborted"].as_bool().unwrap_or(false), &mut ev, out),
             "message_start" => self.on_message_start(offset, &v, &mut ev),
             "message_update" => self.on_update(offset, &v, &mut ev),
@@ -1177,7 +1216,9 @@ impl Driver for PiDriver {
             return Ok(());
         }
         match how {
-            PromptHow::Steer if self.in_turn => self.send_prompt(h, true, out),
+            PromptHow::Steer if self.in_turn && !self.stop.holds() => {
+                self.send_prompt(h, true, out)
+            }
             PromptHow::Queue | PromptHow::Steer => common::hold(&mut self.queue, h),
             PromptHow::InterruptThenSend => {
                 common::hold(&mut self.queue, h);
@@ -1281,6 +1322,10 @@ impl Driver for PiDriver {
         self.off.resume()
     }
 
+    fn stopping(&self) -> bool {
+        self.stop.holds()
+    }
+
     fn held_prompts(&self) -> Vec<HeldPrompt> {
         self.retry.iter().chain(&self.queue).cloned().collect()
     }
@@ -1308,6 +1353,7 @@ impl Driver for PiDriver {
     fn on_exit(&mut self, code: Option<i32>) -> Vec<AgentEvent> {
         let mut ev = Vec::new();
         self.exited = true;
+        self.stop = Stop::None;
         self.report_answers(&mut ev);
         let ids: Vec<String> = self.questions.keys().cloned().collect();
         for id in ids {
