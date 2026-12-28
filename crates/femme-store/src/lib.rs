@@ -55,6 +55,7 @@ pub mod auth;
 pub mod import;
 pub mod issues;
 pub mod items;
+pub mod notes;
 pub mod push;
 pub mod retain;
 pub mod sessions;

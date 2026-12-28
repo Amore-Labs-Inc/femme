@@ -22,7 +22,7 @@
 //! The caller deletes what the store does not own: [`RetainReport::purged_sessions`] lists the
 //! sessions whose pane spool files must go.
 //!
-//! Issues, devices, API keys, keybindings and open sessions are never touched.
+//! Issues, notes, devices, API keys, keybindings and open sessions are never touched.
 
 use std::time::Duration;
 

@@ -8,7 +8,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use crate::{Error, Result};
 
 /// Every migration, oldest first. Index + 1 is the `user_version` it leaves behind.
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12];
 
 // Notes on the shape (plan §7):
 // - STRICT: SQLite refuses a TEXT in a BLOB column and the like, so an encoding slip is an error
@@ -198,6 +198,23 @@ const V10: &str = "ALTER TABLE sessions ADD COLUMN bg_tasks TEXT;";
 
 /// The chat that spawned a session (`Session::parent`, its id): NULL for one started by hand.
 const V11: &str = "ALTER TABLE sessions ADD COLUMN parent BLOB;";
+
+/// The user's notes (`femme_store::notes`). `rev` is from the one counter; the global feed does not
+/// carry them.
+const V12: &str = r#"
+CREATE TABLE notes (
+    id      TEXT NOT NULL PRIMARY KEY,
+    scope   TEXT NOT NULL,
+    title   TEXT NOT NULL,
+    body    TEXT NOT NULL,
+    rev     INTEGER NOT NULL,
+    created INTEGER NOT NULL,
+    updated INTEGER NOT NULL,
+    deleted INTEGER
+) STRICT;
+CREATE INDEX notes_rev ON notes(rev);
+CREATE INDEX notes_scope ON notes(scope);
+"#;
 
 /// Brings the database up to [`MIGRATIONS`]'s last version. Safe to run from two processes at
 /// once: each script runs inside `BEGIN IMMEDIATE` after re-reading the version.

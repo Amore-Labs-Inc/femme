@@ -161,6 +161,18 @@ pub fn last_label(conn: &Connection, agent_sid: &str) -> Result<Option<String>> 
     })
 }
 
+/// The closed sessions on the conversation of session `id`: a chat that resumes one is a session of
+/// its own.
+pub fn closed_before(conn: &Connection, id: Sid) -> Result<Vec<Sid>> {
+    all(
+        conn,
+        "SELECT o.id FROM sessions s JOIN sessions o ON o.agent_sid = s.agent_sid
+         WHERE s.id = ?1 AND o.id != s.id AND o.closed IS NOT NULL ORDER BY o.created",
+        [id_blob(id)],
+        |r| Ok(blob_id(r.get(0)?)),
+    )
+}
+
 /// Sessions, oldest first. With `include_closed = false`, only those without a `closed` time.
 pub fn list_sessions(conn: &Connection, include_closed: bool) -> Result<Vec<Session>> {
     let sql = if include_closed {
