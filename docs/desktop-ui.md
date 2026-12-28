@@ -492,24 +492,36 @@ Keep it current: when your module's public API changes, edit your section in the
   (it had `open in terminal` and mod+shift+t; both are gone). The daemon still answers
   `Req::Takeover { sid, to }`.
 - **Dictation**: the menu's "Dictation" switch loads a speech model on this computer
-  (Duyu-small: Turkish, English or both in one sentence; on the processor, no graphics memory,
-  about 210 MB of RAM; 0.3 to 0.8 s for a 5 to 7 s clip on the laptop, 1.5 s to load) and
-  unloads it again. It is a small model: Turkish is its strength, and English words can come out
-  wrong. The choice is kept in `$XDG_STATE_HOME/femme/dictation`. While it is on, holding
-  Ctrl+Alt (and nothing else) in a message box records the microphone (`pw-record`), and letting
-  go writes what was said at the caret. Esc, or any other key, drops the recording, and so does
-  letting go within 0.3 s. Meanwhile the box has a neon border and a small moving sound wave over
-  the input (drawn from the clock, not the microphone's level), which lies flat while the text is
-  being written. The Fn key cannot be used: the laptop's keyboard does not report it to Linux.
-  The model is not part of FEMME: the first switch-on downloads it (about 100 MB, half a minute on
-  a good line; about 190 MB on disk) to `$XDG_DATA_HOME/femme/duyu-small` (`FEMME_DICTATION_DIR`):
-  the int8 files of `KaanAydinli/Duyu-small` on Hugging Face at a pinned revision, checked by
-  SHA-256, and a Python of its own made with `uv`, or with Python 3.12 to 3.14 where there is no
-  `uv` (`desktop/src/dictation/install.py`). A download that was cut off starts again at the next
-  switch-on. A red dot on the row says why it did not start; the log is `femme-dictation.log` in
-  the temporary folder. It is served by `desktop/src/dictation/server.py` on `127.0.0.1:8177`.
-  `FEMME_DICTATION_QUANT` picks the precision (`int8`, `q4`, `fp32`) and `FEMME_DICTATION_LANG`
-  the language (`mix`, `tr`, `en`, `auto`). What is said never leaves the computer.
+  (Duyu-small: Turkish, English or both in one sentence; on the processor, no graphics memory)
+  and unloads it again; the choice is kept in `$XDG_STATE_HOME/femme/dictation`. While it is on,
+  holding Ctrl+Alt (and nothing else) in a message box records the microphone (`pw-record`), and
+  letting go writes what was said at the caret. Esc, or any other key, drops the recording, and so
+  does letting go within 0.3 s. Meanwhile the box has a neon border and a small moving sound wave
+  over the input (drawn from the clock, not the microphone's level), which lies flat while the text
+  is being written. The Fn key cannot be used: the laptop's keyboard does not report it to Linux.
+  The model is not part of FEMME: the first switch-on downloads it (about 100 MB, about 20 s on a
+  good line; about 190 MB on disk) to `$XDG_DATA_HOME/femme/duyu-small` (`FEMME_DICTATION_DIR`):
+  the data files of `KaanAydinli/Duyu-small` on Hugging Face (Apache License 2.0) at a pinned
+  revision, each checked by SHA-256, and a Python of its own with pinned packages, made with `uv`,
+  or with Python 3.12 to 3.14 where there is no `uv` (`desktop/src/dictation/install.py`). No code
+  is taken from there: the engine is `desktop/src/dictation/engine.py`. Until it is ready the row's
+  tooltip says what goes on ("downloading the speech model, 34 of 56 MB"). When it cannot start, a
+  red dot, the tooltip and Ctrl+Alt say why; switching off and on starts clean. The full log is
+  `femme-dictation.log` in the temporary folder. It is served by `desktop/src/dictation/server.py`
+  on `127.0.0.1:8177`, for one running FEMME at a time. `FEMME_DICTATION_QUANT` picks the precision
+  (`int8`, `q4`, `fp32`) and `FEMME_DICTATION_LANG` the language (`mix`, `tr`, `en`, `auto`). What
+  is said never leaves the computer.
+  Against Odesa-1 Mini, the model before it, on the same 140 recordings on the laptop (RTX 4050;
+  2026-12-28; FLEURS test clips of real speakers, the rest made with a speech program):
+
+  | | Duyu-small, int8 | Odesa-1 Mini |
+  |---|---|---|
+  | words wrong, Turkish: real speakers / dictation | 6.9 % / 2.9 % | 13.9 % / 8.1 % |
+  | words wrong, English: real speakers / dictation | 20.0 % / 29.9 % | 2.1 % / 3.9 % |
+  | words wrong, both in one sentence | 22.5 % | 13.9 % |
+  | delay after letting go, 4 s clips (median) | 0.24 to 0.26 s | 0.40 to 0.51 s |
+  | time to load | 1.5 s | 16 s |
+  | memory | 0.4 GB of RAM | 4.0 to 4.8 GB of graphics memory, 1.2 GB of RAM |
 - **Local models**: the menu's "Local models" switch loads Inkling 2 Mini (uncensored) on this
   computer (with Strata when Strata installed it, else llama.cpp; about half a minute) and unloads
   it again; the choice is
