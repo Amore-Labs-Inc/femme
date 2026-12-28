@@ -89,7 +89,7 @@ use femme_proto::state::{Agent, BgTask, Goal, GoalState, ItemKind, ItemStatus, Q
 use serde_json::{json, Value};
 
 use crate::common::{
-    drop_held, held, hold, parse, preview, raw_text, set_status, uuid_v4, Offsets,
+    drop_held, held, parse, preview, raw_text, set_status, uuid_v4, Offsets, Stop,
 };
 use crate::items::{
     body, ArtifactLink, AssistantMessage, Event, PeerMessage, Plan, QuestionItem, TaskEnd,
@@ -203,6 +203,8 @@ struct Cmd {
     /// The CLI reported the command (`queued`/`started`), so it will report its end too. A message
     /// of ours the CLI has not mentioned yet is in flight and is never cleared as stale.
     acked: bool,
+    /// The CLI works on it.
+    started: bool,
 }
 
 /// A prompt being taken back ([`Driver::take_back`]).
@@ -313,6 +315,8 @@ pub struct ClaudeDriver {
     /// The ids of the items the turn that runs (or ran last) made: what a take-back retracts.
     turn_items: BTreeSet<String>,
     take: Option<Take>,
+    /// The user's stop, by the uuid of the message it is meant for.
+    stop: Stop<String>,
     /// A mirror's last typed line, while no assistant line follows it: its `parentUuid` and its
     /// item id.
     typed: Option<(Value, String)>,
@@ -402,6 +406,7 @@ impl ClaudeDriver {
             refused: BTreeSet::new(),
             turn_items: BTreeSet::new(),
             take: None,
+            stop: Stop::None,
             typed: None,
             wake_reason: None,
             wake_pending: false,
@@ -575,15 +580,15 @@ impl ClaudeDriver {
             // Written mid-turn the CLI folds a message into the running turn at the next tool
             // boundary (and runs it as its own turn only when there is none), so a real "after
             // this turn" needs the driver to hold it back.
-            PromptHow::Queue if self.busy() || !self.queue.is_empty() => hold(&mut self.queue, h),
-            PromptHow::Steer if self.awaiting_init => hold(&mut self.queue, h),
+            PromptHow::Queue if self.busy() || !self.queue.is_empty() => {
+                self.stop.hold(&mut self.queue, h, self.awaiting_init)
+            }
+            PromptHow::Steer if self.awaiting_init || self.stop.holds() => {
+                self.stop.hold(&mut self.queue, h, self.awaiting_init)
+            }
             PromptHow::InterruptThenSend if self.busy() => {
-                // ponytail: with a message accepted but its turn not started yet the interrupt
-                // would hit nothing, so it is only sent once a turn runs; the caller can repeat it
-                if self.turn {
-                    self.control("int", json!({"subtype":"interrupt"}), out);
-                }
-                hold(&mut self.queue, h);
+                self.stop_turn(out);
+                self.stop.hold(&mut self.queue, h, self.awaiting_init);
             }
             _ => {
                 let l = self.user_line(h);
@@ -639,6 +644,42 @@ impl ClaudeDriver {
         let rid = format!("femme-{what}-{}", self.seq);
         out.line(&json!({"type":"control_request","request_id":rid,"request":request}));
         rid
+    }
+
+    /// Stops the turn that runs, or the one of the message on its way once the CLI begins it: an
+    /// interrupt before that is lost now and then (2.1.358, some 5 ms after the message; a first
+    /// message takes some 50). A message being taken back is stopped by that.
+    fn stop_turn(&mut self, out: &mut Out) {
+        if self.turn {
+            self.control("int", json!({"subtype":"interrupt"}), out);
+            // a turn nobody prompted ran first: the message that was stopped is still to come
+            if !matches!(self.stop, Stop::Early(_)) {
+                self.stop = Stop::Told;
+            }
+        } else if self.take.is_none() && self.stop == Stop::None {
+            let waits = self.cmds.iter().filter(|(_, c)| !c.started);
+            if let Some((u, _)) = waits.min_by_key(|(_, c)| c.n) {
+                self.stop = Stop::Early(u.clone());
+            }
+        }
+    }
+
+    /// The stop that waited for its message's turn, once that has begun. Called after every stdout
+    /// line, before the next held prompt is written.
+    fn stop_step(&mut self, out: &mut Out) {
+        match &self.stop {
+            Stop::Early(u) => match self.cmds.get(u) {
+                // it never ran, or its turn is over
+                None => self.stop = Stop::None,
+                Some(c) if c.started && self.turn => {
+                    self.stop = Stop::Told;
+                    self.stop_turn(out);
+                }
+                Some(_) => {}
+            },
+            Stop::Told if !self.turn => self.stop = Stop::None,
+            _ => {}
+        }
     }
 
     /// The next step of a take-back, when the CLI is ready for it: the interrupt once the
@@ -740,6 +781,9 @@ impl ClaudeDriver {
             if let Some(h) = self.queue.pop_front() {
                 let l = self.user_line(h);
                 out.line(&l);
+                if self.stop == Stop::Front {
+                    self.stop = Stop::Early(l["uuid"].as_str().unwrap_or_default().to_owned());
+                }
             }
         }
     }
@@ -1798,6 +1842,7 @@ impl ClaudeDriver {
             Some("started") => {
                 let c = self.cmd(u);
                 c.acked = true;
+                c.started = true;
                 c.ours = None; // running now; its echo becomes the UserMessage item
                 self.off.item_close(&cmd_anchor(u)); // the turn that opens here holds the offset from now on
 
@@ -2452,6 +2497,7 @@ impl Driver for ClaudeDriver {
         }
         self.track(was, &ev);
         self.take_step(out);
+        self.stop_step(out);
         self.mcp_hear(&ev);
         self.mcp_step(out);
         if asks {
@@ -2485,13 +2531,14 @@ impl Driver for ClaudeDriver {
             return Err(Error::State("claude has exited"));
         }
         if self.awaiting_init {
-            return Err(Error::State("claude has not finished starting"));
+            if self.queue.is_empty() {
+                return Err(Error::State("claude has not finished starting"));
+            }
+            self.stop = Stop::Front;
+            return Ok(());
         }
-        // Held prompts stay: they run, in order, once the interrupted turn is over. With no turn
-        // running there is nothing to stop (a message the CLI has not started yet would not be hit).
-        if self.turn {
-            self.control("int", json!({"subtype":"interrupt"}), out);
-        }
+        // Held prompts stay: they run, in order, once the interrupted turn is over.
+        self.stop_turn(out);
         Ok(())
     }
 
@@ -2501,12 +2548,12 @@ impl Driver for ClaudeDriver {
         }
         // not written yet: it never reached the CLI
         let held = |h: &HeldPrompt| h.id.as_deref() == Some(prompt_id);
-        if let Some(h) = self
-            .queue
-            .iter()
-            .position(held)
-            .and_then(|i| self.queue.remove(i))
-        {
+        if let Some(h) = self.queue.iter().position(held).and_then(|i| {
+            if i == 0 && self.stop == Stop::Front {
+                self.stop = Stop::None;
+            }
+            self.queue.remove(i)
+        }) {
             return Ok(vec![AgentEvent::TakenBack {
                 prompt_id: prompt_id.to_owned(),
                 text: h.text,
@@ -2520,6 +2567,7 @@ impl Driver for ClaudeDriver {
         if self.cmds.len() != 1 || !self.cmds.contains_key(prompt_id) {
             return Err(Error::State("that prompt is not the one claude works on"));
         }
+        self.stop = Stop::None; // the way back stops it
         self.take = Some(Take {
             id: prompt_id.to_owned(),
             stage: TakeStage::Wanted,
@@ -2623,6 +2671,10 @@ impl Driver for ClaudeDriver {
         self.off.resume()
     }
 
+    fn stopping(&self) -> bool {
+        self.stop.holds()
+    }
+
     fn held_prompts(&self) -> Vec<HeldPrompt> {
         self.queue.iter().cloned().collect()
     }
@@ -2659,6 +2711,7 @@ impl Driver for ClaudeDriver {
         let mut ev = Vec::new();
         self.exited = true;
         self.take = None;
+        self.stop = Stop::None;
         for p in self.subs.keys().cloned().collect::<Vec<_>>() {
             self.close_sub(&p, "claude exited first", &mut ev);
         }

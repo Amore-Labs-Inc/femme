@@ -567,9 +567,12 @@ pub trait Driver: Send {
     }
 
     /// Stop the current turn (like Esc in the TUI). Held prompts are kept ([`Driver::prompt`]).
-    /// While no turn runs this is an `Ok` that writes nothing (Pi still cancels an open dialog,
-    /// Claude refuses with `Error::State` until its `initialize` is answered); after
-    /// [`Driver::on_exit`] it is `Error::State`.
+    /// A prompt that is on its way and whose turn has not begun is stopped as soon as it begins,
+    /// also when the agent is still starting; a prompt given after the stop, a `Steer` too, runs
+    /// once that turn is over. With nothing
+    /// running and nothing on its way this is an `Ok` that writes nothing and is forgotten (Pi
+    /// still cancels an open dialog, Claude refuses with `Error::State` until its `initialize` is
+    /// answered); after [`Driver::on_exit`] it is `Error::State`.
     fn interrupt(&mut self, out: &mut Out) -> Result<(), Error>;
 
     /// Take the prompt `prompt_id` (given with [`Driver::prompt_with_id`]) back, as Esc does in
@@ -693,6 +696,12 @@ pub trait Driver: Send {
     /// [`Driver::attach`] before any line was seen). It always sits on a line boundary, which
     /// needs [`Driver::on_line`] to be fed complete lines only.
     fn resume_offset(&self) -> u64;
+
+    /// A stop is under way: the user stopped a turn that is not over, or a message whose turn has
+    /// not begun.
+    fn stopping(&self) -> bool {
+        false
+    }
 
     /// Prompts [`Driver::prompt`] accepted that are not written to the agent yet, in the order
     /// they will go out, so the daemon can persist them. Prompts the agent already holds (Claude

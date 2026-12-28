@@ -144,6 +144,55 @@ pub(crate) fn hold(
     }
 }
 
+/// Where a stop ([`crate::Driver::interrupt`]) stands. It belongs to the turn of one message: the
+/// one that runs, or else the one on its way when the user stopped. It is never kept for a later
+/// one, and ends with that turn, with the message, or with the process.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) enum Stop<T> {
+    #[default]
+    None,
+    /// Meant for the first prompt of the queue, which the agent cannot take yet.
+    Front,
+    /// Meant for the turn of this prompt: written, and the agent has not begun it.
+    Early(T),
+    /// The agent was told, and the turn is not over. What is sent now waits for that end: written
+    /// at once, it could be stopped with it.
+    Told,
+}
+
+impl<T> Stop<T> {
+    /// A prompt sent now waits for the end of the turn to be stopped.
+    pub(crate) fn holds(&self) -> bool {
+        !matches!(self, Stop::None)
+    }
+
+    /// [`hold`], with a prompt that is to be stopped staying in front. While the agent is still
+    /// `starting`, `InterruptThenSend` stops the first prompt of the queue, unless that one was
+    /// sent the same way (those all run).
+    pub(crate) fn hold(
+        &mut self,
+        queue: &mut std::collections::VecDeque<crate::HeldPrompt>,
+        h: crate::HeldPrompt,
+        starting: bool,
+    ) {
+        use femme_proto::rpc::PromptHow::InterruptThenSend;
+        if starting
+            && h.how == InterruptThenSend
+            && matches!(self, Stop::None)
+            && queue.front().is_some_and(|q| q.how != InterruptThenSend)
+        {
+            *self = Stop::Front;
+        }
+        let first = matches!(self, Stop::Front)
+            .then(|| queue.pop_front())
+            .flatten();
+        hold(queue, h);
+        if let Some(q) = first {
+            queue.push_front(q);
+        }
+    }
+}
+
 /// `PromptDropped` events for everything in `queue` (which is emptied), oldest first.
 pub(crate) fn drop_held(
     queue: &mut std::collections::VecDeque<crate::HeldPrompt>,

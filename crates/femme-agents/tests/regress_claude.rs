@@ -481,10 +481,10 @@ fn interrupt_keeps_the_held_prompts() {
     assert_eq!(s.run_all(), ["later"]);
 }
 
-/// Interrupting while no turn runs is an `Ok` that writes nothing: a message the CLI has accepted
-/// but not started would not be hit by an interrupt anyway.
+/// Interrupting while no turn runs is an `Ok` that writes nothing at once: a message the CLI has
+/// accepted but not started would not be hit, so the interrupt goes out when it is started.
 #[test]
-fn interrupt_is_a_no_op_unless_a_turn_runs() {
+fn interrupt_waits_for_the_turn_and_is_a_no_op_with_none_to_come() {
     let mut s = S::ready();
     s.d.interrupt(&mut s.out)
         .expect("idle interrupt is not an error");
@@ -495,7 +495,6 @@ fn interrupt_is_a_no_op_unless_a_turn_runs() {
     assert!(s.out.stdin.is_empty());
 
     s.start(&u);
-    s.d.interrupt(&mut s.out).unwrap();
     let w = s.wrote();
     assert_eq!(w.len(), 1, "{w:?}");
     assert_eq!(w[0]["request"]["subtype"], "interrupt");
@@ -1261,7 +1260,8 @@ fn a_prompt_echo_without_origin_stays_a_user_message() {
 
 fn note_line(inner: &str, origin: bool) -> Value {
     let text = format!("<task-notification>\n{inner}\n</task-notification>");
-    let mut v = json!({"type":"user","uuid":"n1","isReplay":true,"message":{"role":"user","content":text}});
+    let mut v =
+        json!({"type":"user","uuid":"n1","isReplay":true,"message":{"role":"user","content":text}});
     if origin {
         v["origin"] = json!({"kind":"task-notification","producer":"session-task"});
     }
@@ -1284,9 +1284,11 @@ fn items(ev: &[AgentEvent]) -> Vec<(ItemKind, String)> {
 #[test]
 fn a_task_end_replay_is_no_item_and_the_task_notification_is_its_one_row() {
     let mut s = S::ready();
-    let mut ev = s.feed(json!({"type":"system","subtype":"task_notification","task_id":"b1",
+    let mut ev = s.feed(
+        json!({"type":"system","subtype":"task_notification","task_id":"b1",
         "tool_use_id":"toolu_1","status":"completed",
-        "summary":"Background command \"sleep\" completed (exit code 0)"}));
+        "summary":"Background command \"sleep\" completed (exit code 0)"}),
+    );
     ev.extend(s.feed(note_line(
         "<task-id>b1</task-id>\n<tool-use-id>toolu_1</tool-use-id>\n<output-file>/tmp/x.output</output-file>\n<status>completed</status>\n<summary>Background command \"sleep\" completed (exit code 0)</summary>",
         true,
@@ -1325,7 +1327,10 @@ fn a_monitor_event_is_one_event_row() {
     ));
     assert_eq!(
         items(&ev),
-        [(ItemKind::Event, "◷ log · one\ntwo </event> three".to_owned())]
+        [(
+            ItemKind::Event,
+            "◷ log · one\ntwo </event> three".to_owned()
+        )]
     );
 }
 
