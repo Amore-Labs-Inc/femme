@@ -14,6 +14,8 @@ class ThroughputSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => CupertinoListSection.insetGrouped(
+    backgroundColor: FemmeColors.washC,
+    decoration: sectionBox(context),
     children: [
       CupertinoListTile(
         leading: const Icon(CupertinoIcons.speedometer),
@@ -108,7 +110,9 @@ class _ThroughputScreenState extends State<ThroughputScreen> with Polling {
                 style: TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w700,
-                  color: rank == 1 ? FemmeColors.accent : muted,
+                  color: rank == 1
+                      ? FemmeColors.linkC.resolveFrom(context)
+                      : muted,
                 ),
               ),
             ),
@@ -212,7 +216,7 @@ class _ThroughputScreenState extends State<ThroughputScreen> with Polling {
               Text(
                 describeThroughputError(error),
                 style: TextStyle(
-                  color: old ? muted : CupertinoColors.systemRed,
+                  color: old ? muted : FemmeColors.badC.resolveFrom(context),
                 ),
               ),
             ),
@@ -228,6 +232,8 @@ class _ThroughputScreenState extends State<ThroughputScreen> with Polling {
             else
               SliverToBoxAdapter(
                 child: CupertinoListSection.insetGrouped(
+                  backgroundColor: FemmeColors.washC,
+                  decoration: sectionBox(context),
                   header: const Text('Models'),
                   children: [
                     for (final (i, m) in data.models.indexed)
@@ -262,6 +268,8 @@ class ExposureSection extends StatelessWidget {
     final small = TextStyle(fontSize: 13, color: muted);
     final max = fastestServer(stats.servers);
     return CupertinoListSection.insetGrouped(
+      backgroundColor: FemmeColors.washC,
+      decoration: sectionBox(context),
       header: const Text('Exposure Inference'),
       children: [
         if (stats.servers.isEmpty)

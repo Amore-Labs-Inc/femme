@@ -296,7 +296,9 @@ class _AppEnvScreenState extends State<AppEnvScreen>
                 padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
                 child: Text(
                   _error!,
-                  style: const TextStyle(color: CupertinoColors.systemRed),
+                  style: TextStyle(
+                    color: FemmeColors.badC.resolveFrom(context),
+                  ),
                 ),
               ),
             if (_note != null)
@@ -309,6 +311,8 @@ class _AppEnvScreenState extends State<AppEnvScreen>
               ),
             if (conflicts > 0)
               CupertinoListSection.insetGrouped(
+                backgroundColor: FemmeColors.washC,
+                decoration: sectionBox(context),
                 header: Text('conflict: $conflicts'),
                 footer: sectionFooter(
                   context,
@@ -328,6 +332,8 @@ class _AppEnvScreenState extends State<AppEnvScreen>
               ),
             if (env != null)
               CupertinoListSection.insetGrouped(
+                backgroundColor: FemmeColors.washC,
+                decoration: sectionBox(context),
                 header: Text(envHeader(env)),
                 footer: sectionFooter(
                   context,
@@ -400,6 +406,8 @@ class _EnvSheetState extends State<EnvSheet> {
       child: ListView(
         children: [
           CupertinoListSection.insetGrouped(
+            backgroundColor: FemmeColors.washC,
+            decoration: sectionBox(context),
             footer: old == null && name.isNotEmpty && !validEnvName(name)
                 ? sectionFooter(
                     context,
@@ -411,6 +419,7 @@ class _EnvSheetState extends State<EnvSheet> {
                 Padding(
                   padding: const EdgeInsets.all(10),
                   child: CupertinoTextField(
+                    decoration: fieldBox(context),
                     key: const ValueKey('env-name'),
                     controller: _name,
                     autofocus: true,
@@ -425,6 +434,7 @@ class _EnvSheetState extends State<EnvSheet> {
               Padding(
                 padding: const EdgeInsets.all(10),
                 child: CupertinoTextField(
+                  decoration: fieldBox(context),
                   key: const ValueKey('env-value'),
                   controller: _value,
                   autofocus: old != null,
@@ -441,6 +451,8 @@ class _EnvSheetState extends State<EnvSheet> {
             ],
           ),
           CupertinoListSection.insetGrouped(
+            backgroundColor: FemmeColors.washC,
+            decoration: sectionBox(context),
             footer: sectionFooter(
               context,
               'Apply now: the app restarts (or is deployed again) with this value. '

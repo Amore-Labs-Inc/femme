@@ -15,6 +15,8 @@ class SubscriptionsSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => CupertinoListSection.insetGrouped(
+    backgroundColor: FemmeColors.washC,
+    decoration: sectionBox(context),
     children: [
       CupertinoListTile(
         leading: const Icon(CupertinoIcons.creditcard),
@@ -83,7 +85,7 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen>
   Widget _row(Subscription s, DateTime now, Color muted) {
     final when = subWhenText(s);
     final soon = subRenewsSoon(s, now);
-    final amber = CupertinoColors.systemOrange.resolveFrom(context);
+    final amber = FemmeColors.warnTextC.resolveFrom(context);
     final url = s.manageUrl == null ? null : Uri.tryParse(s.manageUrl!);
     final tag = paidByTag(s.paidBy);
     return CupertinoListTile(
@@ -101,8 +103,8 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen>
                 style: s.cancelling
                     ? TextStyle(color: amber)
                     : soon
-                    ? const TextStyle(
-                        color: FemmeColors.accent,
+                    ? TextStyle(
+                        color: FemmeColors.linkC.resolveFrom(context),
                         fontWeight: FontWeight.w600,
                       )
                     : null,
@@ -168,7 +170,7 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen>
               Text(
                 describeSubsError(error),
                 style: TextStyle(
-                  color: old ? muted : CupertinoColors.systemRed,
+                  color: old ? muted : FemmeColors.badC.resolveFrom(context),
                 ),
               ),
             ),
@@ -204,6 +206,8 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen>
             else
               SliverToBoxAdapter(
                 child: CupertinoListSection.insetGrouped(
+                  backgroundColor: FemmeColors.washC,
+                  decoration: sectionBox(context),
                   children: [for (final s in subs.subs) _row(s, now, muted)],
                 ),
               ),
@@ -235,6 +239,8 @@ class AwsSpendSection extends StatelessWidget {
     final past = awsPastMonths(aws);
     final small = TextStyle(fontSize: 13, color: muted);
     return CupertinoListSection.insetGrouped(
+      backgroundColor: FemmeColors.washC,
+      decoration: sectionBox(context),
       header: const Text('AWS'),
       children: [
         CupertinoListTile(

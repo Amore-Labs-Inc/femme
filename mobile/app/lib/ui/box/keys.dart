@@ -174,6 +174,8 @@ class _KeysSectionState extends State<KeysSection> with Polling {
     final muted = FemmeColors.mutedC.resolveFrom(context);
     final keys = _keys;
     return CupertinoListSection.insetGrouped(
+      backgroundColor: FemmeColors.washC,
+      decoration: sectionBox(context),
       header: const Text('API keys'),
       children: [
         if (keys == null && _error == null)
@@ -202,9 +204,9 @@ class _KeysSectionState extends State<KeysSection> with Polling {
               sizeStyle: CupertinoButtonSize.small,
               padding: EdgeInsets.zero,
               onPressed: () => _revoke(k),
-              child: const Text(
+              child: Text(
                 'Revoke',
-                style: TextStyle(color: CupertinoColors.destructiveRed),
+                style: TextStyle(color: FemmeColors.badC.resolveFrom(context)),
               ),
             ),
           ),
@@ -251,6 +253,8 @@ class _NewKeySheetState extends State<_NewKeySheet> {
       child: ListView(
         children: [
           CupertinoListSection.insetGrouped(
+            backgroundColor: FemmeColors.washC,
+            decoration: sectionBox(context),
             footer: sectionFooter(
               context,
               'Name: lowercase letters, digits and -, up to 32. The GitHub token is optional: '
@@ -260,6 +264,7 @@ class _NewKeySheetState extends State<_NewKeySheet> {
               Padding(
                 padding: const EdgeInsets.all(10),
                 child: CupertinoTextField(
+                  decoration: fieldBox(context),
                   controller: _name,
                   autofocus: true,
                   autocorrect: false,
@@ -270,6 +275,7 @@ class _NewKeySheetState extends State<_NewKeySheet> {
               Padding(
                 padding: const EdgeInsets.all(10),
                 child: CupertinoTextField(
+                  decoration: fieldBox(context),
                   controller: _token,
                   autocorrect: false,
                   obscureText: true,
@@ -382,6 +388,8 @@ class _VaultKeysSectionState extends State<VaultKeysSection>
     final muted = FemmeColors.mutedC.resolveFrom(context);
     final keys = _keys;
     return CupertinoListSection.insetGrouped(
+      backgroundColor: FemmeColors.washC,
+      decoration: sectionBox(context),
       header: const Text('Key vault'),
       footer: sectionFooter(
         context,

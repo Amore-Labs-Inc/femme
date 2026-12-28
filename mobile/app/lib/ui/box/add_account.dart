@@ -92,7 +92,7 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
     final starting =
         f.phase == LoginPhase.starting || f.phase == LoginPhase.waitingLink;
     return CupertinoPageScaffold(
-      backgroundColor: CupertinoColors.systemGroupedBackground,
+      backgroundColor: FemmeColors.washC,
       navigationBar: CupertinoNavigationBar(
         automaticallyImplyLeading: false,
         middle: const Text('Add Claude account'),
@@ -106,6 +106,8 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
         child: ListView(
           children: [
             CupertinoListSection.insetGrouped(
+              backgroundColor: FemmeColors.washC,
+              decoration: sectionBox(context),
               header: const Text('1. Sign in with the new account'),
               children: [
                 if (starting)
@@ -159,20 +161,23 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
               ],
             ),
             CupertinoListSection.insetGrouped(
+              backgroundColor: FemmeColors.washC,
+              decoration: sectionBox(context),
               header: const Text('2. Paste the code the sign-in page shows'),
               footer: f.error == null
                   ? null
                   : Text(
                       f.error!,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 13,
-                        color: FemmeColors.bad,
+                        color: FemmeColors.badC.resolveFrom(context),
                       ),
                     ),
               children: [
                 Padding(
                   padding: const EdgeInsets.all(10),
                   child: CupertinoTextField(
+                    decoration: fieldBox(context),
                     controller: _code,
                     enabled: f.phase == LoginPhase.link,
                     autocorrect: false,

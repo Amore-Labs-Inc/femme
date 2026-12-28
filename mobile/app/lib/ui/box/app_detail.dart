@@ -119,14 +119,16 @@ class _AppDetailScreenState extends State<AppDetailScreen> with Polling {
             key: ValueKey('action-$a'),
             sizeStyle: CupertinoButtonSize.medium,
             minimumSize: const Size(44, 44),
-            color: a == 'stop' ? CupertinoColors.destructiveRed : null,
+            color: a == 'stop' ? FemmeColors.bad : null,
             onPressed: _running != null ? null : () => _act(a),
             child: _running == a
                 ? const CupertinoActivityIndicator()
                 : Text(
                     actionLabel(a),
                     style: a == 'stop'
-                        ? const TextStyle(color: CupertinoColors.destructiveRed)
+                        ? TextStyle(
+                            color: FemmeColors.badC.resolveFrom(context),
+                          )
                         : null,
                   ),
           ),
@@ -175,7 +177,9 @@ class _AppDetailScreenState extends State<AppDetailScreen> with Polling {
                       ].join(' · '),
                       style: TextStyle(
                         fontWeight: FontWeight.w600,
-                        color: level == AppLevel.bad ? FemmeColors.bad : null,
+                        color: level == AppLevel.bad
+                            ? FemmeColors.badC.resolveFrom(context)
+                            : null,
                       ),
                     ),
                   ),
@@ -192,9 +196,9 @@ class _AppDetailScreenState extends State<AppDetailScreen> with Polling {
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
                 child: Text(
                   _error!,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 13,
-                    color: CupertinoColors.systemRed,
+                    color: FemmeColors.badC.resolveFrom(context),
                   ),
                 ),
               ),
@@ -219,6 +223,8 @@ class _AppDetailScreenState extends State<AppDetailScreen> with Polling {
                     : Text('No admin CLI', style: small),
               ),
             CupertinoListSection.insetGrouped(
+              backgroundColor: FemmeColors.washC,
+              decoration: sectionBox(context),
               children: [
                 if (app.hasEnv)
                   CupertinoListTile(
@@ -252,11 +258,15 @@ class _AppDetailScreenState extends State<AppDetailScreen> with Polling {
             ),
             if (app.delete != null)
               CupertinoListSection.insetGrouped(
+                backgroundColor: FemmeColors.washC,
+                decoration: sectionBox(context),
                 children: [
                   CupertinoListTile(
-                    title: const Text(
+                    title: Text(
                       'Delete…',
-                      style: TextStyle(color: CupertinoColors.destructiveRed),
+                      style: TextStyle(
+                        color: FemmeColors.badC.resolveFrom(context),
+                      ),
                     ),
                     onTap: _running != null ? null : _delete,
                   ),

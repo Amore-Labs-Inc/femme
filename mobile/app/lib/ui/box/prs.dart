@@ -15,6 +15,15 @@ Color prBadgeColor(PrBadge b) => switch (b) {
   PrBadge.checking => FemmeColors.done,
 };
 
+/// The words of a chip tinted with the mark [c]: that mark's word colour, or ink where the
+/// palette has none (the tint says the state).
+Color _chipInk(BuildContext context, Color c) => switch (c) {
+  FemmeColors.bad => FemmeColors.badC,
+  FemmeColors.accent => FemmeColors.linkC,
+  FemmeColors.pause => FemmeColors.warnTextC,
+  _ => FemmeColors.inkC,
+}.resolveFrom(context);
+
 /// A small status tag: a capsule tinted with [color], or the grey system fill when [faint].
 class StatusChip extends StatelessWidget {
   const StatusChip(this.label, this.color, {super.key, this.faint = false});
@@ -36,8 +45,8 @@ class StatusChip extends StatelessWidget {
       style: TextStyle(
         fontSize: 13,
         color: faint
-            ? CupertinoColors.secondaryLabel.resolveFrom(context)
-            : color,
+            ? FemmeColors.mutedC.resolveFrom(context)
+            : _chipInk(context, color),
         fontWeight: FontWeight.w600,
       ),
     ),
@@ -108,6 +117,8 @@ class _PrsSectionState extends State<PrsSection> with Polling {
     final muted = FemmeColors.mutedC.resolveFrom(context);
     final prs = _prs;
     return CupertinoListSection.insetGrouped(
+      backgroundColor: FemmeColors.washC,
+      decoration: sectionBox(context),
       header: Text('Pull requests${prs == null ? '' : ' · ${prs.length}'}'),
       children: [
         if (prs == null && _error == null)
@@ -177,7 +188,7 @@ class PrRow extends StatelessWidget {
             ),
             TextSpan(
               text: '−${pr.deletions}',
-              style: const TextStyle(color: FemmeColors.bad),
+              style: TextStyle(color: FemmeColors.badC.resolveFrom(context)),
             ),
             TextSpan(text: ' · ${pr.author}'),
           ],

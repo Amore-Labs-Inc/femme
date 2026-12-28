@@ -49,6 +49,8 @@ class _AppsSectionState extends State<AppsSection> with Polling {
     final apps = _apps;
     final bad = apps != null && appsCount(apps).bad > 0;
     return CupertinoListSection.insetGrouped(
+      backgroundColor: FemmeColors.washC,
+      decoration: sectionBox(context),
       children: [
         CupertinoListTile(
           leading: const Icon(CupertinoIcons.square_stack_3d_up),
@@ -66,7 +68,9 @@ class _AppsSectionState extends State<AppsSection> with Polling {
               : Text(
                   appsCountText(apps),
                   semanticsLabel: appsCountSpoken(apps),
-                  style: bad ? const TextStyle(color: FemmeColors.bad) : null,
+                  style: bad
+                      ? TextStyle(color: FemmeColors.badC.resolveFrom(context))
+                      : null,
                 ),
           trailing: const CupertinoListTileChevron(),
           onTap: () async {
@@ -158,7 +162,7 @@ class _AppsScreenState extends State<AppsScreen> with Polling {
       additionalInfo: Text(
         appStatusWord(a.status),
         style: level == AppLevel.bad
-            ? const TextStyle(color: FemmeColors.bad)
+            ? TextStyle(color: FemmeColors.badC.resolveFrom(context))
             : null,
       ),
       trailing: const CupertinoListTileChevron(),
@@ -218,7 +222,9 @@ class _AppsScreenState extends State<AppsScreen> with Polling {
                 padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
                 child: Text(
                   _error!,
-                  style: const TextStyle(color: CupertinoColors.systemRed),
+                  style: TextStyle(
+                    color: FemmeColors.badC.resolveFrom(context),
+                  ),
                 ),
               ),
             ),
@@ -235,6 +241,8 @@ class _AppsScreenState extends State<AppsScreen> with Polling {
           for (final g in groups)
             SliverToBoxAdapter(
               child: CupertinoListSection.insetGrouped(
+                backgroundColor: FemmeColors.washC,
+                decoration: sectionBox(context),
                 header: Text(g.title),
                 children: [for (final a in g.apps) _row(a)],
               ),
@@ -251,9 +259,9 @@ class _AppsScreenState extends State<AppsScreen> with Polling {
                         padding: const EdgeInsets.only(bottom: 4),
                         child: Text(
                           '▲ $p',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 13,
-                            color: FemmeColors.bad,
+                            color: FemmeColors.badC.resolveFrom(context),
                           ),
                         ),
                       ),
