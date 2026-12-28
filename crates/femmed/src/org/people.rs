@@ -321,15 +321,13 @@ neither you nor a worker changes anything outside that folder: tell them so in t
     };
     settings(".claude", claude_settings())?;
     settings(".qwen", qwen_settings())?;
-    let agent = crate::models::resolve(&s.pick, s.effort.as_deref()).map(|m| m.agent);
-    if agent == Ok(femme_proto::state::Agent::Antigravity) {
-        let at = dir.join(".agents");
-        std::fs::create_dir_all(&at)?;
-        std::fs::write(
-            at.join("hooks.json"),
-            format!("{:#}\n", antigravity_hooks()),
-        )?;
-    }
+    // for every seat like the others: a seat's chat can be switched to another harness by hand
+    let at = dir.join(".agents");
+    std::fs::create_dir_all(&at)?;
+    std::fs::write(
+        at.join("hooks.json"),
+        format!("{:#}\n", antigravity_hooks()),
+    )?;
     Ok(())
 }
 
@@ -362,18 +360,51 @@ fn qwen_settings() -> serde_json::Value {
     })
 }
 
+/// What a manager keeps on Antigravity (agy 1.6.4; its whole list is in femme-agents' NOTES.md).
+/// A tool agy adds later is refused until it is named here.
+pub(super) const ANTIGRAVITY_TOOLS: [&str; 7] = [
+    "ask_question",
+    "manage_task",
+    "read_file",
+    "run_command",
+    "schedule",
+    "search_web",
+    "update_steps",
+];
+
 /// The same for Antigravity, whose deny list counts for every chat of the user: a hook in the
 /// manager's own folder refuses the tools instead. A hook that fails or runs out of time lets the
-/// tool through, so this one is a bare `echo`.
+/// tool through, so this one is a bare `echo`, and which tools it is for stands in the matcher.
 fn antigravity_hooks() -> serde_json::Value {
     let no = serde_json::json!({
         "decision": "deny",
-        "reason": "A manager does not edit files or start subagents: start a worker with femmed spawn.",
+        "reason": "A manager does not have this tool: it does not edit files or start subagents. \
+                   Start a worker with femmed spawn; to look something up, use read_file or the shell.",
     });
     serde_json::json!({ "manager": { "PreToolUse": [{
-        "matcher": "write_file|edit_file|invoke_subagent|swarm|run_workflow",
+        "matcher": format!("^{}$", any_but(&ANTIGRAVITY_TOOLS)),
         "hooks": [{ "type": "command", "command": format!("echo '{no}'"), "timeout": 5 }],
     }] } })
+}
+
+/// A regular expression for every text but `words` (letters and `_`). agy's matcher is one, of the
+/// kind that cannot say "not": so it goes letter by letter, and matches where a text leaves the
+/// words or stops inside one.
+fn any_but(words: &[&str]) -> String {
+    let mut next = std::collections::BTreeMap::<char, Vec<&str>>::new();
+    for w in words {
+        if let Some(c) = w.chars().next() {
+            next.entry(c).or_default().push(&w[c.len_utf8()..]);
+        }
+    }
+    if next.is_empty() {
+        return ".+".into();
+    }
+    let known: String = next.keys().collect();
+    let mut ways = vec![format!("[^{known}].*")];
+    ways.extend(next.iter().map(|(c, rest)| format!("{c}{}", any_but(rest))));
+    let ends = if words.contains(&"") { "" } else { "?" };
+    format!("({}){ends}", ways.join("|"))
 }
 
 /// The notebooks quote private chats.

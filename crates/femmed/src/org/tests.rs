@@ -258,45 +258,76 @@ fn a_seats_folder_takes_the_editing_tools_away_in_both_harnesses() {
     assert_eq!(qwen["memory"]["enableManagedAutoMemory"], json!(false));
 }
 
-/// Antigravity reads its rules from a hook file, which only a seat on that harness gets.
+/// On Antigravity a hook refuses every tool that is not on the manager's list, also one nobody has
+/// heard of. Every seat has the file: a chat can be switched to Antigravity by hand.
 #[test]
-fn only_an_antigravity_seat_gets_the_hook_that_refuses_editing() {
+fn every_seat_has_the_hook_that_refuses_what_a_manager_may_not_use() {
     let dir = tempfile::tempdir().unwrap();
     let mut org = Org::load(dir.path(), dir.path());
     org.root = dir.path().join("org");
     let people = org.read(|st| st.people.clone());
-    let mut with = Vec::new();
+    let mut files = std::collections::BTreeSet::new();
     for p in &people {
         for s in &p.seats {
             furnish(&org, p, s, &people).unwrap();
-            let at = org.root.join(&p.id).join(&s.key).join(".agents/hooks.json");
-            let Ok(text) = std::fs::read_to_string(at) else {
-                continue;
-            };
-            with.push(format!("{}/{}", p.id, s.key));
-            let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-            let rule = &v["manager"]["PreToolUse"][0];
-            assert_eq!(
-                rule["matcher"],
-                "write_file|edit_file|invoke_subagent|swarm|run_workflow"
-            );
-            // what the harness gets when it runs the command as it stands in the file
-            let out = std::process::Command::new("sh")
-                .args(["-c", rule["hooks"][0]["command"].as_str().unwrap()])
-                .output()
-                .unwrap();
-            let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-            assert!(out.status.success());
-            assert_eq!(said["decision"], "deny");
-            assert!(said["reason"].as_str().unwrap().contains("femmed spawn"));
+            let at = org.root.join(&p.id).join(&s.key);
+            files.insert(std::fs::read_to_string(at.join(".agents/hooks.json")).unwrap());
         }
+        assert!(!org.root.join(&p.id).join(".agents").exists());
     }
-    assert_eq!(with, ["desk/opus", "inference/neon"]);
-    // above a seat's folder there is none, and a worker is never started inside one
     assert!(!org.root.join(".agents").exists());
-    assert!(people
-        .iter()
-        .all(|p| !org.root.join(&p.id).join(".agents").exists()));
+    assert_eq!(files.len(), 1);
+    let v: serde_json::Value = serde_json::from_str(files.first().unwrap()).unwrap();
+    let rule = &v["manager"]["PreToolUse"][0];
+
+    let refused = |tool: &str| {
+        let mut grep = std::process::Command::new("grep")
+            .args(["-qE", rule["matcher"].as_str().unwrap()])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        use std::io::Write;
+        writeln!(grep.stdin.take().unwrap(), "{tool}").unwrap();
+        grep.wait().unwrap().success()
+    };
+    for t in people::ANTIGRAVITY_TOOLS {
+        assert!(!refused(t), "{t}");
+        // a longer or a shorter name is another tool
+        assert!(
+            refused(&format!("{t}s")) && refused(&t[..t.len() - 1]),
+            "{t}"
+        );
+    }
+    let others = [
+        "write_file",
+        "edit_file",
+        "invoke_subagent",
+        "define_subagent",
+        "manage_subagents",
+        "send_message",
+        "swarm",
+        "run_workflow",
+        "delete_file",
+        "notebook_edit",
+        "mcp_x_read_file",
+        "call_mcp_tool",
+        "a_tool_of_tomorrow",
+        "x",
+        "_",
+    ];
+    for t in others {
+        assert!(refused(t), "{t}");
+    }
+
+    // what the harness gets when it runs the command as it stands in the file
+    let out = std::process::Command::new("sh")
+        .args(["-c", rule["hooks"][0]["command"].as_str().unwrap()])
+        .output()
+        .unwrap();
+    let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(out.status.success());
+    assert_eq!(said["decision"], "deny");
+    assert!(said["reason"].as_str().unwrap().contains("femmed spawn"));
 }
 
 #[test]

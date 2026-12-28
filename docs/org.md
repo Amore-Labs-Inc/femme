@@ -26,7 +26,8 @@ an ordinary chat on one model) and a notebook of what the user wants. Every othe
 - Workers are FEMME chats the user can open, never a manager's own subagents. In the
   Claude, Qwen and Antigravity harnesses a manager's editing and subagent tools are taken away
   (`.claude/settings.json`, `.qwen/settings.json` and `.agents/hooks.json` in its folder); on the
-  other harnesses its instructions say so. The shell stays open on all of them.
+  other harnesses its instructions say so. The shell stays open on all of them. On Antigravity it
+  is a list of what a manager keeps; any other tool is refused with the reason.
 - Qwen asks the user before it runs a command. A manager on Qwen may run the ones its job is made of
   without asking (`femmed org`, `chats`, `read`, `send`, `spawn`, `wait`); the rest still ask.
   Qwen's automatic memory is off for a manager: it is one memory for all Qwen chats, and a manager

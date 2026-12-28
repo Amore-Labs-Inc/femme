@@ -466,15 +466,23 @@ the flag (FEMME's chats run without permission prompts) and still maps a request
 
 ### Hooks that refuse a tool (agy 1.6.4, tried 2026-12-28 in `agy acp --dangerously-skip-permissions`)
 - `<cwd>/.agents/hooks.json` with a `PreToolUse` command that prints `{"decision":"deny","reason":..}`
-  refuses `write_file`, `edit_file` and `invoke_subagent`: the call ends `failed`, the model reads the
-  reason and ends its turn normally. It counts for chats of that folder only; the shell stays open.
-- The tools a chat has (its own list, `gemini-4-neon-high`): `read_file`, `write_file`, `edit_file`,
-  `run_command`, `manage_task`, `ask_question`, `search_web`, `update_steps`, `define_subagent`,
-  `invoke_subagent`, `manage_subagents`, `send_message`, `schedule`, `swarm`, `run_workflow`. Only
-  `write_file` and `edit_file` change files themselves; `invoke_subagent`, `swarm` and `run_workflow`
-  start other agents. The hook docs leave out the last two.
+  refuses a tool: the call ends `failed`, the model reads the reason and ends its turn normally. It
+  counts for chats of that folder only. claude, codex, pi and qwen read `.agents/skills` and nothing
+  of hooks there; opencode's program names no `.agents` path (looked for in their files).
+- The matcher is a regular expression on the tool's name without "not". FEMME's names what a manager
+  keeps and matches every other name (`any_but` in femmed's `org/people.rs`), so a tool a later agy
+  adds is refused with a reason until it is named. The name in the hook's input would do too, but it
+  stands behind the arguments and the user's text, which a shell line cannot take apart safely.
+- The tools a chat has in our mode, by its own list (the same on `gemini-4-neon-high` and `-xhigh`):
+  - kept by a manager: `read_file`, `search_web`, `run_command`, `manage_task`, `ask_question`,
+    `update_steps`, `schedule`;
+  - change files: `write_file`, `edit_file`. No move, delete, notebook or many-files tool;
+  - start or steer agents: `invoke_subagent`, `define_subagent`, `manage_subagents`, `send_message`,
+    `swarm`, `run_workflow`. The hook docs leave out the last two and `update_steps`.
+  All but `ask_question` were called once with the hook in place, and did what the list says. MCP
+  tools (`call_mcp_tool`, `mcp_*`) are refused too; this box's agy has none.
 - It fails open, as the docs say: with a hook that exits 1, or sleeps past its `timeout` (5 s), the
-  edit goes through, about 5 s late in the second case. Neither hangs the turn.
+  edit goes through, about 5 s late in the second case. Neither hangs the turn. Hence a bare `echo`.
 - A running chat picks the file up at its next tool call, also when `.agents/` was not there when it
   started: no restart needed.
 
