@@ -142,7 +142,7 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   itself (`Context.compact_at`, its `autoCompactWindow` minus a buffer) when the session says it,
   else the window; the tap note and session info add `compacts at`.
 - Transcript: the desktop's `Item` rows re-laid for 360 px:
-  - user messages right-aligned in a soft grey bubble, attachments as 96 px thumbnails (tap = viewer);
+  - user messages right-aligned in a soft pink bubble, attachments as 96 px thumbnails (tap = viewer);
   - assistant markdown full-width, code blocks horizontally scrollable with a copy button, never
     wider than the screen;
   - tool calls folded to one line (`▸ Bash · cargo test · 2.1 s`), tap to expand, long output capped
@@ -314,22 +314,41 @@ Apple's structure and components, FEMME's colours and type on top (an independen
 2026-11-11 found the first draft, which copied the desktop's hard style into the chat, "reads as
 two different apps"; the desktop's 0-radius, hard-shadow rule is the desktop's, not the phone's):
 
-- **System surfaces**: Home and the chat are plain paper (white; near black when the phone is
-  dark; the Appearance setting stays). The other places are grouped screens with inset sections;
-  footers are footnote (13 pt, secondary); sheets are real sheets (`showCupertinoSheet`: grabber,
-  swipe-down, card stack) with Cancel / Done.
+- **The Pink Panther palette** (Cem's pick, 2026-12-28: "full pink panther looks fun"; the
+  colours of the desktop's `theme.rs`, all in `ui/theme.dart`). The **desk** is pink (`#F386A1`;
+  a clear plum `#3B1A34` when the phone is dark; the Appearance setting stays) and frames Home,
+  the menu, the header and the box of a chat, and the row of places at the foot. What is read
+  lies on **paper** on it (`#FEFEFE`; plum `#4A2640` in dark, one step lighter than the desk):
+  the card and the message box on Home, the search field of the menu, and in a chat one round
+  sheet that holds the talk and the lines that belong to it (state, goal, context bar). The
+  other places are grouped screens on a **wash** of the pink (`#FAEEF4`; the desk's plum in
+  dark) with paper sections; footers are footnote (13 pt, quiet); sheets are real sheets
+  (`showCupertinoSheet`: grabber, swipe-down, card stack) with Cancel / Done. No iOS system grey
+  that is opaque is drawn: on the plum it stood out as a black box.
+- **Words and what they stand on**: ink `#1E1E1E` / `#ECECEC`; quiet words `#625A60` /
+  `#CDBDC8`; quiet words and marks on the desk itself `#4A0E33` / `#D8C3D0` (the ordinary quiet
+  colour is too faint on pink); links, the cursor and what runs `#B53094` / `#FF8FCF`; what
+  failed `#B81D2C` / `#FF9A9D`, a red of its own and no pink. Each of these on each ground it is
+  drawn on has 4.5 to 1 or more in both modes, and `test/theme_test.dart` measures it; a new
+  colour for words goes into that list with its ground. `accent` `#D45BB6`, `neon` `#FF4FB4`
+  and the mark red `#E5484D` are for marks (a dot, a bar, a border), never for words. The blue
+  is gone.
 - **Soft round shapes**: the message box, the card and the round buttons are paper with one hair
-  line and hardly a shadow (`ui/home/shapes.dart`). Ink is the one strong colour: the send button
-  and the count on Home are ink on paper. Your own messages sit in a soft grey bubble; assistant
-  text sits unbubbled on the page. A table has thin lines between rows only.
+  line and hardly a shadow (`ui/home/shapes.dart`). The one thing to do is the deep pink: the
+  send button, the first answer of a question and the count on Home are `#B53094` with white
+  (white on the lighter pinks cannot be read), and on a dark phone the neon `#FF4FB4` with
+  near black. The place one is at is a lit shape in the row at the foot. Your own messages sit
+  in a soft pink bubble (`#F6CDE6`; `#5C3351` in dark); assistant text sits unbubbled on the
+  paper. A table has thin lines between rows only.
 - **Figures**: each manager's lead has a small pixel head (`assets/figures`, drawn on whole device
   pixels); an unknown one gets a plain head in the seat's colour.
 - **Status is a dot and a word**: a filled 8 pt circle in the lane colour, working `#03AA5C`,
-  blocked `#F2B33D`, idle `#DEDEDE`, failed `#D93036`, closed `#858585`, PR teal `#09AEA1`,
+  blocked `#F2B33D`, idle `#DEDEDE`, failed `#E5484D`, closed `#858585`, PR teal `#09AEA1`,
   with a VoiceOver label and the status word in the row's subtitle, so colour is never the only
   signal. The transcript's working line spins `· ✢ ✳ ✶ ✻ ✽`.
-- **Chips and fields**: soft grey capsule chips (who gets the words, model and effort); code
-  blocks are rounded on `secondarySystemBackground`; no 1.2 px ink borders, no offset shadows.
+- **Chips and fields**: soft pink capsule chips (who gets the words, model and effort); code
+  blocks and cards in the talk are rounded on the wash; a field that stands by itself is paper
+  with a hair line; no 1.2 px ink borders, no offset shadows.
 - **Type**: the system font at the HIG scale (large title, headline, body 17, footnote 13,
   caption 12), following the OS text size; JetBrains Mono 13 for code and tool lines only (words
   about a message, `read 09:13`, are the small system type).
@@ -342,7 +361,7 @@ two different apps"; the desktop's 0-radius, hard-shadow rule is the desktop's, 
 - **Touch**: 44 pt targets everywhere (a compact glyph may sit in a larger hit area); haptics on
   send, answer, interrupt and destructive confirms; every icon-only button has a VoiceOver
   label; re-tapping the active tab pops to its root, then scrolls to the top.
-- Red only for *not received*, past-90 % context, and destructive actions.
+- Red only for *not received*, what failed, past-90 % context, and destructive actions.
 
 ## Architecture
 
