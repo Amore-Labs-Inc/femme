@@ -36,6 +36,8 @@ femmed notes read <id>          one note (the start of its id, or its title)
 femmed notes search <words>     those with all the words
 ```
 
+`femmed org call` takes the org's paths only, so it is no way around this.
+
 This is a rule for agents, not a lock: they run as the user on the user's machine.
 
 ## The text
@@ -96,11 +98,15 @@ A **note** is a head with `"body"` and `"deleted"` (null, or when).
 | `DELETE /api/notes/<id>?base_rev=<rev>` | `{"note"}`, with `deleted` set |
 | `POST /api/notes/<id>/restore` | `{"note"}`, back where it was |
 
+A list asks for one of `chat`, `scope` and `all`. An unknown chat, manager or note is a 404, a call
+that makes no sense a 400. A chat's list names its own scope in `scope` (`org:<person>` for a
+manager's seat), whatever scope the older notes of a resumed conversation have.
+
 Lists are newest change first. `q=<words>` (percent-encoded) on any of the three lists keeps the
 notes with all the words, in any case, and with or without the Turkish dots and accents
 (`degisiklik` finds `Değişiklik`).
 
-A note's text is at most 256 KiB (413).
+A note's text is at most 256 KiB (413). Merging two long ones may go over that; nothing is cut.
 
 ### Staying the same everywhere
 
@@ -114,27 +120,39 @@ A note's text is at most 256 KiB (413).
 
 ### Saving, and two devices at once
 
-The app chooses a new note's `id` (a ULID; 8 to 64 letters, digits and `-`). Making the same one twice is
-one note, so a retry is safe.
+The app chooses a new note's `id` (a ULID; 8 to 64 letters, digits and `-`). Making one that is there
+already answers 200 with the note as it stands and changes nothing, also when the text sent is
+another one (the app sees that and saves with `PATCH`) and when the note is deleted (`deleted` says
+so). So a retry is safe.
 
 A save says what it was typed over: `base_rev`, the note's `rev` then, and `base`, its text then.
 
 1. Nobody else changed it since (`base_rev` is the note's `rev`): the text is stored.
 2. Somebody did, and `base` is there: the daemon merges both by lines and answers with the result and
-   `"merged": true`. Where both changed the same lines, both versions stay, one after the other.
-   Nothing typed is dropped.
+   `"merged": true` (whenever the note's text is not the one that was sent). Where both changed the
+   same lines, both versions stay, the other one's and then this one's, with what both wrote there
+   once. Only when one version is the other with one stretch put in does the longer one stand alone:
+   that is somebody typing on after a save whose answer was lost. No line that was typed is dropped.
 3. Somebody did and there is no `base`: 409 with `{"error", "note"}`, the note as it is now. Nothing is
    stored.
 
 The app then shows the note it was given. If the user typed on in the meantime, it keeps `base` and
 `base_rev` of the save before and makes the text it sent the new `base`.
 
-A save to a deleted note brings it back: somebody was still writing in it. A delete with an old `base_rev`
+After a save with no answer, the app reads the note first (`GET /api/notes/<id>`). If its text is one
+the app had sent, that text and its `rev` are the new `base` and `base_rev`; else it saves again with
+the ones it has.
+
+A save of the text that is there already changes nothing and grows no `rev`.
+
+A save to a deleted note with something new in it brings it back: somebody was still writing in it. A delete with an old `base_rev`
 is a 409 with the note, which stays: it says something the user has not seen. Without `base_rev` it
-is deleted as it is.
+is deleted as it is. Deleting one that is deleted answers with it.
 
 Deleting only marks: the text stays in `femme.db`, and `restore` brings it back. Retention does not
 touch notes.
+
+No call under `/api/notes` is remembered by its op id: each is safe to send again.
 
 ### The table
 
