@@ -308,10 +308,10 @@ const WARMTH_TIP: &str = "Warms the screen's colours with the clock: none by day
     20:30 to 06:00 (hyprsunset).";
 
 /// The tooltip of the "Dictation" row when nothing is wrong.
-const DICTATION_TIP: &str = "Loads a speech model on this computer's graphics card (about 4 GB). \
-    Then hold Ctrl+Alt in the message box and speak: letting go writes what you said, Esc drops \
-    it. \
-    English only; nothing leaves this computer.";
+const DICTATION_TIP: &str = "Loads a speech model on this computer's processor (the first time \
+    it is downloaded: about 100 MB). Then hold Ctrl+Alt in the message box and speak: letting go \
+    writes what you said, Esc drops it. \
+    Turkish, English or both in one sentence; what you say never leaves this computer.";
 
 /// The tooltip of the "Send meetings to OpenAI" row.
 const MEETINGS_TIP: &str = "On: the sound of every meeting you record goes to OpenAI for its \
