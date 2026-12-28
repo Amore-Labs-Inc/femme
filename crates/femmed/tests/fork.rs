@@ -281,7 +281,11 @@ async fn a_chat_of_another_engine_forks_through_its_agent_and_starts_with_the_tr
         ..chat_of(&b, Agent::Antigravity)
     };
     let copy = d.create_session(req).await.unwrap();
-    idle(&d, copy.sid).await;
+    // idle once the agent runs; its id comes when it has made the copy (a message waits for that)
+    wait_for(&d, copy.sid, "the copy's id", |s| {
+        s.is_some_and(|s| s.status == SessionStatus::Idle) && row(&d, copy.sid).agent_sid.is_some()
+    })
+    .await;
     let r = row(&d, copy.sid);
     assert_eq!(
         (r.agent, r.mode, r.label),
