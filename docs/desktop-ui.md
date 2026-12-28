@@ -493,7 +493,9 @@ Keep it current: when your module's public API changes, edit your section in the
   `Req::Takeover { sid, to }`.
 - **Dictation**: the menu's "Dictation" switch loads a speech model on this computer
   (Duyu-small: Turkish, English or both in one sentence; on the processor, no graphics memory)
-  and unloads it again; the choice is kept in `$XDG_STATE_HOME/femme/dictation`. While it is on,
+  and unloads it again; the choice is kept in `$XDG_STATE_HOME/femme/dictation`. Its English is
+  clearly weaker than its Turkish: about one English word in five comes out wrong, against one
+  Turkish word in fifteen (table below), and none of its settings changes that. While it is on,
   holding Ctrl+Alt (and nothing else) in a message box records the microphone (`pw-record`), and
   letting go writes what was said at the caret, or at the end of
   that chat's draft when another chat is on show by then. Esc, or any other key, drops the recording, and so
