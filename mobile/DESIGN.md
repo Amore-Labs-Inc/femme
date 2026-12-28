@@ -314,7 +314,7 @@ Apple's structure and components, FEMME's colours and type on top (an independen
 2026-11-11 found the first draft, which copied the desktop's hard style into the chat, "reads as
 two different apps"; the desktop's 0-radius, hard-shadow rule is the desktop's, not the phone's):
 
-- **The Pink Panther palette** (Cem's pick, 2026-12-28: "full pink panther looks fun"; the
+- **The Pink Panther palette** (the owner's pick, 2026-12-28: "full pink panther looks fun"; the
   colours of the desktop's `theme.rs`, all in `ui/theme.dart`). The **desk** is pink (`#F386A1`;
   a clear plum `#3B1A34` when the phone is dark; the Appearance setting stays) and frames Home,
   the menu, the header and the box of a chat, and the row of places at the foot. What is read
