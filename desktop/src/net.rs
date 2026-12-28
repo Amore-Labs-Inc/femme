@@ -1524,20 +1524,19 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_notification_is_one_notify_send_call() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("femme-notify-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let out = dir.join("args");
-        std::fs::write(
-            dir.join("notify-send"),
-            format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n", out.display()),
-        )
-        .unwrap();
-        std::fs::set_permissions(
-            dir.join("notify-send"),
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
+        // written by another process: a fork of a test beside this one could hold it open here
+        let wrote = std::process::Command::new("sh")
+            .args(["-c", "printf %s \"$1\" > \"$0\" && chmod 755 \"$0\""])
+            .arg(dir.join("notify-send"))
+            .arg(format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n",
+                out.display()
+            ))
+            .status();
+        assert!(wrote.unwrap().success());
         let path = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{path}", dir.display()));
         notify("platform", "finished", "normal");

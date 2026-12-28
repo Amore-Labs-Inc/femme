@@ -3921,9 +3921,13 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         // a stand-in that prints what it was run with and fails
         let bin = dir.join("femmed");
-        std::fs::write(&bin, "#!/bin/sh\necho \"$@\"\nexit 2\n").unwrap();
-        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
+        // written by another process: a fork of a test beside this one could hold it open here
+        let wrote = std::process::Command::new("sh")
+            .args(["-c", "printf %s \"$1\" > \"$0\" && chmod 755 \"$0\""])
+            .arg(&bin)
+            .arg("#!/bin/sh\necho \"$@\"\nexit 2\n")
+            .status();
+        assert!(wrote.unwrap().success());
         let run = |event: &str, named: Option<&std::path::Path>| {
             let mut c = std::process::Command::new("sh");
             c.args(["-c", &sh(event)]).env_remove(ROUTE_ENV);
