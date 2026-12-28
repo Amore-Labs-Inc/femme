@@ -191,8 +191,10 @@ void main() {
   });
 
   test('a letter typed before the keyboard heard of a change is not lost', () {
-    String late(String before, String after, String now) =>
-        say(overtaken(v(before), v(after), v(now)) ?? v('none|'));
+    String late(String before, String after, String now) => say(
+      (KeyboardText()..told(v(before), v(after))).heard(v(after), v(now)) ??
+          v('none|'),
+    );
     // the list went on by itself
     expect(late('- a\n|', '- a\n- |', '- a\nx|'), '- a\n- x|');
     // another device's words came in above, and below
@@ -215,14 +217,11 @@ void main() {
     );
     expect(say(taken(v('a\n|\nb'), 'a!\n\nb!')), 'a!\n|\nb!');
     // and a letter typed before the keyboard heard of it
-    expect(
-      say(overtaken(v('a\nmilk|\nb'), v('a!\nmilk|\nb!'), v('a\nmilks|\nb'))!),
-      'a!\nmilks|\nb!',
-    );
-    expect(
-      say(overtaken(v('a\nmilk|\nb'), v('a!\nmilk|\nb!'), v('a\nmil|\nb'))!),
-      'a!\nmil|\nb!',
-    );
+    for (final now in ['a\nmilks|\nb', 'a\nmil|\nb']) {
+      final (had, has) = (v('a\nmilk|\nb'), v('a!\nmilk|\nb!'));
+      final then = (KeyboardText()..told(had, has)).heard(has, v(now))!;
+      expect(say(then), now.replaceAll('a', 'a!').replaceAll('b', 'b!'));
+    }
   });
 
   test('whatever is pressed, no letter is lost and no mark is broken', () {

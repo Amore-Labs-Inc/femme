@@ -56,7 +56,11 @@ class NotePage extends StatefulWidget {
   State<NotePage> createState() => _NotePageState();
 }
 
-class _NotePageState extends State<NotePage> {
+/// Another device's words wait till he has not typed for this long: the keyboard hears of them a
+/// moment late, and what is typed in that moment is about the text before.
+const _quiet = Duration(seconds: 1);
+
+class _NotePageState extends State<NotePage> with WidgetsBindingObserver {
   /// Null until the note's text is here.
   NoteController? _text;
   final _focus = FocusNode();
@@ -72,6 +76,9 @@ class _NotePageState extends State<NotePage> {
   int _rev = 0;
   late int _era = _notes.era;
 
+  /// Runs while he types, and then has the words put in that waited for it.
+  Timer? _typing;
+
   /// Why the text is not here.
   String? _trouble;
 
@@ -85,6 +92,7 @@ class _NotePageState extends State<NotePage> {
     super.initState();
     _notes.show(widget.id, _onNote);
     _focus.addListener(_redraw);
+    WidgetsBinding.instance.addObserver(this);
     final d = _notes.draft(widget.id);
     final n = _notes[widget.id];
     if (d != null) {
@@ -118,6 +126,23 @@ class _NotePageState extends State<NotePage> {
 
   void _redraw() => setState(() {});
 
+  double _keyboard = 0;
+
+  /// iOS takes the keyboard from the field while it shows a dialog of its own (a shake asks
+  /// whether to undo), and brings it back with no field behind it: what is typed then goes
+  /// nowhere. So a keyboard that comes up over the note gets it.
+  @override
+  void didChangeMetrics() {
+    final now = View.of(context).viewInsets.bottom, was = _keyboard;
+    _keyboard = now;
+    if (now > was &&
+        !_focus.hasFocus &&
+        _text != null &&
+        (ModalRoute.of(context)?.isCurrent ?? true)) {
+      _focus.requestFocus();
+    }
+  }
+
   /// Another database at the box: its revs start anew, and nothing it says is older than what is
   /// on show. What was typed over is merged there.
   void _meet() {
@@ -135,6 +160,11 @@ class _NotePageState extends State<NotePage> {
     final c = _text!;
     if (c.text != _told) {
       _told = c.text;
+      _typing?.cancel();
+      _typing = Timer(_quiet, () {
+        final n = _notes[widget.id];
+        if (n != null && n.rev > _rev) _onNote(n);
+      });
       _notes.typed(
         widget.id,
         to: widget.scope,
@@ -170,7 +200,8 @@ class _NotePageState extends State<NotePage> {
     final body = tidy(n.body);
     final was = _told;
     _told = body;
-    if (body == c.text || c.take(body)) {
+    final isTyping = _typing?.isActive ?? false;
+    if (body == c.text || !isTyping && c.take(body)) {
       _base = NoteBase.of(n);
       _rev = n.rev;
     } else {
@@ -239,6 +270,8 @@ class _NotePageState extends State<NotePage> {
       }
       notes.left(id);
     });
+    WidgetsBinding.instance.removeObserver(this);
+    _typing?.cancel();
     _text?.dispose();
     _focus.dispose();
     super.dispose();

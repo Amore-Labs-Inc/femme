@@ -495,24 +495,108 @@ TextEditingValue taken(TextEditingValue v, String body) => TextEditingValue(
       : v.selection,
 );
 
-/// The most letters one press of the keyboard changes, a word it puts right included.
-const _onePress = 48;
+/// The texts the keyboard may believe the field has. It hears of a change made here (a list went
+/// on, words came from another device) a moment later, and what it says till then is still about
+/// the text before. Each time it says all of the text, so a press is what differs from what it
+/// said last, not from the text before the change: else a word it types meanwhile is put in
+/// again with every letter. There is no telling how long it takes, so no clock is asked.
+class KeyboardText {
+  /// From what it said last to what the field has now, one change at each step.
+  final _way = <TextEditingValue>[];
 
-/// The note was changed here from [before] to [after] (a list went on, words came from another
-/// device), and the keyboard may not have heard of it yet: what it says now ([now]) can still
-/// be about [before]. Then the same change is made to [after], so neither is lost. Null: it is
-/// about [after], as usual.
-TextEditingValue? overtaken(
+  /// Each text of the field it was sent since, the one it has now last: it may have heard of any.
+  final _sent = <TextEditingValue>[];
+
+  /// The last of [_sent] is what the keyboard said itself.
+  bool _isOwn = false;
+
+  /// The most steps that are kept, and the most text in them.
+  static const _most = 64, _mostText = 4 << 20;
+
+  /// The field had [was] and has [now], and the keyboard is told.
+  void told(TextEditingValue was, TextEditingValue now) {
+    if (_way.isEmpty) _way.add(was);
+    _way.add(now);
+    _sent.add(now);
+    _isOwn = false;
+    // several steps in one are less exact, but the first and the last must stay
+    while (_way.length > 2 && _isMuch(_way)) {
+      _way.removeAt(1);
+    }
+    while (_sent.length > 1 && _isMuch(_sent)) {
+      _sent.removeAt(0);
+    }
+  }
+
+  static bool _isMuch(List<TextEditingValue> l) =>
+      l.length > _most || l.fold(0, (n, v) => n + v.text.length) > _mostText;
+
+  /// It says [now]. Null: that is about what the [field] has. Else what the field is to have:
+  /// the same press made there. The keyboard is to be told of that, and this counts on it.
+  TextEditingValue? heard(TextEditingValue field, TextEditingValue now) {
+    if (_sent.isEmpty) return null;
+    if (_sent.last.text != field.text) told(_sent.last, field);
+    final best = _nearest(now);
+    final from = best < 0 ? _way.first : _sent[best];
+    final steps = best < 0 ? _way.toList() : _sent.sublist(best);
+    if (best >= 0) _sent.removeRange(0, best + 1);
+    _way
+      ..clear()
+      ..add(now);
+    if (from.text == field.text) {
+      if (_sent.isEmpty) {
+        _way.clear();
+      } else {
+        // the same text as now, but from before others that it may still hear of
+        if (_isOwn) _sent.removeLast();
+        _sent.add(now);
+        _isOwn = true;
+      }
+      return null;
+    }
+    for (var i = 1; i < steps.length; i++) {
+      _way.add(_carried(steps[i - 1], steps[i], _way.last));
+    }
+    _sent.add(_way.last);
+    _isOwn = _way.last == now;
+    return _way.last;
+  }
+
+  /// Which text [now] is about: a place in [_sent], or -1 for what it said last. A press changes
+  /// little, so it is the nearest one; of two the later, but of two that are the same the earlier,
+  /// for then the later may still be on its way.
+  int _nearest(TextEditingValue now) {
+    final caret = now.selection.isCollapsed ? now.selection.extentOffset : -1;
+    double far(int i) {
+      final from = i < 0 ? _way.first : _sent[i];
+      final c = changeOf(from.text, now.text, caret: caret);
+      final n = c.removed.length + c.added.length;
+      // a letter taken away again can look like a text from before it: that is a press, too
+      return n == 0 && i >= 0 && i < _sent.length - 1 ? 1.5 : n.toDouble();
+    }
+
+    String text(int i) => (i < 0 ? _way.first : _sent[i]).text;
+    var best = _sent.length - 1;
+    var least = far(best);
+    for (final i in [-1, for (var i = best - 1; i >= 0; i--) i]) {
+      final n = far(i);
+      if (n < least || (n == least && text(i) == text(best))) {
+        (best, least) = (i, n);
+      }
+    }
+    return best;
+  }
+}
+
+/// What changed from [before] to [now], made to [after].
+TextEditingValue _carried(
   TextEditingValue before,
   TextEditingValue after,
   TextEditingValue now,
 ) {
   final caret = now.selection.isCollapsed ? now.selection.extentOffset : -1;
   final old = changeOf(before.text, now.text, caret: caret);
-  final fresh = changeOf(after.text, now.text, caret: caret);
-  int size(Change c) => c.removed.length + c.added.length;
-  if (size(old) >= size(fresh) || size(old) > _onePress) return null;
-  if (size(old) == 0) return after;
+  if (old.removed.isEmpty && old.added.isEmpty) return after;
   final ours = changeOf(before.text, after.text);
   final end = ours.at + ours.removed.length;
   final grown = after.text.length - before.text.length;

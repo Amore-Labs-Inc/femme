@@ -214,6 +214,26 @@ void main() {
     expect(s.box.texts, ['T\nbread\nmilks']);
   }, box: () => one('T\nmilk'));
 
+  run('another device’s words wait till he pauses', (s) async {
+    await s.tap('note-n1');
+    await s.t.tap(find.byType(NoteField));
+    await s.wait();
+    await s.select(1);
+    await s.type('a');
+    // saved, and written in on another device, between two letters
+    await s.t.pump(const Duration(milliseconds: 500));
+    s.box.put('n1', chat, 'Ta\ntheirs');
+    await s.t.pump(const Duration(milliseconds: 100));
+    expect(s.text, 'Ta');
+    await s.type('b');
+    await s.t.pump(const Duration(milliseconds: 500));
+    expect(s.text, 'Tab');
+    await s.wait(1500);
+    expect(s.text, s.box.texts.single);
+    expect(s.text, contains('theirs'));
+    expect(s.text, contains('Tab'));
+  }, box: () => one('T'));
+
   run('nothing is changed under a word that is being composed', (s) async {
     await s.tap('note-n1');
     await s.t.tap(find.byType(NoteField));
@@ -236,7 +256,7 @@ void main() {
         selection: TextSelection.collapsed(offset: 6),
       ),
     );
-    await s.wait();
+    await s.wait(1500);
     expect(s.box.merges, 1);
     expect(s.text, contains('bread'));
     expect(s.text, contains('milk'));
@@ -271,7 +291,7 @@ void main() {
         selection: TextSelection.collapsed(offset: 1),
       ),
     );
-    await s.wait();
+    await s.wait(1500);
     expect(s.text, 'T\nphone');
     expect(
       [s.box.merges, s.box.texts],
@@ -397,7 +417,7 @@ void main() {
     await s.wait();
     await s.select(1);
     await s.type('x');
-    await s.wait();
+    await s.wait(1500);
     expect((s.box.merges, s.text), (1, s.box.texts.single));
     await s.type('y');
     await s.wait();
@@ -444,6 +464,34 @@ void main() {
     await s.wait();
     expect(s.box.texts, ['T and theirs']);
   }, box: () => one('T'));
+
+  run(
+    'a dialog of the phone’s own takes the keyboard: it comes back to the note',
+    (s) async {
+      await s.tap('note-n1');
+      await s.t.tap(find.byType(NoteField));
+      await s.wait();
+      await s.select(1);
+      final focus = s.t.widget<NoteField>(find.byType(NoteField)).focus;
+      s.t.view.viewInsets = const FakeViewPadding(bottom: 330);
+      await s.wait();
+      s.t.testTextInput.closeConnection();
+      s.t.view.viewInsets = FakeViewPadding.zero;
+      await s.wait();
+      expect(focus.hasFocus, isFalse);
+      s.t.view.viewInsets = const FakeViewPadding(bottom: 330);
+      await s.wait();
+      expect(focus.hasFocus, isTrue);
+      await s.type('x');
+      expect(s.text, 'Lxisbon');
+      // put away it stays away
+      await s.tap('note-away');
+      s.t.view.viewInsets = FakeViewPadding.zero;
+      await s.wait();
+      expect(focus.hasFocus, isFalse);
+    },
+    box: () => one('Lisbon'),
+  );
 
   run('a last word of the keyboard does not bring a deleted note back', (
     s,

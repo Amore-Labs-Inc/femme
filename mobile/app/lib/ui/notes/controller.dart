@@ -34,9 +34,6 @@ const _oneGo = Duration(milliseconds: 1200);
 /// The most text the steps back hold together.
 const _kept = 4 << 20;
 
-/// How long the keyboard may still speak of the text before a change made here.
-const _late = Duration(milliseconds: 1500);
-
 /// Drawn, but takes no room: the text keeps its marks, and the field its places.
 const _hidden = TextStyle(
   fontSize: 0.01,
@@ -58,8 +55,7 @@ class NoteController extends TextEditingController {
   /// When a letter was last typed, and where the cursor was then.
   (DateTime, int)? _typedAt;
 
-  /// The text before the last change that was not the keyboard's own, and when that was.
-  (DateTime, TextEditingValue)? _before;
+  final _keyboard = KeyboardText();
 
   bool get canUndo => _undo.isNotEmpty;
 
@@ -72,16 +68,10 @@ class NoteController extends TextEditingController {
   );
 
   TextEditingValue _fromKeyboard(TextEditingValue old, TextEditingValue now) {
-    final before = _before;
-    if (before != null) {
-      if (_now().difference(before.$1) < _late) {
-        final both = overtaken(before.$2, old, now);
-        if (both != null) return both;
-      }
-      _before = null;
-    }
+    final late = _keyboard.heard(old, now);
+    if (late != null) return late;
     final then = typed(old, now);
-    if (then.text != now.text) _before = (_now(), now);
+    if (then.text != now.text) _keyboard.told(now, then);
     final s = old.selection;
     if (s.isValid &&
         !s.isCollapsed &&
@@ -141,7 +131,7 @@ class NoteController extends TextEditingController {
     final then = change(was.copyWith(composing: TextRange.empty));
     if (then == was) return;
     _typedAt = null;
-    _before = (_now(), was);
+    _keyboard.told(was, then);
     value = then;
     _typedAt = null;
   }
@@ -149,10 +139,10 @@ class NoteController extends TextEditingController {
   /// One step back.
   void undo() {
     if (_undo.isEmpty) return;
-    final then = _undo.removeLast();
+    final then = _undo.removeLast().copyWith(composing: TextRange.empty);
     _typedAt = null;
-    _before = null;
-    super.value = then.copyWith(composing: TextRange.empty);
+    _keyboard.told(value, then);
+    super.value = then;
   }
 
   /// The text as it came from another device. The way back ends here: it would take away what
@@ -162,8 +152,9 @@ class NoteController extends TextEditingController {
     if (isComposing) return false;
     _undo.clear();
     _typedAt = null;
-    _before = (_now(), value);
-    super.value = taken(value, body);
+    final then = taken(value, body);
+    _keyboard.told(value, then);
+    super.value = then;
     return true;
   }
 
