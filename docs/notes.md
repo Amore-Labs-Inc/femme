@@ -172,7 +172,8 @@ text, and no more than half of its lines are in the note again when that is left
 may be the title both have), the app makes a new note with the text it had, in the same place and with
 `"deleted": true`: it stands under the deleted ones at once and in no other list, on no device. At most one
 for each time a note is open, none for a text of at most two letters, and none when the note itself goes
-with that text. A daemon that does not know `deleted` here answers with a usual note: then the app deletes
+with that text. Nor is there one for a new note the box never had when it was emptied with a single line in
+it: a few words tried and erased. With more than one line there is. A daemon that does not know `deleted` here answers with a usual note: then the app deletes
 it, and keeps at that until it is.
 
 **A deleted note is not erased.** Deleting only marks it: its text stays in `femme.db` on the box, and

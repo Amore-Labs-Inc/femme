@@ -1138,3 +1138,22 @@ fn a_note_cleared_and_written_anew_leaves_its_old_text_too(cx: &mut TestAppConte
         assert_eq!(gone[0].1, "List\nmilk");
     }
 }
+
+#[gpui::test]
+fn a_few_words_tried_in_a_new_note_leave_nothing_but_a_page_does(cx: &mut TestAppContext) {
+    for (typed, kept) in [("a f e w", 0), ("a f e w enter m o r e", 1)] {
+        let mut s = Stage::new(cx, Box_::default(), Sid::new());
+        s.open();
+        s.box_.borrow_mut().away = true;
+        s.keys(typed);
+        s.wait(450);
+        s.keys("ctrl-a backspace n e w escape");
+        s.box_.borrow_mut().away = false;
+        s.wait(8100);
+        assert_eq!(s.texts(), ["new"]);
+        let box_ = s.box_.borrow();
+        let gone: Vec<_> = box_.notes.values().filter(|n| n.3).collect();
+        assert_eq!(gone.len(), kept, "{typed}");
+        assert!(gone.iter().all(|n| n.1 == "afew\nmore"));
+    }
+}

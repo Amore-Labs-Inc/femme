@@ -329,6 +329,14 @@ impl Outbox {
         d.fullest().map(String::as_str)
     }
 
+    /// The same, when it is to be kept though the note is written anew. A few words tried in a new note and
+    /// erased again are not.
+    pub fn cleared(&self, id: &str) -> Option<&str> {
+        let there = self.drafts.get(id)?.base.is_some();
+        self.words(id)
+            .filter(|words| there || said(words).len() > 1)
+    }
+
     /// A binned note whose words the daemon refuses: there is nothing to wait for. Its rev there, if it has
     /// the note at all, and whether that is the daemon on this machine.
     pub fn given_up(&self, id: &str) -> Option<(Option<u64>, bool)> {
