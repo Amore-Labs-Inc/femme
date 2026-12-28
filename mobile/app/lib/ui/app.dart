@@ -268,7 +268,7 @@ class _ShellState extends State<Shell> {
         onTap: _onTabTap,
         waiting: waiting,
         attention: attention,
-        paper: FemmeColors.paperC.resolveFrom(context),
+        paper: FemmeColors.deskC.resolveFrom(context),
       ),
       tabBuilder: (context, i) => CupertinoTabView(
         navigatorKey: _navs[i],
