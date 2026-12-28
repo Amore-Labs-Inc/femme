@@ -703,6 +703,17 @@ pub trait Driver: Send {
         false
     }
 
+    /// The agent was told to stop, and nothing shows whether it had begun the turn by then: the
+    /// stop may have hit nothing. True for agents that do not say when a turn begins.
+    fn stop_unheard(&self) -> bool {
+        false
+    }
+
+    /// Says the stop once more, while [`Driver::stop_unheard`].
+    fn stop_again(&mut self, out: &mut Out) {
+        let _ = out;
+    }
+
     /// Prompts [`Driver::prompt`] accepted that are not written to the agent yet, in the order
     /// they will go out, so the daemon can persist them. Prompts the agent already holds (Claude
     /// queues messages natively) are not listed: the agent keeps those across a daemon restart.

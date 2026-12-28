@@ -499,6 +499,9 @@ the flag (FEMME's chats run without permission prompts) and still maps a request
   status and output (no updates), `agent_message_chunk`, no thoughts; then `usage_update` and
   `session_info_update`. Those become items with offset ids (synthetic test). When load fails
   too, an `Event` and `session/new`.
+- `session/cancel` right behind `session/prompt` is lost (nothing answers it, the prompt runs on);
+  20 ms later and at any time after that it hit, 11 of 11. The driver says it again until something
+  shows or the prompt ends.
 - Takeover: `agy --conversation <id>` (TUI).
 
 ### Mapping decisions

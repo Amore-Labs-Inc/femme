@@ -385,7 +385,9 @@ impl<F: Flavor> AcpDriver<F> {
     }
 
     /// Cancel the prompt that was written. ACP agents serve requests concurrently: a cancel before
-    /// the prompt's work has begun can hit nothing, so it is said once more when that shows.
+    /// the prompt's work has begun can hit nothing (agy 1.6.4: right behind the prompt it is lost,
+    /// 20 ms later it hits), and they do not say when it has. So it is said again when the work
+    /// shows, and until then now and then by the daemon ([`Driver::stop_again`]).
     fn stop_turn(&mut self, out: &mut Out) {
         self.send_cancel(out);
         let written = |(id, r): (&String, &Req)| matches!(r, Req::Prompt(_)).then(|| id.clone());
@@ -976,6 +978,16 @@ impl<F: Flavor> Driver for AcpDriver<F> {
 
     fn resume_offset(&self) -> u64 {
         self.off.resume()
+    }
+
+    fn stop_unheard(&self) -> bool {
+        matches!(self.stop, Stop::Early(_))
+    }
+
+    fn stop_again(&mut self, out: &mut Out) {
+        if self.stop_unheard() {
+            self.send_cancel(out);
+        }
     }
 
     fn stopping(&self) -> bool {

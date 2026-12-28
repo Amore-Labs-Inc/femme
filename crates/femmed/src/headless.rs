@@ -651,6 +651,10 @@ const LEAD_STOPPED: &str = "this lead stopped and did not start again, so it did
 const NOT_BACK: &str = "FEMME has just restarted and this chat is not back yet, so it did not get \
     this message. Send it again in a moment.";
 
+/// After this long a stop is said again to an agent that may not have heard it
+/// ([`femme_agents::Driver::stop_unheard`]).
+const STOP_AGAIN: Duration = Duration::from_millis(500);
+
 /// The answer to a stop while the chat changes engines and a message waits for the new one.
 const MOVING: &str = "not stopped, the chat is still moving to the other engine: stop it again \
                       when the answer begins";
@@ -771,6 +775,8 @@ struct Actor {
     recompact: Option<Recompact>,
     /// The user stopped the turn that runs: a compaction does not take it up again.
     stopped: bool,
+    /// When a stop the agent may not have heard is said once more.
+    stop_again_at: Option<Instant>,
     /// The agent is on Haiku and nobody asked for it ([`Actor::takes_model`]).
     astray: bool,
     /// The turn that runs began by itself (a background task ended, a scheduled fire).
@@ -946,6 +952,7 @@ impl Actor {
             moving: None,
             recompact,
             stopped: false,
+            stop_again_at: None,
             astray: false,
             unasked: false,
             haiku_asked: false,
@@ -996,7 +1003,11 @@ impl Actor {
             self.begin(&d).await;
         }
         while !self.stop {
+            let unheard = self.driver.stop_unheard();
+            let again = || Instant::now() + STOP_AGAIN;
+            self.stop_again_at = unheard.then(|| self.stop_again_at.unwrap_or_else(again));
             let wake = [
+                self.stop_again_at,
                 self.account_late,
                 self.account_look,
                 self.restart_at,
@@ -1904,6 +1915,11 @@ impl Actor {
         if self.doze_at.is_some_and(|t| t <= now) {
             self.doze_at = doze_every(&d.cfg).map(|t| now + t);
             self.doze_check(d).await;
+        }
+        if self.stop_again_at.is_some_and(|t| t <= now) {
+            self.stop_again_at = None;
+            self.driver.stop_again(&mut self.out);
+            self.flush().await;
         }
         if self.dozing.is_some_and(|t| t <= now) {
             // an engine that does not end when its stdin closes

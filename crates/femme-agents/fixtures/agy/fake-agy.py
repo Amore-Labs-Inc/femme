@@ -37,6 +37,8 @@ Prompts (the whole text, trimmed, lowercase, decides):
           with the output), then the reply "done"
   slow    a run_command tool call (`sleep 30`) that runs until session/cancel arrives (or 30 s):
           the call fails and the prompt ends "cancelled"
+  deaf    shows nothing for 20 s, and hears no session/cancel in the first 0.3 s (the real agy 1.6.4
+          loses one that comes right behind the prompt)
   ask     an ask_question tool call (Red or Blue?) left pending, the question printed as agent
           text, stopReason end_turn; the next prompt completes that call (in_progress, completed)
           and is answered "echo: <text>" like any other
@@ -221,6 +223,12 @@ def run_prompt(rid, sid, text):
             update(sid, {"sessionUpdate": "usage_update", "used": used[0], "size": 1048576})
             return usage_end(rid, "cancelled")
         tool(sid, c, "run_command", args, "completed", title="sleep 30", output="Command exited with code 0.\n")
+        chunk(sid, "agent_message_chunk", "done")
+    elif t == "deaf":
+        time.sleep(0.3)
+        cancel.clear()
+        if cancel.wait(20):
+            return usage_end(rid, "cancelled")
         chunk(sid, "agent_message_chunk", "done")
     elif t == "ask":
         c = call_id()

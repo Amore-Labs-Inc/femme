@@ -403,3 +403,25 @@ fn a_message_pi_takes_only_the_second_time_is_still_stopped() {
     assert_eq!(r.sent(), ["A", "A"]);
     assert!(r.is_stopped());
 }
+
+/// An ACP agent does not say when it begins: the stop can be said again until something shows, and
+/// never to the next message. The others say it, so nothing is repeated.
+#[test]
+fn a_stop_that_may_not_have_been_heard_can_be_said_again() {
+    for engine in ALL {
+        let mut r = Rig::new(engine);
+        r.says("A", Queue);
+        r.stop();
+        r.says("B", Queue);
+        assert_eq!(r.d.stop_unheard(), engine == Agy, "{engine:?}");
+        let before = r.stops();
+        r.d.stop_again(&mut r.out);
+        assert_eq!(r.stops() - before, usize::from(engine == Agy), "{engine:?}");
+        assert!(r.is_stopped(), "{engine:?}");
+        r.ends();
+        let before = r.stops();
+        assert!(!r.d.stop_unheard(), "{engine:?}");
+        r.d.stop_again(&mut r.out);
+        assert_eq!(r.stops(), before, "{engine:?}: B is stopped");
+    }
+}

@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 
 use common::{headless, pane_of, port_of, wait_for, wait_screen, Box_};
 use femme_proto::rpc::{Answer, Attachment, PromptHow};
-use femme_proto::state::{Attention, Context, Item, ItemKind, ItemStatus, Mode, SessionStatus};
+use femme_proto::state::{
+    Agent, Attention, Context, Item, ItemKind, ItemStatus, Mode, SessionStatus,
+};
 use femme_proto::Sid;
 use femme_store::sessions::get_session;
 use femmed::core::{Core, CoreError, CreateSession, PaneRef, SessionInfo};
@@ -1211,6 +1213,38 @@ async fn a_stop_right_after_the_message_is_for_that_message_alone() {
         assert_eq!(whole.count(), 1, "{what}: {answers:?}");
         d.close_session(sid).await.unwrap();
     }
+}
+
+/// agy loses a stop that comes right behind the message, and shows nothing while it thinks: the stop
+/// is said again until it is heard, and not to the message after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_agy_did_not_hear_is_said_again() {
+    let b = Box_::new();
+    let (d, _stop) = b.start(None).await;
+    let req = CreateSession {
+        agent: Agent::Antigravity,
+        ..headless(&b.home())
+    };
+    let s = d.create_session(req).await.unwrap();
+    let (sid, pane) = (s.sid, pane_of(&s));
+    d.prompt(&pane, "hi").await.unwrap();
+    wait_items(&d, sid, "the first turn", |v| {
+        has_text(v, ItemKind::AssistantMessage, "echo: hi")
+    })
+    .await;
+    let t0 = Instant::now();
+    d.prompt(&pane, "deaf").await.unwrap();
+    d.interrupt(sid).await.unwrap();
+    d.prompt(&pane, "hello").await.unwrap();
+    let v = wait_items(&d, sid, "the next message's turn", |v| {
+        has_text(v, ItemKind::AssistantMessage, "echo: hello")
+    })
+    .await;
+    assert!(t0.elapsed() < Duration::from_secs(8), "{:?}", t0.elapsed());
+    assert_eq!(texts_of(&v, ItemKind::UserMessage), ["hi", "deaf", "hello"]);
+    let answers = texts_of(&v, ItemKind::AssistantMessage);
+    assert_eq!(answers, ["echo: hi", "echo: hello"]);
+    d.close_session(sid).await.unwrap();
 }
 
 /// A quiet chat holds no process: it ends after `idle_sleep`, stays idle through a daemon restart,
