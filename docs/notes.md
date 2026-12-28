@@ -25,7 +25,10 @@ Nothing, unless the user speaks of their notes.
 - FEMME never puts a note, a title or the fact that there is one into a prompt, a system prompt, a
   notebook or a message.
 - `femmed notes` reads and never writes. It answers inside a FEMME chat only, with that chat's notes
-  and its manager's. Notes of other chats are not found by it.
+  and its manager's. It takes no other chat's id. Which chat it runs in it asks the process it was started
+  by; where that cannot be told (a chat that is not Claude's) it goes by `FEMME_SID`, so an agent that sets
+  that to another chat's id gets that chat's notes. One that files its chat under another manager gets
+  that manager's.
 - No instructions an agent gets speak of notes. An agent that is asked about them finds the command in
   `femmed --help`, which says to run it only when the user refers to their notes.
 - A note's text is in no log, no push notification and not in the `ops` table.
@@ -64,7 +67,8 @@ the user changes and no others.
 ## API
 
 Paths under `/api/notes` of `Req::BoardApi` (`crates/femmed/src/notes/`). A daemon from before notes
-answers 404. Bodies and answers are JSON. A failure is `{"error": "<words>"}` with its status.
+refuses them all (`path must be under ...`), and the app keeps the text. Bodies and answers are JSON. A
+failure is `{"error": "<words>"}` with its status.
 
 ### Shapes
 
