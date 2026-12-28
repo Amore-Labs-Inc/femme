@@ -172,11 +172,12 @@ fn color(tone: Tone) -> Rgba {
 
 /// The two lines; `None` while nothing is known of the account in use.
 pub fn view(limits: Limits) -> Option<impl IntoElement> {
-    if limits.current().is_empty() {
+    let bar = limits.bar();
+    if bar.is_empty() {
         return None;
     }
-    let line = |w: &limits::Window| div().text_color(color(w.tone())).child(w.short());
-    let lines: Vec<_> = limits.current().into_iter().map(line).collect();
+    let line = |(says, tone): (String, Tone)| div().text_color(color(tone)).child(says);
+    let lines: Vec<_> = bar.into_iter().map(line).collect();
     Some(
         div()
             .id("c-limits")

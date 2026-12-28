@@ -71,6 +71,8 @@ pub struct Row {
     pub name: String,
     /// The engine runs on it now.
     pub active: bool,
+    /// Its sign-in is gone: nothing runs on it until it is signed in again.
+    pub signed_out: bool,
     /// The 5-hour window first; one that is not known is left out. None for an account that must sign in
     /// again.
     pub windows: Vec<Window>,
@@ -95,8 +97,25 @@ impl Limits {
         }
     }
 
-    /// The windows the bar itself shows: the active account's, without those that have been reset since.
-    /// Empty: the bar shows nothing.
+    /// What the bar itself says, a line each: the active account's windows, without those that have been
+    /// reset since. `sign in` when its sign-in is gone, `5h –` when all of them have been reset: the card
+    /// behind it stays in reach. Empty: the bar shows nothing.
+    pub fn bar(&self) -> Vec<(String, Tone)> {
+        let Some(row) = self.rows.iter().find(|r| r.active) else {
+            return Vec::new();
+        };
+        if row.signed_out {
+            return vec![("sign in".to_owned(), Tone::Calm)];
+        }
+        let current = self.current();
+        if current.is_empty() {
+            let over = |w: &Window| (format!("{} –", w.label), Tone::Calm);
+            return row.windows.iter().map(over).collect();
+        }
+        current.iter().map(|w| (w.short(), w.tone())).collect()
+    }
+
+    /// The active account's windows that have not been reset since their reading.
     pub fn current(&self) -> Vec<&Window> {
         let row = self.rows.iter().find(|r| r.active);
         let windows = row.into_iter().flat_map(|r| &r.windows);
@@ -143,6 +162,7 @@ fn claude(doc: &AccountsDoc, now: i64) -> Option<Limits> {
     let row = |a: &super::model::Account| Row {
         name: a.title.clone(),
         active: a.active,
+        signed_out: a.signed_out,
         windows: windows(
             [("5h", &a.five_hour), ("7d", &a.seven_day)]
                 .into_iter()
@@ -181,6 +201,7 @@ fn codex(of: &'static str, doc: &CodexDoc, now: i64) -> Limits {
             _ => "this box's account".to_owned(),
         },
         active: a.active,
+        signed_out: !a.signed_in,
         windows: windows(
             a.bars().into_iter().filter(|_| a.signed_in),
             a.usage_at,
@@ -300,7 +321,7 @@ mod tests {
             }
         }
         let l = of(&doc(&v), Agent::Claude, None, NOW).unwrap();
-        l.current().iter().map(|w| (w.short(), w.tone())).collect()
+        l.bar()
     }
 
     fn said(bar: &[(String, Tone)]) -> Vec<(&str, Tone)> {
@@ -351,6 +372,31 @@ mod tests {
         let week = ("7d 48%", Tone::Calm);
         assert_eq!(said(&full(NOW + 1)), [("5h 97%", Tone::Full), week]);
         assert_eq!(said(&full(NOW)), [week]);
+        // all of them: no number, but the card stays in reach
+        let bar = claude_bar(|a| {
+            for w in ["fiveHour", "sevenDay"] {
+                a["usage"][w]["resetsAt"] = iso(NOW - 1);
+            }
+        });
+        assert_eq!(said(&bar), [("5h –", Tone::Calm), ("7d –", Tone::Calm)]);
+    }
+
+    #[test]
+    fn the_bar_says_sign_in_when_the_account_in_use_must() {
+        let bar = claude_bar(|a| {
+            a["usage"] = Value::Null;
+            a["usageStatus"] = json!("relogin_required");
+        });
+        assert_eq!(said(&bar), [("sign in", Tone::Calm)]);
+        let mut v = body();
+        v["codex"]["accounts"][0]["signed_in"] = json!(false);
+        let codex = of(&doc(&v), Agent::Codex, None, NOW).unwrap();
+        assert_eq!(said(&codex.bar()), [("sign in", Tone::Calm)]);
+        // another account's sign-in is the card's to say
+        let mut v = body();
+        v["codex"]["accounts"][1]["signed_in"] = json!(false);
+        let codex = of(&doc(&v), Agent::Codex, None, NOW).unwrap();
+        assert_eq!(codex.bar()[0].0, "5h 24%");
     }
 
     #[test]
