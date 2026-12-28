@@ -860,6 +860,7 @@ dependencies = [
  "reqwest",
  "ring",
  "rusqlite",
+ "rustix",
  "sd-notify",
  "serde",
  "serde_json",

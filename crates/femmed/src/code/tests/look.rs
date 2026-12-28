@@ -428,3 +428,71 @@ async fn a_watch_answers_when_something_changed_and_not_before() {
         stamp = v["stamp"].as_str().unwrap().to_owned();
     }
 }
+
+/// A repository that was only unpacked must not run what its own configuration names, by any call.
+#[tokio::test]
+async fn a_repositorys_own_filters_are_not_run() {
+    let b = Box::new();
+    let r = b.repo("r");
+    let ran = b.home.join("ran");
+    r.write(
+        ".gitattributes",
+        "*.txt filter=evil\n*.md filter=a=b.c\n*.rs filter=long\n",
+    );
+    for path in ["a.txt", "b.md", "c.rs"] {
+        r.write(path, "one\n");
+    }
+    let head = r.commit("first");
+    let evil = format!("touch {}; cat", ran.display());
+    for (key, v) in [
+        ("filter.evil.clean", evil.as_str()),
+        ("filter.evil.required", "true"),
+        ("filter.a=b.c.clean", &evil),
+        ("filter.long.process", &evil),
+        ("core.fsmonitor", &evil),
+        ("diff.external", &evil),
+    ] {
+        r.git(&["config", key, v]);
+    }
+    for path in ["a.txt", "b.md", "c.rs"] {
+        r.write(path, "two\n");
+    }
+    let sid = b.chat("reader", &r.0, None).to_string();
+    let root = ("root", r.root());
+    b.good("repos", &[("sid", &sid)]).await;
+    for range in ["uncommitted", "last", &head] {
+        b.good("changes", &[root, ("range", range)]).await;
+    }
+    let v = b.good("changes", &[root, ("range", "uncommitted")]).await;
+    assert_eq!(told(&v), ["M a.txt 1 1", "M b.md 1 1", "M c.rs 1 1"]);
+    let file = [root, ("path", "a.txt"), ("from", &head), ("to", "work")];
+    b.good("file", &file).await;
+    b.good("log", &[root, ("path", "a.txt")]).await;
+    b.good("watch", &[root, ("path", "a.txt")]).await;
+    b.good("find", &[("sid", &sid), ("text", "a.txt")]).await;
+    assert!(!ran.exists(), "a command out of the repository ran");
+    // the same configuration does run in a plain git: the test would see it
+    r.git(&["status", "--porcelain"]);
+    assert!(ran.exists());
+}
+
+#[tokio::test]
+async fn what_git_started_ends_with_it() {
+    let b = Box::new();
+    let r = b.repo("r");
+    let pid = b.home.join("pid");
+    let alias = format!("alias.hang=!echo $$ > {}; sleep 60", pid.display());
+    let args = ["-c", &alias, "hang"];
+    let hung = git::run(&r.0, &args, b"");
+    let short = std::time::Duration::from_millis(1500);
+    assert!(tokio::time::timeout(short, hung).await.is_err());
+    let pid = std::fs::read_to_string(pid).unwrap();
+    let gone = || !Path::new(&format!("/proc/{}", pid.trim())).exists();
+    for _ in 0..40 {
+        if gone() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("{pid} still runs");
+}

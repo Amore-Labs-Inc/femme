@@ -24,6 +24,7 @@ rusqlite.workspace = true
 femme-agents.workspace = true
 femme-transport.workspace = true
 femme-client = { path = "../femme-client" }
+rustix.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 axum.workspace = true

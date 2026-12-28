@@ -1,5 +1,5 @@
-//! Git, run so that nothing of a client's question can be an option of it, and nothing it is
-//! configured to start is started. Its lists are read NUL-separated: a name may hold anything else.
+//! Git, run so that nothing of a client's question can be an option of it, and nothing a repository's
+//! own configuration names is started: the panel opens repositories an agent only unpacked. Its lists are read NUL-separated: a name may hold anything else.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -42,9 +42,59 @@ pub(super) struct Out {
     err: String,
 }
 
+/// The commands that read the work tree, and so would run its files through the filters named for
+/// them (`filter.<name>.clean`).
+const FILTERS: [&str; 2] = ["status", "diff"];
+
 /// Runs git in `root`, giving it `input`. What it says by its exit status is the caller's to read.
 pub(super) async fn run(root: &Path, args: &[&str], input: &[u8]) -> Said<Out> {
     let _turn = AT_ONCE.acquire().await;
+    let mut set = Vec::new();
+    if args.first().is_some_and(|a| FILTERS.contains(a)) {
+        let names = ["--name-only", "--get-regexp", r"^filter\."];
+        let asked = [&["config", "-z", "--show-scope"][..], &names].concat();
+        let out = start(root, &asked, b"", &[]).await?;
+        // 1: there is none
+        if out.code != Some(1) {
+            set = without_filters(&out.good()?);
+        }
+    }
+    start(root, args, input, &set).await
+}
+
+/// The settings that switch off every filter a repository's own configuration sets, from
+/// `config -z --show-scope --name-only`. The user's own filters stay: without git-lfs every file it
+/// keeps would look changed.
+fn without_filters(out: &[u8]) -> Vec<(String, &'static str)> {
+    let words: Vec<_> = out
+        .split(|b| *b == 0)
+        .map(String::from_utf8_lossy)
+        .collect();
+    let mut names: Vec<&str> = words
+        .chunks_exact(2)
+        .filter(|w| matches!(&*w[0], "local" | "worktree"))
+        .filter_map(|w| Some(w[1].strip_prefix("filter.")?.rsplit_once('.')?.0))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    const OFF: [(&str, &str); 3] = [("clean", ""), ("process", ""), ("required", "false")];
+    let off = |n: &&str| OFF.map(|(key, v)| (format!("filter.{n}.{key}"), v));
+    names.iter().flat_map(off).collect()
+}
+
+/// Ends git and whatever it started, unless it ended by itself.
+struct Group(Option<rustix::process::Pid>);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        }
+    }
+}
+
+/// `set`: settings that go before all others. By the environment: a name may hold a `=`.
+async fn start(root: &Path, args: &[&str], input: &[u8], set: &[(String, &str)]) -> Said<Out> {
     let mut cmd = Command::new("git");
     cmd.args(PLAIN);
     // that one takes names only, and refuses to be told so
@@ -62,15 +112,25 @@ pub(super) async fn run(root: &Path, args: &[&str], input: &[u8]) -> Said<Out> {
     if let Some(above) = root.parent() {
         cmd.env("GIT_CEILING_DIRECTORIES", above);
     }
+    cmd.env("GIT_CONFIG_COUNT", set.len().to_string());
+    for (i, (key, value)) in set.iter().enumerate() {
+        cmd.env(format!("GIT_CONFIG_KEY_{i}"), key)
+            .env(format!("GIT_CONFIG_VALUE_{i}"), value);
+    }
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("LC_ALL", "C")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .process_group(0)
         .kill_on_drop(true);
     let done = tokio::time::timeout(TIME_MAX, async {
         let mut child = cmd.spawn()?;
+        let pid = child
+            .id()
+            .and_then(|p| rustix::process::Pid::from_raw(p as i32));
+        let mut group = Group(pid);
         let mut stdin = child.stdin.take().expect("piped");
         let stdout = child.stdout.take().expect("piped");
         let stderr = child.stderr.take().expect("piped");
@@ -90,6 +150,7 @@ pub(super) async fn run(root: &Path, args: &[&str], input: &[u8]) -> Said<Out> {
             return Err(std::io::Error::other("its answer is too long"));
         }
         let code = child.wait().await?.code();
+        group.0 = None;
         let err = String::from_utf8_lossy(&err).into_owned();
         Ok(Out { code, out, err })
     });
