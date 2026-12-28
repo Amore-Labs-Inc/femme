@@ -499,6 +499,9 @@ the flag (FEMME's chats run without permission prompts) and still maps a request
   status and output (no updates), `agent_message_chunk`, no thoughts; then `usage_update` and
   `session_info_update`. Those become items with offset ids (synthetic test). When load fails
   too, an `Event` and `session/new`.
+- Outside a load agy 1.6.4 now and then says a prompt back as `user_message_chunk`: the running one,
+  or a cancelled one after its answer, when the next is already written (3 times in 47 prompts,
+  2026-12-28). The driver ignores it: the row comes from the marker.
 - `session/cancel` right behind `session/prompt` is lost (nothing answers it, the prompt runs on);
   20 ms later and at any time after that it hit, 11 of 11. The driver says it again until something
   shows or the prompt ends.

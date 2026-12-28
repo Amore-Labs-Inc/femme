@@ -7,6 +7,7 @@ use femme_agents::{
     Launch, Out,
 };
 use femme_proto::rpc::PromptHow::{self, InterruptThenSend, Queue, Steer};
+use femme_proto::state::ItemKind;
 use serde_json::{json, Value};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -424,4 +425,44 @@ fn a_stop_that_may_not_have_been_heard_can_be_said_again() {
         r.d.stop_again(&mut r.out);
         assert_eq!(r.stops(), before, "{engine:?}: B is stopped");
     }
+}
+
+/// agy now and then says a prompt back, also a stopped one when the next is already written: each
+/// message is in the chat once, and the next one's stop is still open.
+#[test]
+fn a_prompt_agy_says_back_is_no_message_and_no_beginning() {
+    let mut r = Rig::new(Agy);
+    let update = |kind: &str, text: &str| {
+        json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s",
+        "update":{"sessionUpdate":kind,"content":{"type":"text","text":text}}}})
+    };
+    let no_marker = |id: Value| {
+        json!({"jsonrpc":"2.0","id":id,
+        "error":{"code":-32601,"message":"Method not found"}})
+    };
+    r.says("A", Queue);
+    let marker = r.id_of("_femme/mark");
+    let mut ev = r.line(no_marker(marker));
+    r.stop();
+    r.says("B", Queue);
+    r.ends();
+    r.stop();
+    ev.extend(r.line(update("user_message_chunk", "A")));
+    assert!(r.d.stop_unheard(), "B has shown nothing yet");
+    let marker = r.id_of("_femme/mark");
+    ev.extend(r.line(no_marker(marker)));
+    ev.extend(r.line(update("user_message_chunk", "B")));
+    ev.extend(r.line(update("agent_message_chunk", ".")));
+    let rows: Vec<&Value> = ev
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::ItemCompleted {
+                kind: ItemKind::UserMessage,
+                body,
+                ..
+            } => Some(&body["text"]),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rows, ["A", "B"]);
 }

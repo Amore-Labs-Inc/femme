@@ -42,7 +42,7 @@
 //! | ACP | item |
 //! |---|---|
 //! | marker answer (above) | `UserMessage` `o<offset>` |
-//! | `user_message_chunk` (history of `session/load`) | `UserMessage` `o<offset of its first chunk>` |
+//! | `user_message_chunk` (history of `session/load`; else ignored) | `UserMessage` `o<offset of its first chunk>` |
 //! | `agent_message_chunk`, `agent_thought_chunk` | `AssistantMessage`, `Thinking` `o<offset of the first chunk>`: consecutive chunks of one kind are one item |
 //! | `tool_call`, `tool_call_update` | `ToolCall` with the agent's `toolCallId` (`name`, `rawInput`); at `completed`/`failed` also `ToolResult` `<toolCallId>:result` |
 //! | `tool_call` named `ask_question` (agy) | `QuestionAsked` per question, id = `toolCallId` (`<toolCallId>#<n>` when it asks several) |
