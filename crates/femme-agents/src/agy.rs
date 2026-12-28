@@ -33,6 +33,7 @@ impl Flavor for Agy {
     const EXITED: &'static str = "agy has exited";
     const NOT_STARTED: &'static str = "the agy session has not started";
     const CONFIG: bool = false;
+    const COMPACTS_SILENTLY: bool = true;
 
     /// `agy acp --dangerously-skip-permissions`; the model goes through `session/set_model`.
     fn spawn(l: &Launch) -> Spawn {

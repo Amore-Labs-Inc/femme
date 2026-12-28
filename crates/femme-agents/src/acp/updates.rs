@@ -12,6 +12,9 @@ use crate::AgentEvent;
 impl<F: Flavor> AcpDriver<F> {
     pub(super) fn on_update(&mut self, offset: u64, v: &Value, ev: &mut Vec<AgentEvent>) {
         let u = &v["params"]["update"];
+        if self.compaction_said(offset, u, &flatten_block(&u["content"]), ev) {
+            return;
+        }
         match str_of(u, "sessionUpdate") {
             k @ ("agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk") => {
                 let kind = match k {
@@ -23,6 +26,9 @@ impl<F: Flavor> AcpDriver<F> {
                 // Qwen Code marks each request's start and end with an empty chunk: no item
                 if text.is_empty() {
                     return;
+                }
+                if kind != ItemKind::UserMessage {
+                    self.compact_spoke();
                 }
                 self.content(offset, ev);
                 self.chunk(offset, kind, &text, ev);
@@ -56,11 +62,15 @@ impl<F: Flavor> AcpDriver<F> {
                 });
                 self.plan = Some((id, text));
             }
-            "usage_update" => ev.push(AgentEvent::Context {
-                used: num(&u["used"]),
-                window: u["size"].as_u64(),
-                compact_at: None,
-            }),
+            "usage_update" => {
+                let used = num(&u["used"]);
+                ev.push(AgentEvent::Context {
+                    used,
+                    window: u["size"].as_u64(),
+                    compact_at: None,
+                });
+                self.compact_counted(offset, used, ev);
+            }
             "available_commands_update" => ev.push(AgentEvent::Commands(
                 u["availableCommands"]
                     .as_array()

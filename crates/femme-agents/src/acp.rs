@@ -101,6 +101,7 @@ use femme_proto::rpc::{Answer, PromptHow};
 use femme_proto::state::{Agent, ItemKind, ItemStatus, Question, Usage};
 use serde_json::{json, Value};
 
+mod compaction;
 mod questions;
 mod updates;
 mod wire;
@@ -134,6 +135,8 @@ pub trait Flavor: std::fmt::Debug + Default + Send + 'static {
     /// The model, mode and effort are session config options (`session/set_config_option`),
     /// not `session/set_model` / `session/set_mode`.
     const CONFIG: bool;
+    /// It does not say when it compacts its conversation (see [`compaction`]).
+    const COMPACTS_SILENTLY: bool = false;
     /// The headless command line.
     fn spawn(l: &Launch) -> Spawn;
     /// The agent's own TUI on the same session.
@@ -174,6 +177,7 @@ pub struct AcpDriver<F: Flavor> {
     /// `session/load` is answering: its updates are history.
     loading: bool,
     turn: Option<Turn>,
+    compaction: compaction::Compaction,
     queue: VecDeque<HeldPrompt>,
     /// The text item being streamed.
     text: Option<Text>,
@@ -480,6 +484,7 @@ impl<F: Flavor> AcpDriver<F> {
                 text: text.to_owned(),
             }),
         ));
+        self.compact_turn(offset, text, ev);
     }
 
     /// The answer to the prompt `pid` (ours or an earlier incarnation's).
@@ -540,6 +545,7 @@ impl<F: Flavor> AcpDriver<F> {
     }
 
     fn end_turn(&mut self, stop: StopReason, usage: Option<Usage>, ev: &mut Vec<AgentEvent>) {
+        self.compact_turn_over(ev);
         self.close_turn_items(ev);
         if self.turn.take().is_some() {
             ev.push(AgentEvent::TurnEnded {
@@ -990,6 +996,7 @@ impl<F: Flavor> Driver for AcpDriver<F> {
         for id in calls {
             self.fail_tool(&id, &mut ev);
         }
+        self.compact_turn_over(&mut ev);
         let open = self.turn.take().map(|t| t.pid);
         if open.is_some() {
             ev.push(AgentEvent::TurnEnded {
