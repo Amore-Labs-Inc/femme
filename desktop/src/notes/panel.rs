@@ -447,6 +447,11 @@ impl Notes {
         self.trouble = None;
         let first = !std::mem::replace(&mut self.greeted, true);
         self.follow(&list, window, cx);
+        // Deleted on another device, and brought back since.
+        let back = |g: &mut Gone| g.elsewhere && list.head(&g.id).is_some();
+        if !self.old {
+            self.gone.take_if(back);
+        }
         self.list = Some(list);
         let empty = self.shelf(cx).is_none_or(|l| l.notes.is_empty());
         // A chat without a note opens on a new one: it is made with its first letter.

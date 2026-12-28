@@ -365,6 +365,15 @@ fn what_another_device_writes_comes_in_under_the_hands(cx: &mut TestAppContext) 
     assert_eq!(s.text(), None);
     s.click("notes-undo");
     assert_eq!(s.text().as_deref(), Some("phone\nT\nbread\nmilk!?"));
+
+    // Deleted there and brought back there: the list has it, and does not say that it is gone.
+    for (deleted, told) in [(true, true), (false, false)] {
+        s.box_.borrow_mut().notes.get_mut("n1").unwrap().3 = deleted;
+        s.box_.borrow_mut().rev += 1;
+        s.look();
+        let gone = s.notes.read_with(s.cx, |n, _| n.gone.is_some());
+        assert_eq!(gone, told);
+    }
 }
 
 #[gpui::test]
