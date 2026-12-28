@@ -289,6 +289,8 @@ pub struct CodexDriver {
     last_turn: Option<String>,
     turn_running: bool,
     turn_start_inflight: bool,
+    /// A typed `/compact` whose turn has not begun: Codex says no user message for it.
+    compact_typed: Option<String>,
     /// Tokens the conversation held at the last call, and what Codex says is left of it while it
     /// compacts.
     used: Option<u64>,
@@ -394,6 +396,16 @@ impl CodexDriver {
     }
 
     fn start_turn(&mut self, thread: &str, h: HeldPrompt, out: &mut Out) {
+        // Codex's own terminal knows the command; as a prompt it is text for the model
+        if is_compact(&h.text) {
+            self.turn_start_inflight = true;
+            self.compact_typed = Some(h.text.clone());
+            let (model, held) = (None, Some(h));
+            let p = json!({ "threadId": thread });
+            let sent = Pending::TurnStart { model, held };
+            self.send(out, "thread/compact/start", Some(p), sent);
+            return;
+        }
         let mut p = json!({"threadId": thread, "input": [{"type": "text", "text": h.text}]});
         // ponytail: the chat's effort goes with every turn; after a daemon restart (attach) the
         // launch has none and Codex thinks at its default until the chat is started again
@@ -597,6 +609,7 @@ impl CodexDriver {
                 ),
                 Some(Pending::TurnStart { held, .. }) => {
                     self.turn_start_inflight = false;
+                    self.compact_typed = None;
                     if !self.turn_running {
                         self.running = None;
                     }
@@ -649,7 +662,8 @@ impl CodexDriver {
             Some(Pending::Init) => self.after_init(out),
             Some(Pending::Account) => {}
             Some(Pending::TurnStart { model, .. }) => {
-                self.turn_start_inflight = false;
+                // the answer to a `/compact` names no turn: its `turn/started` comes right after
+                self.turn_start_inflight = self.compact_typed.is_some();
                 if let Some(m) = model {
                     ev.push(AgentEvent::ModelChanged(m));
                 }
@@ -1133,6 +1147,15 @@ impl CodexDriver {
                 self.last_turn = None;
                 self.off.turn_begin(offset);
                 ev.push(AgentEvent::TurnStarted);
+                if let Some(text) = self.compact_typed.take() {
+                    ev.push(AgentEvent::ItemCompleted {
+                        id: format!("o{offset}"),
+                        kind: ItemKind::UserMessage,
+                        status: ItemStatus::Completed,
+                        body: body(&items::UserMessage { text }),
+                        parent: None,
+                    });
+                }
                 set_status(&mut self.status, AgentStatus::Working, ev);
                 self.learn_turn(turn, out);
             }
@@ -1370,6 +1393,11 @@ impl Driver for CodexDriver {
         if self.exited {
             return Err(Error::State("codex has exited"));
         }
+        // it cannot steer a running turn: it waits for its end
+        let how = match how {
+            PromptHow::Steer if is_compact(text) => PromptHow::Queue,
+            how => how,
+        };
         let h = held(text, how);
         let ready = !self.handshake && self.thread_id.is_some();
         match how {
@@ -1702,6 +1730,11 @@ fn text_body(kind: ItemKind, text: String) -> Value {
 fn numbered(id: &str) -> bool {
     id.strip_prefix("item-")
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// `/compact`. Codex's compaction takes no instructions: what follows the word is not sent.
+fn is_compact(text: &str) -> bool {
+    text.split_whitespace().next() == Some("/compact")
 }
 
 /// The id of an item that is a compaction of the thread.
