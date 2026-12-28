@@ -1624,6 +1624,43 @@ impl Composer {
         cx.notify();
     }
 
+    /// Puts `text` under what is in `sid`'s box, caret at its end: the user reads it and sends it.
+    pub(crate) fn add_text(
+        &mut self,
+        sid: Sid,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = self.ensure_input(window, cx);
+        if self.reload && self.session == Some(sid) {
+            self.sync_input(&input, window, cx);
+        }
+        let here = self.session == Some(sid);
+        let current = match here {
+            true => input.read(cx).value().to_string(),
+            false => self.drafts.text(sid).to_owned(),
+        };
+        let text = match current.trim_end() {
+            "" => text.to_owned(),
+            before => format!("{before}\n\n{text}"),
+        };
+        self.keep(sid, &text);
+        if here {
+            input.update(cx, |input, cx| {
+                input.set_value(text.clone(), window, cx);
+                let end = input.text().len();
+                input.set_selected_range(end..end, cx);
+            });
+            // `set_value` sends no `Change`.
+            self.input_empty = text.is_empty();
+            self.menu_off = true;
+        } else {
+            self.drafts.park(sid, text);
+        }
+        cx.notify();
+    }
+
     /// Sends the input's text and the ready chips as a prompt, `how` per [`slash::how_for`]: in a
     /// working session Enter steers, ctrl-Enter interrupts first, a `/command` queues. Nothing is
     /// cleared until the daemon has answered.
