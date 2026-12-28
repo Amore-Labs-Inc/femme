@@ -15,9 +15,9 @@ is JSON; a refusal is `{"error": "<words for the user>"}` with 400 (a bad questi
 403 (no chat works in that repository) or 409 (it changed meanwhile); 500 with the same body is git itself failing, or taking over 10 s. Query
 values are percent-encoded (a `+` is a `+`).
 
-`root` is a repository's top folder as `repos` gave it. It must lie under home, be the top of a git
-work tree, and be one a chat of FEMME works in or worked in: around its folder, or named by its
-newest calls. Any other is 403. `path` is relative to it: no `..`, nothing in `.git`, no symlink that leaves the
+`root` is a repository's top folder as `repos` gave it. It must lie under home and be the top of a git
+work tree (else 400, or 404 when it is gone), and be one a chat of FEMME works in or worked in: around
+its folder, or named by its newest calls (else 403). `path` is relative to it (else 400): no `..`, nothing in `.git`, no symlink that leaves the
 repository, and nothing in a repository inside this one. A revision is 4 to 40 hex digits, or one of the words below; nothing else reaches git.
 Git runs with `--no-optional-locks`, `--literal-pathspecs`, without external diff, textconv,
 fsmonitor or a prompt, and is stopped after 10 s with everything it started. A filter that the
