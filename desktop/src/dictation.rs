@@ -75,6 +75,7 @@ impl Dictation {
         // the model must not keep its memory after FEMME is closed
         cx.on_app_quit(|t: &mut Dictation, _| {
             t.release();
+            std::fs::remove_file(log_path()).ok();
             async {}
         })
         .detach();
@@ -139,7 +140,7 @@ impl Dictation {
 
     fn release(&mut self) {
         self.loading = None;
-        self.rec = None;
+        self.drop_recording();
         self.server = None;
         self.ready = false;
         self.now = None;
@@ -216,8 +217,10 @@ impl Dictation {
         if self.state() != State::Ready {
             return Err("dictation is not ready".into());
         }
-        let wav = std::env::temp_dir().join(format!("femme-dictation-{}.wav", std::process::id()));
-        let child = Command::new("pw-record")
+        let wav = own_file("wav");
+        // ends with FEMME however FEMME ends: nothing may go on listening to the microphone
+        let child = Command::new("setpriv")
+            .args(["--pdeathsig", "KILL", "pw-record"])
             .args(["--rate", "16000", "--channels", "1", "--format", "s16"])
             .arg(&wav)
             .stdin(Stdio::null())
@@ -233,10 +236,18 @@ impl Dictation {
 
     /// Drops the recording that runs.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
-        if let Some((_, wav)) = self.rec.take() {
-            std::fs::remove_file(wav).ok();
+        if self.drop_recording() {
             cx.notify();
         }
+    }
+
+    fn drop_recording(&mut self) -> bool {
+        let Some((proc, wav)) = self.rec.take() else {
+            return false;
+        };
+        drop(proc);
+        std::fs::remove_file(wav).ok();
+        true
     }
 
     /// Ends the recording and resolves to what was said, never to nothing: the user is told.
@@ -385,7 +396,16 @@ fn last<'a>(log: &'a str, mark: &str) -> Option<&'a str> {
 }
 
 fn log_path() -> PathBuf {
-    std::env::temp_dir().join("femme-dictation.log")
+    own_file("log")
+}
+
+/// A file of this FEMME alone, in the folder only this user can read.
+fn own_file(kind: &str) -> PathBuf {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|d| d.is_dir())
+        .unwrap_or_else(std::env::temp_dir);
+    dir.join(format!("femme-dictation-{}.{kind}", std::process::id()))
 }
 
 /// The file whose presence says the switch was on: `$XDG_STATE_HOME/femme/dictation`.
