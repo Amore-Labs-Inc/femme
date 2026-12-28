@@ -46,7 +46,6 @@ impl Fake {
                 ..Head::default()
             },
             body,
-            deleted: None,
         })
     }
 }

@@ -6,6 +6,7 @@
 //! and is sent when the typing pauses.
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -29,6 +30,9 @@ const PAUSE: Duration = Duration::from_millis(400);
 /// before notes fails every time, and a link that comes back says so itself.
 const AGAIN: Duration = Duration::from_secs(4);
 const AGAIN_MAX: Duration = Duration::from_secs(60);
+/// How long a list stands before the daemon is asked to hold the next one. A request it holds cannot be
+/// taken back, and a connection has 64: going through chats or typing a search must not leave one each.
+const REST: Duration = Duration::from_secs(1);
 /// How long a search waits for the next letter.
 const SEARCH: Duration = Duration::from_millis(150);
 
@@ -64,6 +68,8 @@ pub(super) struct Open {
     /// The note that has what was typed before the text of this one came: if that never does, the words
     /// stand on their own.
     early: Option<String>,
+    /// Its text came while an input method was at work, and was not taken: it is asked for again.
+    missed: bool,
 }
 
 /// A note that was just deleted.
@@ -83,12 +89,18 @@ pub struct Notes {
     here: Option<Place>,
     /// All Notes, not this chat's.
     pub(super) all: bool,
+    /// Of those, the ones deleted lately.
+    old: bool,
     pub(super) list: Option<List>,
     /// Why there is no list, or an old one.
     pub(super) trouble: Option<Trouble>,
     pub(super) note: Option<Open>,
-    /// Why what was typed is not at the daemon yet.
-    pub(super) unsaved: Option<String>,
+    /// Why what was typed into a note is not at the daemon yet, by the note's id.
+    unsaved: BTreeMap<String, String>,
+    /// What else went wrong, until something else is on show.
+    pub(super) notice: Option<String>,
+    /// Why the file does not have what waits either.
+    disk: Option<String>,
     pub(super) gone: Option<Gone>,
     /// This chat's list has been looked at: an empty one opened a new note, once.
     greeted: bool,
@@ -166,10 +178,13 @@ impl Notes {
             shown: false,
             here: None,
             all: false,
+            old: false,
             list: None,
             trouble: None,
             note: None,
-            unsaved: None,
+            unsaved: BTreeMap::new(),
+            notice: None,
+            disk: None,
             gone: None,
             greeted: false,
             editor: None,
@@ -195,6 +210,7 @@ impl Notes {
     pub(super) fn place(&self) -> Place {
         match &self.here {
             Some(here) if !self.all => here.clone(),
+            _ if self.old => Place::Deleted,
             _ => Place::All,
         }
     }
@@ -243,6 +259,8 @@ impl Notes {
         self.shown = false;
         self.watch = None;
         self.gone = None;
+        self.notice = None;
+        self.old = false;
         self.greeted = false;
         if had {
             cx.emit(Closed);
@@ -256,6 +274,7 @@ impl Notes {
             l.notes.is_empty() && theirs == 0
         });
         match self.note {
+            None if self.old => self.turn_old(false, window, cx),
             Some(_) if !(alone && self.is_blank(cx)) => self.back(window, cx),
             _ => self.close(window, cx),
         }
@@ -290,7 +309,7 @@ impl Notes {
     fn focus_in(&self, window: &mut Window, cx: &mut Context<Self>) {
         let own = match (&self.note, &self.editor, &self.search) {
             (Some(_), Some(editor), _) => editor.focus_handle(cx),
-            (None, _, Some(search)) if self.place() == Place::All => search.focus_handle(cx),
+            (None, _, Some(search)) if self.place().is_all() => search.focus_handle(cx),
             _ => self.focus.clone(),
         };
         window.focus(&own, cx);
@@ -306,8 +325,25 @@ impl Notes {
     /// All Notes, or this chat's.
     pub(super) fn turn(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.all = all;
+        self.old = false;
+        self.fresh(window, cx);
+    }
+
+    /// From All Notes to those deleted lately, or back.
+    pub(super) fn turn_old(&mut self, old: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.old = old;
+        self.fresh(window, cx);
+    }
+
+    pub(super) fn is_old(&self) -> bool {
+        self.place() == Place::Deleted
+    }
+
+    /// Another list is on show.
+    fn fresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.list = None;
         self.gone = None;
+        self.notice = None;
         self.greeted = false;
         if self.shown {
             self.leave(window, cx);
@@ -319,7 +355,7 @@ impl Notes {
 
     fn searched(&self, cx: &Context<Self>) -> String {
         match &self.search {
-            Some(s) if self.place() == Place::All => s.read(cx).value().trim().to_owned(),
+            Some(s) if self.place().is_all() => s.read(cx).value().trim().to_owned(),
             _ => String::new(),
         }
     }
@@ -367,6 +403,9 @@ impl Notes {
             let mut since = None;
             let mut again = AGAIN;
             loop {
+                if since.is_some() {
+                    cx.background_executor().timer(REST).await;
+                }
                 let sent = this.update(cx, |t, cx| t.send(place.ask(&search, since), local, cx));
                 let Ok(sent) = sent else { return };
                 let list = model::list_of(sent.await);
@@ -420,6 +459,9 @@ impl Notes {
                 }
             }
         };
+        if self.is_old() {
+            return Some(list);
+        }
         for id in self.out.binned() {
             list.cut(id);
         }
@@ -485,9 +527,14 @@ impl Notes {
     ) {
         cx.notify();
         let typed = self.out.get(id).is_some();
+        let composing = self.is_composing(cx);
         let Some(open) = self.note.as_mut().filter(|o| o.id == id) else {
             return;
         };
+        if composing && note.is_ok() {
+            open.missed = true;
+            return;
+        }
         let note = match note {
             Ok(note) => note,
             Err(why) => {
@@ -499,7 +546,7 @@ impl Notes {
                 return;
             }
         };
-        if note.deleted.is_some() && !typed {
+        if note.head.deleted.is_some() && !typed {
             self.gone = Some(Gone {
                 id: id.to_owned(),
                 title: note.head.title,
@@ -545,6 +592,7 @@ impl Notes {
         self.leave(window, cx);
         let local = !self.all && self.is_local(&self.place(), cx);
         self.gone = None;
+        self.notice = None;
         self.note = Some(Open {
             id: ulid::Ulid::generate().to_string(),
             to,
@@ -553,6 +601,7 @@ impl Notes {
             loading: false,
             scope: String::new(),
             early: None,
+            missed: false,
         });
         if let Some(editor) = &self.editor {
             editor.update(cx, |e, cx| e.open("", cx));
@@ -571,6 +620,7 @@ impl Notes {
     ) {
         self.leave(window, cx);
         self.gone = None;
+        self.notice = None;
         self.out.spare(id);
         self.keep();
         let local = !self.all && self.is_local(&self.place(), cx);
@@ -583,6 +633,7 @@ impl Notes {
             loading: waiting.is_none(),
             scope: scope.to_owned(),
             early: None,
+            missed: false,
         });
         if let Some(editor) = &self.editor {
             let text = waiting.as_ref().map_or("", |d| &d.text);
@@ -602,11 +653,28 @@ impl Notes {
 
     /// The note on show is left: what was typed is sent, and one with nothing in it goes.
     fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish(window, cx);
         let known = |o: &Open| o.base.is_some() || self.out.get(&o.id).is_some();
         let empty = self.note.as_ref().is_some_and(|o| known(o) && !o.loading) && self.is_blank(cx);
         match self.note.take_if(|_| empty) {
             Some(open) => self.drop_note(open, window, cx),
             None => self.leave_as_is(window, cx),
+        }
+    }
+
+    fn is_composing(&self, cx: &Context<Self>) -> bool {
+        self.editor
+            .as_ref()
+            .is_some_and(|e| e.read(cx).is_composing())
+    }
+
+    /// What an input method has so far is what was typed.
+    fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_ref().filter(|_| self.note.is_some()) else {
+            return;
+        };
+        if editor.update(cx, |e, _| e.finish()) {
+            self.typed(window, cx);
         }
     }
 
@@ -644,10 +712,19 @@ impl Notes {
             let early = open.early.get_or_insert_with(new);
             self.out.write(early, &open.to, open.local, None, text);
             self.out.hold(early, true);
+            if std::mem::take(&mut open.missed) {
+                let (id, local) = (open.id.clone(), open.local);
+                self.fetch(id, local, window, cx);
+            }
             return self.keep();
         }
         self.out
             .write(&open.id, &open.to, open.local, open.base.as_ref(), text);
+        // With something to save, the answer to that has the other words.
+        if std::mem::take(&mut open.missed) && self.out.get(&open.id).is_none() {
+            let (id, local) = (open.id.clone(), open.local);
+            self.fetch(id, local, window, cx);
+        }
         // At once, not with the pause: a window that is closed takes the panel with it before anything
         // is asked to save.
         self.keep();
@@ -658,10 +735,38 @@ impl Notes {
         cx.notify();
     }
 
-    fn keep(&self) {
-        if let Err(e) = self.out.keep() {
+    fn keep(&mut self) {
+        let kept = self.out.keep();
+        if let Err(e) = &kept {
             eprintln!("femme-desktop: unsaved notes not saved: {e}");
         }
+        self.disk = kept.err().map(|e| e.to_string());
+    }
+
+    /// What is wrong with the saving of `id`.
+    pub(super) fn wrong(&self, id: &str) -> Option<String> {
+        let waits = self.out.get(id).is_some();
+        match (&self.disk, self.unsaved.get(id)) {
+            (Some(why), _) if waits => Some(format!("not sent, and not on this disk: {why}")),
+            (_, Some(why)) if waits => Some(format!("kept here, not sent yet: {why}")),
+            _ => None,
+        }
+    }
+
+    /// The same for all that wait, each by its title.
+    pub(super) fn wrongs(&self) -> Vec<String> {
+        let of = |id: String| {
+            let title = match super::text::title(&self.out.get(&id)?.text) {
+                t if t.is_empty() => "a note".to_owned(),
+                t => format!("“{t}”"),
+            };
+            Some(format!("{title}: {}", self.wrong(&id)?))
+        };
+        let binned: Vec<_> = self.out.binned().cloned().collect();
+        let ids = self.out.ids().into_iter();
+        ids.filter(|id| !binned.contains(id))
+            .filter_map(of)
+            .collect()
     }
 
     /// Sends what waits.
@@ -698,29 +803,29 @@ impl Notes {
         cx: &mut Context<Self>,
     ) {
         cx.notify();
+        let was = self.out.get(&id).map(|d| d.text.clone());
         match self.out.answered(&id, answer) {
             Came::Saved(note) => {
-                self.sent();
-                self.settle(*note, cx);
+                self.sent(&id);
+                self.settle(*note, was, cx);
             }
             Came::Bin(note, local) => {
-                self.sent();
+                self.sent(&id);
                 self.delete(id, note.head.rev, local, window, cx);
             }
             Came::Kept(note) => {
+                self.sent(&id);
                 self.gone = None;
-                self.unsaved = Some(CHANGED.into());
-                if let Some(list) = &mut self.list {
-                    list.put(note.head);
-                }
+                self.notice = Some(CHANGED.into());
+                self.put(note.head);
             }
             Came::More => {
-                self.sent();
+                self.sent(&id);
                 self.post(id, window, cx);
             }
             Came::Not(_, false) if self.give_up(&id, window, cx) => {}
             Came::Not(why, may_pass) => {
-                self.unsaved = Some(why);
+                self.unsaved.insert(id, why);
                 if may_pass {
                     self.try_again(window, cx);
                 }
@@ -729,9 +834,16 @@ impl Notes {
         self.keep();
     }
 
-    /// A call got through.
-    fn sent(&mut self) {
-        self.unsaved = None;
+    /// The list says it at once, not when its own answer is here.
+    fn put(&mut self, head: Head) {
+        if let Some(list) = self.list.as_mut().filter(|_| !self.old) {
+            list.put(head);
+        }
+    }
+
+    /// A call for `id` got through.
+    fn sent(&mut self, id: &str) {
+        self.unsaved.remove(id);
         self.again = AGAIN;
     }
 
@@ -747,23 +859,29 @@ impl Notes {
         }));
     }
 
-    /// The daemon has all that was typed into `note`.
-    fn settle(&mut self, note: Note, cx: &mut Context<Self>) {
+    /// The daemon has all that was typed into `note`: `was`.
+    fn settle(&mut self, note: Note, was: Option<String>, cx: &mut Context<Self>) {
         let id = note.head.id.clone();
+        let composing = self.is_composing(cx);
         if let Some(open) = self.note.as_mut().filter(|o| o.id == id) {
+            let was = was.filter(|was| composing && *was != note.body);
+            if let Some(text) = was {
+                // Somebody else's words came with it, and cannot go into the text now. What is composed is
+                // typed over what was sent; with an old rev the next save is merged.
+                open.base = Some(Base { text, rev: 0 });
+                open.missed = true;
+                return self.put(note.head);
+            }
             open.base = Some(Base::of(&note));
             open.scope = note.head.scope.clone();
             if let Some(editor) = &self.editor {
                 // Somebody else's words came with it.
-                if editor.read(cx).text() != note.body {
+                if !composing && editor.read(cx).text() != note.body {
                     editor.update(cx, |e, cx| e.take(&note.body, cx));
                 }
             }
         }
-        // The list says it at once, not when its own answer is here.
-        if let Some(list) = &mut self.list {
-            list.put(note.head);
-        }
+        self.put(note.head);
     }
 
     /// The bin over the note on show.
@@ -772,6 +890,7 @@ impl Notes {
             // Nobody has seen yet what it says.
             return self.back(window, cx);
         }
+        self.finish(window, cx);
         let Some(open) = self.note.take() else { return };
         let text = self.editor.as_ref().map(|e| e.read(cx).text().to_owned());
         let title = super::text::title(&text.unwrap_or_default());
@@ -793,7 +912,7 @@ impl Notes {
         let Some((rev, local)) = self.out.given_up(id) else {
             return false;
         };
-        self.unsaved = None;
+        self.unsaved.remove(id);
         if let Some(rev) = rev {
             self.delete(id.to_owned(), rev, local, window, cx);
         }
@@ -830,7 +949,7 @@ impl Notes {
                     t.gone = None;
                     t.out.spare(&id);
                     t.keep();
-                    t.unsaved = Some(match why {
+                    t.notice = Some(match why {
                         Trouble::No(409, _) => CHANGED.into(),
                         why => format!("not deleted: {}", why.words()),
                     });
@@ -850,19 +969,31 @@ impl Notes {
         if let Some(scope) = self.out.get(&gone.id).map(|d| d.to.key()) {
             return self.show(&gone.id, &scope, window, cx);
         }
-        let sent = self.send(model::restore(&gone.id), gone.local, cx);
+        self.bring_back(&gone.id, gone.local, window, cx);
+    }
+
+    /// Takes the mark off deleted note `id`, and opens it.
+    pub(super) fn bring_back(
+        &mut self,
+        id: &str,
+        local: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sent = self.send(model::restore(id), local, cx);
         cx.spawn_in(window, async move |this, cx| {
             let answer = model::note_of(sent.await);
             this.update_in(cx, |t, window, cx| {
                 match answer {
                     Ok(note) => {
                         let (id, scope) = (note.head.id.clone(), note.head.scope.clone());
-                        if let Some(list) = &mut t.list {
-                            list.put(note.head);
+                        if t.old {
+                            t.turn_old(false, window, cx);
                         }
+                        t.put(note.head);
                         t.show(&id, &scope, window, cx);
                     }
-                    Err(why) => t.unsaved = Some(format!("not brought back: {}", why.words())),
+                    Err(why) => t.notice = Some(format!("not brought back: {}", why.words())),
                 }
                 cx.notify();
             })

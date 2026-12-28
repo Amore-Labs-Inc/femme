@@ -129,6 +129,8 @@ pub struct NoteEditor {
     origin: Point<Pixels>,
     /// What an input method is composing.
     marked: Option<Range<usize>>,
+    /// Changed, and nobody has been told: what is being composed is not written yet.
+    unsaid: bool,
     /// The mouse is held down in the text.
     dragging: bool,
     /// The link the mouse went down on, and where.
@@ -158,6 +160,7 @@ impl NoteEditor {
             cx.on_blur(&focus, window, |e, _, cx| {
                 e.blinking = None;
                 e.marked = None;
+                e.say(cx);
                 cx.notify();
             }),
         ];
@@ -170,6 +173,7 @@ impl NoteEditor {
             laid: None,
             origin: Point::default(),
             marked: None,
+            unsaid: false,
             dragging: false,
             pressed: None,
             column: None,
@@ -192,6 +196,7 @@ impl NoteEditor {
         self.laid = None;
         debug_assert!(version != u64::MAX);
         self.marked = None;
+        self.unsaid = false;
         self.column = None;
         self.pressed = None;
         self.scroll.set_offset(Point::default());
@@ -240,9 +245,25 @@ impl NoteEditor {
         self.column = None;
         self.follow = true;
         self.beat(cx);
-        if self.doc.version() != before {
+        self.unsaid |= self.doc.version() != before;
+        self.say(cx);
+    }
+
+    fn say(&mut self, cx: &mut Context<Self>) {
+        if self.marked.is_none() && std::mem::take(&mut self.unsaid) {
             cx.emit(Changed);
         }
+    }
+
+    /// Whether an input method is at work: what it has so far stands in the text and may still go.
+    pub fn is_composing(&self) -> bool {
+        self.marked.is_some()
+    }
+
+    /// Ends that where it is. Whether there is something in the text that nobody was told of.
+    pub fn finish(&mut self) -> bool {
+        self.marked = None;
+        std::mem::take(&mut self.unsaid)
     }
 
     pub fn press(&mut self, press: Press, cx: &mut Context<Self>) {
@@ -348,6 +369,7 @@ impl NoteEditor {
         window.focus(&self.focus, cx);
         window.prevent_default();
         self.marked = None;
+        self.say(cx);
         self.dragging = true;
         self.pressed = None;
         if ev.click_count == 1 && !ev.modifiers.shift {
@@ -419,6 +441,28 @@ impl NoteEditor {
     }
 }
 
+impl NoteEditor {
+    /// `text` from the keyboard or an input method, which may still be `composing` it. Where it starts.
+    fn enter(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        composing: bool,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let was = self.marked.take();
+        let going_on = was.is_some();
+        let range = range.or(was).unwrap_or(self.doc.selection());
+        let start = range.start;
+        self.marked = (composing && !text.is_empty()).then(|| start..start + text.len());
+        self.change(cx, |d| match going_on {
+            true => d.compose(range, text, Instant::now()),
+            false => d.type_text(Some(range), text, Instant::now()),
+        });
+        start
+    }
+}
+
 impl EntityInputHandler for NoteEditor {
     fn text_for_range(
         &mut self,
@@ -450,6 +494,7 @@ impl EntityInputHandler for NoteEditor {
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.marked = None;
+        self.say(cx);
         cx.notify();
     }
 
@@ -460,9 +505,8 @@ impl EntityInputHandler for NoteEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range.map(|r| self.range_from(&r)).or(self.marked.take());
-        self.marked = None;
-        self.change(cx, |d| d.type_text(range, text, Instant::now()));
+        let range = range.map(|r| self.range_from(&r));
+        self.enter(range, text, false, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -473,13 +517,8 @@ impl EntityInputHandler for NoteEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range
-            .map(|r| self.range_from(&r))
-            .or(self.marked.take())
-            .unwrap_or(self.doc.selection());
-        let start = range.start;
-        self.change(cx, |d| d.type_text(Some(range), text, Instant::now()));
-        self.marked = (!text.is_empty()).then(|| start..start + text.len());
+        let range = range.map(|r| self.range_from(&r));
+        let start = self.enter(range, text, true, cx);
         if let Some(sel) = selected {
             let within = |units: usize| {
                 let mut seen = 0;

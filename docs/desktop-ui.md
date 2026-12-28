@@ -352,7 +352,12 @@ Keep it current: when your module's public API changes, edit your section in the
     away the note says `kept here, not sent yet`, and one the box does not have yet stands in the list with
     `not sent yet`. A failed send is tried again after 4 s,
     then ever later up to a minute, and at once when the link is back. A file that does not read is put aside as `notes-unsaved.bad-<time>.json`.
-  - `delete` takes the note away and the list offers `bring it back`.
+    Trouble is named with the note it is about, and so is a disk that takes nothing.
+  - What another device wrote comes in place by place: the caret stays among its words, and undo takes back
+    what was typed here only. While an input method composes (a dead key too) nothing is sent or taken in.
+  - `delete` takes the note away and the list offers `bring it back`. `recently deleted`, at the foot of
+    `all notes`, has those of the last 30 days, each with `bring back`. Older ones are not listed; their
+    text stays in the box's database.
 - **Team board**: the `▤` button under diffs' opens the team's task board (`app/tasks.rs`, its
   rules in `app/tasks/model.rs`) in a panel of the same kind, 430 px wide and the height of the
   window (Esc, the button or a click outside closes it). It asks the web app through the daemon

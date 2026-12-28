@@ -81,7 +81,11 @@ impl Box_ {
                 if q("since") == Some(&*self.rev.to_string()) {
                     return None; // held
                 }
-                if q("all").is_some() {
+                if q("deleted").is_some() {
+                    let gone = self.notes.iter().filter(|(_, n)| n.3);
+                    let gone: Vec<_> = gone.map(|(id, _)| self.note(id)).collect();
+                    json!({"rev": self.rev, "notes": gone})
+                } else if q("all").is_some() {
                     json!({"rev": self.rev, "notes": self.shelf(|_| true)})
                 } else {
                     let scope = match q("chat") {
@@ -238,6 +242,29 @@ impl<'a> Stage<'a> {
         })
     }
 
+    fn wrongs(&mut self) -> Vec<String> {
+        self.notes.read_with(self.cx, |n, _| n.wrongs())
+    }
+
+    /// What an input method does: `mark` is what it has so far, else it is done with `text`.
+    fn compose(&mut self, text: &str, mark: bool) {
+        use gpui::EntityInputHandler as _;
+        let editor = self.notes.read_with(self.cx, |n, _| n.editor.clone());
+        editor
+            .unwrap()
+            .update_in(self.cx, |e, window, cx| match mark {
+                true => e.replace_and_mark_text_in_range(None, text, None, window, cx),
+                false => e.replace_text_in_range(None, text, window, cx),
+            });
+        self.settle();
+    }
+
+    fn look(&mut self) {
+        self.notes
+            .update_in(self.cx, |n, window, cx| n.watch(window, cx));
+        self.settle();
+    }
+
     fn texts(&self) -> Vec<String> {
         let box_ = self.box_.borrow();
         box_.texts().into_iter().map(str::to_owned).collect()
@@ -344,14 +371,14 @@ fn a_box_that_is_away_gets_it_when_it_is_back(cx: &mut TestAppContext) {
     s.wait(450);
     s.keys("c");
     s.wait(9000);
-    assert!(s.notes.read_with(s.cx, |n, _| n.unsaved.is_some()));
+    assert!(!s.wrongs().is_empty());
     // The panel may close, and another chat be on show.
     s.click("notes-button");
     s.go(Some(Place::Chat(Sid::new())));
     s.box_.borrow_mut().away = false;
     s.wait(8100);
     assert_eq!(s.texts(), ["abc"]);
-    assert!(s.notes.read_with(s.cx, |n, _| n.unsaved.is_none()));
+    assert!(s.wrongs().is_empty());
     let id = chat(s.sid);
     assert!(
         s.box_.borrow().notes.values().all(|n| n.0 == id),
@@ -609,7 +636,7 @@ fn a_note_with_words_nobody_here_has_seen_is_not_deleted(cx: &mut TestAppContext
     s.wait(450);
     assert_eq!(s.texts(), ["phone\nT!"]);
     s.notes.read_with(s.cx, |n, _| {
-        assert_eq!(n.unsaved.as_deref(), Some(CHANGED));
+        assert_eq!(n.notice.as_deref(), Some(CHANGED));
         assert!(n.gone.is_none() && n.list.as_ref().unwrap().head("n1").is_some());
     });
 }
@@ -740,16 +767,15 @@ fn a_note_the_box_refuses_can_be_deleted(cx: &mut TestAppContext) {
     };
     let mut s = Stage::over(cx, box_, Sid::new(), Some(file.clone()));
     let waits = || Outbox::open(Some(file.clone())).ids().len();
-    let unsaved = |s: &mut Stage| s.notes.read_with(s.cx, |n, _| n.unsaved.clone());
     s.open();
     s.keys("l o n g");
     s.wait(450);
-    assert_eq!(unsaved(&mut s).as_deref(), Some("too long"));
+    assert_eq!(s.wrongs(), ["“long”: kept here, not sent yet: too long"]);
     s.click("note-delete");
     s.wait(450);
     let list = s.notes.update(s.cx, |n, cx| n.shelf(cx)).unwrap();
     assert!(list.notes.is_empty());
-    assert_eq!((waits(), unsaved(&mut s)), (0, None), "gone for good");
+    assert_eq!((waits(), s.wrongs().len()), (0, 0), "gone for good");
     // Until then there is the way back.
     s.click("notes-undo");
     assert_eq!((s.text().as_deref(), waits()), (Some("long"), 1));
@@ -776,4 +802,164 @@ fn a_note_the_box_refuses_can_be_deleted(cx: &mut TestAppContext) {
     s.click("notes-undo");
     assert_eq!(s.text().as_deref(), Some("older"));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn what_is_composed_is_not_sent_and_nothing_comes_under_it(cx: &mut TestAppContext) {
+    let sid = Sid::new();
+    let mut box_ = Box_::default();
+    box_.put("n1", &chat(sid), "T\ncaf");
+    let mut s = Stage::new(cx, box_, sid);
+    s.open();
+    s.click("note-n1");
+    s.compose("´", true);
+    s.wait(450);
+    assert_eq!(s.texts(), ["T\ncaf"], "an accent alone is not sent");
+    // Another device writes meanwhile: its words wait.
+    s.box_.borrow_mut().put("n1", &chat(sid), "phone\nT\ncaf");
+    s.look();
+    assert_eq!(s.text().as_deref(), Some("T\ncaf´"));
+    s.compose("é", false);
+    s.wait(450);
+    // (The fake puts one text after the other; the daemon merges them by lines.)
+    assert_eq!(s.texts(), ["phone\nT\ncaf\nT\ncafé"]);
+    assert_eq!(s.text(), s.texts().pop());
+
+    // Given up: then they come at once.
+    s.compose("´", true);
+    s.box_.borrow_mut().put("n1", &chat(sid), "new");
+    s.look();
+    s.compose("", true);
+    assert_eq!(s.text().as_deref(), Some("new"));
+
+    // Left in the middle of it: what is there is what was typed.
+    s.compose("x", true);
+    s.click("note-back");
+    s.wait(450);
+    assert_eq!(s.texts(), ["newx"]);
+}
+
+/// The save's answer comes while the next letter is composed, with another device's words in it.
+#[gpui::test]
+fn a_merged_answer_waits_for_what_is_composed(cx: &mut TestAppContext) {
+    let sid = Sid::new();
+    let mut box_ = Box_::default();
+    box_.put("n1", &chat(sid), "T");
+    let mut s = Stage::new(cx, box_, sid);
+    s.open();
+    s.click("note-n1");
+    s.keys("a");
+    s.compose("´", true);
+    s.box_.borrow_mut().put("n1", &chat(sid), "phone");
+    s.wait(450);
+    assert_eq!(s.texts(), ["phone\nTa"]);
+    assert_eq!(s.text().as_deref(), Some("Ta´"));
+    s.notes.read_with(s.cx, |n, _| {
+        let base = n.note.as_ref().unwrap().base.clone().unwrap();
+        assert_eq!((base.text.as_str(), base.rev), ("Ta", 0), "typed over this");
+    });
+    s.compose("", true);
+    assert_eq!(s.text().as_deref(), Some("phone\nTa"));
+}
+
+#[gpui::test]
+fn going_through_chats_leaves_no_request_held(cx: &mut TestAppContext) {
+    let mut s = Stage::new(cx, Box_::default(), Sid::new());
+    s.open();
+    let held = |s: &Stage| {
+        let box_ = s.box_.borrow();
+        let held = box_.calls.iter().filter(|c| c.contains("since="));
+        held.count()
+    };
+    let before = held(&s);
+    for _ in 0..100 {
+        s.go(Some(Place::Chat(Sid::new())));
+        s.wait(300);
+    }
+    assert_eq!(held(&s), before);
+    s.wait(1000);
+    assert_eq!(held(&s), before + 1, "the one that is stayed at");
+}
+
+#[gpui::test]
+fn each_note_has_its_own_trouble(cx: &mut TestAppContext) {
+    let box_ = Box_ {
+        most: Some(3),
+        ..Box_::default()
+    };
+    let mut s = Stage::new(cx, box_, Sid::new());
+    s.open();
+    s.keys("l o n g");
+    s.wait(450);
+    let id = |s: &mut Stage| {
+        s.notes
+            .read_with(s.cx, |n, _| n.note.as_ref().unwrap().id.clone())
+    };
+    let wrong = |s: &mut Stage, id: &str| s.notes.read_with(s.cx, |n, _| n.wrong(id));
+    let long = id(&mut s);
+    s.click("note-back");
+    s.click("notes-new");
+    s.keys("o k");
+    s.wait(450);
+    let ok = id(&mut s);
+    assert_eq!(wrong(&mut s, &ok), None);
+    let why = "kept here, not sent yet: too long";
+    assert_eq!(wrong(&mut s, &long).as_deref(), Some(why));
+    assert_eq!(s.wrongs(), [format!("“long”: {why}")]);
+}
+
+#[gpui::test]
+fn a_disk_that_takes_nothing_is_told(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("femme-notes-disk-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // A file where the folder should be.
+    std::fs::write(dir.join("no"), "").unwrap();
+    let file = dir.join("no").join("unsaved.json");
+    let mut s = Stage::over(cx, Box_::default(), Sid::new(), Some(file));
+    s.open();
+    s.keys("a");
+    let wrongs = s.wrongs();
+    assert!(
+        wrongs[0].starts_with("“a”: not sent, and not on this disk: "),
+        "{wrongs:?}"
+    );
+    s.wait(450);
+    assert!(s.wrongs().is_empty(), "sent: the disk does not matter");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn what_was_deleted_lately_is_in_all_notes_and_comes_back(cx: &mut TestAppContext) {
+    let sid = Sid::new();
+    let mut box_ = Box_::default();
+    box_.put("a", &chat(sid), "here");
+    box_.put("b", &chat(sid), "gone\nfor now");
+    box_.notes.get_mut("b").unwrap().3 = true;
+    let mut s = Stage::new(cx, box_, sid);
+    s.open();
+    assert!(
+        s.cx.debug_bounds("notes-old").is_none(),
+        "not among a chat's own"
+    );
+    s.click("notes-tab-true");
+    s.click("notes-old");
+    let ids = |s: &mut Stage| -> Vec<String> {
+        let list = s.notes.update(s.cx, |n, cx| n.shelf(cx)).unwrap();
+        list.notes.into_iter().map(|h| h.id).collect()
+    };
+    assert_eq!(ids(&mut s), ["b"]);
+    s.click("note-b");
+    assert_eq!(s.text(), None, "it is not written in before it is back");
+    s.keys("escape");
+    assert_eq!(ids(&mut s), ["a"]);
+    s.click("notes-old");
+    s.click("notes-all");
+    assert_eq!(ids(&mut s), ["a"]);
+    s.click("notes-old");
+    s.click("restore-b");
+    assert_eq!(s.text().as_deref(), Some("gone\nfor now"));
+    s.click("note-back");
+    let mut all = ids(&mut s);
+    all.sort();
+    assert_eq!(all, ["a", "b"]);
 }

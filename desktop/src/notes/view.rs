@@ -13,7 +13,7 @@ use gpui_component::tooltip::Tooltip;
 
 use super::doc::Turn;
 use super::editor::Press;
-use super::model::{Head, List, Place, To};
+use super::model::{Head, List, To};
 use super::panel::Notes;
 use crate::accounts::clock;
 use crate::motion;
@@ -26,6 +26,8 @@ use crate::ui::{self, meta, Glyph};
 /// The narrowest the panel is dragged to, and how much of the window it always leaves.
 const CARD_MIN: f32 = 320.;
 const LEFT_OVER: f32 = 320.;
+/// How many troubles the foot of the list names.
+const WRONGS: usize = 3;
 /// The gap between the panel and the strip's button.
 const GAP: Pixels = px(10.);
 
@@ -91,7 +93,7 @@ impl Notes {
 
     /// `this chat` or `all notes`: pink when it is the one on show.
     fn tab(&self, label: &'static str, all: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let on = (self.place() == Place::All) == all;
+        let on = self.place().is_all() == all;
         let chip = ui::chip(label)
             .h(px(20.))
             .px(px(6.))
@@ -130,7 +132,8 @@ impl Notes {
         });
         // In All Notes each says whose it is.
         let sent = n.rev > 0;
-        let whose = (self.place() == Place::All && sent).then(|| list.name(&n.scope).to_owned());
+        let at = n.deleted.unwrap_or(n.updated);
+        let whose = (self.place().is_all() && sent).then(|| list.name(&n.scope).to_owned());
         let whose = whose.or_else(|| (!sent).then(|| "not sent yet".to_owned()));
         let whose = whose.map(|words| {
             div()
@@ -140,6 +143,17 @@ impl Notes {
                 .text_color(accent_text())
                 .child(words)
         });
+        let back = n.deleted.map(|_| {
+            let id = n.id.clone();
+            word("note-restore", "bring back")
+                .debug_selector({
+                    let id = n.id.clone();
+                    move || format!("restore-{id}")
+                })
+                .text_color(accent_text())
+                .on_click(cx.listener(move |t, _, window, cx| t.bring_back(&id, false, window, cx)))
+        });
+        let live = back.is_none();
         div()
             .id(SharedString::from(format!("note-{}", n.id)))
             .debug_selector({
@@ -152,9 +166,11 @@ impl Notes {
             .py(px(7.))
             .border_b_1()
             .border_color(theme::current().queue)
-            .cursor_pointer()
-            .hover(|s| s.bg(accent_soft()))
-            .on_click(cx.listener(move |t, _, window, cx| t.show(&id, &scope, window, cx)))
+            .when(live, |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(accent_soft()))
+                    .on_click(cx.listener(move |t, _, window, cx| t.show(&id, &scope, window, cx)))
+            })
             .child(
                 div()
                     .flex()
@@ -168,7 +184,8 @@ impl Notes {
                             .font_weight(gpui::FontWeight::BOLD)
                             .child(title),
                     )
-                    .children(ticks),
+                    .children(ticks)
+                    .children(back),
             )
             .child(
                 div()
@@ -176,11 +193,7 @@ impl Notes {
                     .gap(px(8.))
                     .text_size(px(13.))
                     .text_color(muted())
-                    .children(sent.then(|| {
-                        div()
-                            .flex_none()
-                            .child(when(clock::now() - n.updated / 1000))
-                    }))
+                    .children(sent.then(|| div().flex_none().child(when(clock::now() - at / 1000))))
                     .children(whose)
                     .child(div().min_w_0().truncate().child(n.snippet.clone())),
             )
@@ -197,19 +210,44 @@ impl Notes {
             .overflow_y_scroll()
             .pb(px(10.));
         let quiet = |words: &'static str| div().px(px(10.)).py(px(10.)).child(meta(words));
+        let old = self.is_old();
+        let turn = |id: &'static str, words: &'static str| {
+            let word = word(id, words).debug_selector(move || id.into());
+            word.on_click(cx.listener(move |t, _, window, cx| t.turn_old(!old, window, cx)))
+        };
+        let body = match old {
+            true => body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .px(px(4.))
+                    .py(px(5.))
+                    .border_b_1()
+                    .border_color(theme::current().queue)
+                    .child(turn("notes-all", "← all notes"))
+                    .child(div().flex_1())
+                    .child(meta("deleted in the last 30 days")),
+            ),
+            false => body,
+        };
+        let deleted = (!old && self.place().is_all()).then(|| {
+            let word = turn("notes-old", "recently deleted");
+            div().flex().px(px(4.)).pt(px(10.)).child(word)
+        });
         let Some(list) = self.shelf(cx) else {
             return body.child(quiet("loading…"));
         };
-        let all = self.place() == Place::All;
+        let all = self.place().is_all();
         let body = match list.notes.is_empty() {
             // The line at the foot says why.
             true if self.list.is_none() => body,
+            true if old => body.child(quiet("none")),
             true if all => body.child(quiet("no notes")),
             true => body.child(quiet("no notes on this chat yet")),
             false => body.children(list.notes.iter().map(|n| self.row(&list, n, cx))),
         };
         let Some(theirs) = list.manager.as_ref().filter(|_| !all) else {
-            return body;
+            return body.children(deleted);
         };
         let to = To::Scope(theirs.scope.clone());
         let add = word("notes-add-manager", "+ new")
@@ -266,14 +304,14 @@ impl Notes {
                     .text_color(accent_text())
                     .on_click(cx.listener(|t, _, window, cx| t.back(window, cx)))
             });
-        let state = match &self.unsaved {
+        let state = match self.wrong(&open.id).or_else(|| self.notice.clone()) {
             Some(why) => Some(
                 div()
                     .min_w_0()
                     .truncate()
                     .text_size(META_SIZE)
                     .text_color(bad())
-                    .child(format!("kept here, not sent yet: {why}")),
+                    .child(why),
             ),
             None if self.waits(&open.id) => Some(meta("saving…")),
             None => None,
@@ -425,8 +463,16 @@ impl Notes {
             true => "the box's FEMME is older than notes: they come with its update".to_owned(),
             false => format!("no notes from the box: {}", t.words()),
         });
-        let why = trouble.or_else(|| self.unsaved.clone())?;
-        Some(line().child(div().text_color(bad()).child(why)))
+        let mut wrong: Vec<String> = trouble.into_iter().chain(self.notice.clone()).collect();
+        wrong.extend(self.wrongs());
+        if wrong.is_empty() {
+            return None;
+        }
+        let more = wrong.len().saturating_sub(WRONGS);
+        wrong.truncate(WRONGS);
+        wrong.extend((more > 0).then(|| format!("and {more} more")));
+        let lines = wrong.into_iter().map(|w| div().truncate().child(w));
+        Some(line().child(div().min_w_0().text_color(bad()).children(lines)))
     }
 
     /// The panel.
@@ -435,7 +481,7 @@ impl Notes {
             ui::title_button("notes-close", Glyph::Close)
                 .on_click(cx.listener(|t, _, window, cx| t.close(window, cx))),
         );
-        let all = self.place() == Place::All;
+        let all = self.place().is_all();
         let tabs = div()
             .flex()
             .flex_none()

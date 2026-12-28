@@ -25,6 +25,8 @@ pub struct Head {
     pub rev: u64,
     /// Unix ms.
     pub updated: i64,
+    /// Unix ms, in the list of deleted ones.
+    pub deleted: Option<i64>,
 }
 
 /// A whole note.
@@ -34,7 +36,6 @@ pub struct Note {
     #[serde(flatten)]
     pub head: Head,
     pub body: String,
-    pub deleted: Option<i64>,
 }
 
 /// Whose notes: a chat's, or a manager's as a whole.
@@ -120,6 +121,8 @@ pub enum Place {
     /// A scope by its key: a pair's screen, with no one chat on show.
     Scope(String),
     All,
+    /// All that were deleted lately.
+    Deleted,
 }
 
 /// Where a new note goes.
@@ -141,12 +144,18 @@ impl To {
 }
 
 impl Place {
+    /// Of no one chat or manager.
+    pub fn is_all(&self) -> bool {
+        matches!(self, Place::All | Place::Deleted)
+    }
+
     /// The list's request: with `since`, once it is newer than that.
     pub fn ask(&self, search: &str, since: Option<u64>) -> Req {
         let mut path = match self {
             Place::Chat(sid) => format!("{PATH}?chat={sid}"),
             Place::Scope(scope) => format!("{PATH}?scope={}", escape(scope)),
             Place::All => format!("{PATH}?all=1"),
+            Place::Deleted => format!("{PATH}?deleted=1"),
         };
         let search = search.trim();
         if !search.is_empty() {
@@ -167,7 +176,7 @@ impl Place {
         match self {
             Place::Chat(sid) => Some(To::Chat(sid.to_string())),
             Place::Scope(scope) => Some(To::Scope(scope.clone())),
-            Place::All => None,
+            Place::All | Place::Deleted => None,
         }
     }
 }
