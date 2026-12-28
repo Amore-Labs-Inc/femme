@@ -334,8 +334,10 @@ fn a_box_that_is_away_gets_it_when_it_is_back(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_worker_shows_its_own_notes_and_its_managers_apart(cx: &mut TestAppContext) {
     let sid = Sid::new();
-    let mut box_ = Box_::default();
-    box_.manager = Some("org:femme");
+    let mut box_ = Box_ {
+        manager: Some("org:femme"),
+        ..Box_::default()
+    };
     box_.put("m1", "org:femme", "Plan\nship it");
     let mut s = Stage::new(cx, box_, sid);
     s.open();

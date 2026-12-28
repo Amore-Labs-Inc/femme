@@ -481,7 +481,7 @@ impl Doc {
             Some(match turn {
                 Turn::Heading => match l.kind {
                     Kind::Title | Kind::Heading(3..) => words.to_owned(),
-                    Kind::Heading(n) if n == 1 => format!("## {words}"),
+                    Kind::Heading(1) => format!("## {words}"),
                     Kind::Heading(_) => words.to_owned(),
                     _ => format!("# {words}"),
                 },

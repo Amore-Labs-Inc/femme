@@ -464,7 +464,8 @@ impl Notes {
         let search = self.search.as_ref().filter(|_| all).map(|s| {
             div()
                 .flex_none()
-                .px(px(10.))
+                // the box has the rest of the 10 px the rows have
+                .px(px(0.))
                 .py(px(4.))
                 .border_b_1()
                 .border_color(theme::current().queue)

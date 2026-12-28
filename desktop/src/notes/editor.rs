@@ -390,7 +390,7 @@ impl NoteEditor {
         self.doc.text()[..at].encode_utf16().count()
     }
 
-    fn from_utf16(&self, at: usize) -> usize {
+    fn of_utf16(&self, at: usize) -> usize {
         let mut units = 0;
         for (i, c) in self.doc.text().char_indices() {
             if units >= at {
@@ -402,8 +402,8 @@ impl NoteEditor {
     }
 
     fn range_from(&self, r: &Range<usize>) -> Range<usize> {
-        let start = self.from_utf16(r.start);
-        start..self.from_utf16(r.end).max(start)
+        let start = self.of_utf16(r.start);
+        start..self.of_utf16(r.end).max(start)
     }
 
     fn range_to(&self, r: &Range<usize>) -> Range<usize> {
