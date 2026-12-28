@@ -2,7 +2,7 @@
 
 Code beside the chat: the changes of a git repository on the box, as diffs or whole files, with
 comments that go to the chat, versions to step back to, and the file on show following the agent's
-edits. It is one more content of the docked tile (`desktop/src/app/dock.rs`, `desktop/src/code/`);
+edits. It stands where a docked picture does (`desktop/src/app/code_dock.rs`, `desktop/src/code/`);
 the daemon's half is `crates/femmed/src/code/`.
 
 What it shows is read from git and the disk, never from what an agent said it changed.

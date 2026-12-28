@@ -1,5 +1,5 @@
 //! Coding mode: the code of a git repository on the box, beside the chat (docs/coding-mode.md). One
-//! [`Panel`] per chat, shown in the docked tile (`app/dock.rs`). It reads git and the disk through the
+//! [`Panel`] per chat, beside it (`app/code_dock.rs`). It reads git and the disk through the
 //! daemon, never what an agent said it changed.
 //!
 //! * [`model`]: what the daemon says; [`wire`]: how it is asked.
