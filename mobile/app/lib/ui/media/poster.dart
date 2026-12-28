@@ -217,7 +217,7 @@ class _VideoPosterState extends State<VideoPoster> {
     final c = _c;
     if (c == null || !c.value.isInitialized) return widget.fallback;
     return ColoredBox(
-      color: FemmeColors.ink,
+      color: FemmeColors.night,
       child: Stack(
         fit: StackFit.expand,
         children: [

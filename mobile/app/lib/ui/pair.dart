@@ -12,7 +12,7 @@ class PairScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => CupertinoPageScaffold(
-    backgroundColor: CupertinoColors.systemGroupedBackground,
+    backgroundColor: FemmeColors.washC,
     navigationBar: const CupertinoNavigationBar(
       middle: Text('Pair with your box'),
     ),
@@ -24,12 +24,12 @@ class PairScreen extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
+                Text(
                   'FEMME',
                   style: TextStyle(
                     fontSize: 34,
                     fontWeight: FontWeight.w800,
-                    color: FemmeColors.accent,
+                    color: FemmeColors.linkC.resolveFrom(context),
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -60,7 +60,7 @@ Future<void> pushPairAgain(BuildContext context) {
   return Navigator.of(context).push(
     CupertinoPageRoute<void>(
       builder: (c) => CupertinoPageScaffold(
-        backgroundColor: CupertinoColors.systemGroupedBackground,
+        backgroundColor: FemmeColors.washC,
         navigationBar: const CupertinoNavigationBar(middle: Text('Pair again')),
         child: SafeArea(
           child: ListView(

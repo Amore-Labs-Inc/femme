@@ -14,6 +14,7 @@ import 'femme.dart';
 import 'files.dart';
 import 'terminal.dart';
 import 'theme.dart';
+import 'widgets.dart';
 
 /// Shows the sheet for [sid] as an iOS sheet (card stack, grabber, swipe down to close); it
 /// follows the session live until closed.
@@ -48,7 +49,7 @@ class _SessionSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = Femme.of(context).store.sessions[sid];
-    final bg = CupertinoColors.systemGroupedBackground.resolveFrom(context);
+    final bg = FemmeColors.washC.resolveFrom(context);
     return CupertinoPageScaffold(
       backgroundColor: bg,
       navigationBar: CupertinoNavigationBar(
@@ -184,7 +185,9 @@ class _Body extends StatelessWidget {
                 'used',
                 '${grouped(ctx.used)} / ${grouped(ctx.window)} · '
                     '${(ctx.used * 100 / ctx.window).round()}%',
-                color: ctx.used / ctx.window > 0.9 ? FemmeColors.bad : null,
+                color: ctx.used / ctx.window > 0.9
+                    ? FemmeColors.badC.resolveFrom(context)
+                    : null,
               ),
             if (ctx != null) ...[
               if (ctx.compactAt != null)
@@ -233,7 +236,7 @@ class _Body extends StatelessWidget {
               _Action(
                 icon: CupertinoIcons.xmark_circle,
                 label: 'Close chat',
-                color: FemmeColors.bad,
+                color: FemmeColors.badC.resolveFrom(context),
                 onTap: () => _close(context),
               ),
           ],
@@ -265,6 +268,7 @@ class _Body extends StatelessWidget {
         content: Padding(
           padding: const EdgeInsets.only(top: 12),
           child: CupertinoTextField(
+            decoration: fieldBox(context),
             controller: text,
             autofocus: true,
             placeholder: 'no label',
@@ -334,7 +338,12 @@ Widget _section(
   BuildContext context, {
   required Widget header,
   required List<Widget> children,
-}) => CupertinoListSection.insetGrouped(header: header, children: children);
+}) => CupertinoListSection.insetGrouped(
+  backgroundColor: FemmeColors.washC,
+  decoration: sectionBox(context),
+  header: header,
+  children: children,
+);
 
 class _Header extends StatelessWidget {
   const _Header(this.text);

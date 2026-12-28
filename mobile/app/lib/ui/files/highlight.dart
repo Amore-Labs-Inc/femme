@@ -125,13 +125,14 @@ List<List<Run>>? highlightLines(List<String> lines, String? language) {
 Color _mix(Color a, Color b, double t) => Color.lerp(a, b, t)!;
 
 /// The colour of each class for one brightness, as on the desktop: light mixes the status colours
-/// toward ink until they read on paper; dark uses them as they are.
+/// toward ink until they read on paper; dark uses the lighter ones that read on its plum paper.
+/// Every one is at least 4.5 to 1 on [FemmeColors.paperC], the ground of the code view.
 Color tokColor(Tok tok, {required bool dark}) {
   if (dark) {
     return switch (tok) {
       Tok.plain => FemmeColors.darkInk,
       Tok.comment => FemmeColors.darkMuted,
-      Tok.keyword => const Color(0xFFD45BB6),
+      Tok.keyword => FemmeColors.linkC.darkColor,
       Tok.str => const Color(0xFF2FD07A),
       Tok.number => _mix(const Color(0xFFFF6B70), FemmeColors.darkInk, 0.25),
       Tok.type => const Color(0xFFF5C24B),
@@ -148,6 +149,6 @@ Color tokColor(Tok tok, {required bool dark}) {
     Tok.number => _mix(FemmeColors.bad, ink, 0.25),
     Tok.type => _mix(FemmeColors.pause, ink, 0.50),
     Tok.function => _mix(FemmeColors.pr, ink, 0.40),
-    Tok.invalid => FemmeColors.bad,
+    Tok.invalid => FemmeColors.badC.color,
   };
 }

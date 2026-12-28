@@ -384,7 +384,7 @@ class _LivePill extends StatelessWidget {
         height: 36,
         padding: const EdgeInsets.symmetric(horizontal: 14),
         decoration: BoxDecoration(
-          color: CupertinoColors.secondarySystemBackground.resolveFrom(context),
+          color: FemmeColors.washC.resolveFrom(context),
           borderRadius: const BorderRadius.all(Radius.circular(999)),
           boxShadow: const [
             BoxShadow(

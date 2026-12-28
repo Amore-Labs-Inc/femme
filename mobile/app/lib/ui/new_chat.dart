@@ -416,11 +416,14 @@ class _NewChatSheetState extends State<NewChatSheet> {
       child: ListView(
         children: [
           CupertinoListSection.insetGrouped(
+            backgroundColor: FemmeColors.washC,
+            decoration: sectionBox(context),
             header: const Text('Folder'),
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
                 child: CupertinoTextField(
+                  decoration: fieldBox(context),
                   controller: _path,
                   placeholder: '~/path/to/project',
                   autocorrect: false,
@@ -496,6 +499,8 @@ class _NewChatSheetState extends State<NewChatSheet> {
             ],
           ),
           CupertinoListSection.insetGrouped(
+            backgroundColor: FemmeColors.washC,
+            decoration: sectionBox(context),
             header: const Text('Agent'),
             children: [
               _segment<Agent>(_agent, const {
@@ -523,11 +528,14 @@ class _NewChatSheetState extends State<NewChatSheet> {
             ],
           ),
           CupertinoListSection.insetGrouped(
+            backgroundColor: FemmeColors.washC,
+            decoration: sectionBox(context),
             header: const Text('Start with'),
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
                 child: CupertinoTextField(
+                  decoration: fieldBox(context),
                   controller: _label,
                   placeholder: 'label (optional)',
                 ),
@@ -535,6 +543,7 @@ class _NewChatSheetState extends State<NewChatSheet> {
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
                 child: CupertinoTextField(
+                  decoration: fieldBox(context),
                   controller: _prompt,
                   placeholder: 'first prompt (optional)',
                   minLines: 3,

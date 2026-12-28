@@ -37,6 +37,7 @@ class _MeTabState extends State<MeTab> {
     return Navigator.of(context).push(
       CupertinoPageRoute<void>(
         builder: (c) => CupertinoPageScaffold(
+          backgroundColor: FemmeColors.washC,
           navigationBar: const CupertinoNavigationBar(
             middle: Text('Pair with QR'),
           ),
@@ -95,6 +96,8 @@ class _MeTabState extends State<MeTab> {
           child: Column(
             children: [
               CupertinoListSection.insetGrouped(
+                backgroundColor: FemmeColors.washC,
+                decoration: sectionBox(context),
                 header: const Text('Pairing'),
                 children: [
                   CupertinoListTile(
@@ -125,19 +128,23 @@ class _MeTabState extends State<MeTab> {
                     onTap: _pairAgain,
                   ),
                   CupertinoListTile(
-                    leading: const Icon(
+                    leading: Icon(
                       CupertinoIcons.trash,
-                      color: CupertinoColors.destructiveRed,
+                      color: FemmeColors.badC.resolveFrom(context),
                     ),
-                    title: const Text(
+                    title: Text(
                       'Forget this box',
-                      style: TextStyle(color: CupertinoColors.destructiveRed),
+                      style: TextStyle(
+                        color: FemmeColors.badC.resolveFrom(context),
+                      ),
                     ),
                     onTap: _forget,
                   ),
                 ],
               ),
               CupertinoListSection.insetGrouped(
+                backgroundColor: FemmeColors.washC,
+                decoration: sectionBox(context),
                 header: const Text('Appearance'),
                 children: [
                   // Full row width, as Settings' appearance picker.
@@ -171,6 +178,8 @@ class _MeTabState extends State<MeTab> {
               ),
               _PushSection(push: f.push, muted: muted),
               CupertinoListSection.insetGrouped(
+                backgroundColor: FemmeColors.washC,
+                decoration: sectionBox(context),
                 header: const Text('About'),
                 children: [
                   CupertinoListTile(
@@ -217,6 +226,8 @@ class _PushSection extends StatelessWidget {
         ? 'Registered with the box.'
         : (p.on ? 'Registering…' : null);
     return CupertinoListSection.insetGrouped(
+      backgroundColor: FemmeColors.washC,
+      decoration: sectionBox(context),
       header: const Text('Notifications'),
       footer: sectionFooter(
         context,
@@ -250,9 +261,9 @@ class _PushSection extends StatelessWidget {
                 fontSize: 13,
               ),
             ),
-            trailing: const Text(
+            trailing: Text(
               'Copy',
-              style: TextStyle(color: FemmeColors.accent),
+              style: TextStyle(color: FemmeColors.linkC.resolveFrom(context)),
             ),
             onTap: () {
               tapHaptic();
@@ -333,7 +344,9 @@ class _PushSection extends StatelessWidget {
             title: Text(
               status,
               style: TextStyle(
-                color: p.error != null ? FemmeColors.bad : muted,
+                color: p.error != null
+                    ? FemmeColors.badC.resolveFrom(context)
+                    : muted,
                 fontSize: 14,
               ),
             ),

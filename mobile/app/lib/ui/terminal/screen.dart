@@ -602,10 +602,10 @@ class _Toast extends StatelessWidget {
   }
 }
 
-/// A floating card or toast as iOS draws one: 12 pt corners on the secondary system background,
+/// A floating card or toast as iOS draws one: 12 pt corners on the wash,
 /// a soft shadow and no border.
 BoxDecoration _softCard(BuildContext context) => BoxDecoration(
-  color: CupertinoColors.secondarySystemBackground.resolveFrom(context),
+  color: FemmeColors.washC.resolveFrom(context),
   borderRadius: const BorderRadius.all(Radius.circular(12)),
   boxShadow: const [
     BoxShadow(color: Color(0x26000000), blurRadius: 16, offset: Offset(0, 4)),
