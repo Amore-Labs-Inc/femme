@@ -11,6 +11,7 @@ import '../../net/models.dart' hide Row;
 import '../../state/chat.dart';
 import '../femme.dart';
 import '../terminal.dart';
+import '../desk.dart';
 import '../theme.dart';
 import 'look.dart';
 import 'media.dart';
@@ -243,7 +244,7 @@ class _QuestionBodyState extends State<QuestionBody> {
     }
     if (q.multi) {
       children.add(
-        CupertinoButton.filled(
+        FillButton(
           onPressed: sending || draft.ticks.isEmpty
               ? null
               : () => send(Answer.options(draft.ticks)),

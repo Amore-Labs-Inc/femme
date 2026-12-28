@@ -180,7 +180,7 @@ class _PairFormState extends State<PairForm> {
               ),
               Padding(
                 padding: const EdgeInsets.all(10),
-                child: CupertinoButton.filled(
+                child: FillButton(
                   onPressed: manualReady ? _connectManual : null,
                   child: const Text('Connect'),
                 ),

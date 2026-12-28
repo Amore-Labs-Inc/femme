@@ -62,6 +62,68 @@ Future<void> openDesk(WidgetTester t) async {
 
 void main() {
   for (final b in Brightness.values) {
+    testWidgets('what is off looks off and can still be read (${b.name})', (
+      t,
+    ) async {
+      Future<void> put(bool on) => t.pumpWidget(
+        CupertinoApp(
+          theme: femmeTheme(b),
+          home: Builder(
+            builder: (c) => Column(
+              children: [
+                FillButton(
+                  onPressed: on ? () {} : null,
+                  child: const Text('Send'),
+                ),
+                CupertinoTextField(
+                  enabled: on,
+                  decoration: fieldBox(c, on: on),
+                  placeholder: 'the code',
+                  placeholderStyle: fieldHint(c),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      int? words(String s) => t
+          .renderObject<RenderParagraph>(find.text(s))
+          .text
+          .style
+          ?.color
+          ?.toARGB32();
+      Set<int> fills(Type of) => {
+        for (final d in t.widgetList<DecoratedBox>(
+          find.descendant(
+            of: find.byType(of),
+            matching: find.byType(DecoratedBox),
+          ),
+        ))
+          if (d.decoration case BoxDecoration(:final color?)) color.toARGB32(),
+        for (final d in t.widgetList<DecoratedBox>(
+          find.descendant(
+            of: find.byType(of),
+            matching: find.byType(DecoratedBox),
+          ),
+        ))
+          if (d.decoration case ShapeDecoration(:final color?))
+            color.toARGB32(),
+      };
+
+      await put(false);
+      await t.pumpAndSettle();
+      expect(words('Send'), at(FemmeColors.mutedC, b));
+      expect(fills(FillButton), contains(at(FemmeColors.panelC, b)));
+      expect(words('the code'), at(FemmeColors.mutedC, b));
+      expect(fills(CupertinoTextField), contains(at(FemmeColors.washC, b)));
+
+      await put(true);
+      await t.pumpAndSettle();
+      expect(words('Send'), at(FemmeColors.paperC, b));
+      expect(fills(FillButton), contains(at(FemmeColors.inkC, b)));
+      expect(fills(CupertinoTextField), contains(at(FemmeColors.paperC, b)));
+    });
+
     testWidgets('the row of places is drawn for the desk (${b.name})', (
       t,
     ) async {

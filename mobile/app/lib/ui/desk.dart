@@ -65,6 +65,33 @@ class SliverPaper extends StatelessWidget {
   );
 }
 
+/// The one thing to do on a page, as a filled button. While it is off the system keeps the light
+/// words on a faint grey, where nobody can read them; here it is the chip's pink with quiet words.
+class FillButton extends StatelessWidget {
+  const FillButton({
+    super.key,
+    required this.onPressed,
+    this.color,
+    required this.child,
+  });
+  final VoidCallback? onPressed;
+  final Color? color;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => CupertinoButton.filled(
+    color: color,
+    disabledColor: FemmeColors.panelC.resolveFrom(context),
+    onPressed: onPressed,
+    child: onPressed != null
+        ? child
+        : DefaultTextStyle.merge(
+            style: TextStyle(color: FemmeColors.mutedC.resolveFrom(context)),
+            child: child,
+          ),
+  );
+}
+
 /// A row of a list section. The system's row, with quiet words that can be read on the block it
 /// lies in, and the chip's pink while it is pressed.
 class ListRow extends StatelessWidget {
@@ -113,6 +140,7 @@ class ListRow extends StatelessWidget {
               // the system's row holds it to one line, which cut the rest off
               child: DefaultTextStyle.merge(
                 maxLines: 3,
+                overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.end,
                 child: quiet(additionalInfo)!,
               ),

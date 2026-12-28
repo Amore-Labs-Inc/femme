@@ -1,5 +1,6 @@
 import 'package:femme_mobile/state/apps.dart';
 import 'package:femme_mobile/ui/box/app_delete.dart';
+import 'package:femme_mobile/ui/desk.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -11,7 +12,7 @@ const _field = ValueKey('delete-sentence');
 const _go = ValueKey('delete-go');
 
 bool _enabled(WidgetTester t) =>
-    t.widget<CupertinoButton>(find.byKey(_go)).onPressed != null;
+    t.widget<FillButton>(find.byKey(_go)).onPressed != null;
 
 void main() {
   testWidgets(

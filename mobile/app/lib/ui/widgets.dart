@@ -250,9 +250,9 @@ BoxDecoration sectionBox(BuildContext context, {bool inset = true}) =>
     );
 
 /// The box of a text field that stands by itself: paper with a hair line, in place of the
-/// system's white or black one.
-BoxDecoration fieldBox(BuildContext context) => BoxDecoration(
-  color: FemmeColors.paperC.resolveFrom(context),
+/// system's white or black one. One that is off ([on] false) has the ground of a block instead.
+BoxDecoration fieldBox(BuildContext context, {bool on = true}) => BoxDecoration(
+  color: (on ? FemmeColors.paperC : FemmeColors.washC).resolveFrom(context),
   border: Border.all(color: FemmeColors.lineC.resolveFrom(context)),
   borderRadius: const BorderRadius.all(Radius.circular(8)),
 );

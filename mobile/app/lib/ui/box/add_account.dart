@@ -178,7 +178,10 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
                 Padding(
                   padding: const EdgeInsets.all(10),
                   child: CupertinoTextField(
-                    decoration: fieldBox(context),
+                    decoration: fieldBox(
+                      context,
+                      on: f.phase == LoginPhase.link,
+                    ),
                     placeholderStyle: fieldHint(context),
                     controller: _code,
                     enabled: f.phase == LoginPhase.link,
@@ -190,15 +193,13 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
                 ),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
-                  child: CupertinoButton.filled(
+                  child: FillButton(
                     onPressed: f.phase == LoginPhase.link
                         ? () => f.submit(_code.text)
                         : null,
                     child: f.phase == LoginPhase.sending
-                        // on the button's fill, which is near white when the phone is dark
                         ? CupertinoActivityIndicator(
-                            color: CupertinoTheme.of(context)
-                                .primaryContrastingColor,
+                            color: FemmeColors.mutedC.resolveFrom(context),
                           )
                         : const Text('Add account'),
                   ),

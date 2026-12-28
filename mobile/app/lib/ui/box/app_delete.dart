@@ -151,7 +151,7 @@ class _AppDeleteSheetState extends State<AppDeleteSheet> {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
               child: CupertinoTextField(
-                decoration: fieldBox(context),
+                decoration: fieldBox(context, on: !_busy),
                 placeholderStyle: fieldHint(context),
                 key: const ValueKey('delete-sentence'),
                 controller: _typed,
@@ -180,7 +180,7 @@ class _AppDeleteSheetState extends State<AppDeleteSheet> {
               ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-              child: CupertinoButton.filled(
+              child: FillButton(
                 key: const ValueKey('delete-go'),
                 color: FemmeColors.badC.resolveFrom(context),
                 onPressed: ready ? _delete : null,

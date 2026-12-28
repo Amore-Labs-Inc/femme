@@ -358,7 +358,9 @@ two different apps"; the desktop's 0-radius, hard-shadow rule is the desktop's, 
   signal. The transcript's working line spins `· ✢ ✳ ✶ ✻ ✽`.
 - **Chips and fields**: soft pink capsule chips (who gets the words, model and effort); code
   blocks and cards in the talk are rounded on the wash; a field that stands by itself is paper
-  with a hair line; no 1.2 px ink borders, no offset shadows.
+  with a hair line, and has the ground of a block while it is off; a filled button that is off is
+  the chip's pink with quiet words, so it can still be read; no 1.2 px ink borders, no offset
+  shadows.
 - **Type**: the system font at the HIG scale (large title, headline, body 17, footnote 13,
   caption 12), following the OS text size; JetBrains Mono 13 for code and tool lines only (words
   about a message, `read 09:13`, are the small system type).
