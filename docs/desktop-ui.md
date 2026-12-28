@@ -574,7 +574,7 @@ Keep it current: when your module's public API changes, edit your section in the
   told, and FEMME tells it at most 256k for a gateway model (`gateway.rs`), so a long chat
   compacts around 240k instead of running into the gateway's long-context price tier.
 - **Compaction in Codex chats**: a typed `/compact` is Codex's own compaction (`thread/compact/start`;
-  as a message it would be text for the model). It takes no instructions, and one sent into a
+  as a message it would be text for the model). It takes no instructions (the chat says so when some were typed), and one sent into a
   running turn waits for its end.
 - **Compaction looks the same for every agent**: the strip below while it runs, then the row
   `Conversation compacted, 520k to 36k` where the agent says both sizes (`Conversation compacted`

@@ -1148,6 +1148,7 @@ impl CodexDriver {
                 self.off.turn_begin(offset);
                 ev.push(AgentEvent::TurnStarted);
                 if let Some(text) = self.compact_typed.take() {
+                    let more = text.split_whitespace().nth(1).is_some();
                     ev.push(AgentEvent::ItemCompleted {
                         id: format!("o{offset}"),
                         kind: ItemKind::UserMessage,
@@ -1155,6 +1156,10 @@ impl CodexDriver {
                         body: body(&items::UserMessage { text }),
                         parent: None,
                     });
+                    if more {
+                        let text = "Codex takes no instructions with /compact: only that was sent";
+                        Self::notice(format!("o{offset}-note"), false, text.to_owned(), ev);
+                    }
                 }
                 set_status(&mut self.status, AgentStatus::Working, ev);
                 self.learn_turn(turn, out);
@@ -1410,7 +1415,10 @@ impl Driver for CodexDriver {
                 self.send(out, "turn/steer", Some(p), Pending::Steer(h));
                 return Ok(());
             }
-            PromptHow::Steer if ready && self.turn_start_inflight => {
+            // but the turn of a `/compact` takes nothing: it is held for after it
+            PromptHow::Steer
+                if ready && self.turn_start_inflight && self.compact_typed.is_none() =>
+            {
                 // the turn id is not known yet; a second turn/start lands in the starting turn
                 let thread = self.thread_id.clone().unwrap_or_default();
                 self.start_turn(&thread, h, out);
