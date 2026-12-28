@@ -54,13 +54,15 @@ pub(super) async fn get(app: &Arc<App>, name: &str) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let status = session.agent_status().unwrap_or("unknown").to_string();
-    let screen = app
-        .core
-        .screen(&pane, false)
-        .await
-        .map(|s| s.text)
-        .unwrap_or_default();
+    // the screen's read uses `done` up, so the status is the one it saw: the turn may have ended since
+    // the chat was looked up
+    let (screen, seen) = match app.core.screen(&pane, false).await {
+        Ok(s) => (s.text, s.status),
+        Err(_) => (String::new(), None),
+    };
+    let status = seen
+        .or_else(|| session.agent_status().map(str::to_owned))
+        .unwrap_or_else(|| "unknown".to_owned());
     let before = lock(&app.heads).get(name).cloned();
     let (cfg, dir, n, st) = (
         app.cfg().clone(),

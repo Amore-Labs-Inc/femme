@@ -2271,6 +2271,23 @@ fn instinct_session(h: &Harness, name: &str, handle: &str) -> femme_proto::Sid {
     sid
 }
 
+/// The screen's read uses the one-time `done` up. When the turn ends between the look at the chat and
+/// that read, the answer says so: the next one is `idle`.
+#[tokio::test]
+async fn a_turn_that_ends_while_the_agent_is_looked_at_is_done() {
+    let h = setup();
+    let key = h.key("instinct").await;
+    h.clone_dir("instinct");
+    let sid = instinct_session(&h, "instinct", "7");
+    h.core
+        .set_status(sid, SessionStatus::Working, Attention::None);
+    h.core.ends_at_screen(sid);
+    let got = h.get("/api/agents/instinct").bearer(&key).send().await;
+    let v = got.json();
+    assert_eq!(v["status"], "done", "{v}");
+    assert!(v["message"].is_string(), "{v}");
+}
+
 const STOPPED: &str = "changes ready, not pushed to main: read the report, then POST /api/agents/instinct/push or /discard";
 
 #[tokio::test]

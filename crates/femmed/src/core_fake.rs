@@ -31,6 +31,8 @@ struct State {
     sessions: Vec<SessionInfo>,
     /// By compat pane id: (plain text, ANSI text).
     screens: HashMap<String, (String, String)>,
+    /// The session whose turn ends right before its next screen is read.
+    ends: Option<Sid>,
     issues: Vec<Issue>,
     web: HashMap<[u8; 32], i64>,
     keys: Vec<ApiKey>,
@@ -61,6 +63,7 @@ impl FakeCore {
             st: Mutex::new(State {
                 sessions: Vec::new(),
                 screens: HashMap::new(),
+                ends: None,
                 issues: Vec::new(),
                 web: HashMap::new(),
                 keys: Vec::new(),
@@ -113,6 +116,11 @@ impl FakeCore {
             s.status = status;
             s.attention = attention;
         }
+    }
+
+    /// The turn of session `sid` ends right before its screen is read the next time.
+    pub fn ends_at_screen(&self, sid: Sid) {
+        self.st().ends = Some(sid);
     }
 
     /// What `screen` answers for the pane (`instinct~w1:p1`): plain text, and the text with colours.
@@ -261,6 +269,10 @@ impl Core for FakeCore {
 
     async fn screen(&self, pane: &PaneRef, ansi: bool) -> Result<Screen, CoreError> {
         self.check("screen")?;
+        let ends = self.st().ends.take();
+        if let Some(sid) = ends {
+            self.set_status(sid, SessionStatus::Idle, Attention::Done);
+        }
         let mut st = self.st();
         let status = find(&mut st, pane)?.agent_status().map(String::from);
         let id = pane.to_string();
