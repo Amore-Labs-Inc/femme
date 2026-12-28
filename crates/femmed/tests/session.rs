@@ -7,7 +7,7 @@ mod common;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{claude, wait_for, wait_screen, Box_};
+use common::{claude, in_time, wait_for, wait_screen, Box_};
 use femme_proto::rpc::IssueField;
 use femme_proto::state::{Agent, Attention, IssueStatus, Mode, SessionStatus};
 use femmed::core::{Core, CoreError, CreateSession, PaneRef};
@@ -336,7 +336,8 @@ async fn fifty_daemon_restarts_mid_turn_restart_no_agent_and_lose_no_output() {
     })
     .await;
     let pid = std::fs::read_to_string(b.home().join("claude.pid")).unwrap();
-    d.prompt(&pane, "slow").await.unwrap();
+    // the turn ends when the restarts are over, however long a busy machine takes for them
+    d.prompt(&pane, "on and on").await.unwrap();
     wait_screen(&d, &pane, "tick 1").await;
     let t0 = Instant::now();
     for n in 1..=50 {
@@ -353,24 +354,21 @@ async fn fifty_daemon_restarts_mid_turn_restart_no_agent_and_lose_no_output() {
             "restart {n}: {listed:?}"
         );
     }
-    assert!(
-        t0.elapsed() < Duration::from_secs(10),
-        "fifty restarts took {:?}; the turn is 10 s",
-        t0.elapsed()
-    );
-    wait_screen(&d, &pane, "tick 50").await;
-    // the Stop hook after the last tick reaches the last daemon
+    in_time("fifty restarts", t0.elapsed(), Duration::from_secs(10));
+    std::fs::write(b.home().join("claude.enough"), "").unwrap();
+    // the Stop hook after the last tick reaches the last daemon (before a look: that ends `done`)
     wait_for(&d, sid, "done", |s| {
         s.is_some_and(|s| s.attention == Attention::Done)
     })
     .await;
-    let screen = d.screen(&pane, false).await.unwrap().text;
-    for i in 20..=50 {
-        assert!(
-            screen.contains(&format!("tick {i}")),
-            "tick {i} on the screen:\n{screen}"
-        );
-    }
+    let screen = wait_screen(&d, &pane, " ticks").await;
+    let number = |l: &str| l.trim().strip_prefix("tick ")?.parse::<u32>().ok();
+    let ticks: Vec<u32> = screen.lines().filter_map(number).collect();
+    let last = *ticks.last().unwrap();
+    assert!(screen.contains(&format!("{last} ticks")), "{screen}");
+    assert!(ticks.len() > 30 && last >= 50, "{screen}");
+    let whole: Vec<u32> = (last + 1 - ticks.len() as u32..=last).collect();
+    assert_eq!(ticks, whole, "a line is lost or twice:\n{screen}");
     assert_eq!(
         std::fs::read_to_string(b.home().join("claude.pid")).unwrap(),
         pid,

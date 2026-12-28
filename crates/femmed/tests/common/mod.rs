@@ -79,6 +79,46 @@ pub struct Box_ {
     pub dir: tempfile::TempDir,
 }
 
+/// `took` is within `limit`. The limits are promises for a machine that has room: over one while
+/// others kept the processors busy says nothing of the app, so that is said and not judged. Within
+/// it, or over it on a calm machine, is judged always.
+pub fn in_time(what: &str, took: Duration, limit: Duration) {
+    if took < limit {
+        return;
+    }
+    let waited = cpu_wait();
+    if waited > BUSY {
+        // past the capture of the test's output, so that it is seen in a run that passes
+        let _ = std::io::Write::write_all(
+            &mut std::io::stderr(),
+            format!(
+                "NOT JUDGED: {what} took {took:?}, the limit is {limit:?}, and something waited \
+                 for a processor {waited} % of the last 10 s\n"
+            )
+            .as_bytes(),
+        );
+        return;
+    }
+    panic!(
+        "{what} took {took:?}; the limit is {limit:?} (something waited for a processor {waited} % \
+         of the last 10 s)"
+    );
+}
+
+/// From this share of the last 10 s (%) in which something waited for a processor, a machine is
+/// too busy for a limit in time.
+const BUSY: f32 = 10.0;
+
+/// That share, as the kernel counts it; 0 where it does not, so that a limit is judged there.
+fn cpu_wait() -> f32 {
+    let text = std::fs::read_to_string("/proc/pressure/cpu").unwrap_or_default();
+    let avg = text
+        .split("avg10=")
+        .nth(1)
+        .and_then(|r| r.split(' ').next());
+    avg.and_then(|n| n.parse().ok()).unwrap_or(0.0)
+}
+
 /// Writes the executable `path` through another process: a fork of a test beside this one cannot
 /// hold a descriptor this process never had, so it can be run at once ("Text file busy" otherwise).
 pub fn write_tool(path: &Path, body: &str) {
