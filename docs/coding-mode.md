@@ -69,7 +69,8 @@ repository (`git lfs install --local`) its files therefore look changed here.
   with an optional `:line` or `:from-to`; or a commit's hash. A file git does not track yet is found by
   the end of its path when no tracked one is. The chat's repositories are tried in
   the order of `repos`. 404 when nothing is there.
-- `names` says which of up to 300 words `find` would find, each repository read once for all of them.
+- `names` says which of up to 300 words `find` would find, each repository read once for all of them and
+  its list of files kept for 30 s. A click asks `find`, which reads anew.
 - `restore` puts `text` in the place of the file, only when the file on the disk still has the
   SHA-256 `expect` (hex; `"none"` when there must be no file), else 409. What was there is kept as a
   git blob (`git cat-file -p <was>`), so nothing is lost; no commit refers to it, so `git gc` may drop
@@ -108,7 +109,7 @@ that are not sent yet. A picture opened over it steps in front and gives the pla
 - **From a message**: a commit's hash or a file's name in code (`` `1bbd415` ``, `` `src/a.rs:12` ``) and
   a `file://` link open it there, at the line. Such a word is underlined, and a link, only when the box
   finds it in the chat's repositories or its workers' (`names`, once for the words of a screenful; one
-  that was not there is asked again after 90 s, when it is drawn). A click opens it after 0.4 s, when no
+  that was not there is asked again when it is drawn after 90 s, then later each time, up to 15 min). A click opens it after 0.4 s, when no
   second one came: a double click selects the word. `ctrl` and a click opens it at once.
 - **What it shows**: `uncommitted`, `last commit`, `vs main` (all of the branch, with what is not
   committed) or a clicked commit; as `diff` or whole `file`; `unified` or `split`. A chat with nothing

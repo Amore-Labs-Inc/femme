@@ -16,8 +16,17 @@ use crate::net::BoxId;
 /// The words of a screenful are drawn one after the other: they go in one call.
 const TOGETHER: Duration = Duration::from_millis(150);
 /// A name that was not there may be a file the agent writes now: it is asked again when it is drawn
-/// after this long. So is everything after a call that failed.
+/// after this long, then after twice as long each time. So is everything after a call that failed.
 const AGAIN: Duration = Duration::from_secs(90);
+const AGAIN_MAX: Duration = Duration::from_secs(15 * 60);
+
+/// What the box said of a name.
+struct Known {
+    there: bool,
+    at: Instant,
+    /// How long that holds when it was not there.
+    holds: Duration,
+}
 
 #[derive(Deserialize)]
 struct There {
@@ -29,7 +38,7 @@ struct Names {
     /// The chats beside the one on show, by the view that draws them, and the one on show.
     beside: Vec<(EntityId, Sid)>,
     shown: Option<Sid>,
-    known: HashMap<(Sid, String), (bool, Instant)>,
+    known: HashMap<(Sid, String), Known>,
     /// What is not asked yet.
     open: HashMap<Sid, BTreeSet<String>>,
     /// The views that drew such words: they are drawn again when an answer comes.
@@ -77,7 +86,7 @@ pub(crate) fn connected(on: BoxId, cx: &mut App) {
     }
     let names = cx.global_mut::<Names>();
     names.old.remove(&on);
-    names.known.retain(|_, (there, _)| *there);
+    names.known.retain(|_, k| k.there);
     let readers = names.readers.clone();
     readers.into_iter().for_each(|view| cx.notify(view));
 }
@@ -100,8 +109,8 @@ pub(crate) fn is_there(view: EntityId, word: &str, cx: &mut App) -> bool {
     }
     let names = cx.global_mut::<Names>();
     let known = names.known.get(&(sid, word.to_owned()));
-    let there = known.is_some_and(|(there, _)| *there);
-    if there || known.is_some_and(|(_, at)| at.elapsed() < AGAIN) {
+    let there = known.is_some_and(|k| k.there);
+    if there || known.is_some_and(|k| k.at.elapsed() < k.holds) {
         return there;
     }
     names.open.entry(sid).or_default().insert(word.to_owned());
@@ -157,13 +166,28 @@ fn learn(sid: Sid, words: BTreeSet<String>, said: Result<There, String>, cx: &mu
     let now = Instant::now();
     let any = !there.is_empty();
     for word in words {
-        let is = there.contains(&word);
-        names.known.insert((sid, word), (is, now));
+        let there = there.contains(&word);
+        let key = (sid, word);
+        let before = names.known.get(&key).map(|k| k.holds);
+        let holds = next(before);
+        names.known.insert(
+            key,
+            Known {
+                there,
+                at: now,
+                holds,
+            },
+        );
     }
     if any {
         let readers = names.readers.clone();
         readers.into_iter().for_each(|view| cx.notify(view));
     }
+}
+
+/// How long a "not there" holds after one that held `before`.
+fn next(before: Option<Duration>) -> Duration {
+    before.map_or(AGAIN, |b| (b * 2).min(AGAIN_MAX))
 }
 
 #[cfg(test)]
@@ -176,6 +200,18 @@ mod tests {
 
     use super::super::wire::LOCAL;
     use super::*;
+
+    #[test]
+    fn a_name_that_is_nowhere_is_asked_for_ever_less_often() {
+        let mut holds = None;
+        let secs: Vec<u64> = std::iter::repeat_with(|| {
+            holds = Some(next(holds));
+            holds.unwrap().as_secs()
+        })
+        .take(6)
+        .collect();
+        assert_eq!(secs, [90, 180, 360, 720, 900, 900]);
+    }
 
     #[gpui::test]
     fn a_name_is_a_link_once_the_box_has_found_it(cx: &mut TestAppContext) {
