@@ -94,10 +94,8 @@ fn busy_with(s: &Session) -> Option<String> {
     ) {
         return Some(" is at work in this repository: stop it or let its turn end first".into());
     }
-    let task = s.bg_tasks.iter();
-    let task = task
-        .filter(|t| !t.task_type.starts_with("monitor"))
-        .next()?;
+    let mut tasks = s.bg_tasks.iter();
+    let task = tasks.find(|t| !t.task_type.starts_with("monitor"))?;
     let kind = match task.task_type.as_str() {
         "local_bash" => "a shell",
         "local_agent" => "an agent",
