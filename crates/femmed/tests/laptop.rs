@@ -13,18 +13,21 @@ use femme_proto::rpc::{Err as WireErr, ErrCode, StreamKind, C2S, S2C};
 /// The longest any one wait may take.
 const WAIT: Duration = Duration::from_secs(20);
 
-/// The link. `$D/unlinked`: the ssh config knows no laptop. `$D/away`: it does not answer.
+/// The link, both ways: `pc` is the laptop, `srv` is what the laptop calls the box, which does not
+/// answer while there is a `$D/no-server`. `$D/unlinked`: the ssh config knows no laptop. `$D/away`: it does not answer.
 /// `$D/cut`: the connection that carries a long text ([`long`]) ends as soon as the laptop has it and
 /// before the laptop's answer is back, once.
 const SSH: &str = r#"#!/bin/sh
 D=__DIR__
 if [ "$1" = -G ]; then
-  echo "hostname pc"; [ -e $D/unlinked ] || echo "proxycommand nc -U /x"; exit 0
+  echo "hostname pc"; [ -e $D/unlinked ] || [ $HOME = $D/laptop ] || echo "proxycommand nc -U /x"; exit 0
 fi
-[ -e $D/away ] && exit 255
+to=laptop; case " $* " in *" -- srv "*) to=box;; esac
+[ $to = laptop ] && [ -e $D/away ] && exit 255
+[ $to = box ] && [ -e $D/no-server ] && exit 255
 for last; do :; done
 printf '%s\n' "$*" >> $D/ssh.log
-run="env -i HOME=$D/laptop PATH=/usr/bin:/bin sh -c"
+run="env -i HOME=$D/$to PATH=/usr/bin:/bin sh -c"
 [ -e $D/cut ] && exec /usr/bin/python3 -I $D/bin/cut.py $D/cut $run "$last"
 exec $run "$last"
 "#;
@@ -108,10 +111,18 @@ impl Two {
         self.dir.path().join(machine)
     }
 
-    /// Where the daemon of `machine` listens: on the laptop, where the app's daemon does.
+    /// The state of the daemon of `machine`: on the laptop, where the app's daemon has it.
+    fn state(&self, machine: &str) -> PathBuf {
+        let name = if machine == "box" {
+            "femme"
+        } else {
+            "femme-local"
+        };
+        self.home(machine).join(".local/state").join(name)
+    }
+
     fn sock(&self, machine: &str) -> PathBuf {
-        self.home(machine)
-            .join(".local/state/femme-local/femmed.sock")
+        self.state(machine).join("femmed.sock")
     }
 
     /// Starts the daemon of `machine`.
@@ -119,7 +130,8 @@ impl Two {
         let home = self.home(machine);
         let log = std::fs::File::create(home.join("log")).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_femmed"))
-            .arg("local")
+            .args(["local", "--state"])
+            .arg(self.state(machine))
             .env_clear()
             .env("HOME", &home)
             .env("XDG_RUNTIME_DIR", home.join("rt"))
@@ -146,25 +158,37 @@ impl Two {
 
     /// `femmed <args>` on `machine`; on the box, inside the manager's chat.
     fn run(&self, machine: &str, args: &[&str]) -> Output {
+        self.run_in(machine, &self.manager.0, args)
+    }
+
+    /// The same inside chat `sid`, and whether it worked: what it printed, or why not.
+    fn worker(&self, sid: &str, args: &[&str]) -> Result<String, String> {
+        let o = self.run_in("laptop", sid, args);
+        let say = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        match o.status.success() {
+            true => Ok(say(&o.stdout)),
+            false => Err(say(&o.stderr)),
+        }
+    }
+
+    fn run_in(&self, machine: &str, sid: &str, args: &[&str]) -> Output {
+        self.command(machine, sid, args).output().unwrap()
+    }
+
+    fn command(&self, machine: &str, sid: &str, args: &[&str]) -> Command {
         let path = format!("{}:/usr/bin:/bin", self.dir.path().join("bin").display());
-        Command::new(env!("CARGO_BIN_EXE_femmed"))
-            .args(args)
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_femmed"));
+        cmd.args(args)
             .env_clear()
             .env("HOME", self.home(machine))
-            .env(
-                "PATH",
-                if machine == "box" {
-                    &path
-                } else {
-                    "/usr/bin:/bin"
-                },
-            )
+            .env("PATH", &path)
             .env("FEMME_SOCK", self.sock(machine))
-            .env("FEMME_SID", &self.manager.0)
+            .env("FEMME_SID", sid)
+            .env("FEMME_SSH", "srv")
+            .env("FEMME_SERVER_SOCK", self.sock("box"))
             .current_dir(self.home(machine))
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+            .stdin(Stdio::null());
+        cmd
     }
 
     /// What it printed, when it succeeded.
@@ -203,7 +227,16 @@ impl Two {
         self.dir.path().join(name)
     }
 
-    /// How many chats `machine` has.
+    /// Asks `f` until it says yes.
+    fn until(&self, what: &str, f: impl Fn() -> bool) {
+        let started = Instant::now();
+        while !f() {
+            assert!(started.elapsed() < WAIT, "{what}; {}", self.log("laptop"));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// How many chats `machine` has. `machine` has.
     fn count(&self, machine: &str) -> usize {
         let chats = self.ok(machine, &["chats"]);
         chats
@@ -424,6 +457,190 @@ fn a_link_that_drops_neither_loses_nor_doubles() {
         let sent = |m: &&str| m.starts_with("[user]") && m.contains(text);
         assert_eq!(asked.split("\n\n").filter(sent).count(), 1, "{asked}");
     }
+}
+
+#[test]
+fn a_worker_on_the_laptop_reports_to_the_chat_that_started_it_and_to_no_other() {
+    let two = Two::start();
+    let id = two.local("work");
+    let other = two.ok("box", &["open", "--prompt", "somebody else"]);
+    let boss = &two.manager;
+
+    let sent = two.worker(&id, &["send", &boss.1, "the-first-report"]);
+    assert!(sent.as_ref().is_ok_and(|s| s.contains(&boss.0)), "{sent:?}");
+    let got = || two.ok("box", &["read", &boss.0]);
+    two.until("it arrives", || got().contains("the-first-report"));
+    // it is signed with the worker, which the manager can answer
+    let chats = two.ok("box", &["chats"]);
+    let line = chats.lines().find(|l| l.contains(&id)).unwrap();
+    let handle = line.split(['(', ')']).nth(1).unwrap();
+    assert!(
+        got().contains(&format!("[from FEMME chat {handle}")),
+        "{}",
+        got()
+    );
+
+    for chat in [other.trim(), "nobody"] {
+        let no = two.worker(&id, &["send", chat, "x"]).unwrap_err();
+        assert!(
+            no.contains("not sent") && no.contains("only the chat"),
+            "{no}"
+        );
+    }
+    // the way back is for sending: nothing of the box is read or stopped over it
+    for args in [
+        &["read", &boss.0][..],
+        &["stop", &boss.0],
+        &["close", &boss.0],
+    ] {
+        assert!(two.worker(&id, args).is_err(), "{args:?}");
+    }
+    assert!(!two.ok("laptop", &["chats"]).contains(&boss.0));
+    // a chat the user opened on the laptop has no such way
+    let own = two.ok("laptop", &["open", "--prompt", "mine"]);
+    let no = two.worker(own.trim(), &["send", &boss.1, "x"]).unwrap_err();
+    assert!(no.contains("no chat"), "{no}");
+
+    // a drop in the middle: once, not twice
+    std::fs::write(two.flag("cut"), "").unwrap();
+    two.worker(&id, &["send", &boss.1, &long("the-second-report")])
+        .unwrap();
+    assert!(!two.flag("cut").exists(), "the link was cut");
+    two.until("it arrives", || got().contains("the-second-report"));
+    let sent = |m: &&str| m.starts_with("[user]") && m.contains("the-second-report");
+    assert_eq!(got().split("\n\n").filter(sent).count(), 1, "{}", got());
+
+    std::fs::write(two.flag("no-server"), "").unwrap();
+    let no = two
+        .worker(&id, &["send", &boss.1, "the-lost-report"])
+        .unwrap_err();
+    assert!(
+        no.contains("not sent: the server cannot be reached"),
+        "{no}"
+    );
+    std::fs::remove_file(two.flag("no-server")).unwrap();
+    assert!(!got().contains("the-lost-report"));
+
+    let args = std::fs::read_to_string(two.flag("ssh.log")).unwrap();
+    assert!(args.contains(" srv ") && !args.contains("report"), "{args}");
+}
+
+#[test]
+fn what_a_worker_starts_stays_on_the_laptop() {
+    let two = Two::start();
+    let id = two.local("work");
+    let before = two.count("box");
+    for (n, how) in [&["--local"][..], &[]].into_iter().enumerate() {
+        let task = format!("child {n}");
+        let args = [&["spawn", "--model", "haiku"][..], how, &[&task]].concat();
+        let child = two.worker(&id, &args).unwrap();
+        let child = child.split_whitespace().next().unwrap();
+        // the manager sees it, under the worker, and can read it
+        let chats = two.ok("box", &["chats"]);
+        let line = chats.lines().find(|l| l.contains(child)).expect(&chats);
+        assert!(
+            line.contains("(local") && line.contains("spawned by"),
+            "{line}"
+        );
+        assert!(two
+            .ok("box", &["wait", child])
+            .contains(&format!("echo: {task}")));
+    }
+    assert_eq!(two.count("box"), before);
+    assert!(!has(&two.home("box").join("claude.ran"), "child"));
+}
+
+#[test]
+fn a_worker_that_asks_shows_its_manager_the_question() {
+    let two = Two::start();
+    let id = two.local("ask");
+    let said = two.ok("box", &["wait", &id]);
+    assert!(
+        said.contains("waiting on a question for the user"),
+        "{said}"
+    );
+    let read = two.ok("box", &["read", &id]);
+    for shown in [&said, &read] {
+        assert!(shown.contains("1. a") && shown.contains("2. b"), "{shown}");
+        assert!(shown.contains("it waits for an answer"), "{shown}");
+    }
+    assert!(two.ok("box", &["chats"]).contains("Blocked"));
+    // the way it names works
+    two.ok("box", &["stop", &id]);
+    two.until("the question is taken back", || {
+        two.run("box", &["send", &id, "take b"]).status.success()
+    });
+    let read = || two.ok("box", &["read", &id]);
+    two.until("it goes on", || read().contains("take b"));
+    let said = two.ok("box", &["wait", &id]);
+    assert!(
+        said.contains("done") && !read().contains("it waits for an answer"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_worker_goes_on_while_the_app_is_closed_and_its_answer_is_found_after() {
+    let mut two = Two::start();
+    let close = |two: &mut Two| {
+        // as the app ends its daemon
+        let mut d = two.daemons.pop().unwrap();
+        let pid = d.id().to_string();
+        assert!(Command::new("kill")
+            .args(["-TERM", &pid])
+            .status()
+            .unwrap()
+            .success());
+        assert!(d.wait().unwrap().success());
+    };
+    let waits = |two: &Two, id: &str| {
+        let mut wait = two.command("box", &two.manager.0, &["wait", id]);
+        let wait = wait.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let wait = wait.spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        wait
+    };
+    let told = |wait: Child| {
+        let o = wait.wait_with_output().unwrap();
+        let say = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (o.status.success(), say(&o.stdout) + &say(&o.stderr))
+    };
+
+    // a restart, as for an update, in the middle of a turn that is waited for
+    let id = two.local("slow");
+    let wait = waits(&two, &id);
+    close(&mut two);
+    std::thread::sleep(Duration::from_secs(1));
+    two.up("laptop");
+    let (ok, said) = told(wait);
+    assert!(
+        ok && said.contains("done") && said.contains("all answered"),
+        "{said}"
+    );
+    assert!(said.contains("tick 50"), "its whole turn: {said}");
+
+    // closed, and it stays closed: said while waiting, and when asked anew
+    let id = two.local("slow");
+    let wait = waits(&two, &id);
+    close(&mut two);
+    let (ok, said) = told(wait);
+    assert!(
+        !ok && said.contains("FEMME on the laptop was closed"),
+        "{said}"
+    );
+    assert!(said.contains(&id), "{said}");
+    assert!(two
+        .no(&["wait", &id])
+        .contains("FEMME is not open on the laptop"));
+    // it went on by itself, and is found once the app is open again
+    two.up("laptop");
+    let started = Instant::now();
+    let said = two.ok("box", &["wait", &id]);
+    assert!(said.contains("done") && said.contains("tick 50"), "{said}");
+    assert!(
+        started.elapsed() < Duration::from_secs(6),
+        "it was done already"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
