@@ -1217,6 +1217,20 @@ mod tests {
         assert!(rows.iter().all(|r| r.under.is_none() && r.kids == 0));
     }
 
+    #[test]
+    fn a_chat_on_the_laptop_stands_under_the_chat_on_the_server_that_started_it() {
+        // `femmed spawn --local`: the laptop's daemon lists it, with a parent it does not know
+        let mut there = session(2, 2);
+        there.parent = Some(Id(1));
+        there.cwd = "/home/u/other".into();
+        let mut m = model(vec![session(1, 1), there]);
+        m.boxes.insert(Id(2), crate::net::BoxId::Local);
+        let rows = rows(&m);
+        assert_eq!(ids(&rows), [1, 2]);
+        assert_eq!((rows[0].kids, rows[1].under), (1, Some(Id(1))));
+        assert!(rows[1].local && !rows[0].local, "the pill is its own");
+    }
+
     fn dot_of(status: SessionStatus, attention: Attention) -> Rgba {
         let mut s = session(1, 1);
         s.status = status;
