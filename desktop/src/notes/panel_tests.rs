@@ -21,6 +21,8 @@ struct Box_ {
     manager: Option<&'static str>,
     /// Every chat is this manager's own: its notes are the manager's.
     seat: Option<&'static str>,
+    /// The longest text it takes.
+    most: Option<usize>,
 }
 
 impl Box_ {
@@ -67,6 +69,13 @@ impl Box_ {
         };
         let id = at.strip_prefix("/api/notes/").unwrap_or_default();
         let id = id.trim_end_matches("/restore").to_owned();
+        let long = v["body"].as_str().map_or(0, str::len);
+        if self.most.is_some_and(|most| long > most) {
+            return Some(Ok(Resp::BoardApi {
+                status: 413,
+                body: json!({"error": "too long"}).to_string(),
+            }));
+        }
         let said = match &*method {
             "GET" if id.is_empty() => {
                 if q("since") == Some(&*self.rev.to_string()) {
@@ -719,4 +728,52 @@ fn a_note_not_sent_yet_is_in_the_list_of_a_managers_chat_too(cx: &mut TestAppCon
     s.wait(8100);
     assert_eq!(titles(&mut s), ["new", "Plan"], "once, when it is there");
     assert!(s.box_.borrow().notes.values().all(|n| n.0 == "org:femme"));
+}
+
+#[gpui::test]
+fn a_note_the_box_refuses_can_be_deleted(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("femme-notes-long-{}", std::process::id()));
+    let file = dir.join("unsaved.json");
+    let box_ = Box_ {
+        most: Some(3),
+        ..Box_::default()
+    };
+    let mut s = Stage::over(cx, box_, Sid::new(), Some(file.clone()));
+    let waits = || Outbox::open(Some(file.clone())).ids().len();
+    let unsaved = |s: &mut Stage| s.notes.read_with(s.cx, |n, _| n.unsaved.clone());
+    s.open();
+    s.keys("l o n g");
+    s.wait(450);
+    assert_eq!(unsaved(&mut s).as_deref(), Some("too long"));
+    s.click("note-delete");
+    s.wait(450);
+    let list = s.notes.update(s.cx, |n, cx| n.shelf(cx)).unwrap();
+    assert!(list.notes.is_empty());
+    assert_eq!((waits(), unsaved(&mut s)), (0, None), "gone for good");
+    // Until then there is the way back.
+    s.click("notes-undo");
+    assert_eq!((s.text().as_deref(), waits()), (Some("long"), 1));
+
+    // Binned before the box had said so.
+    s.box_.borrow_mut().away = true;
+    s.keys("e r");
+    s.click("note-delete");
+    assert_eq!(waits(), 1);
+    s.box_.borrow_mut().away = false;
+    s.wait(8100);
+    assert_eq!((waits(), s.box_.borrow().notes.len()), (0, 0));
+
+    // One the box has goes there as well, and comes back with the words it did not take.
+    s.click("notes-new");
+    s.keys("o l d");
+    s.wait(450);
+    s.keys("e r");
+    s.wait(450);
+    assert_eq!((s.texts(), waits()), (vec!["old".into()], 1));
+    s.click("note-delete");
+    s.wait(450);
+    assert_eq!((s.texts().len(), waits()), (0, 0));
+    s.click("notes-undo");
+    assert_eq!(s.text().as_deref(), Some("older"));
+    std::fs::remove_dir_all(dir).unwrap();
 }

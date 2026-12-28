@@ -57,6 +57,12 @@ pub struct Draft {
     refused: bool,
 }
 
+impl Draft {
+    fn is_given_up(&self) -> bool {
+        self.bin && self.refused
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Sent {
     Text(String),
@@ -183,6 +189,13 @@ impl Outbox {
         d.map(|d| d.bin = true).is_some()
     }
 
+    /// A binned note whose words the daemon refuses: there is nothing to wait for. Its rev there, if it has
+    /// the note at all, and whether that is the daemon on this machine.
+    pub fn given_up(&self, id: &str) -> Option<(Option<u64>, bool)> {
+        let d = self.drafts.get(id).filter(|d| d.is_given_up())?;
+        Some((d.base.as_ref().map(|b| b.rev), d.local))
+    }
+
     /// Takes `id` out of the bin again.
     pub fn spare(&mut self, id: &str) {
         if let Some(d) = self.drafts.get_mut(id) {
@@ -298,12 +311,15 @@ impl Outbox {
         }
     }
 
-    /// Writes the file, or takes it away when nothing waits.
+    /// Writes the file, or takes it away when nothing waits. What is given up is only in memory, for the way
+    /// back.
     pub fn keep(&self) -> std::io::Result<()> {
         let Some(file) = &self.file else {
             return Ok(());
         };
-        if self.drafts.is_empty() {
+        let waits = |(_, d): &(&String, &Draft)| !d.is_given_up();
+        let drafts: BTreeMap<_, _> = self.drafts.iter().filter(waits).collect();
+        if drafts.is_empty() {
             return match std::fs::remove_file(file) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
                 _ => Ok(()),
@@ -313,7 +329,7 @@ impl Outbox {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = file.with_extension("tmp");
-        write_private(&tmp, &serde_json::to_vec(&self.drafts)?)?;
+        write_private(&tmp, &serde_json::to_vec(&drafts)?)?;
         std::fs::rename(tmp, file)
     }
 }

@@ -572,6 +572,7 @@ impl Notes {
         self.leave(window, cx);
         self.gone = None;
         self.out.spare(id);
+        self.keep();
         let local = !self.all && self.is_local(&self.place(), cx);
         let waiting = self.out.get(id).cloned();
         self.note = Some(Open {
@@ -717,6 +718,7 @@ impl Notes {
                 self.sent();
                 self.post(id, window, cx);
             }
+            Came::Not(_, false) if self.give_up(&id, window, cx) => {}
             Came::Not(why, may_pass) => {
                 self.unsaved = Some(why);
                 if may_pass {
@@ -786,12 +788,25 @@ impl Notes {
         cx.notify();
     }
 
+    /// Whether `id` is binned with words the daemon does not take. Then it goes without them.
+    fn give_up(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((rev, local)) = self.out.given_up(id) else {
+            return false;
+        };
+        self.unsaved = None;
+        if let Some(rev) = rev {
+            self.delete(id.to_owned(), rev, local, window, cx);
+        }
+        true
+    }
+
     /// Deletes `open`: at once, or when what was typed last is there (so that it can be brought back).
     fn drop_note(&mut self, open: Open, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(list) = &mut self.list {
             list.cut(&open.id);
         }
         if self.out.bin(&open.id) {
+            self.give_up(&open.id, window, cx);
             self.flush(window, cx);
         } else if let Some(base) = open.base {
             self.delete(open.id, base.rev, open.local, window, cx);
@@ -813,6 +828,8 @@ impl Notes {
                 if let Err(why) = answer {
                     // It stays: changed on another device since, or no answer.
                     t.gone = None;
+                    t.out.spare(&id);
+                    t.keep();
                     t.unsaved = Some(match why {
                         Trouble::No(409, _) => CHANGED.into(),
                         why => format!("not deleted: {}", why.words()),
