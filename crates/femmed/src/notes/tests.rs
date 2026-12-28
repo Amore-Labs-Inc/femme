@@ -237,6 +237,29 @@ async fn a_note_is_made_once_whatever_is_sent_again() {
 }
 
 #[tokio::test]
+async fn a_note_made_as_a_deleted_one_is_in_no_list_but_theirs() {
+    let b = Box::new();
+    let v = json!({ "id": A, "scope": "org:desk", "body": "Old\ntext", "deleted": true });
+    let (status, made) = b.ask("POST", "", v.clone()).await;
+    assert_eq!((status, made["note"]["deleted"].is_i64()), (200, true));
+    assert_eq!(b.ask("POST", "", v).await.1, made, "sent again");
+    assert!(titles(&b.get("?all=1").await["notes"]).is_empty());
+    assert!(titles(&b.get("?scope=org:desk").await["notes"]).is_empty());
+    assert_eq!(titles(&b.get("?deleted=1").await["notes"]), ["Old"]);
+    let feed = b.get("/changes?since=0").await;
+    assert!(feed["notes"][0]["deleted"].is_i64());
+    let (_, back) = b.ask("POST", &format!("/{A}/restore"), Value::Null).await;
+    assert_eq!(back["note"]["body"], "Old\ntext");
+    // only `true` is
+    let usual = json!({ "id": B, "scope": "org:desk", "body": "New", "deleted": null });
+    b.ask("POST", "", usual).await;
+    assert_eq!(
+        b.get(&format!("/{B}")).await["note"]["deleted"],
+        Value::Null
+    );
+}
+
+#[tokio::test]
 async fn a_save_is_stored_merged_or_refused() {
     let b = Box::new();
     let first = b.make(A, ("scope", "org:desk"), "a\nb").await;

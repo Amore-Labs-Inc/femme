@@ -393,7 +393,14 @@ fn create(d: &Daemon, v: &Value) -> Said {
     };
     changed(d, |tx| match rows::get_note(tx, &id)? {
         Some(note) => Ok(note),
-        None => tx.note_create(&id, &whose.scope, &body),
+        None => {
+            let note = tx.note_create(&id, &whose.scope, &body)?;
+            // In one go: no list ever has it.
+            match v["deleted"] == true {
+                true => tx.note_mark(&id, true),
+                false => Ok(note),
+            }
+        }
     })
     .map(|note| json!({ "note": list::whole(&note) }))
 }
