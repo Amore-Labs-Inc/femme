@@ -249,7 +249,9 @@ class GoalStrip extends StatelessWidget {
           style: mono(
             context,
             size: 12,
-            color: g.state == GoalState.met ? FemmeColors.work : muted(context),
+            color: g.state == GoalState.met
+                ? FemmeColors.goodC.resolveFrom(context)
+                : muted(context),
           ),
         ),
       ),
