@@ -353,6 +353,22 @@ fn qwen_marks_a_typed_compress_and_puts_a_notice_for_one_by_itself() {
     assert_eq!(r.said(), ["turn", "user go on", "done 200000 ?", "end"]);
 }
 
+#[test]
+fn qwens_notice_is_only_qwens_and_only_its_own_words() {
+    let notice = "IMPORTANT: This conversation is long (compressed from: 9 to 4 tokens).";
+    let mut r = Rig::acp(OpencodeDriver::new());
+    let pid = r.turn("go on");
+    r.text(notice);
+    r.over(&pid);
+    assert_eq!(r.said(), ["turn", "user go on", "end"]);
+    let mut r = Rig::acp(QwenDriver::new());
+    let pid = r.turn("go on");
+    r.feed(upd(json!({"sessionUpdate": "agent_thought_chunk",
+        "content": {"type": "text", "text": notice}})));
+    r.over(&pid);
+    assert_eq!(r.said(), ["turn", "user go on", "end"]);
+}
+
 // ---- Codex ------------------------------------------------------------------------------------
 
 /// A notification of thread `t1`.
@@ -470,6 +486,38 @@ fn a_compact_steered_into_a_turn_of_codexs_waits_for_its_end() {
     assert_eq!(w.last().unwrap()["method"], "thread/compact/start");
 }
 
+#[test]
+fn a_steer_between_a_compact_and_its_turn_waits_for_the_end() {
+    let mut r = codex();
+    r.prompt("/compact and keep the plan");
+    let id = r.wrote()[0]["id"].clone();
+    for answered in [false, true] {
+        if answered {
+            r.feed(json!({"id": id, "result": {}}));
+        }
+        r.d.prompt("fix the login", PromptHow::Steer, &mut r.out)
+            .unwrap();
+        assert!(r.wrote().is_empty(), "held (answered: {answered})");
+    }
+    r.feed(codex_turn("started"));
+    r.feed(codex_item("started"));
+    r.feed(codex_item("completed"));
+    assert_eq!(
+        r.said(),
+        [
+            "turn",
+            "user /compact and keep the plan",
+            "note Codex takes no instructions with /compact: only that was sent",
+            "start",
+            "done ? ?"
+        ]
+    );
+    r.feed(codex_turn("completed"));
+    let w = r.wrote();
+    assert_eq!(w[0]["method"], "turn/start", "{w:?}");
+    assert_eq!(w[0]["params"]["input"][0]["text"], "fix the login");
+}
+
 // ---- pi ---------------------------------------------------------------------------------------
 
 fn pi_end(reason: &str, result: Value, aborted: bool, error: Value) -> Value {
@@ -520,4 +568,20 @@ fn a_compact_typed_to_pi_is_a_turn() {
         };
         assert_eq!(r.said(), [last, "end".to_owned()], "said once");
     }
+}
+
+#[test]
+fn a_message_waits_for_a_compaction_of_pis_the_driver_did_not_ask_for() {
+    // as after a daemon restart in the middle of a typed one: a new driver, nothing known
+    let mut r = Rig::new(PiDriver::new());
+    r.wrote();
+    r.feed(json!({"type": "compaction_start", "reason": "manual"}));
+    r.prompt("and then this");
+    assert!(r.wrote().is_empty(), "pi would refuse it");
+    let result = json!({"tokensBefore": 40_000, "estimatedTokensAfter": 9_000});
+    r.feed(pi_end("manual", result, false, Value::Null));
+    let w = r.wrote();
+    assert_eq!((w.len(), &w[0]["message"]), (1, &json!("and then this")));
+    r.feed(json!({"type": "response", "id": "f9", "command": "compact", "success": true}));
+    assert!(r.wrote().is_empty(), "sent once");
 }
