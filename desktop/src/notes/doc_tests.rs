@@ -113,6 +113,17 @@ fn typed_ticks_become_ticks() {
     let mut d = doc("T\n|");
     typed(&mut d, "[] milk");
     assert_eq!(told(&d), "T\n- [ ] milk|");
+    // On a line that has its mark from the line before, typing one again changes nothing.
+    let mut d = doc("T\n- [ ] a|");
+    d.enter();
+    typed(&mut d, "[] b");
+    d.enter();
+    typed(&mut d, "- [ ] c");
+    assert_eq!(told(&d), "T\n- [ ] a\n- [ ] b\n- [ ] c|");
+    let mut d = doc("T\n  - a|");
+    d.enter();
+    typed(&mut d, "[] b");
+    assert_eq!(told(&d), "T\n  - a\n  - [ ] b|");
     let mut d = doc("T\n|");
     typed(&mut d, "- eggs");
     assert_eq!(d.line().kind, Kind::Bullet);

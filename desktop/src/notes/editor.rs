@@ -647,9 +647,15 @@ impl gpui::Element for Sheet {
             window.paint_quad(fill(b + origin, accent_soft()));
         }
         if empty {
-            words("New note", px(21.), true, muted().into(), window)
-                .paint(origin, px(30.), TextAlign::Left, None, window, cx)
-                .ok();
+            words(
+                "New note",
+                px(21.),
+                true,
+                crate::theme::current().muted_text.into(),
+                window,
+            )
+            .paint(origin, px(30.), TextAlign::Left, None, window, cx)
+            .ok();
         }
         let view = window.content_mask().bounds;
         for (i, r) in page.rows.iter().enumerate() {

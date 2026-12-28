@@ -53,6 +53,14 @@ fn word(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful
         .child(label.into())
 }
 
+/// How long ago a note changed, `age` in seconds.
+fn when(age: i64) -> String {
+    match age < 60 {
+        true => "now".into(),
+        false => clock::ago(age),
+    }
+}
+
 /// A ruled heading of the list.
 fn heading(words: String) -> Div {
     div()
@@ -168,7 +176,7 @@ impl Notes {
                     .child(
                         div()
                             .flex_none()
-                            .child(clock::ago(clock::now() - n.updated / 1000)),
+                            .child(when(clock::now() - n.updated / 1000)),
                     )
                     .children(whose)
                     .child(div().min_w_0().truncate().child(n.snippet.clone())),

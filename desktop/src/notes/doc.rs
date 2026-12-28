@@ -255,15 +255,31 @@ impl Doc {
         self.redo.clear();
         self.put(range.clone(), &new);
         let mut at = range.start + new.len();
-        // `[] ` at the start of a line is a tick, as is `[ ] `.
-        let l = &self.lines[text::line_at(&self.lines, at)];
-        let start = l.range.start;
-        if new == " " && !l.kind.is_list() && matches!(&self.text[start..at], "[] " | "[ ] ") {
-            self.put(start..at, "- [ ] ");
-            at = start + 6;
+        if new == " " {
+            at = self.marked(at);
         }
         self.go(at, false);
         self.typed = Some((now, self.caret()));
+    }
+
+    /// A mark typed up to `at` at the start of a line's words: `[] ` makes a tick of any line, and the mark
+    /// a list line has already is not there twice (the line before may have brought it). Where the caret
+    /// is then.
+    fn marked(&mut self, at: usize) -> usize {
+        let l = self.lines[text::line_at(&self.lines, at)].clone();
+        let start = l.range.start;
+        // `[ ] ` after a dot is a tick by itself: its words start where the caret is
+        let typed = &self.text[l.words.min(at)..at];
+        if matches!(typed, "[] " | "[ ] ") {
+            let mark = format!("{}- [ ] ", "  ".repeat(l.depth));
+            self.put(start..at, &mark);
+            return start + mark.len();
+        }
+        if l.kind.is_list() && matches!(typed, "- " | "* ") {
+            self.put(l.words..at, "");
+            return l.words;
+        }
+        at
     }
 
     /// Text from the clipboard. An address over words makes them a link.

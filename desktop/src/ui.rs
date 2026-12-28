@@ -505,7 +505,7 @@ impl Glyph {
             Glyph::Board => ("◈", FONT_MONO, true, 20., 0.),
             Glyph::Btw => ("?", FONT_MONO, true, 20., -0.5),
             Glyph::Diff => ("±", FONT_MONO, true, 20., -0.5),
-            Glyph::Notes => ("¶", FONT_MONO, true, 20., -0.5),
+            Glyph::Notes => ("¶", FONT_MONO, true, 17., -0.5),
             Glyph::Tasks => ("▤", FONT_MONO, true, 18., -0.5),
             Glyph::Mail => ("@", FONT_PIXEL, false, 24., -1.),
             Glyph::Calendar => ("⊞", FONT_MONO, true, 18., -0.5),
