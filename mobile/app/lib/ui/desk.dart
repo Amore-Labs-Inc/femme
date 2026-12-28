@@ -110,7 +110,12 @@ class ListRow extends StatelessWidget {
               constraints: BoxConstraints(
                 maxWidth: MediaQuery.sizeOf(context).width * 0.5,
               ),
-              child: quiet(additionalInfo),
+              // the system's row holds it to one line, which cut the rest off
+              child: DefaultTextStyle.merge(
+                maxLines: 3,
+                textAlign: TextAlign.end,
+                child: quiet(additionalInfo)!,
+              ),
             ),
       leading: leading,
       trailing: trailing,

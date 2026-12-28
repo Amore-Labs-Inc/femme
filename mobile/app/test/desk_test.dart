@@ -15,6 +15,7 @@ import 'package:femme_mobile/ui/theme.dart';
 import 'package:femme_mobile/ui/widgets.dart';
 import 'package:femme_mobile/ui/desk.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -307,4 +308,33 @@ void main() {
       expect(done, ['gone', 'yes']);
     });
   }
+
+  testWidgets('a long value of a row is read whole, beside its name', (
+    t,
+  ) async {
+    const value = 'instance 4155369126089535';
+    t.view
+      ..devicePixelRatio = 3
+      ..physicalSize = const Size(393, 852) * 3;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      CupertinoApp(
+        theme: femmeTheme(Brightness.light),
+        home: const Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(
+            width: 393,
+            child: ListRow(
+              title: Text('This device'),
+              additionalInfo: Text(value),
+            ),
+          ),
+        ),
+      ),
+    );
+    final p = t.renderObject<RenderParagraph>(find.text(value));
+    expect(p.didExceedMaxLines, isFalse);
+    expect(p.maxLines, 3);
+    expect(t.takeException(), isNull);
+  });
 }
