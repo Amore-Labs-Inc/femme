@@ -326,6 +326,29 @@ Keep it current: when your module's public API changes, edit your section in the
   `apply_patch` calls of the transcript (`transcript::items::edits`; a subagent's count, a failed
   call does not), fetching the input of a long one (a blob) when the card opens. It is what the
   agent said it changed, not `git diff`: a change made by hand or by a shell command is not in it.
+- **Notes**: the `¶` button under diffs' opens your own notes on the chat in the window (`src/notes/`,
+  what they are and who sees them in `docs/notes.md`), in a panel of the same kind as the team
+  board's. It stays open while you read, write and change chats, and shows the notes of the chat you
+  are in; `¶`, `×` or Esc closes it. No agent sees a note unless you tell it to look.
+  - A chat with no notes opens on an empty one, ready to type in. It is made with its first letter;
+    one left empty is none. A chat with notes opens on the list: title, how long ago it changed, how it
+    goes on, and `2/5` for a checklist. `+ new note` makes another.
+  - A manager's notes belong to the manager: both co-leads, and the versus screen, have the same ones. A
+    chat that works for a manager lists its own, and under `MANAGER NOTES · <name>` the manager's, to
+    read and to write in; over its first empty note `<name>'s notes · 3` goes there.
+  - `all notes` has every chat's, newest first, each with whose it is, and a search box over their
+    text. An opened one names its chat at the top; a click goes there and leaves the note open.
+  - In a note the first line is the title. A click on a tick ticks it. `[] `, `- `, `1. ` and `# `
+    at the start of a line make a checklist, bullets, numbers and a heading; Enter goes on with a list, Enter
+    on an empty line of it ends it, Backspace at the start of the words takes the mark away, Tab and
+    Shift-Tab move a list line in and out. Bold is mod+b, italic mod+i, code mod+e, a checklist
+    mod+shift+l; the row of buttons under the note does the same. The marks of bold, italic, code and
+    links show only while the caret is in them. A click on a link opens it; an address pasted over words
+    links them. Undo is mod+z, redo mod+shift+z.
+  - Every change is saved as the typing pauses, and what the phone or another desktop writes comes in while
+    the note is open. With the box away the note says `kept here, not sent yet`; what was typed is
+    kept in `~/.local/state/femme/notes-unsaved.json`, over a restart too, and is sent when the box is back.
+  - `delete` takes the note away and the list offers `bring it back`.
 - **Team board**: the `▤` button under diffs' opens the team's task board (`app/tasks.rs`, its
   rules in `app/tasks/model.rs`) in a panel of the same kind, 430 px wide and the height of the
   window (Esc, the button or a click outside closes it). It asks the web app through the daemon
