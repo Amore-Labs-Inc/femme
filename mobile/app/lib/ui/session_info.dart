@@ -15,6 +15,7 @@ import 'files.dart';
 import 'terminal.dart';
 import 'theme.dart';
 import 'widgets.dart';
+import 'desk.dart';
 
 /// Shows the sheet for [sid] as an iOS sheet (card stack, grabber, swipe down to close); it
 /// follows the session live until closed.
@@ -49,7 +50,7 @@ class _SessionSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = Femme.of(context).store.sessions[sid];
-    final bg = FemmeColors.washC.resolveFrom(context);
+    final bg = FemmeColors.deskC.resolveFrom(context);
     return CupertinoPageScaffold(
       backgroundColor: bg,
       navigationBar: CupertinoNavigationBar(
@@ -68,7 +69,7 @@ class _SessionSheet extends StatelessWidget {
           ),
         ),
       ),
-      child: SafeArea(
+      child: DeskBody(
         top: false,
         child: s == null
             ? Center(
@@ -263,12 +264,13 @@ class _Body extends StatelessWidget {
     final text = TextEditingController(text: session.label ?? '');
     final ok = await showCupertinoDialog<bool>(
       context: context,
-      builder: (d) => CupertinoAlertDialog(
+      builder: (d) => AskDialog(
         title: const Text('Label'),
         content: Padding(
           padding: const EdgeInsets.only(top: 12),
           child: CupertinoTextField(
             decoration: fieldBox(context),
+            placeholderStyle: fieldHint(context),
             controller: text,
             autofocus: true,
             placeholder: 'no label',
@@ -277,11 +279,11 @@ class _Body extends StatelessWidget {
           ),
         ),
         actions: [
-          CupertinoDialogAction(
+          AskAction(
             onPressed: () => Navigator.of(d).pop(false),
             child: const Text('Cancel'),
           ),
-          CupertinoDialogAction(
+          AskAction(
             isDefaultAction: true,
             onPressed: () => Navigator.of(d).pop(true),
             child: const Text('Save'),
@@ -306,15 +308,15 @@ class _Body extends StatelessWidget {
     final link = Femme.of(context).link;
     final ok = await showCupertinoDialog<bool>(
       context: context,
-      builder: (d) => CupertinoAlertDialog(
+      builder: (d) => AskDialog(
         title: const Text('Close this chat?'),
         content: const Text('It stops the agent.'),
         actions: [
-          CupertinoDialogAction(
+          AskAction(
             onPressed: () => Navigator.of(d).pop(false),
             child: const Text('Cancel'),
           ),
-          CupertinoDialogAction(
+          AskAction(
             isDestructiveAction: true,
             onPressed: () => Navigator.of(d).pop(true),
             child: const Text('Close chat'),
@@ -339,7 +341,7 @@ Widget _section(
   required Widget header,
   required List<Widget> children,
 }) => CupertinoListSection.insetGrouped(
-  backgroundColor: FemmeColors.washC,
+  backgroundColor: FemmeColors.paperC,
   decoration: sectionBox(context),
   header: header,
   children: children,

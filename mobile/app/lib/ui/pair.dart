@@ -4,6 +4,7 @@ import '../state/prefs.dart';
 import 'femme.dart';
 import 'me/pairing.dart';
 import 'theme.dart';
+import 'desk.dart';
 
 /// First run: pair the phone with a box (scan, paste or type).
 class PairScreen extends StatelessWidget {
@@ -12,11 +13,11 @@ class PairScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => CupertinoPageScaffold(
-    backgroundColor: FemmeColors.washC,
+    backgroundColor: FemmeColors.deskC,
     navigationBar: const CupertinoNavigationBar(
       middle: Text('Pair with your box'),
     ),
-    child: SafeArea(
+    child: DeskBody(
       child: ListView(
         children: [
           Padding(
@@ -60,9 +61,9 @@ Future<void> pushPairAgain(BuildContext context) {
   return Navigator.of(context).push(
     CupertinoPageRoute<void>(
       builder: (c) => CupertinoPageScaffold(
-        backgroundColor: FemmeColors.washC,
+        backgroundColor: FemmeColors.deskC,
         navigationBar: const CupertinoNavigationBar(middle: Text('Pair again')),
-        child: SafeArea(
+        child: DeskBody(
           child: ListView(
             children: [
               Padding(

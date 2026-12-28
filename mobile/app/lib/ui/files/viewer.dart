@@ -13,6 +13,7 @@ import 'media.dart';
 import 'pdf.dart';
 import 'share.dart';
 import 'text_view.dart';
+import '../desk.dart';
 import '../femme.dart';
 
 /// A text file ready to draw: its lines and, for code, their highlighted runs.
@@ -153,6 +154,8 @@ class _FileViewerPageState extends State<FileViewerPage> {
     return CupertinoPageScaffold(
       backgroundColor: _dark ? backdrop : null,
       navigationBar: CupertinoNavigationBar(
+        // keep the bar's own ground over a picture: its title is not read on black
+        automaticBackgroundVisibility: !_dark,
         middle: Text(_name, overflow: TextOverflow.ellipsis),
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
@@ -190,10 +193,10 @@ class _FileViewerPageState extends State<FileViewerPage> {
           ],
         ),
       ),
-      child: SafeArea(
-        bottom: !_dark && _kind != ViewerKind.text && !_markdown,
-        child: _body(context),
-      ),
+      // a picture and a film fill the screen; all else is read on paper
+      child: _dark
+          ? SafeArea(bottom: false, child: _body(context))
+          : DeskBody(child: _body(context)),
     );
   }
 
