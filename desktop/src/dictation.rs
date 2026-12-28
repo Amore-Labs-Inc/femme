@@ -11,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use gpui::{AppContext as _, Context, Task};
@@ -33,6 +34,23 @@ const TAKE_FOR: Duration = Duration::from_secs(360);
 
 /// A child process, killed when dropped.
 struct Proc(Child);
+
+impl Proc {
+    /// Ends a recorder: SIGINT first, for pw-record writes the length into the header as it ends;
+    /// killed when that does nothing, for the microphone must not stay on.
+    fn stop(&mut self) {
+        let pid = self.0.id().to_string();
+        Command::new("kill").args(["-INT", &pid]).status().ok();
+        for _ in 0..100 {
+            if !matches!(self.0.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.0.kill().ok();
+        self.0.wait().ok();
+    }
+}
 
 impl Drop for Proc {
     fn drop(&mut self) {
@@ -75,6 +93,18 @@ pub struct Dictation {
     /// The recorder and the file it writes.
     rec: Option<(Proc, PathBuf)>,
     loading: Option<Task<()>>,
+    /// What records the microphone into a file.
+    recorder: fn(&Path) -> Command,
+}
+
+/// `pw-record`, which ends with FEMME however FEMME ends: nothing may go on listening to the
+/// microphone.
+fn microphone(wav: &Path) -> Command {
+    let mut c = Command::new("setpriv");
+    c.args(["--pdeathsig", "KILL", "pw-record"])
+        .args(["--rate", "16000", "--channels", "1", "--format", "s16"])
+        .arg(wav);
+    c
 }
 
 impl Dictation {
@@ -95,6 +125,7 @@ impl Dictation {
             now: None,
             rec: None,
             loading: None,
+            recorder: microphone,
         };
         if saved() {
             this.set_on(true, cx);
@@ -237,12 +268,11 @@ impl Dictation {
         if self.state() != State::Ready {
             return Err("dictation is not ready".into());
         }
-        let wav = own_file("wav");
-        // ends with FEMME however FEMME ends: nothing may go on listening to the microphone
-        let child = Command::new("setpriv")
-            .args(["--pdeathsig", "KILL", "pw-record"])
-            .args(["--rate", "16000", "--channels", "1", "--format", "s16"])
-            .arg(&wav)
+        // a file for each take: the one before may still be read
+        static TAKE: AtomicU64 = AtomicU64::new(1);
+        let n = TAKE.fetch_add(1, Ordering::Relaxed);
+        let wav = own_file(&format!("-{n}.wav"));
+        let child = (self.recorder)(&wav)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -277,18 +307,18 @@ impl Dictation {
         cx.notify();
         cx.background_spawn(async move {
             let (mut proc, wav) = rec.ok_or("nothing is being recorded")?;
-            // SIGINT, not a kill: pw-record writes the length into the header as it ends
-            let id = proc.0.id().to_string();
-            Command::new("kill").args(["-INT", &id]).status().ok();
-            proc.0.wait().ok();
-            written(&wav, at)
+            proc.stop();
+            written(&wav, at, pref_path().as_deref().and_then(Path::parent))
         })
     }
 }
 
-/// What was said in `wav`, by the server `at`. The recording is deleted when it was read, and kept
-/// under a name of its own when it was not: it may be minutes of speech.
-fn written(wav: &Path, at: Option<At>) -> Result<String, String> {
+/// What was said in `wav`, by the server `at`. The recording is deleted when it was read, and moved
+/// to `keep_in` when it was not: it may be minutes of speech.
+fn written(wav: &Path, at: Option<At>, keep_in: Option<&Path>) -> Result<String, String> {
+    if !wav.exists() {
+        return Err("nothing was recorded (pw-record)".into());
+    }
     let said = match at.filter(|at| ours(Some(*at))) {
         Some(at) => {
             let file = format!("@{}", wav.display());
@@ -306,19 +336,28 @@ fn written(wav: &Path, at: Option<At>) -> Result<String, String> {
             Ok(text)
         }
         Err(why) => {
-            let at = std::time::SystemTime::UNIX_EPOCH
-                .elapsed()
-                .map_or(0, |d| d.as_secs());
-            let kept = wav.with_extension(format!("{at}.wav"));
-            if std::fs::rename(wav, &kept).is_err() {
+            let Some(kept) = keep_in.and_then(|dir| keep(wav, dir)) else {
                 return Err(why);
-            }
+            };
             Err(format!(
                 "{why}. The recording is kept in {}",
                 kept.display()
             ))
         }
     }
+}
+
+/// Moves a recording to `dir`, where a log-out does not delete it, readable for the user alone.
+fn keep(wav: &Path, dir: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let now = std::time::SystemTime::UNIX_EPOCH.elapsed().ok()?.as_secs();
+    let kept = dir.join(format!("{now}-{}", wav.file_name()?.to_str()?));
+    std::fs::create_dir_all(dir).ok()?;
+    std::fs::set_permissions(wav, std::fs::Permissions::from_mode(0o600)).ok()?;
+    // another file system: a rename would not do
+    std::fs::copy(wav, &kept).ok()?;
+    std::fs::remove_file(wav).ok();
+    Some(kept)
 }
 
 /// Whether it is our process that answers at `at` (python replaces itself, so the pid stays):
@@ -421,16 +460,16 @@ fn last<'a>(log: &'a str, mark: &str) -> Option<&'a str> {
 }
 
 fn log_path() -> PathBuf {
-    own_file("log")
+    own_file(".log")
 }
 
 /// A file of this FEMME alone, in the folder only this user can read.
-fn own_file(kind: &str) -> PathBuf {
+fn own_file(rest: &str) -> PathBuf {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|d| d.is_dir())
         .unwrap_or_else(std::env::temp_dir);
-    dir.join(format!("femme-dictation-{}.{kind}", std::process::id()))
+    dir.join(format!("femme-dictation-{}{rest}", std::process::id()))
 }
 
 /// The file whose presence says the switch was on: `$XDG_STATE_HOME/femme/dictation`.
@@ -455,6 +494,78 @@ fn save(on: bool) {
         std::fs::write(p, "on\n").ok();
     } else {
         std::fs::remove_file(p).ok();
+    }
+}
+
+/// Dictation without a microphone or a model, for tests here and in the composer.
+#[cfg(test)]
+mod rehearsal {
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+
+    use super::*;
+
+    /// Answers every request on a free port of this computer with what `say` makes of its body.
+    pub(super) fn answering(say: impl Fn(String) -> String + Send + 'static) -> u16 {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let mut from = BufReader::new(&s);
+                let (mut line, mut size) = (String::new(), 0);
+                while from.read_line(&mut line).is_ok_and(|n| n > 2) {
+                    if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                        size = n.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                let mut body = vec![0; size];
+                from.read_exact(&mut body).unwrap();
+                let body = say(String::from_utf8(body).unwrap());
+                let n = body.len();
+                write!(s, "HTTP/1.0 200 OK\r\nContent-Length: {n}\r\n\r\n{body}").ok();
+            }
+        });
+        port
+    }
+
+    impl Dictation {
+        /// Switched on and ready. A take "records" the name of its file, and those are the words
+        /// that are heard in it.
+        pub(crate) fn rehearsal() -> Self {
+            let sleep = Command::new("sleep").arg("60").spawn().unwrap();
+            let pid = sleep.id();
+            let port = answering(move |body| match body.as_str() {
+                "" => format!(r#"{{"ok": true, "pid": {pid}}}"#),
+                words => format!(r#"{{"text": "{words}"}}"#),
+            });
+            Dictation {
+                on: true,
+                server: Some(Proc(sleep)),
+                at: Some(At { pid, port }),
+                trouble: None,
+                now: None,
+                rec: None,
+                loading: None,
+                recorder: |wav| {
+                    let mut c = Command::new("sh");
+                    c.args([
+                        "-c",
+                        r#"basename "$0" .wav | tr -d '\n' > "$0"; exec env --default-signal=INT sleep 60"#,
+                    ])
+                    .arg(wav);
+                    c
+                },
+            }
+        }
+
+        /// The file that is recorded into, once its words are in it.
+        pub(crate) fn take(&self) -> Option<PathBuf> {
+            let (_, wav) = self.rec.as_ref()?;
+            while std::fs::read(wav).map_or(true, |b| b.is_empty()) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Some(wav.clone())
+        }
     }
 }
 
@@ -496,6 +607,7 @@ mod tests {
             now: None,
             rec: None,
             loading: None,
+            recorder: microphone,
         };
         assert_eq!(d.state(), State::Loading);
         assert!(d.not_yet().ends_with("yet: loading the speech model"));
@@ -521,19 +633,7 @@ mod tests {
 
     /// Something on a port of this computer that answers every request with `body`.
     fn answering(body: &'static str) -> u16 {
-        use std::io::{BufRead as _, BufReader, Write as _};
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = l.local_addr().unwrap().port();
-        std::thread::spawn(move || {
-            for mut s in l.incoming().flatten() {
-                // the request up to its empty line
-                let mut lines = BufReader::new(&s).lines();
-                while lines.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
-                let n = body.len();
-                write!(s, "HTTP/1.0 200 OK\r\nContent-Length: {n}\r\n\r\n{body}").ok();
-            }
-        });
-        port
+        super::rehearsal::answering(move |_| body.into())
     }
 
     #[test]
@@ -552,9 +652,23 @@ mod tests {
         assert!(!ours(odesa));
         let wav = std::env::temp_dir().join(format!("femme-stranger-{}.wav", std::process::id()));
         std::fs::write(&wav, "sound").unwrap();
-        let why = written(&wav, odesa).unwrap_err();
+        let why = written(&wav, odesa, Some(&std::env::temp_dir())).unwrap_err();
         let kept = why.split("kept in ").nth(1).expect("its name is said");
         std::fs::remove_file(kept).unwrap();
+    }
+
+    #[test]
+    fn a_recorder_that_does_not_listen_is_ended_all_the_same() {
+        let mut c = Command::new("env");
+        let mut p = Proc(
+            c.args(["--ignore-signal=INT", "sleep", "60"])
+                .spawn()
+                .unwrap(),
+        );
+        let t = std::time::Instant::now();
+        p.stop();
+        assert!(t.elapsed() < Duration::from_secs(20));
+        assert!(matches!(p.0.try_wait(), Ok(Some(_))));
     }
 
     #[test]
@@ -570,7 +684,7 @@ mod tests {
     fn a_recording_nobody_could_read_is_kept() {
         let wav = std::env::temp_dir().join(format!("femme-test-{}.wav", std::process::id()));
         std::fs::write(&wav, "sound").unwrap();
-        let why = written(&wav, None).unwrap_err();
+        let why = written(&wav, None, Some(&std::env::temp_dir())).unwrap_err();
         let kept = why.split("kept in ").nth(1).expect("its name is said");
         assert_eq!(std::fs::read_to_string(kept).unwrap(), "sound");
         assert!(!wav.exists());
