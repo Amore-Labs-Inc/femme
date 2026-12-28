@@ -24,7 +24,8 @@ const LIST: &str = "comments.json";
 const LINE_MAX: usize = 4 << 20;
 
 /// The file `text` as a mark for each line: the first 32 bits of its hash. Two versions of a file can be
-/// compared by them, and none can be read from them.
+/// compared by them. They do not say what a line is, but whoever has them can try guesses at a short one.
+/// Two lines may have one mark: where a comment lands, its own lines are compared as text.
 pub(crate) fn marks(text: &str) -> Arc<str> {
     let mut out = String::with_capacity(text.len().min(text.lines().count() * 9));
     for (i, line) in text.lines().enumerate() {
@@ -59,7 +60,8 @@ impl PartialEq for Saved {
     }
 }
 
-/// A line of the list: `marks` is the name of their file.
+/// A line of the list: `marks` is the name of their file. What is added here or to [`Comment`] later needs
+/// a `serde(default)`, or the comments of an older version do not read.
 #[derive(Serialize, Deserialize)]
 struct Entry {
     #[serde(flatten)]
@@ -78,6 +80,8 @@ pub(crate) struct Store {
     last: Vec<Saved>,
     /// The marks that are there, and the names of their files.
     names: Vec<(Arc<str>, String)>,
+    /// Where a list that did not read is to go before anything is written.
+    bad: Option<PathBuf>,
 }
 
 impl Store {
@@ -88,6 +92,7 @@ impl Store {
             dir: drafts.join(format!("{sid}.code")),
             last: Vec::new(),
             names: Vec::new(),
+            bad: None,
         };
         let list = store.dir.join(LIST);
         let bytes = match std::fs::read(&list) {
@@ -116,16 +121,16 @@ impl Store {
                 "{sid}.code-bad-{}.json",
                 now.unwrap_or_default().as_millis()
             );
-            let put = std::fs::rename(&list, drafts.join(aside)).and_then(|()| {
-                // what did read must not wait for the next change to be there again
-                let read = std::mem::take(&mut store.last);
-                store.write(read)
-            });
-            if let Err(e) = put {
+            store.bad = Some(drafts.join(aside));
+            // what did read must not wait for the next change to be there again
+            let read = std::mem::take(&mut store.last);
+            if let Err(e) = store.write(read) {
                 eprintln!("femme-desktop: a bad list of code comments of {sid}: {e}");
             }
         }
-        store.sweep();
+        if store.bad.is_none() {
+            store.sweep();
+        }
         store
     }
 
@@ -148,11 +153,14 @@ impl Store {
             let ours = entry.marks.bytes().all(|b| b.is_ascii_hexdigit());
             let read = ours.then(|| std::fs::read_to_string(self.dir.join(&entry.marks)));
             let marks: Arc<str> = read?.ok()?.into();
+            if name_of(&marks) != entry.marks {
+                return None;
+            }
             self.names.push((marks.clone(), entry.marks.clone()));
             Some(marks)
         });
         let c = &entry.comment;
-        // without them there are still the lines themselves, as far down as they were
+        // without them, or when they are not what they were, there are still the lines themselves, as far down as they were
         let there = there.filter(|m| m.lines().count() > c.to);
         let marks = there.unwrap_or_else(|| marks(&("\n".repeat(c.from) + &c.quote.join("\n"))));
         Saved {
@@ -178,6 +186,10 @@ impl Store {
     fn write(&mut self, now: Vec<Saved>) -> io::Result<()> {
         self.last = now;
         let list = self.dir.join(LIST);
+        if let Some(aside) = &self.bad {
+            gone(std::fs::rename(&list, aside))?;
+            self.bad = None;
+        }
         if self.last.is_empty() {
             self.names.clear();
             // the list first: comments without their marks are not to come back
@@ -201,7 +213,8 @@ impl Store {
         let dir = &self.dir;
         self.names.retain(|(_, name)| {
             let used = entries.iter().any(|e| e.marks == *name);
-            used || std::fs::remove_file(dir.join(name)).is_err()
+            // a name may be here twice, and its file is gone the second time
+            used || gone(std::fs::remove_file(dir.join(name))).is_err()
         });
         Ok(())
     }
@@ -211,8 +224,7 @@ impl Store {
         if let Some((_, name)) = self.names.iter().find(|(t, _)| Arc::ptr_eq(t, marks)) {
             return Ok(name.clone());
         }
-        let hash = Sha256::digest(marks.as_bytes());
-        let name: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+        let name = name_of(marks);
         if !self.names.iter().any(|(_, n)| *n == name) {
             write_private(&self.dir.join(&name), marks.as_bytes())?;
         }
@@ -221,8 +233,15 @@ impl Store {
     }
 }
 
+fn name_of(marks: &str) -> String {
+    let hash = Sha256::digest(marks.as_bytes());
+    hash.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn is_sound(c: &Comment) -> bool {
-    c.from <= c.to && c.to < LINE_MAX && c.quote.len() == c.to - c.from + 1
+    let lines = c.from <= c.to && c.to < LINE_MAX && c.quote.len() == c.to - c.from + 1;
+    // the next comment gets a number over it
+    lines && c.id < u64::MAX
 }
 
 fn gone(removed: io::Result<()>) -> io::Result<()> {
@@ -374,6 +393,52 @@ pub(super) mod tests {
         std::fs::write(&list, &text[..text.len() / 2]).unwrap();
         assert!(Store::open(dir.path(), SID).all().is_empty());
         assert_eq!(aside(dir.path()).unwrap(), text[..text.len() / 2]);
+    }
+
+    /// The same text read twice is two texts here, and one file.
+    #[test]
+    fn marks_that_went_are_written_again_when_they_are_back() {
+        let dir = Scratch::new();
+        let mut store = Store::open(dir.path(), SID);
+        let two = || vec![saved(0, 0, "one\ntwo\n"), saved(1, 1, "one\ntwo\n")];
+        store.keep(two()).unwrap();
+        store.keep(vec![saved(0, 0, "three\n")]).unwrap();
+        assert_eq!(there(dir.path()).len(), 2);
+        store.keep(two()).unwrap();
+        let name = there(dir.path()).pop().unwrap();
+        let file = dir.path().join(format!("{SID}.code")).join(name);
+        let written = std::fs::read_to_string(file).unwrap();
+        assert_eq!(written, *marks("one\ntwo\n"));
+    }
+
+    /// A bad list that cannot be put aside is not written over either.
+    #[cfg(unix)]
+    #[test]
+    fn a_bad_list_that_cannot_go_stays() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = Scratch::new();
+        let folder = dir.path().join(format!("{SID}.code"));
+        std::fs::create_dir(&folder).unwrap();
+        let list = folder.join(LIST);
+        std::fs::write(&list, "[{").unwrap();
+        let may = |mode| {
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        may(0o500);
+        if std::fs::write(folder.join("x"), "").is_ok() {
+            // root may do everything
+            return;
+        }
+        let mut store = Store::open(dir.path(), SID);
+        assert!(store.keep(vec![saved(0, 0, "one\n")]).is_err());
+        assert_eq!(std::fs::read_to_string(&list).unwrap(), "[{");
+        // it can go by now: with the next change it does, and the comments are there
+        may(0o700);
+        store.keep(vec![saved(1, 0, "one\n")]).unwrap();
+        assert_eq!(Store::open(dir.path(), SID).all(), [saved(1, 0, "one\n")]);
+        let bad = std::fs::read_dir(dir.path()).unwrap().flatten();
+        let bad = bad.filter(|e| e.file_name().to_string_lossy().contains("bad"));
+        assert_eq!(bad.count(), 1);
     }
 
     #[test]

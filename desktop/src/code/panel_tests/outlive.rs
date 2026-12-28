@@ -8,8 +8,8 @@ use gpui::{Focusable as _, TestAppContext};
 
 use super::super::diff::Which;
 use super::super::panel::{Row, ToApp};
-use super::super::saved::{tests::Scratch, Store};
-use super::{changed, stage_with, text, Stage, SID};
+use super::super::saved::{marks, tests::Scratch, Store};
+use super::{changed, lines, stage_with, text, Stage, SID};
 
 /// What is kept in `dir`: the words, the first line, and whether it is half-written.
 fn kept(dir: &Path) -> Vec<(String, usize, bool)> {
@@ -132,6 +132,35 @@ fn one_whose_lines_went_while_the_app_was_away_says_so(cx: &mut TestAppContext) 
     s.on(true);
     let c = s.see(|p| p.comments().remove(0));
     assert!(!c.gone && c.from == 40, "the lines are back: {c:?}");
+}
+
+/// These two lines have the same mark. One that took the place of the other is another line all the same.
+#[gpui::test]
+fn a_line_that_only_has_the_same_mark_is_not_its_line(cx: &mut TestAppContext) {
+    let (mine, other) = ("line 30433", "line 66415");
+    assert_eq!(marks(mine), marks(other));
+    let dir = Scratch::new();
+    let mut work = lines(80);
+    work[40] = mine.into();
+    let mut s = stage_with(cx, &text(&work), Some(dir.path()));
+    s.on(true);
+    s.comment(40, "why this?");
+    work[40] = other.into();
+    // after a new start first: here nothing was written since
+    let mut late = stage_with(cx, &text(&work), Some(dir.path()));
+    late.on(true);
+    let c = late.see(|p| p.comments().remove(0));
+    assert!(c.gone && c.quote == [mine], "{c:?}");
+    let dir = Scratch::new();
+    let mut s = stage_with(cx, &text(&changed(80, 40)), Some(dir.path()));
+    s.on(true);
+    work[40] = mine.into();
+    s.edit(&text(&work));
+    s.comment(40, "why this?");
+    work[40] = other.into();
+    s.edit(&text(&work));
+    let c = s.see(|p| p.comments().remove(0));
+    assert!(c.gone && c.quote == [mine], "{c:?}");
 }
 
 /// The version before does not change on the disk: its comments stand where they were, or not at all.

@@ -125,7 +125,11 @@ impl Panel {
                 .as_ref()
                 .is_some_and(|(r, f)| *r == c.root && *f == c.path);
             for (w, text, marks) in texts.iter().flatten() {
-                if here && p.now.is_none() && !c.gone && *w == c.which && *marks == p.marks {
+                let same = || {
+                    let lines = text.lines().skip(c.from);
+                    *marks == p.marks && lines.take(c.quote.len()).eq(c.quote.iter())
+                };
+                if here && p.now.is_none() && !c.gone && *w == c.which && same() {
                     (p.now, p.marks) = (Some(text.clone()), marks.clone());
                 }
             }

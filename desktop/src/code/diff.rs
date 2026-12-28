@@ -146,7 +146,8 @@ impl Diff {
             for (line, text) in old.iter().enumerate().take(end).skip(first) {
                 let across = is.start + (line - was.start);
                 let at = match op {
-                    DiffOp::Equal { .. } => Some(across),
+                    // compared by their marks, two lines may only look the same (`saved::marks`)
+                    DiffOp::Equal { .. } => Some(across).filter(|at| new[*at] == *text),
                     // the line it stands against first, then any that came with it
                     DiffOp::Replace { .. } => std::iter::once(across)
                         .chain(is.clone())
