@@ -519,6 +519,44 @@ mod tests {
         assert!(!ours(None));
     }
 
+    /// Something on a port of this computer that answers every request with `body`.
+    fn answering(body: &'static str) -> u16 {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                // the request up to its empty line
+                let mut lines = BufReader::new(&s).lines();
+                while lines.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
+                let n = body.len();
+                write!(s, "HTTP/1.0 200 OK\r\nContent-Length: {n}\r\n\r\n{body}").ok();
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn a_stranger_on_the_port_is_not_the_model_and_gets_no_recording() {
+        let pid = 4711;
+        let at = |body| {
+            Some(At {
+                pid,
+                port: answering(body),
+            })
+        };
+        assert!(ours(at(r#"{"ok": true, "pid": 4711}"#)));
+        assert!(!ours(at(r#"{"ok": true, "pid": 4712}"#)), "a second FEMME");
+        // it would answer a recording too: that it is not asked is seen by the kept file
+        let odesa = at(r#"{"ok": true, "text": "nonsense"}"#);
+        assert!(!ours(odesa));
+        let wav = std::env::temp_dir().join(format!("femme-stranger-{}.wav", std::process::id()));
+        std::fs::write(&wav, "sound").unwrap();
+        let why = written(&wav, odesa).unwrap_err();
+        let kept = why.split("kept in ").nth(1).expect("its name is said");
+        std::fs::remove_file(kept).unwrap();
+    }
+
     #[test]
     fn no_python_is_said() {
         let why = why_not(
