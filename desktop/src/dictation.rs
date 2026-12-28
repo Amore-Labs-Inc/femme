@@ -272,10 +272,11 @@ fn pid_of(health: &str) -> Option<u32> {
 }
 
 /// One request to the server; the last argument is the path. Its body when the server answered.
+/// Without the user's curl settings and proxies: what is said stays on this computer.
 fn curl(args: &[&str]) -> Result<String, String> {
     let (path, rest) = args.split_last().ok_or("no path")?;
     let out = Command::new("curl")
-        .args(["-s", "-m", "60"])
+        .args(["-q", "--noproxy", "*", "-s", "-m", "60"])
         .args(rest)
         .arg(format!("http://127.0.0.1:{PORT}{path}"))
         .output()
