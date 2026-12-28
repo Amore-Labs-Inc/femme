@@ -6,6 +6,7 @@ import '../../state/box.dart';
 import '../femme.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import '../desk.dart';
 
 /// Asks before deleting [app]: the sheet lists what goes, and the user has to type the box's
 /// sentence. True when the app was deleted.
@@ -74,7 +75,7 @@ class _AppDeleteSheetState extends State<AppDeleteSheet> {
     final muted = FemmeColors.mutedC.resolveFrom(context);
     final ready = deleteTyped(_typed.text, _how.sentence) && !_busy;
     return CupertinoPageScaffold(
-      backgroundColor: FemmeColors.washC,
+      backgroundColor: FemmeColors.deskC,
       navigationBar: CupertinoNavigationBar(
         automaticallyImplyLeading: false,
         middle: Text('Delete ${widget.app.id}'),
@@ -84,11 +85,11 @@ class _AppDeleteSheetState extends State<AppDeleteSheet> {
           child: const Text('Cancel'),
         ),
       ),
-      child: SafeArea(
+      child: DeskBody(
         child: ListView(
           children: [
             CupertinoListSection.insetGrouped(
-              backgroundColor: FemmeColors.washC,
+              backgroundColor: FemmeColors.paperC,
               decoration: sectionBox(context),
               header: const Text('This deletes, for good'),
               children: [
@@ -112,16 +113,17 @@ class _AppDeleteSheetState extends State<AppDeleteSheet> {
             ),
             if (_how.volumes)
               CupertinoListSection.insetGrouped(
-                backgroundColor: FemmeColors.washC,
+                backgroundColor: FemmeColors.paperC,
                 decoration: sectionBox(context),
                 footer: sectionFooter(
                   context,
                   'Off: its data (volumes) stays on the host.',
                 ),
                 children: [
-                  CupertinoListTile(
+                  ListRow(
                     title: const Text('Also delete its data'),
                     trailing: CupertinoSwitch(
+                      activeTrackColor: FemmeColors.deepC.resolveFrom(context),
                       key: const ValueKey('delete-volumes'),
                       value: _volumes,
                       onChanged: _busy
@@ -150,6 +152,7 @@ class _AppDeleteSheetState extends State<AppDeleteSheet> {
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
               child: CupertinoTextField(
                 decoration: fieldBox(context),
+                placeholderStyle: fieldHint(context),
                 key: const ValueKey('delete-sentence'),
                 controller: _typed,
                 enabled: !_busy,

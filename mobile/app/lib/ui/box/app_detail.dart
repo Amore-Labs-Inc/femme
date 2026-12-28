@@ -11,6 +11,7 @@ import 'app_env.dart';
 import 'app_pages.dart';
 import 'poll.dart';
 import 'reveal.dart';
+import '../desk.dart';
 
 /// One app: how it is doing, when it was deployed, its actions (the ones the box says it has),
 /// its admin command, and the way into its environment, domains, notes, events and logs. At the
@@ -143,12 +144,12 @@ class _AppDetailScreenState extends State<AppDetailScreen> with Polling {
     final deployed = deployLine(app, DateTime.now());
     final small = TextStyle(fontSize: 13, color: muted);
     return CupertinoPageScaffold(
-      backgroundColor: groupedBackground(context),
+      backgroundColor: FemmeColors.deskC.resolveFrom(context),
       navigationBar: CupertinoNavigationBar(
         middle: Text(app.id),
         previousPageTitle: 'Apps',
       ),
-      child: SafeArea(
+      child: DeskBody(
         child: ListView(
           children: [
             if (app.title.isNotEmpty && app.title != app.id)
@@ -223,45 +224,45 @@ class _AppDetailScreenState extends State<AppDetailScreen> with Polling {
                     : Text('No admin CLI', style: small),
               ),
             CupertinoListSection.insetGrouped(
-              backgroundColor: FemmeColors.washC,
+              backgroundColor: FemmeColors.paperC,
               decoration: sectionBox(context),
               children: [
                 if (app.hasEnv)
-                  CupertinoListTile(
+                  ListRow(
                     title: const Text('Environment'),
                     additionalInfo: Text('${app.envVars}'),
-                    trailing: const CupertinoListTileChevron(),
+                    trailing: const RowChevron(),
                     onTap: () => _push(AppEnvScreen(appId: app.id)),
                   ),
-                CupertinoListTile(
+                ListRow(
                   title: const Text('Domains'),
                   additionalInfo: Text('${app.domains.length}'),
-                  trailing: const CupertinoListTileChevron(),
+                  trailing: const RowChevron(),
                   onTap: () => _push(AppDomainsScreen(app: app)),
                 ),
-                CupertinoListTile(
+                ListRow(
                   title: const Text('Notes'),
-                  trailing: const CupertinoListTileChevron(),
+                  trailing: const RowChevron(),
                   onTap: () => _push(AppNotesScreen(app: app)),
                 ),
-                CupertinoListTile(
+                ListRow(
                   title: const Text('Events'),
-                  trailing: const CupertinoListTileChevron(),
+                  trailing: const RowChevron(),
                   onTap: () => _push(AppEventsScreen(appId: app.id)),
                 ),
-                CupertinoListTile(
+                ListRow(
                   title: const Text('Logs'),
-                  trailing: const CupertinoListTileChevron(),
+                  trailing: const RowChevron(),
                   onTap: () => _push(AppLogsScreen(appId: app.id)),
                 ),
               ],
             ),
             if (app.delete != null)
               CupertinoListSection.insetGrouped(
-                backgroundColor: FemmeColors.washC,
+                backgroundColor: FemmeColors.paperC,
                 decoration: sectionBox(context),
                 children: [
-                  CupertinoListTile(
+                  ListRow(
                     title: Text(
                       'Delete…',
                       style: TextStyle(

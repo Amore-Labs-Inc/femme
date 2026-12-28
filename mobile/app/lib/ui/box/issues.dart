@@ -6,6 +6,7 @@ import '../femme.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'prs.dart';
+import '../desk.dart';
 
 Color issueColor(IssueStatus s) => switch (s) {
   IssueStatus.open => FemmeColors.queue,
@@ -49,7 +50,7 @@ class IssuesSection extends StatelessWidget {
     final link = Femme.of(context).link;
     final pick = await showCupertinoModalPopup<Object>(
       context: context,
-      builder: (c) => CupertinoActionSheet(
+      builder: (c) => MenuSheet(
         title: Text('#${i.id} ${i.title}'),
         message: i.body.isEmpty
             ? null
@@ -57,22 +58,22 @@ class IssuesSection extends StatelessWidget {
         actions: [
           for (final s in IssueStatus.values)
             if (s != i.status)
-              CupertinoActionSheetAction(
+              MenuAction(
                 onPressed: () => Navigator.pop(c, s),
                 child: Text('Mark ${s.name}'),
               ),
           if (i.session != null)
-            CupertinoActionSheetAction(
+            MenuAction(
               onPressed: () => Navigator.pop(c, 'chat'),
               child: const Text('Open its chat'),
             ),
-          CupertinoActionSheetAction(
+          MenuAction(
             isDestructiveAction: true,
             onPressed: () => Navigator.pop(c, 'delete'),
             child: const Text('Delete'),
           ),
         ],
-        cancelButton: CupertinoActionSheetAction(
+        cancelButton: MenuAction(
           onPressed: () => Navigator.pop(c),
           child: const Text('Cancel'),
         ),
@@ -107,12 +108,12 @@ class IssuesSection extends StatelessWidget {
     final muted = FemmeColors.mutedC.resolveFrom(context);
     final issues = sortedIssues(f.store.issues.values);
     return CupertinoListSection.insetGrouped(
-      backgroundColor: FemmeColors.washC,
+      backgroundColor: FemmeColors.paperC,
       decoration: sectionBox(context),
       header: Text('Issues · ${issues.length}'),
       children: [
         for (final i in issues)
-          CupertinoListTile(
+          ListRow(
             title: Text(i.title, maxLines: 1, overflow: TextOverflow.ellipsis),
             subtitle: Text(
               [
@@ -134,10 +135,10 @@ class IssuesSection extends StatelessWidget {
             },
           ),
         if (issues.isEmpty)
-          CupertinoListTile(
+          ListRow(
             title: Text('the queue is empty', style: TextStyle(color: muted)),
           ),
-        CupertinoListTile(
+        ListRow(
           leading: const Icon(CupertinoIcons.add_circled),
           title: const Text('New issue'),
           onTap: () => _create(context),
@@ -178,6 +179,7 @@ class _NewIssueSheetState extends State<_NewIssueSheet> {
           padding: const EdgeInsets.all(10),
           child: CupertinoTextField(
             decoration: fieldBox(context),
+            placeholderStyle: fieldHint(context),
             controller: c,
             placeholder: hint,
             minLines: lines,
@@ -196,7 +198,7 @@ class _NewIssueSheetState extends State<_NewIssueSheet> {
       child: ListView(
         children: [
           CupertinoListSection.insetGrouped(
-            backgroundColor: FemmeColors.washC,
+            backgroundColor: FemmeColors.paperC,
             decoration: sectionBox(context),
             children: [
               field(_repo, 'owner/repo'),

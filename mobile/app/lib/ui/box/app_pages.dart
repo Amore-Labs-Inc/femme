@@ -9,6 +9,7 @@ import '../widgets.dart';
 import 'app_dot.dart';
 import 'poll.dart';
 import 'reveal.dart';
+import '../desk.dart';
 
 /// A pushed page of an app: its name in the bar, grey grouped ground.
 class _Page extends StatelessWidget {
@@ -19,12 +20,12 @@ class _Page extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => CupertinoPageScaffold(
-    backgroundColor: groupedBackground(context),
+    backgroundColor: FemmeColors.deskC.resolveFrom(context),
     navigationBar: CupertinoNavigationBar(
       middle: Text(title),
       trailing: trailing,
     ),
-    child: SafeArea(child: child),
+    child: DeskBody(child: child),
   );
 }
 
@@ -58,7 +59,7 @@ class AppDomainsScreen extends StatelessWidget {
           _muted(context, 'no domains')
         else
           CupertinoListSection.insetGrouped(
-            backgroundColor: FemmeColors.washC,
+            backgroundColor: FemmeColors.paperC,
             decoration: sectionBox(context),
             header: Text(app.id),
             children: [
@@ -180,6 +181,7 @@ class _NotesSheetState extends State<_NotesSheet> {
       children: [
         CupertinoTextField(
           decoration: fieldBox(context),
+          placeholderStyle: fieldHint(context),
           key: const ValueKey('notes-field'),
           controller: _text,
           autofocus: true,
@@ -293,7 +295,7 @@ class _AppEventsScreenState extends State<AppEventsScreen> with Polling {
             _muted(context, 'nothing has happened to ${widget.appId} yet'),
           if (events != null && events.isNotEmpty)
             CupertinoListSection.insetGrouped(
-              backgroundColor: FemmeColors.washC,
+              backgroundColor: FemmeColors.paperC,
               decoration: sectionBox(context),
               header: Text(widget.appId),
               children: [for (final e in events) _row(context, e)],

@@ -13,6 +13,7 @@ import '../theme.dart';
 import '../widgets.dart';
 import 'poll.dart';
 import 'prs.dart';
+import '../desk.dart';
 
 /// One pull request: its description, the demo, and merge / close / fix. It reads its PR again
 /// every 10 s while shown, as the list does; a merge is followed by the app's [MergeWatch], so it
@@ -198,12 +199,12 @@ class _PrDetailScreenState extends State<PrDetailScreen> with Polling {
     final line = merge == null ? null : mergeLine(merge, _merges!.poll);
     final following = merge is MergeQueued || merge is MergeDeploying;
     return CupertinoPageScaffold(
-      backgroundColor: FemmeColors.washC,
+      backgroundColor: FemmeColors.deskC,
       navigationBar: CupertinoNavigationBar(
         middle: Text('#${pr.number}'),
         trailing: _busy ? const CupertinoActivityIndicator() : null,
       ),
-      child: SafeArea(
+      child: DeskBody(
         child: ListView(
           children: [
             Padding(
@@ -266,11 +267,11 @@ class _PrDetailScreenState extends State<PrDetailScreen> with Polling {
                 ),
               ),
             CupertinoListSection.insetGrouped(
-              backgroundColor: FemmeColors.washC,
+              backgroundColor: FemmeColors.paperC,
               decoration: sectionBox(context),
               children: [
                 if (Uri.tryParse(pr.url)?.hasScheme ?? false)
-                  CupertinoListTile(
+                  ListRow(
                     leading: const Icon(CupertinoIcons.link),
                     title: const Text('Open on GitHub'),
                     subtitle: Text(pr.url, overflow: TextOverflow.ellipsis),
@@ -284,12 +285,12 @@ class _PrDetailScreenState extends State<PrDetailScreen> with Polling {
                     },
                   ),
                 if (pr.video != null)
-                  CupertinoListTile(
+                  ListRow(
                     leading: const Icon(CupertinoIcons.play_rectangle_fill),
                     title: const Text('Watch demo'),
                     onTap: _busy ? null : _watchDemo,
                   ),
-                CupertinoListTile(
+                ListRow(
                   leading: const Icon(
                     CupertinoIcons.arrow_merge,
                     color: FemmeColors.accent,
@@ -303,14 +304,14 @@ class _PrDetailScreenState extends State<PrDetailScreen> with Polling {
                       : _merge,
                 ),
                 if (pr.mergeable == false || pr.fixing != null)
-                  CupertinoListTile(
+                  ListRow(
                     leading: const Icon(CupertinoIcons.wand_stars),
                     title: Text(
                       pr.fixing != null ? 'Open fix chat' : 'Fix with Claude',
                     ),
                     onTap: _busy ? null : _fix,
                   ),
-                CupertinoListTile(
+                ListRow(
                   leading: Icon(
                     CupertinoIcons.xmark_circle,
                     color: FemmeColors.badC.resolveFrom(context),

@@ -6,6 +6,7 @@ import '../femme.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'poll.dart';
+import '../desk.dart';
 
 /// The Box tab's row: `Throughput ›`, opening [ThroughputScreen]. It reads nothing itself, so a
 /// box without the route costs nothing until the page is opened.
@@ -14,13 +15,13 @@ class ThroughputSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => CupertinoListSection.insetGrouped(
-    backgroundColor: FemmeColors.washC,
+    backgroundColor: FemmeColors.paperC,
     decoration: sectionBox(context),
     children: [
-      CupertinoListTile(
+      ListRow(
         leading: const Icon(CupertinoIcons.speedometer),
         title: const Text('Throughput'),
-        trailing: const CupertinoListTileChevron(),
+        trailing: const RowChevron(),
         onTap: () {
           tapHaptic();
           Navigator.of(context).push(
@@ -177,79 +178,87 @@ class _ThroughputScreenState extends State<ThroughputScreen> with Polling {
     );
     final max = fastestModel(data?.models ?? const []);
     return CupertinoPageScaffold(
-      backgroundColor: groupedBackground(context),
+      backgroundColor: FemmeColors.deskC.resolveFrom(context),
       child: CustomScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
           CupertinoSliverNavigationBar(
             largeTitle: const Text('Throughput'),
             previousPageTitle: 'Box',
-            backgroundColor: groupedBackground(context),
+            backgroundColor: FemmeColors.deskC.resolveFrom(context),
           ),
           if (!old) CupertinoSliverRefreshControl(onRefresh: _read),
-          if (!old)
-            pad(
-              SizedBox(
-                width: double.infinity,
-                child: CupertinoSlidingSegmentedControl<int>(
-                  key: const ValueKey('tp-period'),
-                  groupValue: _days,
-                  children: {
-                    for (final (d, label) in throughputPeriods) d: Text(label),
-                  },
-                  onValueChanged: (d) {
-                    if (d != null) _pick(d);
-                  },
+          SliverPaper(
+            slivers: [
+              if (!old)
+                pad(
+                  SizedBox(
+                    width: double.infinity,
+                    child: CupertinoSlidingSegmentedControl<int>(
+                      thumbColor: FemmeColors.panelC.resolveFrom(context),
+                      key: const ValueKey('tp-period'),
+                      groupValue: _days,
+                      children: {
+                        for (final (d, label) in throughputPeriods)
+                          d: Text(label),
+                      },
+                      onValueChanged: (d) {
+                        if (d != null) _pick(d);
+                      },
+                    ),
+                  ),
+                  top: 8,
                 ),
-              ),
-              top: 8,
-            ),
-          if (data == null && error == null)
-            const SliverToBoxAdapter(
-              child: Padding(
-                padding: EdgeInsets.all(32),
-                child: CupertinoActivityIndicator(),
-              ),
-            ),
-          if (error != null)
-            pad(
-              Text(
-                describeThroughputError(error),
-                style: TextStyle(
-                  color: old ? muted : FemmeColors.badC.resolveFrom(context),
+              if (data == null && error == null)
+                const SliverToBoxAdapter(
+                  child: Padding(
+                    padding: EdgeInsets.all(32),
+                    child: CupertinoActivityIndicator(),
+                  ),
                 ),
-              ),
-            ),
-          if (data != null) ...[
-            if (data.models.isEmpty)
-              pad(
-                Text(
-                  'No turns measured in this period.',
-                  style: TextStyle(color: muted),
+              if (error != null)
+                pad(
+                  Text(
+                    describeThroughputError(error),
+                    style: TextStyle(
+                      color: old
+                          ? muted
+                          : FemmeColors.badC.resolveFrom(context),
+                    ),
+                  ),
                 ),
-                top: 24,
-              )
-            else
-              SliverToBoxAdapter(
-                child: CupertinoListSection.insetGrouped(
-                  backgroundColor: FemmeColors.washC,
-                  decoration: sectionBox(context),
-                  header: const Text('Models'),
-                  children: [
-                    for (final (i, m) in data.models.indexed)
-                      _modelRow(m, i + 1, max, muted),
-                  ],
-                ),
-              ),
-            if (data.exposure case final x?)
-              SliverToBoxAdapter(child: ExposureSection(x)),
-            if (errors != null)
-              pad(
-                Text(errors, style: TextStyle(fontSize: 13, color: muted)),
-                top: 4,
-              ),
-          ],
-          const SliverPadding(padding: EdgeInsets.only(bottom: 24)),
+              if (data != null) ...[
+                if (data.models.isEmpty)
+                  pad(
+                    Text(
+                      'No turns measured in this period.',
+                      style: TextStyle(color: muted),
+                    ),
+                    top: 24,
+                  )
+                else
+                  SliverToBoxAdapter(
+                    child: CupertinoListSection.insetGrouped(
+                      backgroundColor: FemmeColors.paperC,
+                      decoration: sectionBox(context),
+                      header: const Text('Models'),
+                      children: [
+                        for (final (i, m) in data.models.indexed)
+                          _modelRow(m, i + 1, max, muted),
+                      ],
+                    ),
+                  ),
+                if (data.exposure case final x?)
+                  SliverToBoxAdapter(child: ExposureSection(x)),
+                if (errors != null)
+                  pad(
+                    Text(errors, style: TextStyle(fontSize: 13, color: muted)),
+                    top: 4,
+                  ),
+              ],
+              const SliverPadding(padding: EdgeInsets.only(bottom: 24)),
+            ],
+          ),
         ],
       ),
     );
@@ -268,7 +277,7 @@ class ExposureSection extends StatelessWidget {
     final small = TextStyle(fontSize: 13, color: muted);
     final max = fastestServer(stats.servers);
     return CupertinoListSection.insetGrouped(
-      backgroundColor: FemmeColors.washC,
+      backgroundColor: FemmeColors.paperC,
       decoration: sectionBox(context),
       header: const Text('Exposure Inference'),
       children: [
