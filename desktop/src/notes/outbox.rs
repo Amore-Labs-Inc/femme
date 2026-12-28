@@ -515,7 +515,7 @@ fn is_blank(text: &str) -> bool {
 }
 
 /// A file only the user reads.
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     let mut options = std::fs::OpenOptions::new();
     options.create(true).write(true).truncate(true);

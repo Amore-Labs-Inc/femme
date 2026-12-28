@@ -15,7 +15,8 @@ const FOLD_MIN: usize = 4;
 const PATIENCE: Duration = Duration::from_millis(1500);
 
 /// Which version of the file a line belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum Which {
     Old,
     New,

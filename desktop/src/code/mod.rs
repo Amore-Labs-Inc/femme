@@ -6,6 +6,7 @@
 //! * [`text`], [`diff`]: a file's lines and the rows of two versions against each other.
 //! * [`words`]: which words of a message open the panel.
 //! * [`comments`]: the user's comments, and the one message they go to the chat in.
+//! * [`saved`]: those that are not sent, on this disk between runs.
 //! * [`versions`]: the versions of a file to step back to.
 //! * [`panel`]: the state; [`view`] and [`rows`]: how it is drawn.
 
@@ -17,6 +18,7 @@ pub(crate) mod panel;
 #[cfg(test)]
 mod panel_tests;
 mod rows;
+pub(crate) mod saved;
 pub(crate) mod text;
 pub(crate) mod versions;
 mod view;

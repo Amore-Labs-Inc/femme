@@ -1,5 +1,7 @@
 //! The user's comments on lines of code, and the one message they go to the chat in.
 
+use serde::{Deserialize, Serialize};
+
 use super::diff::Which;
 
 /// The most lines of code quoted with a comment, and the longest a quoted line gets.
@@ -7,7 +9,7 @@ const QUOTED: usize = 6;
 const QUOTED_LINE: usize = 160;
 
 /// A comment on some lines of a file.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Comment {
     pub id: u64,
     pub root: String,
