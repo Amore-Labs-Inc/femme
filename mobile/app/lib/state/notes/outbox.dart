@@ -184,6 +184,12 @@ class NoteDraft {
   }
 }
 
+/// Whether two texts are the same but for how their lines end: an older note may have two
+/// characters for it at the box, and an answer has one.
+bool _same(String a, String b) => a == b || _unix(a) == _unix(b);
+String _unix(String t) =>
+    t.contains('\r') ? t.replaceAll('\r\n', '\n').replaceAll('\r', '\n') : t;
+
 bool _blank(String text) => text.trim().isEmpty;
 
 /// What the lines of [text] say, the marks at their start aside.
@@ -263,6 +269,9 @@ class NoteOutbox {
         final whole = name.substring(0, name.length - 4);
         if (!File('${dir.path}/$whole').existsSync()) {
           _take(f, whole);
+        } else {
+          // or a later one: it must not be taken for the note once the whole one is sent and gone
+          _remove(f);
         }
         continue;
       }
@@ -295,6 +304,14 @@ class NoteOutbox {
 
   /// How many files of this start did not read; they stay in [dir].
   int bad = 0;
+
+  static void _remove(File f) {
+    try {
+      f.deleteSync();
+    } on FileSystemException {
+      // it is not there, or stays where it is
+    }
+  }
 
   void _take(File f, String name) {
     try {
@@ -436,6 +453,13 @@ class NoteOutbox {
     return true;
   }
 
+  /// Deletes [id], which waits for nothing, where the rev of [base] means nothing any more: its
+  /// text goes to the box first, and what is there says whether anybody wrote in it.
+  void binAnew(String id, NoteBase base, {required String to, NoteBox? box}) {
+    _drafts[id] = NoteDraft(to: to, box: box ?? const NoteBox(), base: base)
+      ..bin = true;
+  }
+
   /// A deleted note whose words the box refuses: there is nothing to wait for.
   bool isGivenUp(String id) => _drafts[id]?._givenUp ?? false;
 
@@ -515,14 +539,15 @@ class NoteOutbox {
     // an answer from before the base says nothing of what was sent since
     final known =
         note.rev >= math.max(seen, d.base?.rev ?? 0) &&
-        d.tried.contains(note.body);
+        d.tried.any((t) => _same(t, note.body));
     final text = sent?.text;
-    if (text != null && (note.body == text || d.base != null)) {
+    final took = text != null && _same(note.body, text);
+    if (text != null && (took || d.base != null)) {
       if (d.text == text && !d._emptied) return _landed(id, note);
       // The user typed on. What was sent is what they typed over; with somebody else's words
       // merged into it at the box, the old rev has the next save merged too.
       final old = d.base?.rev ?? 0;
-      d._typedOver(NoteBase(text, note.body == text ? note.rev : old));
+      d._typedOver(NoteBase(text, took ? note.rev : old));
     } else if (text != null && !known) {
       // making it found it there: from a try whose answer was lost, and changed since
       d.base = NoteBase(d.tried.firstOrNull ?? '', 0);
@@ -541,13 +566,13 @@ class NoteOutbox {
   Came _landed(String id, Note note) {
     final d = _drafts.remove(id)!;
     if (!d.bin) return CameSaved(note);
-    return d.text == note.body ? CameBin(note) : CameKept(note);
+    return _same(d.text, note.body) ? CameBin(note) : CameKept(note);
   }
 
   /// The box has a text that was typed over. An older daemon made a usual note of it: that waits
   /// here until it is deleted there, unless somebody wrote in it.
   Came _putAway(String id, NoteDraft d, Note note) {
-    if (note.isDeleted || note.body != d.text) {
+    if (note.isDeleted || !_same(note.body, d.text)) {
       _drafts.remove(id);
       return CameSaved(note);
     }
@@ -566,6 +591,7 @@ class NoteOutbox {
     final file = File('${dir.path}/$id.json');
     final d = _drafts[id];
     if (d == null || d._givenUp) {
+      _remove(File('${file.path}.tmp'));
       if (file.existsSync()) file.deleteSync();
       return;
     }

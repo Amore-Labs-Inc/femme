@@ -207,7 +207,7 @@ class NotesBox implements Requester {
     switch (method) {
       case 'PATCH':
         final was = now['body']! as String, scope = now['scope']! as String;
-        if (was == text) return note(id);
+        if (was == text || body['base'] == text) return note(id);
         if (body['base_rev'] == now['rev']) {
           put(id, scope, text!);
         } else {

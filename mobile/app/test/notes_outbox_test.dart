@@ -101,6 +101,34 @@ void main() {
     expect(out[id]!.base, const NoteBase('a', 5));
   });
 
+  test('a line may end in two characters at the box: the same text', () {
+    final o = NoteOutbox(null);
+    const theirs = 'T\r\none', mine = 'T\none';
+    Note at(int rev) => Note(id: 'n', scope: 's', body: theirs, rev: rev);
+    void write(String text, NoteBase base) =>
+        o.write('n', to: 's', box: const NoteBox(), base: base, text: text);
+    write(mine, const NoteBase(theirs, 3));
+    o
+      ..bin('n')
+      ..next('n');
+    expect(o.answered('n', at(3)), isA<CameBin>());
+    // a text typed over, made by a try whose answer was lost, at an older box
+    write('x', const NoteBase(theirs, 3));
+    o
+      ..typedOver(
+        'n',
+        theirs,
+        away: 'a',
+        to: 's',
+        box: const NoteBox(),
+        text: 'x',
+      )
+      ..left('n')
+      ..next('a');
+    const usual = Note(id: 'a', scope: 's', body: mine, rev: 9);
+    expect(o.answered('a', usual), isA<CameBin>());
+  });
+
   test('typed on before a merged answer: typed over what was sent', () {
     final (out, b) = (NoteOutbox(null), Fake()..store('T\nab'));
     write(out, 'T\nabc', const NoteBase('T\nab', 1));
@@ -233,6 +261,23 @@ void main() {
     // the app ended before the first file had its name
     File('${dir.path}/$id.json').renameSync('${dir.path}/$id.json.tmp');
     expect(NoteOutbox(dir)[id]!.text, 'değişiklik 😀');
+  });
+
+  test('half a write of the app’s end is no old text to send later', () {
+    final file = File('${dir.path}/$id.json'), half = File('${file.path}.tmp');
+    var out = NoteOutbox(dir);
+    write(out, 'old');
+    out.keep(id);
+    file.copySync(half.path);
+    // beside the whole one it goes at the start
+    out = NoteOutbox(dir);
+    expect([out[id]!.text, half.existsSync()], ['old', false]);
+    // and alone it goes with the note, once the box has that
+    file.renameSync(half.path);
+    out = NoteOutbox(dir);
+    expect(go(out, Fake()), isA<CameSaved>());
+    out.keep(id);
+    expect(NoteOutbox(dir).ids, isEmpty);
   });
 
   test(

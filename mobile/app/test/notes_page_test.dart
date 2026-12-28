@@ -406,6 +406,45 @@ void main() {
     expect((s.box.merges, s.text), (1, s.box.texts.single));
   }, box: () => one('T'));
 
+  run('deleted after the box got another database: gone, or kept if changed', (
+    s,
+  ) async {
+    void anew(int epoch, String text) => s.box
+      ..isOnline = false
+      ..notes.clear()
+      ..rev = 0
+      ..epoch = epoch
+      ..put('n1', chat, 'first')
+      ..put('n1', chat, text)
+      ..isOnline = true;
+    await s.tap('note-n1');
+    anew(8, 'T');
+    await s.wait();
+    await s.tap('note-delete');
+    await s.wait();
+    expect(
+      [s.box.texts, s.box.goneTexts],
+      [
+        isEmpty,
+        ['T'],
+      ],
+    );
+    await s.tap('notes-undo');
+    await s.tap('note-n1');
+    // what is there now has not been on show here
+    s.box.isOnline = false;
+    await s.wait();
+    s.box
+      ..notes.clear()
+      ..rev = 0
+      ..epoch = 9
+      ..put('n1', chat, 'T and theirs');
+    await s.tap('note-delete');
+    s.box.isOnline = true;
+    await s.wait();
+    expect(s.box.texts, ['T and theirs']);
+  }, box: () => one('T'));
+
   run('a last word of the keyboard does not bring a deleted note back', (
     s,
   ) async {

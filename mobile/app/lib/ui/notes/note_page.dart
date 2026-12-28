@@ -192,7 +192,8 @@ class _NotePageState extends State<NotePage> {
 
   void _bin() {
     actionHaptic();
-    _notes.bin(widget.id, base: _base);
+    _meet();
+    _notes.bin(widget.id, base: _base, to: widget.scope);
     _leave();
   }
 
@@ -216,9 +217,11 @@ class _NotePageState extends State<NotePage> {
 
   @override
   void dispose() {
-    final (notes, id, base, text, done) = (
+    _meet();
+    final (notes, id, to, base, text, done) = (
       _notes,
       widget.id,
+      widget.scope,
       _base,
       _text?.text,
       _done,
@@ -229,7 +232,7 @@ class _NotePageState extends State<NotePage> {
       if (!done && text != null) {
         // a note with nothing left in it goes
         if (text.trim().isEmpty && (base != null || notes.draft(id) != null)) {
-          notes.bin(id, base: base);
+          notes.bin(id, base: base, to: to);
         } else {
           notes.flush();
         }

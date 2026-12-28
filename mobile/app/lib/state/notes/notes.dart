@@ -453,7 +453,8 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
   // ---- deleting ----
 
   /// Deletes [id]: at once, or when what was typed last is there, so that it can be brought back.
-  void bin(String id, {NoteBase? base}) {
+  /// [to] is where it stands.
+  void bin(String id, {NoteBase? base, String? to}) {
     // one that was emptied goes with the words it had
     final said = saidOf(_out[id]?.words ?? textOf(id) ?? '');
     notice = null;
@@ -464,6 +465,11 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
       gone = (id: id, title: said.title, how: Went.here);
       _keep(id);
       if (!_giveUp(id)) flush();
+    } else if (base != null && base.rev == 0) {
+      _out.binAnew(id, base, to: to ?? _notes[id]?.scope ?? '', box: _here);
+      gone = (id: id, title: said.title, how: Went.here);
+      _keep(id);
+      flush();
     } else if (base != null) {
       gone = (id: id, title: said.title, how: Went.here);
       unawaited(_delete(id, base.rev));
