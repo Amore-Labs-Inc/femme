@@ -3588,7 +3588,10 @@ async fn the_example_client_flow_works() {
     let server = tokio::spawn(crate::serve_on(listener, h.core.clone(), async move {
         let _ = stopped.await;
     }));
-    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/api-client.sh");
+    // built in: these tests also run where the folder they were built from is gone
+    let script = h.state.join("api-client.sh");
+    fs::write(&script, include_str!("../../../../examples/api-client.sh")).unwrap();
+    let script = script.to_str().unwrap();
     async fn client(script: &str, url: &str, key: &str, args: &[&str]) -> (i32, String) {
         let mut all = vec![script];
         all.extend(args);
