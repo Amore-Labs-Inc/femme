@@ -195,13 +195,15 @@ impl Dictation {
 
     /// Whether the server's process is gone; then the switch says why.
     fn ended(&mut self) -> bool {
-        if let Some(Ok(None)) = self.server.as_mut().map(|p| p.0.try_wait()) {
-            return false;
-        }
+        let code = match self.server.as_mut().map(|p| p.0.try_wait()) {
+            Some(Ok(None)) => return false,
+            Some(Ok(Some(status))) => status.code(),
+            _ => None,
+        };
         let log = std::fs::read_to_string(log_path()).unwrap_or_default();
         self.server = None;
         self.ready = false;
-        self.trouble = Some(why_not(&log));
+        self.trouble = Some(why_not(&log, code));
         true
     }
 
@@ -376,10 +378,12 @@ fn model_dir() -> Option<PathBuf> {
     Some(data.join("femme/duyu-small"))
 }
 
-/// Why the server's process ended, in the words of its log when it said so.
-fn why_not(log: &str) -> String {
+/// Why the server's process ended with `code`, in the words of its log when it said so.
+fn why_not(log: &str, code: Option<i32>) -> String {
     let why = match last(log, "femme: ") {
         Some(why) => why,
+        // setpriv found nothing to run
+        None if code == Some(127) => "Python 3 is not on this computer",
         None => {
             return format!(
                 "The speech model stopped. Switch Dictation off and on to try again; the log is {}",
@@ -453,8 +457,8 @@ mod tests {
         let log = "now: downloading, 2 of 56 MB\nnow: downloading, 4 of 56 MB\nUsing CPython\n";
         assert_eq!(last(log, "now: "), Some("downloading, 4 of 56 MB"));
         assert_eq!(last(log, "femme: "), None);
-        assert!(why_not(log).contains("the log is"));
-        let why = why_not("now: loading\nfemme: the disk is full\n");
+        assert!(why_not(log, Some(1)).contains("the log is"));
+        let why = why_not("now: loading\nfemme: the disk is full\n", Some(1));
         assert!(
             why.contains("did not start: the disk is full. Switch"),
             "{why}"
@@ -487,6 +491,15 @@ mod tests {
         assert_eq!(pid_of(r#"{"ok": true}"#), None);
         assert_eq!(pid_of("<html>"), None);
         assert!(!ours(None));
+    }
+
+    #[test]
+    fn no_python_is_said() {
+        let why = why_not(
+            "setpriv: failed to execute python3: No such file\n",
+            Some(127),
+        );
+        assert!(why.contains("Python 3 is not on this computer"), "{why}");
     }
 
     #[test]
