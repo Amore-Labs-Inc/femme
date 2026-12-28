@@ -1,7 +1,8 @@
 """FEMME dictation: Duyu-small (Turkish and English, on the CPU) behind one local HTTP endpoint.
 
 POST /transcribe with a 16 kHz mono wav as the body answers {"text": "..."}; GET /health answers
-{"ok": true} once the model is loaded. Started by install.py with the Python it set up, as one
+{"ok": true, "pid": ...} once the model is loaded: the pid tells FEMME that it is its own server
+that answers and not another program on the port. Started by install.py with the Python it set up, as one
 program: engine.py, then this.
 
   python -c <engine.py + server.py> <model dir> <port> <int8|q4|fp32> <tr|en|mix|auto>
@@ -55,7 +56,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self) -> None:
-        self.answer(200, {"ok": True})
+        self.answer(200, {"ok": True, "pid": os.getpid()})
 
     def do_POST(self) -> None:
         try:
@@ -68,8 +69,8 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-# The port is taken before the model is loaded and listened on after it: a port in use is said soon, and
-# nothing answers /health before the model can. A FEMME that is just closing gets 5 s to let go.
+# The port is taken before the model is loaded and listened on after it: a port in use is said soon,
+# and nothing answers /health before the model can. A FEMME that is just closing gets 5 s to let go.
 http = HTTPServer(("127.0.0.1", port), Handler, bind_and_activate=False)
 for left in range(10, -1, -1):
     try:

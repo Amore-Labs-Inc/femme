@@ -150,9 +150,9 @@ impl Dictation {
             let (mut quiet, mut written) = (Duration::ZERO, 0);
             loop {
                 cx.background_executor().timer(step).await;
-                let up = cx
-                    .background_spawn(async { curl(&["-f", "/health"]).is_ok() })
-                    .await;
+                let pid = this.read_with(cx, |t, _| t.server.as_ref().map(|p| p.0.id()));
+                let pid = pid.ok().flatten();
+                let up = cx.background_spawn(async move { ours(pid) }).await;
                 let log = std::fs::read_to_string(log_path()).unwrap_or_default();
                 quiet = if log.len() == written {
                     quiet + step
@@ -161,15 +161,9 @@ impl Dictation {
                 };
                 written = log.len();
                 let over = this.update(cx, |t, cx| {
-                    // the process first: when it is gone, whatever answered is another program
-                    let exited = t
-                        .server
-                        .as_mut()
-                        .is_none_or(|p| !matches!(p.0.try_wait(), Ok(None)));
+                    let exited = t.ended();
                     if exited {
-                        t.server = None;
                         t.now = None;
-                        t.trouble = Some(why_not(&log));
                     } else if up {
                         t.ready = true;
                         t.now = None;
@@ -195,8 +189,24 @@ impl Dictation {
         })
     }
 
+    /// Whether the server's process is gone; then the switch says why.
+    fn ended(&mut self) -> bool {
+        if let Some(Ok(None)) = self.server.as_mut().map(|p| p.0.try_wait()) {
+            return false;
+        }
+        let log = std::fs::read_to_string(log_path()).unwrap_or_default();
+        self.server = None;
+        self.ready = false;
+        self.trouble = Some(why_not(&log));
+        true
+    }
+
     /// Starts recording the microphone.
     pub fn record(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        // a server that died since is said before anything is spoken
+        if self.ready && self.ended() {
+            cx.notify();
+        }
         if let (false, Some(why)) = (self.ready, &self.trouble) {
             return Err(why.clone());
         }
@@ -229,19 +239,36 @@ impl Dictation {
     /// Ends the recording and resolves to what was said.
     pub fn finish(&mut self, cx: &mut Context<Self>) -> Task<Result<String, String>> {
         let rec = self.rec.take();
+        let pid = self.server.as_ref().map(|p| p.0.id());
         cx.notify();
         cx.background_spawn(async move {
             let (mut proc, wav) = rec.ok_or("nothing is being recorded")?;
             // SIGINT, not a kill: pw-record writes the length into the header as it ends
-            let pid = proc.0.id().to_string();
-            Command::new("kill").args(["-INT", &pid]).status().ok();
+            let id = proc.0.id().to_string();
+            Command::new("kill").args(["-INT", &id]).status().ok();
             proc.0.wait().ok();
-            let file = format!("@{}", wav.display());
-            let said = curl(&["--data-binary", &file, "/transcribe"]);
+            let said = if ours(pid) {
+                let file = format!("@{}", wav.display());
+                curl(&["--data-binary", &file, "/transcribe"])
+            } else {
+                Err("the speech model did not answer".into())
+            };
             std::fs::remove_file(&wav).ok();
             text_of(&said?)
         })
     }
+}
+
+/// Whether the server that answers is the process `pid` (python replaces itself, so the pid stays):
+/// another program on the port must not be taken for the model, nor be sent a recording.
+fn ours(pid: Option<u32>) -> bool {
+    let answer = curl(&["-f", "/health"]).unwrap_or_default();
+    pid.is_some() && pid == pid_of(&answer)
+}
+
+fn pid_of(health: &str) -> Option<u32> {
+    let v: serde_json::Value = serde_json::from_str(health).ok()?;
+    v["pid"].as_u64()?.try_into().ok()
 }
 
 /// One request to the server; the last argument is the path. Its body when the server answered.
@@ -309,15 +336,16 @@ fn model_dir() -> Option<PathBuf> {
 
 /// Why the server's process ended, in the words of its log when it said so.
 fn why_not(log: &str) -> String {
-    match last(log, "femme: ") {
-        Some(why) => format!(
-            "The speech model did not start: {why}. Switch Dictation off and on to try again."
-        ),
-        None => format!(
-            "The speech model did not start. Switch Dictation off and on to try again; the log is {}",
-            log_path().display()
-        ),
-    }
+    let why = match last(log, "femme: ") {
+        Some(why) => why,
+        None => {
+            return format!(
+                "The speech model stopped. Switch Dictation off and on to try again; the log is {}",
+                log_path().display()
+            )
+        }
+    };
+    format!("The speech model did not start: {why}. Switch Dictation off and on to try again.")
 }
 
 /// The last line the scripts wrote for the user after `mark`.
@@ -399,5 +427,14 @@ mod tests {
         assert_eq!(d.state(), State::Ready);
         d.on = false;
         assert_eq!(d.state(), State::Off);
+    }
+
+    #[test]
+    fn only_our_own_process_is_the_server() {
+        assert_eq!(pid_of(r#"{"ok": true, "pid": 4711}"#), Some(4711));
+        // Odesa's server, left behind by an older FEMME
+        assert_eq!(pid_of(r#"{"ok": true}"#), None);
+        assert_eq!(pid_of("<html>"), None);
+        assert!(!ours(None));
     }
 }
