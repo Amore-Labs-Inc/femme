@@ -104,6 +104,12 @@ abstract final class FemmeColors {
     darkColor: Color(0xFFFF9A9D),
   );
 
+  /// Words that say something is fine or was added (`work` is the mark).
+  static const goodC = CupertinoDynamicColor.withBrightness(
+    color: Color(0xFF0A7D45),
+    darkColor: Color(0xFF5FDCA0),
+  );
+
   /// The hair line round a soft shape, and between parts.
   static const lineC = CupertinoDynamicColor.withBrightness(
     color: Color(0xFFF6CDE6),
@@ -115,6 +121,37 @@ abstract final class FemmeColors {
     color: Color(0xFF8A5200),
     darkColor: Color(0xFFF2B544),
   );
+
+  /// Every colour for words with each ground it may be drawn on. The test reads this list and
+  /// measures each pair at 4.5 to 1 in both modes; it also fails when a colour above is in no
+  /// pair. To draw words on a ground that is not here, add the pair first.
+  static const words = <(String, CupertinoDynamicColor, CupertinoDynamicColor)>[
+    ('words on paper', inkC, paperC),
+    ('words on a chip or the bubble', inkC, panelC),
+    ('words on a block set into the paper', inkC, washC),
+    ('the greeting and a title on the desk', inkC, deskC),
+    ('the place one is at', inkC, placeC),
+    ('quiet words on paper', mutedC, paperC),
+    ('quiet words on a chip', mutedC, panelC),
+    ('quiet words on a page of lists', mutedC, washC),
+    ('quiet words on the desk', onDeskC, deskC),
+    ('a link on paper', linkC, paperC),
+    ('a link on a block', linkC, washC),
+    ('the arrow on send', onDeepC, deepC),
+    ('what failed, on paper', badC, paperC),
+    ('what failed, on a chip', badC, panelC),
+    ('what failed, on a block', badC, washC),
+    ('what is fine, on paper', goodC, paperC),
+    ('a warning on paper', warnTextC, paperC),
+    ('a warning on a page of lists', warnTextC, washC),
+  ];
+
+  /// What must stand out from the paper as a shape (3 to 1): a mark, a fill, the line of a box.
+  static const marks = <(String, Color, CupertinoDynamicColor)>[
+    ('what runs or is chosen', accent, paperC),
+    ('what failed', bad, paperC),
+    ('the send button on its box', deepC, paperC),
+  ];
 }
 
 CupertinoThemeData femmeTheme(Brightness? brightness) => CupertinoThemeData(
