@@ -158,8 +158,10 @@ A save to a deleted note with something new in it brings it back: somebody was s
 is a 409 with the note, which stays: it says something the user has not seen. Without `base_rev` it
 is deleted as it is. Deleting one that is deleted answers with it.
 
-Deleting only marks: the text stays in `femme.db`, and `restore` brings it back. After 30 days a deleted
-note is no longer listed, and still there. Retention does not touch notes.
+**A deleted note is not erased.** Deleting only marks it: its text stays in `femme.db` on the box, and
+`restore` brings it back. The 30 days of "recently deleted" are how long it is listed, not how long it is
+kept: after them its text is still there, and nothing removes it, retention neither. Only a note the box
+never had goes for good when it is deleted.
 
 No call under `/api/notes` is remembered by its op id: each is safe to send again.
 
