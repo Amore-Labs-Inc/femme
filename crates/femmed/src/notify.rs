@@ -1017,6 +1017,7 @@ pub(crate) mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
 
     #[test]
@@ -1176,16 +1177,56 @@ pub(crate) mod tests {
         (base, rx)
     }
 
+    /// A [`stub_by`] of this test: it ends with the test (each runs on a thread of its own).
+    struct Stub {
+        at: std::net::SocketAddr,
+        over: Arc<AtomicBool>,
+    }
+
+    impl Drop for Stub {
+        fn drop(&mut self) {
+            self.over.store(true, Ordering::SeqCst);
+            let _ = std::net::TcpStream::connect(self.at); // it waits for a caller
+        }
+    }
+
+    thread_local! {
+        static STUBS: std::cell::RefCell<Vec<Stub>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    #[test]
+    fn a_stub_ends_with_the_test_that_made_it() {
+        let here = stub_by(|_, _| None);
+        let there = std::thread::spawn(|| stub_by(|_, _| None)).join().unwrap();
+        let at = |base: &str| base["http://".len()..].trim_end_matches('/').to_owned();
+        let gone = || std::net::TcpStream::connect(at(&there)).is_err();
+        assert!((0..500).any(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            gone()
+        }));
+        assert!(std::net::TcpStream::connect(at(&here)).is_ok());
+    }
+
     /// An HTTP server on loopback: `answer` gets each request's first line and JSON body (null
     /// without one) and gives the status and text, or nothing to hang up without a word.
     pub(crate) fn stub_by(
         mut answer: impl FnMut(&str, &serde_json::Value) -> Option<(u16, String)> + Send + 'static,
     ) -> String {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}/", l.local_addr().unwrap());
+        let at = l.local_addr().unwrap();
+        let base = format!("http://{at}/");
+        let over = Arc::new(AtomicBool::new(false));
+        let stub = Stub {
+            at,
+            over: over.clone(),
+        };
+        STUBS.with_borrow_mut(|s| s.push(stub));
         std::thread::spawn(move || {
             for conn in l.incoming() {
                 let Ok(mut conn) = conn else { return };
+                if over.load(Ordering::SeqCst) {
+                    return;
+                }
                 let mut r = BufReader::new(conn.try_clone().unwrap());
                 let mut len = 0;
                 let mut first = String::new();
