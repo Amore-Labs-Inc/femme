@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Directory;
 
 import 'package:flutter/cupertino.dart';
 
@@ -6,6 +7,7 @@ import '../net/lifecycle.dart';
 import '../net/link.dart';
 import '../state/box_watch.dart';
 import '../state/links.dart';
+import '../state/notes/notes.dart';
 import '../state/org.dart';
 import '../state/push.dart';
 import '../state/pairing.dart';
@@ -22,8 +24,17 @@ import 'theme.dart';
 import 'widgets.dart';
 
 class FemmeApp extends StatefulWidget {
-  const FemmeApp({super.key, required this.prefs, this.links, this.link});
+  const FemmeApp({
+    super.key,
+    required this.prefs,
+    this.links,
+    this.link,
+    this.notesDir,
+  });
   final Prefs prefs;
+
+  /// Where the notes are kept; null when the phone gives no place.
+  final Directory? notesDir;
 
   /// The connection to use; a new [Link] when null (tests hand one that never dials).
   final Link? link;
@@ -44,6 +55,13 @@ class _FemmeAppState extends State<FemmeApp> {
   late final BoxWatch _boxWatch = BoxWatch(_link.req, _link.state);
   late final PushSync _push = PushSync(_link.req, _link.state, widget.prefs);
   late final OrgWatch _org = OrgWatch(_link);
+  late final Notes _notes = Notes(
+    _link,
+    dir: widget.notesDir,
+    host: () => widget.prefs.host,
+    epoch: () => _store.epoch,
+    linkState: _link.state,
+  );
   (String, String)? _connectedTo;
   final _nav = GlobalKey<NavigatorState>();
   StreamSubscription<DeepLink>? _links;
@@ -60,6 +78,7 @@ class _FemmeAppState extends State<FemmeApp> {
     _boxWatch;
     _push;
     _org;
+    _notes;
     PairInfo.load();
     widget.prefs.addListener(_onPrefs);
     _onPrefs();
@@ -111,6 +130,7 @@ class _FemmeAppState extends State<FemmeApp> {
       _org.reset();
       if (target == null) {
         _link.pause();
+        _notes.forget();
       } else {
         _link.connect(target.$1, target.$2);
       }
@@ -128,6 +148,7 @@ class _FemmeAppState extends State<FemmeApp> {
     _boxWatch.dispose();
     _push.dispose();
     _org.dispose();
+    _notes.dispose();
     _link.close();
     _store.dispose();
     super.dispose();
@@ -147,6 +168,7 @@ class _FemmeAppState extends State<FemmeApp> {
       boxWatch: _boxWatch,
       push: _push,
       org: _org,
+      notes: _notes,
       child: CupertinoApp(
         title: 'FEMME',
         debugShowCheckedModeBanner: false,

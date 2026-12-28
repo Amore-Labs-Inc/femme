@@ -1,0 +1,405 @@
+// The notes' pages over a made-up box: what is typed, ticked, deleted, and what comes from another
+// device while a finger is on the keys.
+import 'dart:io';
+
+import 'package:femme_mobile/state/notes/notes.dart';
+import 'package:femme_mobile/state/prefs.dart';
+import 'package:femme_mobile/ui/chat.dart';
+import 'package:femme_mobile/ui/femme.dart';
+import 'package:femme_mobile/ui/notes/editor.dart';
+import 'package:femme_mobile/ui/notes/notes_page.dart';
+import 'package:femme_mobile/ui/theme.dart';
+import 'package:flutter/cupertino.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'demo_fake.dart';
+import 'notes_fake.dart';
+
+const chat = 'chat:c1';
+
+class Stage {
+  Stage(this.t, this.box, this.notes);
+  final WidgetTester t;
+  final NotesBox box;
+  final Notes notes;
+
+  Future<void> wait([int ms = 600]) async {
+    for (var i = 0; i < 3; i++) {
+      await t.pump(Duration(milliseconds: ms ~/ 3));
+    }
+  }
+
+  Future<void> tap(String key) async {
+    await t.tap(find.byKey(ValueKey(key)));
+    await wait(900);
+  }
+
+  /// What the field has.
+  TextEditingValue get value =>
+      t.widget<NoteField>(find.byType(NoteField)).controller.value;
+  String get text => value.text;
+
+  /// What the keyboard believes the field has.
+  TextEditingValue get remote {
+    final told = t.testTextInput.editingState;
+    if (!identical(told, _told)) {
+      _told = told;
+      _keyboard = TextEditingValue.fromJSON(told!);
+    }
+    return _keyboard;
+  }
+
+  Map<String, dynamic>? _told;
+  TextEditingValue _keyboard = TextEditingValue.empty;
+
+  /// The keyboard puts [words] where it believes the cursor is.
+  Future<void> key(String words, {TextEditingValue? over}) async {
+    final v = over ?? remote;
+    final s = v.selection;
+    _keyboard = TextEditingValue(
+      text: v.text.replaceRange(s.start, s.end, words),
+      selection: TextSelection.collapsed(offset: s.start + words.length),
+    );
+    t.testTextInput.updateEditingValue(_keyboard);
+    await t.pump();
+  }
+
+  Future<void> type(String words) async {
+    for (final c in words.characters) {
+      await key(c);
+    }
+  }
+
+  /// Marks the words from [from] to [to], or puts the cursor there.
+  Future<void> select(int from, [int? to]) async {
+    t.widget<NoteField>(find.byType(NoteField)).controller.selection =
+        TextSelection(baseOffset: from, extentOffset: to ?? from);
+    await t.pump();
+  }
+}
+
+void main() {
+  void run(
+    String what,
+    Future<void> Function(Stage) body, {
+    NotesBox Function()? box,
+    double wide = 393,
+    double text = 1,
+    Widget Function(Notes)? home,
+  }) => testWidgets(what, (t) async {
+    t.view
+      ..devicePixelRatio = 1
+      ..physicalSize = Size(wide, 852);
+    t.platformDispatcher.textScaleFactorTestValue = text;
+    addTearDown(t.view.reset);
+    addTearDown(t.platformDispatcher.clearAllTestValues);
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await Prefs.load();
+    final b = box?.call() ?? NotesBox();
+    final dir = Directory.systemTemp.createTempSync('femme-notes');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final notes = Notes(b, dir: dir, linkState: b.line);
+    final m = made(quiet: true);
+    await t.pumpWidget(
+      Femme(
+        store: m.store,
+        link: m.link,
+        prefs: prefs,
+        org: m.org,
+        notes: notes,
+        child: CupertinoApp(
+          theme: femmeTheme(Brightness.light),
+          home: home?.call(notes) ?? NotesPage(notes: notes, sid: 'c1'),
+        ),
+      ),
+    );
+    final s = Stage(t, b, notes);
+    await s.wait();
+    await body(s);
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 2));
+    notes.dispose();
+    m.org.dispose();
+    m.store.dispose();
+    await t.pump(const Duration(seconds: 2));
+  });
+
+  NotesBox one(String body) => NotesBox()..put('n1', chat, body);
+
+  run('a chat without notes: the first letter makes one', (s) async {
+    await s.tap('notes-first');
+    await s.wait(3000);
+    expect(s.box.notes, isEmpty, reason: 'looking makes no note');
+    await s.type('Süt\n[] ılık İçecek\nağ');
+    expect(s.box.notes, isEmpty, reason: 'not a call for each letter');
+    await s.wait();
+    expect(s.box.texts, ['Süt\n- [ ] ılık İçecek\n- [ ] ağ']);
+    expect(s.remote.text, s.text, reason: 'the keyboard knows it all');
+    await s.t.pageBack();
+    await s.wait(900);
+    expect(find.text('Süt'), findsOneWidget);
+    expect(find.text('0/2'), findsOneWidget);
+    expect(s.box.calls.where((c) => c.startsWith('POST')), hasLength(1));
+  });
+
+  run('a tick takes a tap without the keyboard', (s) async {
+    await s.tap('note-n1');
+    final field = s.t.getTopLeft(find.byType(NoteField));
+    final e = s.t.state<EditableTextState>(find.byType(EditableText));
+    Offset row(int at) {
+      final r = e.renderEditable;
+      final caret = r.getLocalRectForCaret(TextPosition(offset: at));
+      return Offset(field.dx + 26, r.localToGlobal(caret.center).dy);
+    }
+
+    await s.t.tapAt(row(8));
+    await s.wait();
+    expect(s.box.texts, ['T\n- [x] milk\n- [ ] eggs']);
+    expect(s.t.testTextInput.isVisible, isFalse);
+    await s.t.tapAt(row(19));
+    await s.wait();
+    expect(s.box.texts, ['T\n- [x] milk\n- [x] eggs']);
+  }, box: () => one('T\n- [ ] milk\n- [ ] eggs'));
+
+  run('ticks can be reached without seeing them', (s) async {
+    await s.tap('note-n1');
+    s.t.semantics.tap(find.semantics.byLabel('milk'));
+    await s.wait();
+    expect(s.box.texts, ['T\n- [x] milk']);
+  }, box: () => one('T\n- [ ] milk'));
+
+  run('another device writes in the note on show', (s) async {
+    await s.tap('note-n1');
+    await s.t.tap(find.byType(NoteField));
+    await s.wait();
+    await s.select(s.text.length);
+    s.box.put('n1', chat, 'T\nbread\nmilk');
+    await s.wait();
+    expect(s.text, 'T\nbread\nmilk');
+    expect(s.value.selection.extentOffset, s.text.length);
+    await s.key('!');
+    await s.wait();
+    expect(s.box.texts, ['T\nbread\nmilk!']);
+    // both at once: the box's merge comes back into the note
+    s.box.isOnline = false;
+    await s.key('?');
+    s.box
+      ..put('n1', chat, 'phone')
+      ..isOnline = true;
+    await s.wait(5000);
+    expect(s.text, 'phone\nT\nbread\nmilk!?');
+    expect(s.box.texts, [s.text]);
+  }, box: () => one('T\nmilk'));
+
+  run('a letter on its way when other words come in keeps both', (s) async {
+    await s.tap('note-n1');
+    await s.t.tap(find.byType(NoteField));
+    await s.wait();
+    await s.select(s.text.length);
+    final was = s.value;
+    s.box.put('n1', chat, 'T\nbread\nmilk');
+    await s.wait();
+    expect(s.text, 'T\nbread\nmilk');
+    // the keyboard had not heard of the bread yet
+    await s.key('s', over: was);
+    expect(s.text, 'T\nbread\nmilks');
+    await s.wait();
+    expect(s.box.texts, ['T\nbread\nmilks']);
+  }, box: () => one('T\nmilk'));
+
+  run('nothing is changed under a word that is being composed', (s) async {
+    await s.tap('note-n1');
+    await s.t.tap(find.byType(NoteField));
+    await s.wait();
+    const composing = TextEditingValue(
+      text: 'T\nmil',
+      selection: TextSelection.collapsed(offset: 5),
+      composing: TextRange(start: 2, end: 5),
+    );
+    s.t.testTextInput.updateEditingValue(composing);
+    await s.wait();
+    expect(s.box.texts, ['T\nmil']);
+    s.box.put('n1', chat, 'T\nbread\nmil');
+    await s.wait();
+    expect(s.text, 'T\nmil');
+    // the word ends with a letter: it is merged at the box, and nothing is gone
+    s.t.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: 'T\nmilk',
+        selection: TextSelection.collapsed(offset: 6),
+      ),
+    );
+    await s.wait();
+    expect(s.box.merges, 1);
+    expect(s.text, contains('bread'));
+    expect(s.text, contains('milk'));
+    // or without one: then the other words simply come in
+    s.t.testTextInput.updateEditingValue(
+      s.value.copyWith(composing: TextRange(start: 0, end: s.text.length)),
+    );
+    await s.t.pump();
+    s.box.put('n1', chat, 'new');
+    await s.wait();
+    s.t.testTextInput.updateEditingValue(
+      s.value.copyWith(composing: TextRange.empty),
+    );
+    await s.wait();
+    expect(s.text, 'new');
+  }, box: () => one('T'));
+
+  run('the way back: letters, a button, and never into other words', (s) async {
+    await s.tap('note-n1');
+    await s.t.tap(find.byType(NoteField));
+    await s.wait();
+    await s.select(1);
+    await s.type('ea');
+    await s.tap('note-check');
+    expect(s.text, '- [ ] Tea');
+    await s.tap('note-undo');
+    expect(s.text, 'Tea');
+    await s.tap('note-undo');
+    expect(s.text, 'T');
+    await s.wait();
+    expect(s.box.texts, ['T']);
+    await s.type('o');
+    await s.wait();
+    s.box.put('n1', chat, 'To\nphone');
+    await s.wait();
+    await s.tap('note-undo');
+    expect(s.text, 'To\nphone', reason: 'nothing to take back');
+  }, box: () => one('T'));
+
+  run('a long text is pasted whole', (s) async {
+    final long = List.generate(3000, (i) => 'satır $i ğüşıöç').join('\n');
+    await s.tap('notes-first');
+    await s.key(long);
+    await s.wait();
+    expect(s.box.texts.single == long, isTrue);
+  });
+
+  run('deleted, and brought back from the list', (s) async {
+    await s.tap('note-n1');
+    await s.tap('note-delete');
+    expect(s.box.texts, isEmpty);
+    expect(find.textContaining('Deleted “Lisbon”'), findsOneWidget);
+    await s.tap('notes-undo');
+    expect(s.box.texts, ['Lisbon\nx']);
+    expect(find.text('Lisbon'), findsOneWidget);
+    // one that is emptied and left goes by itself
+    await s.tap('note-n1');
+    await s.t.enterText(find.byType(EditableText), '');
+    await s.t.pageBack();
+    await s.wait(900);
+    expect(s.box.texts, isEmpty);
+  }, box: () => one('Lisbon\nx'));
+
+  run('recently deleted, at the foot of all notes', (s) async {
+    await s.tap('note-n1');
+    await s.tap('note-delete');
+    await s.t.tap(find.text('All notes'));
+    await s.wait();
+    await s.tap('notes-deleted');
+    await s.tap('deleted-n1');
+    await s.t.tap(find.text('Bring back').last);
+    await s.wait();
+    expect(s.box.texts, ['Lisbon\nx']);
+    expect(find.text('Nothing was deleted lately.'), findsOneWidget);
+    await s.wait(4000);
+  }, box: () => one('Lisbon\nx'));
+
+  run('deleted on another device while it is on show', (s) async {
+    await s.tap('note-n1');
+    s.box.mark('n1', true);
+    await s.wait(1200);
+    expect(find.byType(NoteField), findsNothing);
+    expect(find.textContaining('deleted on another device'), findsOneWidget);
+  }, box: () => one('Lisbon'));
+
+  run('without a connection it says where the words are', (s) async {
+    s.box.isOnline = false;
+    await s.tap('notes-first');
+    await s.type('süt');
+    await s.wait();
+    expect(
+      find.textContaining('Kept on this phone, not sent yet'),
+      findsOneWidget,
+    );
+    await s.t.pageBack();
+    await s.wait(900);
+    expect(find.textContaining('not sent yet'), findsWidgets);
+    s.box.isOnline = true;
+    await s.wait(5000);
+    expect(s.box.texts, ['süt']);
+    expect(find.textContaining('not sent yet'), findsNothing);
+  });
+
+  run(
+    'a worker shows its manager’s notes apart, all are searched',
+    (s) async {
+      expect(find.text('Manager notes · Desk'), findsOneWidget);
+      expect(find.text('Plan'), findsOneWidget);
+      expect(find.text('Elsewhere'), findsNothing);
+      await s.t.tap(find.text('All notes'));
+      await s.wait();
+      expect(find.text('Elsewhere'), findsOneWidget);
+      await s.t.enterText(find.byType(CupertinoSearchTextField), 'degisik');
+      await s.wait();
+      expect(find.text('Elsewhere'), findsOneWidget);
+      expect(find.text('Plan'), findsNothing);
+      await s.tap('note-n3');
+      expect(find.text('Other chat'), findsOneWidget, reason: 'whose it is');
+    },
+    box: () =>
+        NotesBox(
+            manager: 'org:desk',
+            names: {'org:desk': 'Desk', 'chat:c3': 'Other chat'},
+          )
+          ..put('n1', chat, 'Own')
+          ..put('n2', 'org:desk', 'Plan')
+          ..put('n3', 'chat:c3', 'Elsewhere\nDeğişik'),
+  );
+
+  run('a phone that gives no place says so', (s) async {
+    final notes = Notes(s.box);
+    addTearDown(notes.dispose);
+    notes.typed(Notes.newId(), to: chat, text: 'T');
+    expect(notes.notKept, isNotNull);
+    await s.wait();
+    expect((s.box.texts.single, notes.notKept), ('T', null));
+  });
+
+  run(
+    '320 wide with large text nothing runs over',
+    (s) async {
+      await s.t.tap(find.text('All notes'));
+      await s.wait();
+      await s.tap('note-n1');
+      await s.t.tap(find.byType(NoteField));
+      await s.wait();
+      expect(find.byKey(const ValueKey('note-bold')), findsOneWidget);
+      await s.tap('note-away');
+      await s.tap('note-delete');
+      expect(find.byKey(const ValueKey('notes-undo')), findsOneWidget);
+    },
+    wide: 320,
+    text: 2,
+    box: () => one('A rather long title for a note\n- [ ] a\n  - [x] b'),
+  );
+
+  Widget chatPage(Notes _) => ChatScreen(sid: chatId(1));
+  run('the way in is in the chat’s header', (s) async {
+    await s.tap('chat-notes');
+    expect(find.byType(NotesPage), findsOneWidget);
+  }, home: chatPage);
+
+  run(
+    'a box from before notes: no way in, no error',
+    (s) async {
+      expect(find.byKey(const ValueKey('chat-notes')), findsNothing);
+      expect(find.byType(ChatScreen), findsOneWidget);
+    },
+    home: chatPage,
+    box: () => NotesBox()..old = true,
+  );
+}

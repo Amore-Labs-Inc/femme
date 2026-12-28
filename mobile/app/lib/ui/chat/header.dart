@@ -11,6 +11,7 @@ import '../../state/chat.dart';
 import '../femme.dart';
 import '../files.dart';
 import '../new_chat.dart';
+import '../notes/notes_page.dart';
 import '../session_info.dart';
 import '../terminal.dart';
 import '../theme.dart';
@@ -45,16 +46,22 @@ ObstructingPreferredSizeWidget chatNavBar(BuildContext context, String sid) {
         ),
       ),
     ),
-    trailing: Semantics(
-      label: 'more actions',
-      button: true,
-      excludeSemantics: true,
-      child: CupertinoButton(
-        padding: EdgeInsets.zero,
-        minimumSize: const Size(44, 44),
-        onPressed: () => showChatMenu(context, sid),
-        child: const Icon(CupertinoIcons.ellipsis_circle),
-      ),
+    trailing: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        NotesButton(sid: sid),
+        Semantics(
+          label: 'more actions',
+          button: true,
+          excludeSemantics: true,
+          child: CupertinoButton(
+            padding: EdgeInsets.zero,
+            minimumSize: const Size(44, 44),
+            onPressed: () => showChatMenu(context, sid),
+            child: const Icon(CupertinoIcons.ellipsis_circle),
+          ),
+        ),
+      ],
     ),
   );
 }

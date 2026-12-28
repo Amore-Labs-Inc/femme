@@ -53,11 +53,16 @@ class _MeTabState extends State<MeTab> {
   }
 
   Future<void> _forget() async {
-    final prefs = Femme.of(context).prefs;
+    final f = Femme.of(context);
+    final prefs = f.prefs;
+    final unsent = f.notes?.unsent ?? 0;
     final ok = await confirmAction(
       context,
       title: 'Forget this box?',
-      message: 'The phone disconnects. Pair again with a new code from `femmed pair`.',
+      message:
+          'The phone disconnects. Pair again with a new code from `femmed pair`.'
+          '${unsent == 0 ? '' : ' ${unsent == 1 ? 'A note is' : '$unsent notes are'} not at the box yet: '
+                    'kept on this phone, and sent when it is paired with this box again.'}',
       action: 'Forget',
     );
     if (ok && mounted) {

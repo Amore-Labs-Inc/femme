@@ -48,6 +48,7 @@ dependencies:
   flutter_svg: ^2.3.2
   flutter_highlight: ^0.7.0
   connectivity_plus: ^7.3.2
+  path_provider: ^2.1.6
   flutter_secure_storage: ^11.2.0
   gal: ^2.3.3
   pasteboard: ^0.6.0
