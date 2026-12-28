@@ -191,6 +191,35 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   tasks, the permission mode (tap cycles).
 - Swipe from the right edge: Files. Swipe from the left edge: back to the list. Rotate: Terminal.
 
+### 2b. Notes
+The user's own notes (`docs/notes.md`), the same as on the desktop. No agent sees them.
+- **The way in** is one small icon in a chat's header, left of the `…`. It is there only on a box that
+  knows notes; an older one shows nothing and no error.
+- **The page** has a switch, `This chat` and `All notes`. A chat's own notes come first and, under a
+  head of their own (`Manager notes · <name>`, with its own `+`), its manager's. All notes has the search
+  (in any case, with or without Turkish dots) and at its foot `Recently deleted`, those of the last 30
+  days. A row says the title, when it changed (or `not sent yet`), whose it is in All notes, the next
+  line, and `2/4` for its ticks.
+- **A note** is one text field that holds the note's Markdown. The marks of a list, a heading and the
+  title are never shown; those around bold, italic, code and links only while the cursor is among them.
+  Ticks, dots and numbers stand in a column left of the words. A tick takes a tap with the keyboard up or
+  not; a link opens while the note is only read. Over the keyboard: checklist, bullets, heading, bold,
+  undo, keyboard away. Enter goes on with a list and ends it on an empty line; Backspace at the start of
+  a line takes its mark, or one step in, away.
+- **No word goes without a word.** Each letter is in a file on the phone (one per note, app support
+  folder) before anything else happens with it. It is sent 0.4 s after the last one, when the app leaves
+  the screen, and when the link is back; a failed send is tried again after 4 s, then ever later up to a
+  minute. After an answer that was lost the phone looks at what the box has first. What is not at the
+  box says so in the note and in the list, and so does a phone that has no room.
+- **Two devices**: the box merges, and the result comes into the open note with the cursor among the same
+  words. While the keyboard is composing a word nothing is changed under it. A letter the keyboard sent
+  before it heard of the change is put into the new text. Undo does not go back over other words.
+- **Deleting** asks nothing and offers `Bring back`. A note with words the box does not have yet goes once
+  it has them; one that says something new from another device stays, and the phone says so. An emptied
+  note is not saved over its words: once it is left it goes with them.
+- **Offline**: the phone keeps a copy of all notes (`changes?since=`), so they open and are searched
+  without a connection. `Forget this box` takes the copy away; what was never sent stays, for that box only.
+
 ### 3. Terminal
 - Full-screen, landscape by default, the holder's screen (`Open{Mode::Pty}` rows), 16 px mono,
   pinch to zoom. A key bar: `Esc Tab ↑ ↓ ← → ^C ⏎`, and a text field that sends on return. Read-mostly:
