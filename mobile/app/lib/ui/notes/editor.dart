@@ -338,10 +338,14 @@ class _Ticks extends CustomPainter {
             textScaler: scaler,
             textDirection: TextDirection.ltr,
           )..layout();
-          p.paint(
-            canvas,
-            Offset(r.right - p.width, r.center.dy - p.height / 2),
-          );
+          // a long number is drawn smaller: past the edge its first digits would be cut
+          final fits = math.min(1.0, (r.right - 3) / p.width);
+          canvas
+            ..save()
+            ..translate(r.right, r.center.dy)
+            ..scale(fits);
+          p.paint(canvas, Offset(-p.width, -p.height / 2));
+          canvas.restore();
           p.dispose();
       }
     }
