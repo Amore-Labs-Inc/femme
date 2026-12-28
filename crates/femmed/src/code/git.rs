@@ -80,9 +80,11 @@ fn without_filters(out: &[u8]) -> Vec<(OsString, &'static str)> {
         Some(rest[..end].to_vec())
     };
     let mut names: Vec<Vec<u8>> = words
-        .chunks_exact(2)
-        .filter(|w| matches!(w[0], b"local" | b"worktree"))
-        .filter_map(|w| name(w[1]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .filter(|[scope, _]| matches!(*scope, b"local" | b"worktree"))
+        .filter_map(|[_, key]| name(key))
         .collect();
     names.sort_unstable();
     names.dedup();
