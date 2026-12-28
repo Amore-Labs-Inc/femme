@@ -431,9 +431,9 @@ impl Builder {
                     let to = self.cur.text.len();
                     // The words carry the link style already (it was on while they were read).
                     // Show where the link goes unless the words are the address.
-                    // A file on the box opens beside the chat: its long address says nothing more.
+                    // A file's address too: the box may not have it, and then this is all there is.
                     let code = link_of_address(&url).filter(|_| !opens(&url));
-                    if code.is_none() && !url.is_empty() && self.cur.text[from..] != url {
+                    if !url.is_empty() && self.cur.text[from..] != url {
                         let style = Style {
                             dim: true,
                             ..self.style()
@@ -696,7 +696,9 @@ mod tests {
             ]
         );
         // The others still say where they go.
-        assert!(p.text.contains("a b (javascript:alert(1)) c d (#top)"));
+        assert!(p
+            .text
+            .contains("a (file:///etc/passwd) b (javascript:alert(1)) c (./README.md)"));
         assert!(!opens("") && !opens("http:/x") && !opens("é"));
     }
 
@@ -712,6 +714,8 @@ mod tests {
         );
         // In a link the link's own address counts, once.
         let p = only_paragraph("[`a.rs`](https://x.example) [`b.rs`](file:///w/b.rs)");
+        // where the file is stays to be read, whether the box has it or not
+        assert!(p.text.ends_with("b.rs (file:///w/b.rs)"), "{}", p.text);
         assert_eq!(
             links_of(&p),
             [
