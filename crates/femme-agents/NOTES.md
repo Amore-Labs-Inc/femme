@@ -475,15 +475,15 @@ the flag (FEMME's chats run without permission prompts) and still maps a request
   stands behind the arguments and the user's text, which a shell line cannot take apart safely.
 - The tools a chat has in our mode, by its own list (the same on `gemini-4-neon-high` and `-xhigh`):
   - kept by a manager: `read_file`, `search_web`, `run_command`, `manage_task`, `ask_question`,
-    `update_steps`, `schedule`;
+    `update_steps`;
   - change files: `write_file`, `edit_file`. No move, delete, notebook or many-files tool;
   - start or steer agents: `invoke_subagent`, `define_subagent`, `manage_subagents`, `send_message`,
-    `swarm`, `run_workflow`. The hook docs leave out the last two and `update_steps`.
+    `swarm`, `run_workflow`; and `schedule`, below. The hook docs leave out the last two and `update_steps`.
   All but `ask_question` were called once with the hook in place, and did what the list says. MCP
   tools (`call_mcp_tool`, `mcp_*`) are refused too; this box's agy has none.
-- `schedule` starts no agent of its own: with a one-shot timer of 12 s the turn stayed open until it
-  fired, and its prompt ran in the same session, where the hook refused its edit (tried twice; a
-  recurring one was not tried).
+- `schedule` runs prompts by itself, in the same session. A one-shot timer of 12 s and a recurring job
+  keep the turn open (the recurring one for good); with `IsDaemon` the turn ends and the job goes on
+  running its prompt outside any turn, once a minute in the trial. So a manager does not have it.
 - It fails open, as the docs say: with a hook that exits 1, or sleeps past its `timeout` (5 s), the
   edit goes through, about 5 s late in the second case. Neither hangs the turn. Hence a bare `echo`.
 - A running chat picks the file up at its next tool call, also when `.agents/` was not there when it

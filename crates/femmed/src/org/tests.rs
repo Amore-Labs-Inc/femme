@@ -306,6 +306,7 @@ fn every_seat_has_the_hook_that_refuses_what_a_manager_may_not_use() {
         "manage_subagents",
         "send_message",
         "swarm",
+        "schedule",
         "run_workflow",
         "delete_file",
         "notebook_edit",

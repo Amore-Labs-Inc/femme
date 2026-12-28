@@ -361,13 +361,13 @@ fn qwen_settings() -> serde_json::Value {
 }
 
 /// What a manager keeps on Antigravity (agy 1.6.4; its whole list is in femme-agents' NOTES.md).
-/// A tool agy adds later is refused until it is named here.
-pub(super) const ANTIGRAVITY_TOOLS: [&str; 7] = [
+/// A tool agy adds later is refused until it is named here. `schedule` is not here: its prompts run
+/// by themselves, after the turn has ended.
+pub(super) const ANTIGRAVITY_TOOLS: [&str; 6] = [
     "ask_question",
     "manage_task",
     "read_file",
     "run_command",
-    "schedule",
     "search_web",
     "update_steps",
 ];
