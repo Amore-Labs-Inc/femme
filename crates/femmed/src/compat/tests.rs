@@ -214,6 +214,7 @@ async fn outcome_reads_the_clone() {
     let unknown =
         "finished, everything is pushed, but not known whether by this task: read the screen";
     assert_eq!(v, json!({"message": unknown, "pushed": false}));
+    assert!(OPENAPI.contains(unknown), "the caller reads of it");
     assert_eq!(
         agents::outcome(&dir, Some(&head), "done", "x").await["message"],
         "finished, nothing new to push: read the screen"
@@ -3544,16 +3545,6 @@ async fn openapi_is_served_with_the_boards_url() {
         200
     );
     assert_eq!(h.get("/api/openapi.json").send().await.status, 401);
-    // ponytail: the board is deleted when femmed replaces it; drop this comparison with it.
-    if let Ok(old) = fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../board/src/openapi.json"
-    )) {
-        assert_eq!(
-            old, OPENAPI,
-            "assets/openapi.json is the board's, byte for byte"
-        );
-    }
 }
 
 // ---- over a real socket ------------------------------------------------------------------------

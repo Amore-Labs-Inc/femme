@@ -23,7 +23,7 @@
         "properties": {
           "pane_id": { "type": "string", "description": "The terminal Claude runs in; the id for /api/terminals/{pane_id}/input.", "example": "instinct~w9:p1" },
           "status": { "type": "string", "enum": ["working", "idle", "done", "blocked", "unknown"], "description": "working: busy. idle or done: finished its turn, see `message` and `screen`. blocked: waiting for an answer (a yes/no, a choice): read `screen` and answer through /input." },
-          "message": { "type": "string", "nullable": true, "description": "null while working. Once stopped: `changes created and pushed to <repo>` when the clone is clean, on its remote branch and moved since the task was sent; `finished, nothing new to push: read the screen`; `changes ready, not pushed to <branch>: read the report, then POST /api/agents/<name>/push or /discard` when the tree has changes or commits not on the remote (the normal end of a task);`waiting for an answer: read the screen` when blocked; `finished: read the screen` for a session without a repo.", "example": "changes created and pushed to example-repo" },
+          "message": { "type": "string", "nullable": true, "description": "null while working. Once stopped: `changes created and pushed to <repo>` when the clone is clean, on its remote branch and moved since the task was sent; `finished, nothing new to push: read the screen`; `finished, everything is pushed, but not known whether by this task: read the screen` when the box lost track of where the clone was when the task was sent (it restarted since); `changes ready, not pushed to <branch>: read the report, then POST /api/agents/<name>/push or /discard` when the tree has changes or commits not on the remote (the normal end of a task);`waiting for an answer: read the screen` when blocked; `finished: read the screen` for a session without a repo.", "example": "changes created and pushed to example-repo" },
           "pushed": { "type": "boolean", "description": "true exactly when `message` reports a push.", "example": true },
           "commit": { "type": "string", "description": "The pushed HEAD, only when `pushed` is true.", "example": "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0" },
           "report": { "type": "string", "nullable": true, "description": "Claude's own report of the last task, written when it finished (null until then, and while a new task runs), for a reader who is not a programmer: line 1 what the change does for them, then up to five short bullets: what they will notice or can now do, what was checked, what is left open or needs their decision. No file names, no code. Show it to the owner as is.", "example": "The site now tells the load balancer it is alive.\n- A new address answers \"ok\" whenever the site is up\n- Checked: the whole test suite passes\n- Nothing is live yet: say push or discard" },
@@ -115,7 +115,8 @@
           "400": { "description": "The session has no repo (opened without `repo`).", "content": { "application/json": { "example": { "error": "this session has no repo" } } } },
           "401": { "$ref": "#/components/responses/401" },
           "404": { "$ref": "#/components/responses/404" },
-          "409": { "description": "Claude cannot take a message now (blocked on a question, or still working): read `screen`.", "content": { "application/json": { "example": { "error": "agent_not_ready", "pane_id": "instinct~w9:p1" } } } }
+          "409": { "description": "Claude cannot take a message now (blocked on a question, or still working): read `screen`.", "content": { "application/json": { "example": { "error": "agent_not_ready", "pane_id": "instinct~w9:p1" } } } },
+          "500": { "description": "Git gave no answer about the clone within 10 s. Nothing was sent." }
         }
       }
     },
@@ -131,7 +132,8 @@
           "400": { "description": "The session has no repo.", "content": { "application/json": { "example": { "error": "this session has no repo" } } } },
           "401": { "$ref": "#/components/responses/401" },
           "404": { "$ref": "#/components/responses/404" },
-          "409": { "description": "Claude cannot take a message now: read `screen`.", "content": { "application/json": { "example": { "error": "agent_not_ready", "pane_id": "instinct~w9:p1" } } } }
+          "409": { "description": "Claude cannot take a message now: read `screen`.", "content": { "application/json": { "example": { "error": "agent_not_ready", "pane_id": "instinct~w9:p1" } } } },
+          "500": { "description": "Git gave no answer about the clone within 10 s. Nothing was sent." }
         }
       }
     },
