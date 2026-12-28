@@ -708,8 +708,8 @@ impl Composer {
             match state {
                 State::Off | State::Recording => {}
                 State::Loading => {
-                    let line = "dictation: the speech model is still loading";
-                    self.notice(sid, line.into(), cx);
+                    let line = d.read(cx).not_yet();
+                    self.notice(sid, line, cx);
                 }
                 State::Ready => match d.update(cx, |d, cx| d.record(cx)) {
                     Ok(()) => {

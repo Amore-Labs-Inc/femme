@@ -507,8 +507,8 @@ Keep it current: when your module's public API changes, edit your section in the
   on Hugging Face (Apache License 2.0) at a pinned revision, each checked by SHA-256, and a Python
   of its own with pinned packages, made with `uv`, or with Python 3.12 to 3.14 where there is no
   `uv` (`desktop/src/dictation/install.py`). No code is taken from there: the engine is
-  `desktop/src/dictation/engine.py`. Until it is ready the row's tooltip says what goes on
-  ("downloading the speech model, 34 of 56 MB"). When it cannot start, a red dot, the tooltip and
+  `desktop/src/dictation/engine.py`. Until it is ready the row's tooltip and Ctrl+Alt say what goes
+  on ("downloading the speech model, 34 of 56 MB"). When it cannot start, a red dot, the tooltip and
   Ctrl+Alt say why; switching off and on starts clean. When the switch was left on, that download
   starts by itself with FEMME. The model is served by `desktop/src/dictation/server.py` on
   `127.0.0.1`, on whatever port is free (a line in its log says which), so another FEMME or a server

@@ -117,6 +117,12 @@ impl Dictation {
         self.now.as_deref()
     }
 
+    /// What Ctrl+Alt says while the model is not ready.
+    pub fn not_yet(&self) -> String {
+        let now = self.now().unwrap_or("loading the speech model");
+        format!("dictation is not ready yet: {now}")
+    }
+
     /// What Ctrl+Alt would do now.
     pub fn state(&self) -> State {
         match (self.on, self.at.is_some(), self.rec.is_some()) {
@@ -492,6 +498,11 @@ mod tests {
             loading: None,
         };
         assert_eq!(d.state(), State::Loading);
+        assert!(d.not_yet().ends_with("yet: loading the speech model"));
+        d.now = Some("downloading the speech model, 34 of 56 MB".into());
+        assert!(d
+            .not_yet()
+            .ends_with("yet: downloading the speech model, 34 of 56 MB"));
         // the composer then asks `record`, which answers with the trouble
         d.trouble = Some("no internet".into());
         assert_eq!(d.state(), State::Ready);
