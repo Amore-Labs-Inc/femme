@@ -409,7 +409,7 @@ mod new_api {
     // ---- finding 1 ----------------------------------------------------------------------------
 
     /// What waits for the handshake is visible, in the order it will go out, with the mode and the
-    /// time it was accepted.
+    /// time it was accepted. "Stop and send" stops the message before it, which goes out first.
     #[test]
     fn held_prompts_wait_for_the_handshake_and_are_listed() {
         let mut d = CodexDriver::new();
@@ -426,7 +426,7 @@ mod new_api {
         let got: Vec<(&str, PromptHow)> = held.iter().map(|h| (h.text.as_str(), h.how)).collect();
         assert_eq!(
             got,
-            [("b", PromptHow::InterruptThenSend), ("a", PromptHow::Queue)]
+            [("a", PromptHow::Queue), ("b", PromptHow::InterruptThenSend)]
         );
         assert!(held
             .iter()

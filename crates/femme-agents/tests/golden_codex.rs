@@ -470,13 +470,14 @@ fn steer_queue_and_interrupt() {
             json!({"id": w[0]["id"], "method": "turn/interrupt", "params": {"threadId": "t1", "turnId": "u1"}})
         ]
     );
-    feed(&mut d, &mut off, turn_started("u1"));
-    // running: Steer is turn/steer; if the turn ends first, the text runs as the next turn
-    d.prompt("c", PromptHow::Steer, &mut out).unwrap();
-    let w = written(&mut out);
-    assert_eq!(w[0]["method"], "turn/steer");
-    assert_eq!(w[0]["params"]["expectedTurnId"], "u1");
-    let (ev, _) = feed(&mut d, &mut off, turn_completed("u1", "interrupted"));
+    // that may have come before the turn began: it is said once more when it does
+    let (_, w) = feed(&mut d, &mut off, turn_started("u1"));
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert_eq!(w[0]["method"], "turn/interrupt");
+    // a Steer after the stop is not for the turn that is stopped: it runs after it
+    d.prompt("after", PromptHow::Steer, &mut out).unwrap();
+    assert!(written(&mut out).is_empty());
+    let (ev, w) = feed(&mut d, &mut off, turn_completed("u1", "interrupted"));
     assert!(matches!(
         ev[0],
         AgentEvent::TurnEnded {
@@ -484,6 +485,19 @@ fn steer_queue_and_interrupt() {
             ..
         }
     ));
+    assert_eq!(w[0]["params"]["input"][0]["text"], "after");
+    feed(
+        &mut d,
+        &mut off,
+        json!({"id": w[0]["id"], "result": {"turn": {"id": "u1b"}}}),
+    );
+    feed(&mut d, &mut off, turn_started("u1b"));
+    // running: Steer is turn/steer; if the turn ends first, the text runs as the next turn
+    d.prompt("c", PromptHow::Steer, &mut out).unwrap();
+    let w = written(&mut out);
+    assert_eq!(w[0]["method"], "turn/steer");
+    assert_eq!(w[0]["params"]["expectedTurnId"], "u1b");
+    feed(&mut d, &mut off, turn_completed("u1b", "completed"));
     let (_, w) = feed(
         &mut d,
         &mut off,

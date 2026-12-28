@@ -72,7 +72,7 @@ use femme_proto::rpc::{Answer, PromptHow};
 use femme_proto::state::{Agent, ItemKind, ItemStatus, Question, Usage};
 use serde_json::{json, Map, Value};
 
-use crate::common::{drop_held, held, hold, parse, preview, raw_text, set_status, Offsets};
+use crate::common::{drop_held, held, parse, preview, raw_text, set_status, Offsets, Stop};
 use crate::items::{self, body};
 use crate::{
     AgentEvent, AgentStatus, Attach, ChatgptTokens, Driver, DropReason, Error, HeldPrompt, Launch,
@@ -295,7 +295,8 @@ pub struct CodexDriver {
     /// compacts.
     used: Option<u64>,
     left: Option<u64>,
-    interrupt_wanted: bool,
+    /// The user's stop.
+    stop: Stop<()>,
     resolving: bool,
     want_limits: bool,
     queue: VecDeque<HeldPrompt>,
@@ -441,6 +442,9 @@ impl CodexDriver {
         } else if let Some(h) = self.retry.pop_front().or_else(|| self.queue.pop_front()) {
             self.running = Some((h.clone(), false));
             self.start_turn(&thread, h, out);
+            if self.stop == Stop::Front {
+                self.stop = Stop::Early(());
+            }
         }
     }
 
@@ -519,14 +523,31 @@ impl CodexDriver {
         }
     }
 
+    /// Stops the turn that runs or is on its way. An interrupt before `turn/started` may come too
+    /// early: it is said once more then.
+    fn stop_turn(&mut self, out: &mut Out) {
+        self.stop = if self.interrupt_now(out) && self.turn_running {
+            Stop::Told
+        } else {
+            Stop::Early(())
+        };
+    }
+
+    /// The thread is not there yet for the first prompt of the queue. One that waits for room in an
+    /// account may do so for hours: no stop is kept for it.
+    fn starting(&self) -> bool {
+        let other = self.waits || self.parked.is_some() || self.login.is_some();
+        let ahead = self.again.is_some() || !self.retry.is_empty();
+        (self.handshake || self.thread_id.is_none()) && !other && !ahead && !self.busy()
+    }
+
     fn learn_turn(&mut self, turn: &str, out: &mut Out) {
         if self.last_turn.as_deref() == Some(turn) {
             return; // a late response for a turn that already completed
         }
         self.turn_id = Some(turn.to_owned());
-        if self.interrupt_wanted {
-            self.interrupt_wanted = false;
-            self.interrupt_now(out);
+        if self.stop == Stop::Early(()) {
+            self.stop_turn(out);
         }
     }
 
@@ -611,6 +632,7 @@ impl CodexDriver {
                     self.turn_start_inflight = false;
                     self.compact_typed = None;
                     if !self.turn_running {
+                        self.stop = Stop::None;
                         self.running = None;
                     }
                     Self::notice(
@@ -1113,7 +1135,7 @@ impl CodexDriver {
             .or_else(|| self.turn_id.clone());
         self.turn_id = None;
         self.turn_running = false;
-        self.interrupt_wanted = false;
+        self.stop = Stop::None;
         self.flush(out);
     }
 
@@ -1406,7 +1428,9 @@ impl Driver for CodexDriver {
         let h = held(text, how);
         let ready = !self.handshake && self.thread_id.is_some();
         match how {
-            PromptHow::Steer if ready && self.turn_running && self.turn_id.is_some() => {
+            PromptHow::Steer
+                if ready && self.turn_running && self.turn_id.is_some() && !self.stop.holds() =>
+            {
                 let (thread, turn) = (
                     self.thread_id.clone().unwrap_or_default(),
                     self.turn_id.clone().unwrap_or_default(),
@@ -1417,7 +1441,10 @@ impl Driver for CodexDriver {
             }
             // but the turn of a `/compact` takes nothing: it is held for after it
             PromptHow::Steer
-                if ready && self.turn_start_inflight && self.compact_typed.is_none() =>
+                if ready
+                    && self.turn_start_inflight
+                    && self.compact_typed.is_none()
+                    && !self.stop.holds() =>
             {
                 // the turn id is not known yet; a second turn/start lands in the starting turn
                 let thread = self.thread_id.clone().unwrap_or_default();
@@ -1425,17 +1452,18 @@ impl Driver for CodexDriver {
                 return Ok(());
             }
             PromptHow::InterruptThenSend if self.busy() => {
-                if !self.interrupt_now(out) {
-                    self.interrupt_wanted = true;
-                }
-                hold(&mut self.queue, h);
+                self.stop_turn(out);
+                self.stop.hold(&mut self.queue, h, false);
             }
             // kept in the order they came
             _ if self.waits => self.queue.push_back(HeldPrompt {
                 how: PromptHow::Queue,
                 ..h
             }),
-            _ => hold(&mut self.queue, h),
+            _ => {
+                let starting = self.starting();
+                self.stop.hold(&mut self.queue, h, starting);
+            }
         }
         self.flush(out);
         self.resolve_thread(out);
@@ -1448,8 +1476,10 @@ impl Driver for CodexDriver {
         if self.exited {
             return Err(Error::State("codex has exited"));
         }
-        if self.busy() && !self.interrupt_now(out) {
-            self.interrupt_wanted = true;
+        if self.busy() {
+            self.stop_turn(out);
+        } else if self.starting() && !self.queue.is_empty() {
+            self.stop = Stop::Front;
         }
         Ok(())
     }
@@ -1575,6 +1605,7 @@ impl Driver for CodexDriver {
             }
         }
         self.waits = true;
+        self.stop = Stop::None;
     }
 
     fn waits(&self) -> bool {
@@ -1635,6 +1666,10 @@ impl Driver for CodexDriver {
         self.off.resume()
     }
 
+    fn stopping(&self) -> bool {
+        self.stop.holds()
+    }
+
     fn held_prompts(&self) -> Vec<HeldPrompt> {
         let waits = self.again.iter().chain(&self.retry).chain(&self.queue);
         waits.cloned().collect()
@@ -1674,7 +1709,7 @@ impl Driver for CodexDriver {
         self.turn_start_inflight = false;
         self.turn_id = None;
         self.handshake = false;
-        self.interrupt_wanted = false;
+        self.stop = Stop::None;
         // Prompts that never ran: first those already written whose reply never came (oldest id
         // first), then those still held back.
         for p in std::mem::take(&mut self.pending).into_values() {
