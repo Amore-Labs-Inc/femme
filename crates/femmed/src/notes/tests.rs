@@ -425,7 +425,7 @@ async fn what_makes_no_sense_is_refused() {
         (400, patch(json!({ "base_rev": 1 }))),
         (
             413,
-            patch(json!({ "body": "x", "base": long, "base_rev": 1 })),
+            patch(json!({ "body": "x", "base": long.repeat(2), "base_rev": 1 })),
         ),
         (
             404,
@@ -451,6 +451,21 @@ async fn what_makes_no_sense_is_refused() {
     assert_eq!(b.get(&format!("/{A}")).await["note"]["body"], "a");
     let most = json!({ "scope": here, "body": "x".repeat(TEXT_MAX) });
     assert_eq!(b.ask("POST", "", most).await.0, 200);
+}
+
+#[tokio::test]
+async fn a_note_merged_past_the_limit_can_still_be_made_shorter() {
+    let b = Box::new();
+    let sid = b.chat("work", None, None);
+    let made = b.make(A, ("chat", &sid.to_string()), "T").await;
+    let long = |c: &str| format!("T\n{}", c.repeat(TEXT_MAX - 2));
+    assert_eq!(b.save(A, &long("a"), &made, Some("T")).await.0, 200);
+    assert_eq!(b.save(A, &long("b"), &made, Some("T")).await.0, 200);
+    let now = b.get(&format!("/{A}")).await["note"].clone();
+    let text = now["body"].as_str().unwrap();
+    assert!(text.len() > TEXT_MAX);
+    let (status, v) = b.save(A, "T\nshort", &now, Some(text)).await;
+    assert_eq!((status, &v["note"]["body"]), (200, &json!("T\nshort")));
 }
 
 #[test]

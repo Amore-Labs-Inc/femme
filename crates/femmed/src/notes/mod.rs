@@ -77,10 +77,10 @@ pub(crate) fn feature(method: &str, path: &str) -> Option<&'static str> {
     }
 }
 
-/// The most a save may weigh beside a usual request: two texts, each byte of them escaped in the
-/// longest way JSON has.
+/// The most a save may weigh beside a usual request: its text and the one it was typed over (up to two
+/// merged), each byte of them escaped in the longest way JSON has.
 pub(crate) fn body_max(path: &str) -> Option<usize> {
-    is_ours(path).then_some(2 * 6 * TEXT_MAX)
+    is_ours(path).then_some(3 * 6 * TEXT_MAX)
 }
 
 /// An answer, or its status and what it says.
@@ -337,11 +337,11 @@ fn one(d: &Daemon, id: &str) -> Said {
     }
 }
 
-/// `name` of a body, a text no longer than a note may be.
-fn text<'a>(v: &'a Value, name: &str) -> Result<&'a str, (u16, Value)> {
+/// `name` of a body, a text of `max` bytes at most.
+fn text<'a>(v: &'a Value, name: &str, max: usize) -> Result<&'a str, (u16, Value)> {
     match v[name].as_str() {
         None => no(400, &format!("{name} is missing")),
-        Some(s) if s.len() > TEXT_MAX => no(413, "a note has at most 256 KiB of text"),
+        Some(s) if s.len() > max => no(413, "a note has at most 256 KiB of text"),
         Some(s) => Ok(s),
     }
 }
@@ -360,7 +360,7 @@ fn create(d: &Daemon, v: &Value) -> Said {
             }
         }
     };
-    let body = text(v, "body")?;
+    let body = text(v, "body", TEXT_MAX)?;
     let there = d.store.read(|c| rows::get_note(c, &id)).map_err(failed)?;
     if let Some(note) = there {
         return Ok(json!({ "note": list::whole(&note) }));
@@ -394,10 +394,12 @@ fn stale(note: &Note) -> (u16, Value) {
 }
 
 fn save(d: &Daemon, id: &str, v: &Value) -> Said {
-    let body = text(v, "body")?;
+    let body = text(v, "body", TEXT_MAX)?;
+    // What it was typed over may be two long ones merged: it is not refused, or a note that had grown so
+    // could never be saved again, not even made shorter.
     let base = match &v["base"] {
         Value::Null => None,
-        _ => Some(text(v, "base")?),
+        _ => Some(text(v, "base", 2 * TEXT_MAX)?),
     };
     let Some(base_rev) = v["base_rev"].as_u64() else {
         return no(400, "base_rev is missing");
