@@ -7,6 +7,7 @@ import '../theme.dart';
 import '../widgets.dart';
 import 'figure.dart';
 import 'float_menu.dart';
+import '../notes/notes_page.dart';
 
 /// What was picked in the menu: a manager to talk to, or a chat to open.
 typedef MenuPick = ({Manager? manager, String? sid});
@@ -300,6 +301,31 @@ class _MenuPanelState extends State<MenuPanel> {
                     }(),
                 ],
               ),
+              // the only way to them when the app starts without a connection and lists no chat
+              if (f.notes case final notes? when has('Notes'))
+                SliverToBoxAdapter(
+                  child: ListenableBuilder(
+                    listenable: notes,
+                    builder: (context, _) => !notes.isKnown
+                        ? const SizedBox.shrink()
+                        : line(
+                            key: const ValueKey('menu-notes'),
+                            title: 'Notes',
+                            leading: SizedBox(
+                              width: 30,
+                              child: Icon(
+                                CupertinoIcons.square_list,
+                                size: 24,
+                                color: muted,
+                              ),
+                            ),
+                            onTap: () {
+                              final nav = Navigator.of(context)..pop();
+                              openNotes(nav.context, notes);
+                            },
+                          ),
+                  ),
+                ),
               if (chats.isNotEmpty) SliverToBoxAdapter(child: head('Chats')),
               SliverList.builder(
                 itemCount: chats.length,

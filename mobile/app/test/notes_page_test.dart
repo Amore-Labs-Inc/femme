@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:femme_mobile/state/notes/notes.dart';
 import 'package:femme_mobile/state/prefs.dart';
+import 'package:femme_mobile/ui/home/menu.dart';
 import 'package:femme_mobile/ui/chat.dart';
 import 'package:femme_mobile/ui/femme.dart';
 import 'package:femme_mobile/ui/notes/editor.dart';
@@ -83,6 +84,21 @@ class Stage {
         TextSelection(baseOffset: from, extentOffset: to ?? from);
     await t.pump();
   }
+}
+
+/// A page that opens the menu as Home does.
+class _Home extends StatelessWidget {
+  const _Home();
+  @override
+  Widget build(BuildContext context) => CupertinoButton(
+    key: const ValueKey('open-menu'),
+    onPressed: () => Navigator.of(context).push(
+      CupertinoPageRoute<void>(
+        builder: (_) => const CupertinoPageScaffold(child: MenuPanel()),
+      ),
+    ),
+    child: const Text('Menu'),
+  );
 }
 
 void main() {
@@ -491,6 +507,23 @@ void main() {
       expect(focus.hasFocus, isFalse);
     },
     box: () => one('Lisbon'),
+  );
+
+  run(
+    'from Home\'s menu: all notes, also without a connection',
+    (s) async {
+      s.box.isOnline = false;
+      await s.wait();
+      await s.tap('open-menu');
+      await s.tap('menu-notes');
+      expect(find.byType(MenuPanel), findsNothing);
+      expect(find.text('This chat'), findsNothing);
+      expect(find.byKey(const ValueKey('notes-new')), findsNothing);
+      await s.tap('note-n1');
+      expect(s.text, 'Lisbon\nx');
+    },
+    box: () => one('Lisbon\nx'),
+    home: (_) => const _Home(),
   );
 
   run('a last word of the keyboard does not bring a deleted note back', (

@@ -12,8 +12,8 @@ import '../widgets.dart';
 import 'look.dart';
 import 'note_page.dart';
 
-/// Opens the notes of chat [sid].
-void openNotes(BuildContext context, Notes notes, String sid) {
+/// Opens the notes of chat [sid]; without one, all there are.
+void openNotes(BuildContext context, Notes notes, [String? sid]) {
   markUsed(context, 'notes');
   Navigator.of(context).push(
     CupertinoPageRoute<void>(
@@ -50,9 +50,11 @@ class NotesButton extends StatelessWidget {
 }
 
 class NotesPage extends StatefulWidget {
-  const NotesPage({super.key, required this.notes, required this.sid});
+  const NotesPage({super.key, required this.notes, this.sid});
   final Notes notes;
-  final String sid;
+
+  /// Null: all notes, of no chat.
+  final String? sid;
 
   @override
   State<NotesPage> createState() => _NotesPageState();
@@ -60,16 +62,15 @@ class NotesPage extends StatefulWidget {
 
 class _NotesPageState extends State<NotesPage> {
   final _search = TextEditingController();
-  bool _all = false;
+  late bool _all = widget.sid == null;
 
   Notes get _notes => widget.notes;
 
   @override
   void initState() {
     super.initState();
-    _notes
-      ..watch()
-      ..look(widget.sid);
+    _notes.watch();
+    if (widget.sid case final sid?) _notes.look(sid);
   }
 
   @override
@@ -107,17 +108,20 @@ class _NotesPageState extends State<NotesPage> {
     navigationBar: CupertinoNavigationBar(
       border: null,
       backgroundColor: FemmeColors.deskC,
-      middle: const Text('Notes'),
-      trailing: CupertinoButton(
-        key: const ValueKey('notes-new'),
-        padding: EdgeInsets.zero,
-        minimumSize: const Size(44, 44),
-        onPressed: _new,
-        child: const Icon(
-          CupertinoIcons.square_pencil,
-          semanticLabel: 'New note in this chat',
-        ),
-      ),
+      middle: Text(widget.sid == null ? 'All notes' : 'Notes'),
+      // a note is always some chat's: of none, there is nothing to write it on
+      trailing: widget.sid == null
+          ? null
+          : CupertinoButton(
+              key: const ValueKey('notes-new'),
+              padding: EdgeInsets.zero,
+              minimumSize: const Size(44, 44),
+              onPressed: _new,
+              child: const Icon(
+                CupertinoIcons.square_pencil,
+                semanticLabel: 'New note in this chat',
+              ),
+            ),
     ),
     child: DeskBody(
       child: ListenableBuilder(
@@ -129,8 +133,12 @@ class _NotesPageState extends State<NotesPage> {
                 keyboardDismissBehavior:
                     ScrollViewKeyboardDismissBehavior.onDrag,
                 slivers: [
-                  SliverToBoxAdapter(child: _switch(context)),
-                  if (_all) ..._allNotes(context) else ..._chat(context),
+                  if (widget.sid != null)
+                    SliverToBoxAdapter(child: _switch(context)),
+                  if (widget.sid case final sid? when !_all)
+                    ..._chat(context, sid)
+                  else
+                    ..._allNotes(context),
                   const SliverPadding(padding: EdgeInsets.only(bottom: 16)),
                 ],
               ),
@@ -153,8 +161,8 @@ class _NotesPageState extends State<NotesPage> {
     ),
   );
 
-  Iterable<Widget> _chat(BuildContext context) {
-    final shelf = _notes.ofChat(widget.sid);
+  Iterable<Widget> _chat(BuildContext context, String sid) {
+    final shelf = _notes.ofChat(sid);
     final manager = shelf.manager;
     return [
       if (shelf.own.isNotEmpty)
