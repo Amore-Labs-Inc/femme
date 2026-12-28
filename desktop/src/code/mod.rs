@@ -13,6 +13,7 @@ pub(crate) mod comments;
 pub(crate) mod diff;
 pub(crate) mod model;
 pub(crate) mod panel;
+mod rows;
 pub(crate) mod text;
 pub(crate) mod versions;
 pub(crate) mod wire;
