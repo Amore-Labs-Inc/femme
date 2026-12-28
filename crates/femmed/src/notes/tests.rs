@@ -250,6 +250,15 @@ async fn a_note_made_as_a_deleted_one_is_in_no_list_but_theirs() {
     assert!(feed["notes"][0]["deleted"].is_i64());
     let (_, back) = b.ask("POST", &format!("/{A}/restore"), Value::Null).await;
     assert_eq!(back["note"]["body"], "Old\ntext");
+    // of a manager that is no more: it is put away all the same, and a usual one is not made there
+    let mut left =
+        json!({ "id": "01KD0000000000000000000003", "scope": "org:nobody", "body": "Left" });
+    assert_eq!(b.ask("POST", "", left.clone()).await.0, 404);
+    left["deleted"] = json!(true);
+    assert_eq!(b.ask("POST", "", left).await.0, 200);
+    let gone = b.get("?deleted=1").await;
+    assert_eq!(titles(&gone["notes"]), ["Left"]);
+    assert!(gone["scopes"].is_object());
     // only `true` is
     let usual = json!({ "id": B, "scope": "org:desk", "body": "New", "deleted": null });
     b.ask("POST", "", usual).await;

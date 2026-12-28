@@ -388,7 +388,15 @@ fn create(d: &Daemon, v: &Value) -> Said {
     }
     let whose = match (v["chat"].as_str(), v["scope"].as_str()) {
         (Some(sid), None) => of_chat(d, sid_of(sid)?)?,
-        (None, Some(key)) => of_scope(d, key)?,
+        // A text that is only put away goes where its note is, though that manager is no more.
+        (None, Some(key)) => match of_scope(d, key) {
+            Err((404, _)) if v["deleted"] == true && key.len() <= 64 => Whose {
+                scope: key.to_owned(),
+                before: Vec::new(),
+                manager: None,
+            },
+            whose => whose?,
+        },
         _ => return no(400, "one of chat and scope"),
     };
     changed(d, |tx| match rows::get_note(tx, &id)? {
