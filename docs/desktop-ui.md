@@ -319,8 +319,15 @@ Keep it current: when your module's public API changes, edit your section in the
   excludes it). The answer is a fork of the conversation (`claude -p --resume --fork-session
   --tools=`); a fork that succeeds with no text in its result is asked once more, and one that
   still gives nothing is shown as `/btw failed: <the CLI's reason>`, never as an empty reply. Esc, the button, or a click outside closes it.
-- **Latest diffs**: the `±` button under btw's opens a card of the same kind (560 px wide, Esc, the
-  button or a click outside closes it) with the session's last 5 changes to files, newest first:
+- **Code** (`docs/coding-mode.md`, `app/code_dock.rs`, `src/code/`): the `±` button under btw's, or
+  `ctrl-shift-g`, opens the code beside the chat, where a picture stands too: the chat's git
+  repository, or for a manager its workers', as diffs or whole files, unified or split. `coding mode`
+  folds the sidebar and gives the code most of the room. The file follows the agent's edits, lines
+  take comments that go into the message box together, and earlier versions can be looked at and put
+  back (it asks first). A commit's hash or a file's name in a message opens there too.
+- **Latest edits**: a chat that works in no repository offers `the chat's latest edits` there: a card
+  (560 px wide, Esc, the button or a click outside closes it) with the session's last 5 changes to
+  files, newest first:
   the file, then its lines, removed in red and added in green with 2 lines of context, at most 60
   lines a change (`… N more lines`). It reads the `Edit`, `MultiEdit`, `Write`, `NotebookEdit` and
   `apply_patch` calls of the transcript (`transcript::items::edits`; a subagent's count, a failed
