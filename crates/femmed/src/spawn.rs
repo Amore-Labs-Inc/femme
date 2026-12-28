@@ -178,7 +178,10 @@ fn local_note(parent: &str) -> String {
 /// command for an agent of any harness. A message says which chat sent it, so the other one can
 /// answer the same way. A chat this machine does not have is looked for on the laptop.
 pub async fn chat(tool: &str, mut args: Value) -> anyhow::Result<String> {
-    let srv = crate::mcp::connect("femmed chat").await?;
+    let srv = crate::mcp::connect("femmed chat").await;
+    // an agent on the laptop works on while the app, and its daemon with it, is closed
+    let closed = tool == "send_message" && laptop::is_here();
+    let srv = srv.map_err(|e| if closed { laptop::back::closed() } else { e })?;
     let mut parent = None;
     if tool == "list_chats" {
         let (here, there) = tokio::join!(srv.call(tool, &args), on_the_laptop(&srv));

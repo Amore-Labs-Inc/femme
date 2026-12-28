@@ -31,6 +31,11 @@ fn alias() -> Option<String> {
     ok.then_some(host)
 }
 
+/// What a chat here is told whose message finds the app closed.
+pub(crate) fn closed() -> anyhow::Error {
+    anyhow::anyhow!("not sent: FEMME is closed on this laptop now. {REPORT}")
+}
+
 /// Sends chat `to` what `args` says, from a chat here that `parent` started, a chat of the server:
 /// `to` has to be that one. An error says that it was not sent, or that this is not known.
 pub(crate) async fn send(parent: Sid, to: &str, args: &Value) -> anyhow::Result<String> {

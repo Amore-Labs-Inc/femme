@@ -623,6 +623,11 @@ fn a_worker_goes_on_while_the_app_is_closed_and_its_answer_is_found_after() {
     let id = two.local("slow");
     let wait = waits(&two, &id);
     close(&mut two);
+    let no = two.worker(&id, &["send", &two.manager.1, "x"]).unwrap_err();
+    assert!(
+        no.contains("not sent: FEMME is closed on this laptop"),
+        "{no}"
+    );
     let (ok, said) = told(wait);
     assert!(
         !ok && said.contains("FEMME on the laptop was closed"),
