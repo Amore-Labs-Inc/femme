@@ -19,6 +19,18 @@ fn kept(dir: &Path) -> Vec<(String, usize, bool)> {
         .collect()
 }
 
+/// All that is written under `dir`.
+fn everything(dir: &Path) -> String {
+    let mut all = String::new();
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        match e.path().is_dir() {
+            true => all += &everything(&e.path()),
+            false => all += &std::fs::read_to_string(e.path()).unwrap(),
+        }
+    }
+    all
+}
+
 impl Stage<'_> {
     /// Opens the box under `line` and types `words` into it, key by key.
     fn write(&mut self, line: usize, words: &str) {
@@ -50,7 +62,8 @@ impl Stage<'_> {
 #[gpui::test]
 fn they_come_back_with_their_lines_and_the_box_with_its_words(cx: &mut TestAppContext) {
     let dir = Scratch::new();
-    let work = changed(80, 40);
+    let mut work = changed(80, 40);
+    work[50] = "TOKEN = hunter2".into();
     let mut s = stage_with(cx, &text(&work), Some(dir.path()));
     s.on(true);
     s.comment(40, "why this?");
@@ -59,6 +72,13 @@ fn they_come_back_with_their_lines_and_the_box_with_its_words(cx: &mut TestAppCo
     let is = |s: &str, at, begun| (s.to_owned(), at, begun);
     let all = [is("why this?", 40, false), is("half a thought", 60, true)];
     assert_eq!(kept(dir.path()), all, "the last letter is there");
+    // of the file only the lines that he commented on are
+    let there = everything(dir.path());
+    assert!(there.contains("\"changed\"") && there.contains("\"line 61\""));
+    assert!(
+        !there.contains("hunter2") && !there.contains("line 60"),
+        "{there}"
+    );
 
     // while the app was away an agent put two lines on top
     let mut next = work.clone();
@@ -112,6 +132,34 @@ fn one_whose_lines_went_while_the_app_was_away_says_so(cx: &mut TestAppContext) 
     s.on(true);
     let c = s.see(|p| p.comments().remove(0));
     assert!(!c.gone && c.from == 40, "the lines are back: {c:?}");
+}
+
+/// The version before does not change on the disk: its comments stand where they were, or not at all.
+#[gpui::test]
+fn one_on_the_version_before_is_drawn_again(cx: &mut TestAppContext) {
+    let dir = Scratch::new();
+    let work = text(&changed(80, 40));
+    let mut s = stage_with(cx, &work, Some(dir.path()));
+    s.on(true);
+    let panel = s.panel.clone();
+    s.cx.update(|window, cx| {
+        panel.update(cx, |p, cx| {
+            p.press_line(Which::Old, 40, false, cx);
+            p.drop_line(window, cx);
+        });
+    });
+    s.cx.run_until_parked();
+    s.cx.simulate_input("it was better");
+    s.cx.update(|window, cx| panel.update(cx, |p, cx| p.add_comment(window, cx)));
+    s.cx.run_until_parked();
+    let mut s = stage_with(cx, &work, Some(dir.path()));
+    s.on(true);
+    let drawn = s.see(|p| {
+        p.comments_here()
+            .map(|(c, at)| (c.which, c.text.clone(), at))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(drawn, [(Which::Old, "it was better".into(), 40)]);
 }
 
 #[gpui::test]

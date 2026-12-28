@@ -24,7 +24,7 @@ use super::diff::{Diff, Layout, RowKind, Which};
 use super::model::{
     self, answer, short, Changes, Found, Log, Range, Repo, Repos, Sides, Watched, TOO_OLD,
 };
-use super::saved::{Saved, Store};
+use super::saved::{marks, Saved, Store};
 use super::text::Text;
 use super::versions::{Seen, Version};
 use super::wire::Wire;

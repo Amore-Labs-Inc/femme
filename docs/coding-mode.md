@@ -136,8 +136,9 @@ are not sent yet are kept longer (below). A picture opened over it steps in fron
   the app falls over: every letter is on this computer's disk, as with a message's draft, and beside it
   (`$XDG_STATE_HOME/femme/drafts/<sid>.code/`, else `~/.local/state/femme/...`; `code/saved.rs`). They are
   there when the chat's code is opened again, and nothing announces them; a box opens again when its file
-  is on show, without taking the keyboard. They still find their lines when the file changed meanwhile, as
-  the text of each commented file is kept with them, readable only by you. `put in the message`, `remove` and
+  is on show, without taking the keyboard. They still find their lines when the file changed meanwhile. No
+  copy of a commented file is kept for that, as it may hold secrets or be found to later: only the lines you
+  commented on, as the comment quotes them, and a short hash of every other line. `put in the message`, `remove` and
   `cancel` take them off the disk, and the last one takes the folder. A list that does not read is put aside
   (`<sid>.code-bad-<time>.json`), never written over.
 - **Versions**: `‹ now ›` (or `[` and `]`) steps through the file before each edit the open panel saw

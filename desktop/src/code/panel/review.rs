@@ -6,8 +6,8 @@ use super::*;
 #[derive(Clone)]
 pub(super) struct Pinned {
     comment: Comment,
-    /// The text its lines were last seen in.
-    basis: Arc<str>,
+    /// The marks of the text its lines were last seen in.
+    marks: Arc<str>,
     /// The text it was followed to, and the line there that it stands under.
     /// `None`: it comes from an earlier run and its file was not on show since.
     now: Option<Arc<str>>,
@@ -18,27 +18,33 @@ impl Pinned {
     fn back(s: &Saved) -> Self {
         Pinned {
             comment: s.comment.clone(),
-            basis: s.basis.clone(),
-            now: (!s.comment.gone).then(|| s.basis.clone()),
+            marks: s.marks.clone(),
+            now: None,
             under: s.comment.to,
         }
     }
 
     /// Goes with its lines to where they are in `text`. When they are gone it keeps what they were,
     /// and stands where they stood; when they come back so does it.
-    fn follow(&mut self, text: &Arc<str>) {
-        if self.now.as_ref() == Some(text) {
-            return;
-        }
-        let (was, is): (Vec<_>, Vec<_>) = (self.basis.lines().collect(), text.lines().collect());
-        let diff = Diff::of(&was, &is);
+    fn follow(&mut self, text: &Arc<str>, marks: &Arc<str>) {
+        let diff = {
+            let (was, is): (Vec<_>, Vec<_>) =
+                (self.marks.lines().collect(), marks.lines().collect());
+            Diff::of(&was, &is)
+        };
         let c = &mut self.comment;
+        // Of the lines before only its own are known, and only they are asked for.
+        let mut was = vec![""; self.marks.lines().count()];
+        for (line, quoted) in was.iter_mut().skip(c.from).zip(&c.quote) {
+            *line = quoted;
+        }
+        let is: Vec<_> = text.lines().collect();
         match diff.follow(&was, &is, c.from, c.to) {
             Some((from, to)) => {
                 (c.from, c.to, c.gone) = (from, to, false);
                 // The message quotes what the lines are now, under the place they have now.
                 c.quote = is[from..=to].iter().map(|l| (*l).to_owned()).collect();
-                self.basis = text.clone();
+                self.marks = marks.clone();
                 self.under = to;
             }
             None => {
@@ -87,6 +93,45 @@ impl Panel {
                 .is_some_and(|t| Some(t.text()) == p.now.as_ref())
     }
 
+    /// The marks of `text`: those of a comment that counts in it, or new ones.
+    fn marks_of(&self, text: &Arc<str>) -> Arc<str> {
+        let boxes = self.draft.iter().chain(&self.kept).map(|d| &d.pinned);
+        let mut all = self.pinned.iter().chain(boxes);
+        let known = all.find(|p| !p.comment.gone && p.now.as_ref() == Some(text));
+        known.map_or_else(|| marks(text), |p| p.marks.clone())
+    }
+
+    /// The comments of an earlier run that count in a text on show, on either side, stand in it again.
+    fn recognise(&mut self) {
+        let of_file = |p: &Pinned| {
+            let new = p.now.is_none() && !p.comment.gone;
+            new && self.is_of_file(&p.comment)
+        };
+        let boxes = self.draft.iter().chain(&self.kept).map(|d| &d.pinned);
+        if !self.pinned.iter().chain(boxes).any(of_file) {
+            return;
+        }
+        let texts = [Which::Old, Which::New].map(|w| {
+            let text = self.side(w)?.text().clone();
+            let marks = self.marks_of(&text);
+            Some((w, text, marks))
+        });
+        let at = self.repo.as_ref().map(|r| r.root.clone());
+        let at = at.zip(self.path.clone());
+        let boxes = self.draft.iter_mut().chain(&mut self.kept);
+        for p in (self.pinned.iter_mut()).chain(boxes.map(|d| &mut d.pinned)) {
+            let c = &p.comment;
+            let here = at
+                .as_ref()
+                .is_some_and(|(r, f)| *r == c.root && *f == c.path);
+            for (w, text, marks) in texts.iter().flatten() {
+                if here && p.now.is_none() && !c.gone && *w == c.which && *marks == p.marks {
+                    (p.now, p.marks) = (Some(text.clone()), marks.clone());
+                }
+            }
+        }
+    }
+
     fn is_of_file(&self, c: &Comment) -> bool {
         self.repo.as_ref().is_some_and(|r| r.root == c.root) && self.path.as_ref() == Some(&c.path)
     }
@@ -110,9 +155,11 @@ impl Panel {
     /// Moves the comments of the file with their lines when its text changed under them, the
     /// unfinished ones too, and opens the box again of one that was left on what is on show now.
     pub(in crate::code) fn follow_comments(&mut self, cx: &App) {
+        self.recognise();
         let new = self.side(Which::New).map(|t| t.text().clone());
         // A step back or a commit is another version, not an edit of this one.
         if let Some(text) = new.filter(|t| self.now_text.as_ref() == Some(t)) {
+            let mut marked = None;
             let mut pinned = std::mem::take(&mut self.pinned);
             let mut kept = std::mem::take(&mut self.kept);
             let all = pinned.iter_mut();
@@ -121,8 +168,8 @@ impl Panel {
                 let c = &p.comment;
                 let of_file = self.repo.as_ref().is_some_and(|r| r.root == c.root)
                     && self.path.as_ref() == Some(&c.path);
-                if of_file && c.which == Which::New {
-                    p.follow(&text);
+                if of_file && c.which == Which::New && p.now.as_ref() != Some(&text) {
+                    p.follow(&text, marked.get_or_insert_with(|| marks(&text)));
                 }
             }
             (self.pinned, self.kept) = (pinned, kept);
@@ -195,7 +242,7 @@ impl Panel {
                 text: String::new(),
                 gone: false,
             },
-            basis: side.text().clone(),
+            marks: self.marks_of(side.text()),
             now: Some(side.text().clone()),
             under: to,
         })
@@ -204,6 +251,9 @@ impl Panel {
     /// Picks `pick`; a box that is open is about those lines now.
     fn aim(&mut self, pick: Pick) {
         self.pick = Some(pick);
+        if self.draft.is_none() {
+            return;
+        }
         if let (Some(pinned), Some(d)) = (self.aimed(), &mut self.draft) {
             d.pinned = pinned;
         }
@@ -483,7 +533,7 @@ impl Panel {
     fn unsent(&self, cx: &App) -> Vec<Saved> {
         let saved = |p: &Pinned, unfinished, editing| Saved {
             comment: p.comment.clone(),
-            basis: p.basis.clone(),
+            marks: p.marks.clone(),
             unfinished,
             editing,
         };

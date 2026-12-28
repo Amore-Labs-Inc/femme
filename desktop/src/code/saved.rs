@@ -1,9 +1,13 @@
 //! Comments that are not sent yet, between runs: beside the chat's draft (`composer/disk.rs`), in
 //! `drafts/<sid>.code/`. `comments.json` has them, the half-written ones too, and is written whole on
-//! every change, through a file renamed into place; the text a comment counts its lines in is beside
-//! it once, under its hash, so that a letter typed does not write a whole source file again. With the
-//! last comment the folder goes.
+//! every change, through a file renamed into place. With the last comment the folder goes.
+//!
+//! No copy of a commented file is kept: it may hold secrets, or be found to later. To find its lines
+//! again a comment has the lines it is about, which it quotes, and a mark for every line of the file
+//! ([`marks`]). Those are in a file of their own, written once, so that a letter typed does not write
+//! them again.
 
+use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,12 +23,28 @@ const LIST: &str = "comments.json";
 /// No file on show has a line so far down: a number over it was not written here.
 const LINE_MAX: usize = 4 << 20;
 
+/// The file `text` as a mark for each line: the first 32 bits of its hash. Two versions of a file can be
+/// compared by them, and none can be read from them.
+pub(crate) fn marks(text: &str) -> Arc<str> {
+    let mut out = String::with_capacity(text.len().min(text.lines().count() * 9));
+    for (i, line) in text.lines().enumerate() {
+        let hash = Sha256::digest(line.as_bytes());
+        let end = if i == 0 { "" } else { "\n" };
+        let _ = write!(
+            out,
+            "{end}{:02x}{:02x}{:02x}{:02x}",
+            hash[0], hash[1], hash[2], hash[3]
+        );
+    }
+    out.into()
+}
+
 /// A comment as it is kept.
 #[derive(Clone, Debug)]
 pub(crate) struct Saved {
     pub comment: Comment,
-    /// The text its line numbers count in.
-    pub basis: Arc<str>,
+    /// The [`marks`] of the text its line numbers count in.
+    pub marks: Arc<str>,
     /// It is still being written.
     pub unfinished: bool,
     /// The comment it is a change of.
@@ -33,18 +53,18 @@ pub(crate) struct Saved {
 
 impl PartialEq for Saved {
     fn eq(&self, other: &Self) -> bool {
-        let same = Arc::ptr_eq(&self.basis, &other.basis) || self.basis == other.basis;
+        let same = Arc::ptr_eq(&self.marks, &other.marks) || self.marks == other.marks;
         same && self.comment == other.comment
             && (self.unfinished, self.editing) == (other.unfinished, other.editing)
     }
 }
 
-/// A line of the list: `basis` is the name of the text's file.
+/// A line of the list: `marks` is the name of their file.
 #[derive(Serialize, Deserialize)]
 struct Entry {
     #[serde(flatten)]
     comment: Comment,
-    basis: String,
+    marks: String,
     #[serde(default)]
     unfinished: bool,
     #[serde(default)]
@@ -56,7 +76,7 @@ pub(crate) struct Store {
     dir: PathBuf,
     /// What is there now.
     last: Vec<Saved>,
-    /// The names of the texts that are there.
+    /// The marks that are there, and the names of their files.
     names: Vec<(Arc<str>, String)>,
 }
 
@@ -71,7 +91,11 @@ impl Store {
         };
         let list = store.dir.join(LIST);
         let bytes = match std::fs::read(&list) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return store,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                // what a crash between two writes may leave
+                let _ = std::fs::remove_dir_all(&store.dir);
+                return store;
+            }
             read => read.unwrap_or_default(),
         };
         let all: Option<Vec<serde_json::Value>> = serde_json::from_slice(&bytes).ok();
@@ -101,28 +125,39 @@ impl Store {
                 eprintln!("femme-desktop: a bad list of code comments of {sid}: {e}");
             }
         }
+        store.sweep();
         store
     }
 
+    /// Takes away what nobody names: a crash may come after the list was written and before the marks
+    /// of a comment that went are gone.
+    fn sweep(&self) {
+        for file in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+            let name = file.file_name();
+            if name != LIST && !self.names.iter().any(|(_, n)| name == n.as_str()) {
+                let _ = std::fs::remove_file(file.path());
+            }
+        }
+    }
+
     fn wake(&mut self, entry: Entry) -> Saved {
-        let known = self.names.iter().find(|(_, name)| *name == entry.basis);
-        let known = known.map(|(text, _)| text.clone());
-        let basis = known.or_else(|| {
+        let known = self.names.iter().find(|(_, name)| *name == entry.marks);
+        let known = known.map(|(marks, _)| marks.clone());
+        let there = known.or_else(|| {
             // a name of ours is a hash: nothing in the list leads out of the folder
-            let ours = entry.basis.bytes().all(|b| b.is_ascii_hexdigit());
-            let read = ours.then(|| std::fs::read_to_string(self.dir.join(&entry.basis)));
-            let text: Arc<str> = read?.ok()?.into();
-            self.names.push((text.clone(), entry.basis.clone()));
-            Some(text)
+            let ours = entry.marks.bytes().all(|b| b.is_ascii_hexdigit());
+            let read = ours.then(|| std::fs::read_to_string(self.dir.join(&entry.marks)));
+            let marks: Arc<str> = read?.ok()?.into();
+            self.names.push((marks.clone(), entry.marks.clone()));
+            Some(marks)
         });
         let c = &entry.comment;
-        // without its text there are still the lines themselves, as far down as they were
-        let basis = basis
-            .filter(|t| t.lines().count() > c.to)
-            .unwrap_or_else(|| ("\n".repeat(c.from) + &c.quote.join("\n")).into());
+        // without them there are still the lines themselves, as far down as they were
+        let there = there.filter(|m| m.lines().count() > c.to);
+        let marks = there.unwrap_or_else(|| marks(&("\n".repeat(c.from) + &c.quote.join("\n"))));
         Saved {
             comment: entry.comment,
-            basis,
+            marks,
             unfinished: entry.unfinished,
             editing: entry.editing,
         }
@@ -145,7 +180,7 @@ impl Store {
         let list = self.dir.join(LIST);
         if self.last.is_empty() {
             self.names.clear();
-            // the list first: comments without their texts are not to come back
+            // the list first: comments without their marks are not to come back
             return gone(std::fs::remove_file(list))
                 .and_then(|()| gone(std::fs::remove_dir_all(&self.dir)));
         }
@@ -153,7 +188,7 @@ impl Store {
         let mut entries = Vec::with_capacity(self.last.len());
         for s in self.last.clone() {
             entries.push(Entry {
-                basis: self.put(&s.basis)?,
+                marks: self.put(&s.marks)?,
                 comment: s.comment,
                 unfinished: s.unfinished,
                 editing: s.editing,
@@ -165,23 +200,23 @@ impl Store {
         // only now: until here the old list may have named them
         let dir = &self.dir;
         self.names.retain(|(_, name)| {
-            let used = entries.iter().any(|e| e.basis == *name);
+            let used = entries.iter().any(|e| e.marks == *name);
             used || std::fs::remove_file(dir.join(name)).is_err()
         });
         Ok(())
     }
 
-    /// The name of `text` in the folder, where it is written unless it is there.
-    fn put(&mut self, text: &Arc<str>) -> io::Result<String> {
-        if let Some((_, name)) = self.names.iter().find(|(t, _)| Arc::ptr_eq(t, text)) {
+    /// The name of the file of `marks` in the folder, where it is written unless it is there.
+    fn put(&mut self, marks: &Arc<str>) -> io::Result<String> {
+        if let Some((_, name)) = self.names.iter().find(|(t, _)| Arc::ptr_eq(t, marks)) {
             return Ok(name.clone());
         }
-        let hash = Sha256::digest(text.as_bytes());
+        let hash = Sha256::digest(marks.as_bytes());
         let name: String = hash.iter().map(|b| format!("{b:02x}")).collect();
         if !self.names.iter().any(|(_, n)| *n == name) {
-            write_private(&self.dir.join(&name), text.as_bytes())?;
+            write_private(&self.dir.join(&name), marks.as_bytes())?;
         }
-        self.names.push((text.clone(), name.clone()));
+        self.names.push((marks.clone(), name.clone()));
         Ok(name)
     }
 }
@@ -227,8 +262,8 @@ pub(super) mod tests {
         }
     }
 
-    fn saved(id: u64, line: usize, basis: &Arc<str>) -> Saved {
-        let quote = basis.lines().nth(line).unwrap().to_owned();
+    fn saved(id: u64, line: usize, text: &str) -> Saved {
+        let quote = text.lines().nth(line).unwrap().to_owned();
         Saved {
             comment: Comment {
                 id,
@@ -243,7 +278,7 @@ pub(super) mod tests {
                 text: format!("why {id}?"),
                 gone: false,
             },
-            basis: basis.clone(),
+            marks: marks(text),
             unfinished: id > 1,
             editing: (id > 2).then_some(0),
         }
@@ -261,16 +296,20 @@ pub(super) mod tests {
     #[test]
     fn comments_come_back_and_leave_nothing_when_they_go() {
         let dir = Scratch::new();
-        let (a, b): (Arc<str>, Arc<str>) = ("one\ntwo\n".into(), "three\nfour\n".into());
-        let all = vec![saved(0, 1, &a), saved(2, 0, &a), saved(3, 1, &b)];
+        let (a, b) = ("one\ntwo\n", "three\nfour\n");
+        let all = vec![saved(0, 1, a), saved(2, 0, a), saved(3, 1, b)];
         let mut store = Store::open(dir.path(), SID);
         assert!(store.all().is_empty() && there(dir.path()).is_empty());
         store.keep(all.clone()).unwrap();
-        assert_eq!(there(dir.path()).len(), 3, "the list and each text once");
+        assert_eq!(
+            there(dir.path()).len(),
+            3,
+            "the list and each file's marks once"
+        );
         assert_eq!(Store::open(dir.path(), SID).all(), all);
         // another chat has none of them
         assert!(Store::open(dir.path(), Id(8)).all().is_empty());
-        // the text nobody counts in goes with its comment, also in a later run
+        // the marks nobody counts in go with their comment, also in a later run
         let mut store = Store::open(dir.path(), SID);
         store.keep(all[..2].to_vec()).unwrap();
         assert_eq!(there(dir.path()).len(), 2);
@@ -279,33 +318,36 @@ pub(super) mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
-    /// Only the list is written for a letter: a source file may be two megabytes.
+    /// Only the list is written for a letter: a source file may have fifty thousand lines.
     #[test]
-    fn a_letter_does_not_write_the_text_again() {
+    fn a_letter_does_not_write_the_marks_again() {
         let dir = Scratch::new();
-        let basis: Arc<str> = "one\ntwo\n".into();
         let mut store = Store::open(dir.path(), SID);
-        let mut one = saved(0, 1, &basis);
+        let mut one = saved(0, 1, "one\ntwo\n");
         store.keep(vec![one.clone()]).unwrap();
         let name = there(dir.path()).pop().unwrap();
         let file = dir.path().join(format!("{SID}.code")).join(name);
-        std::fs::write(&file, "marked").unwrap();
+        std::fs::write(&file, "other").unwrap();
         one.comment.text.push('!');
         store.keep(vec![one.clone()]).unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "marked");
-        // the letter is there, and so are the lines though their text is not what it was
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "other");
+        // the letter is there, and so are the lines though the marks are not what they were
         let back = Store::open(dir.path(), SID);
         assert_eq!(back.all()[0].comment, one.comment);
-        assert_eq!(back.all()[0].basis.lines().nth(1), Some("two"));
+        assert_eq!(
+            back.all()[0].marks.lines().nth(1),
+            marks("two").lines().next()
+        );
     }
 
     #[test]
     fn a_list_that_does_not_read_is_put_aside() {
         let dir = Scratch::new();
-        let basis: Arc<str> = "one\ntwo\n".into();
         let mut store = Store::open(dir.path(), SID);
-        let good = saved(0, 1, &basis);
-        store.keep(vec![good.clone(), saved(1, 0, &basis)]).unwrap();
+        let good = saved(0, 1, "one\ntwo\n");
+        store
+            .keep(vec![good.clone(), saved(1, 0, "one\ntwo\n")])
+            .unwrap();
         let list = dir.path().join(format!("{SID}.code")).join(LIST);
         let text = std::fs::read_to_string(&list).unwrap();
         let aside = |dir: &Path| {
@@ -334,6 +376,24 @@ pub(super) mod tests {
         assert_eq!(aside(dir.path()).unwrap(), text[..text.len() / 2]);
     }
 
+    #[test]
+    fn what_a_crash_left_goes_with_the_next_look() {
+        let dir = Scratch::new();
+        let folder = dir.path().join(format!("{SID}.code"));
+        let mut store = Store::open(dir.path(), SID);
+        let one = saved(0, 0, "one\n");
+        store.keep(vec![one.clone()]).unwrap();
+        // the list was written, and then the marks of the one that went were not taken away
+        std::fs::write(folder.join("abc123"), "left").unwrap();
+        std::fs::write(folder.join("comments.tmp"), "[{").unwrap();
+        assert_eq!(Store::open(dir.path(), SID).all(), [one]);
+        assert_eq!(there(dir.path()).len(), 2);
+        // the list went, and then the rest did not
+        std::fs::remove_file(folder.join(LIST)).unwrap();
+        assert!(Store::open(dir.path(), SID).all().is_empty());
+        assert!(!folder.exists());
+    }
+
     /// Code may be nobody else's business on a shared computer.
     #[cfg(unix)]
     #[test]
@@ -341,7 +401,7 @@ pub(super) mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = Scratch::new();
         let mut store = Store::open(dir.path(), SID);
-        store.keep(vec![saved(0, 0, &"one\n".into())]).unwrap();
+        store.keep(vec![saved(0, 0, "one\n")]).unwrap();
         for name in there(dir.path()) {
             let file = dir.path().join(format!("{SID}.code")).join(&name);
             let mode = std::fs::metadata(file).unwrap().permissions().mode();
