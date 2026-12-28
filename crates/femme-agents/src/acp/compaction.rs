@@ -156,12 +156,13 @@ impl<F: Flavor> AcpDriver<F> {
             }
             // its text says why
             "noop" => self.compact_failed(offset, None, ev),
-            _ => {
+            _ if F::COMPACTION_NOTICE && str_of(u, "sessionUpdate") == "agent_message_chunk" => {
                 if let Some((pre, post)) = notice(text) {
                     self.compact_done(offset, pre, post, ev);
                     return true;
                 }
             }
+            _ => {}
         }
         false
     }

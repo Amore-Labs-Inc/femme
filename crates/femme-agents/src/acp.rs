@@ -137,6 +137,8 @@ pub trait Flavor: std::fmt::Debug + Default + Send + 'static {
     const CONFIG: bool;
     /// It does not say when it compacts its conversation (see [`compaction`]).
     const COMPACTS_SILENTLY: bool = false;
+    /// It puts a notice into the chat when it compacted by itself (see [`compaction`]).
+    const COMPACTION_NOTICE: bool = false;
     /// The headless command line.
     fn spawn(l: &Launch) -> Spawn;
     /// The agent's own TUI on the same session.

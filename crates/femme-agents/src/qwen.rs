@@ -27,6 +27,7 @@ pub type QwenDriver = AcpDriver<Qwen>;
 impl Flavor for Qwen {
     const AGENT: Agent = Agent::Qwen;
     const NAME: &'static str = "qwen";
+    const COMPACTION_NOTICE: bool = true;
     const EXITED: &'static str = "qwen has exited";
     const NOT_STARTED: &'static str = "the qwen session has not started";
     const CONFIG: bool = true;
