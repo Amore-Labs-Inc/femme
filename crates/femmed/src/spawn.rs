@@ -3,34 +3,25 @@
 //! any other: it is listed in the sidebar (under the chat that spawned it) and stays when its turn
 //! ends, so the user can read it and go on with it.
 
-use std::collections::HashMap;
+//!
+//! With `--local` the chats start on the user's laptop ([`crate::laptop`]), and the commands here
+//! reach those by their id like any other.
+
 use std::io::Write as _;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use femme_client::{Client, Event};
-use femme_proto::rpc::{Req, Resp, Scope};
-use femme_proto::state::{Item, ItemKind, ItemStatus, Mode, Row, Session, SessionStatus};
+use femme_client::Client;
+use femme_proto::rpc::{Req, Resp};
+use femme_proto::state::{Item, ItemKind, ItemStatus, Mode, Session, SessionStatus};
 use femme_proto::Sid;
-use femme_transport::DeviceIdentity;
 use serde_json::Value;
-use ulid::Ulid;
 
-use crate::{cli, config, models};
+use crate::mcp::Server;
+use crate::{cli, laptop, models};
 
 const ANSWER_WAIT: Duration = Duration::from_secs(20);
 /// How often `wait` looks at a chat that is not working.
 const POLL: Duration = Duration::from_secs(2);
-
-fn connect(name: &str) -> anyhow::Result<Client> {
-    let sock = config::sock_path();
-    anyhow::ensure!(sock.exists(), "no daemon at {}", sock.display());
-    let mut proxy = tokio::process::Command::new(std::env::current_exe()?);
-    proxy.arg("proxy");
-    let mut cfg = femme_client::Config::new(DeviceIdentity::generate(name), Ulid::generate());
-    cfg.ssh_command = Some(proxy);
-    Ok(Client::start(cfg))
-}
 
 /// The chat this process runs in: the one of the Claude above it, else `FEMME_SID`.
 async fn own_sid(client: &Client) -> Option<Sid> {
@@ -73,11 +64,13 @@ pub async fn rename(name: &str) -> anyhow::Result<String> {
 }
 
 /// Starts one chat per name in `names` on `task`, and prints `<id> <name>` for each. Every name
-/// is resolved before any chat starts, so a misspelt one starts nothing.
+/// is resolved before any chat starts, so a misspelt one starts nothing. `local`: on the laptop,
+/// or nowhere.
 pub async fn spawn(
     names: Vec<String>,
     effort: Option<String>,
     cwd: Option<String>,
+    local: bool,
     task: String,
 ) -> anyhow::Result<String> {
     let specs = names
@@ -89,19 +82,26 @@ pub async fn spawn(
         Some(c) => c,
         None => here(std::env::current_dir()?, crate::org::is_a_seat)?,
     };
-    let srv = crate::mcp::connect("femmed spawn").await?;
-    let client = &srv.client;
-    let parent = own_sid(client).await;
+    let mut srv = crate::mcp::connect("femmed spawn").await?;
+    let parent = own_sid(&srv.client).await;
     // A spawned chat is told who started it and how to answer: it may run on any harness, and
     // none of them knows FEMME's commands by itself.
     let task = match parent {
         Some(p) => match srv.session(p).await {
+            Some(by) if local => format!("{task}\n\n{}", local_note(&by.handle)),
             Some(by) => format!("{task}\n\n{}", spawned_note(&by.handle)),
             None => task,
         },
+        // its chats are found again by the chat that started them
+        None if local => anyhow::bail!("--local starts chats from inside a FEMME chat only"),
         None => task,
     };
-    let mut out = Vec::new();
+    let mut cwd = cwd;
+    if local {
+        cwd = laptop::ready(&cwd).await?;
+        srv = laptop::connect("femmed spawn", srv.all().await).await?;
+    }
+    let (mut out, mut failed) = (Vec::new(), false);
     for spec in specs {
         let req = Req::SessionCreate {
             cwd: cwd.clone(),
@@ -117,13 +117,24 @@ pub async fn spawn(
             parent,
         };
         // one that does not start is said, and the others still start
-        out.push(match client.request_timeout(req, ANSWER_WAIT).await {
-            Ok(Resp::Session(sid)) => format!("{sid} {}", spec.label),
-            Ok(other) => format!("failed {}: unexpected answer {other:?}", spec.label),
-            Err(e) => format!("failed {}: {e}", spec.label),
-        });
+        let why = match srv.client.request_timeout(req, ANSWER_WAIT).await {
+            Ok(Resp::Session(sid)) => {
+                out.push(format!("{sid} {}", spec.label));
+                continue;
+            }
+            Ok(other) => format!("unexpected answer {other:?}"),
+            Err(e) if local => laptop::unknown(e.into()).to_string(),
+            Err(e) => e.to_string(),
+        };
+        failed = true;
+        out.push(format!("failed {}: {why}", spec.label));
     }
-    Ok(out.join("\n"))
+    let out = out.join("\n");
+    if local && failed {
+        println!("{out}");
+        anyhow::bail!("not every chat started on the laptop");
+    }
+    Ok(out)
 }
 
 /// The folder a chat starts in when none is named: this one, unless it is a manager's own, where the
@@ -149,11 +160,24 @@ fn spawned_note(parent: &str) -> String {
     )
 }
 
+/// [`spawned_note`] for a chat on the laptop, whose FEMME does not know chat `parent`.
+fn local_note(parent: &str) -> String {
+    format!(
+        "(FEMME: you run on the user's laptop and were started from their server by chat {parent}. \
+         `femmed send` does not reach that chat from here: it reads your last message when your \
+         turn ends, so end with your whole report. It can message you, stop you or close you.)"
+    )
+}
+
 /// `femmed chats | read | send | stop | close`: one of the chat tools (`crate::mcp`), as a
 /// command for an agent of any harness. A message says which chat sent it, so the other one can
-/// answer the same way.
+/// answer the same way. A chat this machine does not have is looked for on the laptop.
 pub async fn chat(tool: &str, mut args: Value) -> anyhow::Result<String> {
     let srv = crate::mcp::connect("femmed chat").await?;
+    if tool == "list_chats" {
+        let (here, there) = tokio::join!(srv.call(tool, &args), on_the_laptop(&srv));
+        return Ok(format!("{}{there}", here?));
+    }
     if tool == "send_message" {
         let from = match own_sid(&srv.client).await {
             Some(sid) => srv.session(sid).await,
@@ -163,7 +187,36 @@ pub async fn chat(tool: &str, mut args: Value) -> anyhow::Result<String> {
             args["text"] = Value::String(signed(&by.handle, by.label.as_deref(), text));
         }
     }
-    srv.call(tool, &args).await
+    let chat = args["chat"].as_str().unwrap_or_default();
+    if srv.has(chat).await || !laptop::linked().await {
+        return srv.call(tool, &args).await;
+    }
+    let there = laptop::reach("femmed chat", srv.all().await)
+        .await
+        .map_err(|e| anyhow::anyhow!("no chat {chat:?} on this machine, and {e}"))?;
+    there.call(tool, &args).await.map_err(laptop::unknown)
+}
+
+/// The open chats this machine started on the laptop, a line each, to go under its own; when the
+/// laptop does not answer, a line that says so. Nothing on a machine that has no laptop.
+async fn on_the_laptop(srv: &Server) -> String {
+    if !laptop::linked().await {
+        return String::new();
+    }
+    let list = async {
+        let there = laptop::reach("femmed chat", srv.all().await).await?;
+        if there.open().await.is_empty() {
+            return Ok(String::new());
+        }
+        there.call("list_chats", &Value::Null).await
+    };
+    match list.await {
+        Ok(chats) => chats
+            .lines()
+            .map(|l| format!("\n{l} (local: on the laptop)"))
+            .collect(),
+        Err(e) => format!("\n(chats on the laptop are not listed: {e})"),
+    }
 }
 
 /// `text` as chat `handle` (called `label`) sends it to another chat.
@@ -239,79 +292,84 @@ pub(crate) async fn last_said(client: &Client, sid: Sid) -> Option<Item> {
 /// Prints each chat's answer as its turn ends, for up to `limit`; chats still working then are
 /// named, and `wait` can be run again on them.
 pub async fn wait(ids: Vec<String>, limit: Duration) -> anyhow::Result<String> {
-    let mut pending = ids
-        .iter()
-        .map(|i| {
-            i.parse::<Sid>()
-                .map_err(|_| anyhow::anyhow!("{i}: not a chat id"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let client = connect("femmed wait")?;
-    let chats: Arc<Mutex<HashMap<Sid, Session>>> = Arc::default();
-    let mut events = client.events();
-    {
-        let chats = chats.clone();
-        tokio::spawn(async move {
-            while let Some(ev) = events.recv().await {
-                if let Event::Changes {
-                    scope: Scope::Global,
-                    rows,
-                    ..
-                } = ev
-                {
-                    let mut c = chats.lock().unwrap_or_else(|e| e.into_inner());
-                    for row in rows {
-                        if let Row::Session(s) = row {
-                            c.insert(s.id, s);
-                        }
-                    }
+    let srv = crate::mcp::connect("femmed wait").await?;
+    let (mut here, mut there) = (Vec::new(), Vec::new());
+    for i in &ids {
+        let sid = i
+            .parse::<Sid>()
+            .map_err(|_| anyhow::anyhow!("{i}: not a chat id"))?;
+        match srv.has(i).await {
+            true => here.push(sid),
+            false => there.push(sid),
+        }
+    }
+    let mut boxes = vec![(&srv, here)];
+    let far;
+    if !there.is_empty() && laptop::linked().await {
+        far = laptop::reach("femmed wait", srv.all().await)
+            .await
+            .map_err(|e| anyhow::anyhow!("{} is not on this machine, and {e}", there[0]))?;
+        for sid in &there {
+            anyhow::ensure!(far.has(&sid.to_string()).await, "no chat {sid}");
+        }
+        boxes.push((&far, there));
+    } else {
+        // as it always was: an id nobody knows is waited for
+        boxes[0].1.append(&mut there);
+    }
+    let started = Instant::now();
+    while boxes.iter().any(|(_, ids)| !ids.is_empty()) && started.elapsed() < limit {
+        tokio::time::sleep(POLL).await;
+        for (srv, pending) in &mut boxes {
+            let mut left = Vec::new();
+            for sid in pending.drain(..) {
+                if !answered(srv, sid).await? {
+                    left.push(sid);
                 }
             }
-        });
-    }
-    client
-        .subscribe(Scope::Global)
-        .await
-        .map_err(|e| anyhow::anyhow!("subscribe: {e}"))?;
-    let started = Instant::now();
-    let mut stdout = std::io::stdout();
-    while !pending.is_empty() && started.elapsed() < limit {
-        tokio::time::sleep(POLL).await;
-        let rows: Vec<Session> = {
-            let c = chats.lock().unwrap_or_else(|e| e.into_inner());
-            pending
-                .iter()
-                .filter_map(|sid| c.get(sid).cloned())
-                .collect()
-        };
-        for s in rows {
-            if matches!(s.status, SessionStatus::Starting | SessionStatus::Working) {
-                continue;
-            }
-            let last = last_said(&client, s.id).await;
-            let Some(what) = verdict(s.status, last.as_ref().map(|i| (i.kind, i.status))) else {
-                continue;
-            };
-            let said = match &last {
-                Some(i) if i.kind != ItemKind::UserMessage => text(&client, i).await,
-                _ => String::new(),
-            };
-            let label = s.label.as_deref().unwrap_or("");
-            writeln!(stdout, "== {} {label}: {what}\n{}\n", s.id, said.trim())?;
-            stdout.flush()?;
-            pending.retain(|p| *p != s.id);
+            *pending = left;
         }
     }
-    Ok(match pending.len() {
-        0 => "all answered".to_owned(),
-        _ => {
-            let ids: Vec<String> = pending.iter().map(Sid::to_string).collect();
-            format!(
-                "still working (run `femmed wait` on them again): {}",
-                ids.join(" ")
-            )
-        }
+    let ids: Vec<String> = boxes
+        .iter()
+        .flat_map(|(_, ids)| ids.iter().map(Sid::to_string))
+        .collect();
+    let away = (boxes.get(1)).is_some_and(|(s, ids)| !ids.is_empty() && s.client.link().is_none());
+    Ok(match (ids.is_empty(), away) {
+        (true, _) => "all answered".to_owned(),
+        (false, false) => format!(
+            "still working (run `femmed wait` on them again): {}",
+            ids.join(" ")
+        ),
+        (false, true) => format!(
+            "not answered, and the laptop is not linked now (run `femmed wait` on them again once \
+             it is): {}",
+            ids.join(" ")
+        ),
     })
+}
+
+/// Prints the answer of chat `sid` when it needs no more waiting, and whether it did.
+async fn answered(srv: &Server, sid: Sid) -> anyhow::Result<bool> {
+    let Some(s) = srv.session(sid).await else {
+        return Ok(false);
+    };
+    if matches!(s.status, SessionStatus::Starting | SessionStatus::Working) {
+        return Ok(false);
+    }
+    let last = last_said(&srv.client, s.id).await;
+    let Some(what) = verdict(s.status, last.as_ref().map(|i| (i.kind, i.status))) else {
+        return Ok(false);
+    };
+    let said = match &last {
+        Some(i) if i.kind != ItemKind::UserMessage => text(&srv.client, i).await,
+        _ => String::new(),
+    };
+    let label = s.label.as_deref().unwrap_or("");
+    let mut stdout = std::io::stdout();
+    writeln!(stdout, "== {} {label}: {what}\n{}\n", s.id, said.trim())?;
+    stdout.flush()?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -327,6 +385,8 @@ mod tests {
         );
         assert!(signed("ab12cd", None, "hi").starts_with("[from FEMME chat ab12cd; answer"));
         assert!(spawned_note("cnjnwr").contains("femmed send cnjnwr"));
+        // a chat on the laptop is not told a command that does not work there
+        assert!(!local_note("cnjnwr").contains("femmed send cnjnwr"));
     }
 
     #[test]

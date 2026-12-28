@@ -111,8 +111,14 @@ pub enum Command {
         #[arg(long, value_parser = NonEmptyStringValueParser::new())]
         effort: Option<String>,
         /// The directory the chats start in (default: here; a manager's own folder needs it named).
+        /// With `--local`: a folder on the laptop (default: this same path, when it is there).
         #[arg(long, value_parser = NonEmptyStringValueParser::new())]
         cwd: Option<String>,
+        /// Start the chats on the user's laptop: its files, its programs, its own sign-ins. Use it
+        /// when the work may or can only run there. It needs FEMME open on the laptop; when the
+        /// laptop cannot be reached it fails and starts nothing, here neither.
+        #[arg(long)]
+        local: bool,
         /// What each chat is asked: its first message.
         #[arg(value_parser = NonEmptyStringValueParser::new())]
         task: String,
@@ -925,10 +931,11 @@ pub async fn run(cli: Cli) -> ExitCode {
             models,
             effort,
             cwd,
+            local,
             task,
         } => finish(
             "spawn",
-            crate::spawn::spawn(models, effort, cwd, task).await,
+            crate::spawn::spawn(models, effort, cwd, local, task).await,
         ),
         Command::Chats => finish("chats", chat("list_chats", serde_json::json!({})).await),
         Command::Read { chat: c, limit } => {

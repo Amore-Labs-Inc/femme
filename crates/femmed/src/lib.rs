@@ -30,6 +30,7 @@ mod here;
 pub mod holder_client;
 pub mod hub;
 pub mod keys;
+mod laptop;
 mod mcp;
 mod meetings;
 mod models;

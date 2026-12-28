@@ -51,6 +51,8 @@ struct Chats {
     by_id: HashMap<Sid, Session>,
     /// The first rows came.
     loaded: bool,
+    /// Why the daemon will not have this client, when it said so: dialling again does not help.
+    refused: Option<String>,
 }
 
 /// A client of the daemon that follows its list of sessions: what the tools run on. `name` is
@@ -60,6 +62,11 @@ pub(crate) async fn connect(name: &str) -> anyhow::Result<Server> {
     anyhow::ensure!(sock.exists(), "no FEMME daemon at {}", sock.display());
     let mut proxy = tokio::process::Command::new(std::env::current_exe()?);
     proxy.arg("proxy");
+    follow(name, proxy).await
+}
+
+/// [`connect`] to the daemon that `proxy` speaks to on its stdio.
+pub(crate) async fn follow(name: &str, proxy: tokio::process::Command) -> anyhow::Result<Server> {
     let mut cfg = femme_client::Config::new(DeviceIdentity::generate(name), Ulid::generate());
     cfg.ssh_command = Some(proxy);
     let client = Client::start(cfg);
@@ -97,21 +104,35 @@ pub(crate) async fn connect(name: &str) -> anyhow::Result<Server> {
                         c.loaded = true;
                         loaded.notify_waiters();
                     }
+                    Event::Disconnected { reason } if reason.contains("refused this client") => {
+                        c.refused = Some(reason);
+                        loaded.notify_waiters();
+                    }
                     _ => {}
                 }
             }
         });
     }
-    client
-        .subscribe(Scope::Global)
-        .await
-        .map_err(|e| anyhow::anyhow!("subscribe: {e}"))?;
+    let refused = async {
+        loop {
+            let told = loaded.notified();
+            if let Some(why) = &chats.lock().unwrap_or_else(|e| e.into_inner()).refused {
+                break why.clone();
+            }
+            told.await;
+        }
+    };
+    tokio::select! {
+        r = client.subscribe(Scope::Global) => r.map_err(|e| anyhow::anyhow!("subscribe: {e}"))?,
+        why = refused => anyhow::bail!("{why}: one of the two FEMMEs has to be updated"),
+    }
 
     Ok(Server {
         client,
         chats,
         loaded,
         guest: None,
+        ours: None,
     })
 }
 
@@ -164,6 +185,23 @@ pub(crate) struct Server {
     loaded: Arc<Notify>,
     /// A guest's folder: only the chats in it are seen, and new ones start there.
     guest: Option<std::path::PathBuf>,
+    /// On the laptop's daemon: the chats of this machine and their handles. Only what they started
+    /// there is seen ([`crate::laptop`]).
+    pub(crate) ours: Option<HashMap<Sid, String>>,
+}
+
+/// Whether the line of parents of `s` leads to one of `ours`, over the chats in `all`.
+fn started_by(ours: &HashMap<Sid, String>, all: &HashMap<Sid, Session>, s: &Session) -> bool {
+    let mut up = s.parent;
+    // ponytail: 8 parents up at most, as the sidebar does, which also ends a loop
+    for _ in 0..8 {
+        match up {
+            Some(p) if ours.contains_key(&p) => return true,
+            Some(p) => up = all.get(&p).and_then(|s| s.parent),
+            None => return false,
+        }
+    }
+    false
 }
 
 impl Server {
@@ -202,11 +240,34 @@ impl Server {
         }
     }
 
-    /// Whether the chat in `cwd` is one this server may see: all of them, or a guest's own.
-    fn mine(&self, cwd: &str) -> bool {
+    /// Whether chat `s` is one this server may see: any, a guest's own, or on the laptop one that
+    /// was started from this machine.
+    fn mine(&self, c: &Chats, s: &Session) -> bool {
         self.guest
             .as_deref()
-            .is_none_or(|dir| crate::guest::owns(dir, cwd))
+            .is_none_or(|dir| crate::guest::owns(dir, &s.cwd))
+            && (self.ours.as_ref()).is_none_or(|ours| started_by(ours, &c.by_id, s))
+    }
+
+    /// Every chat of this daemon and its handle, the closed ones too.
+    pub(crate) async fn all(&self) -> HashMap<Sid, String> {
+        self.ready().await;
+        let c = self.chats.lock().unwrap_or_else(|e| e.into_inner());
+        c.by_id.values().map(|s| (s.id, s.handle.clone())).collect()
+    }
+
+    /// Whether `chat` (an id, a handle or a label) names a chat of this daemon that may be seen.
+    /// A label that several have does: which one is meant is asked here, not elsewhere.
+    pub(crate) async fn has(&self, chat: &str) -> bool {
+        self.ready().await;
+        let c = self.chats.lock().unwrap_or_else(|e| e.into_inner());
+        let id = chat.parse::<Sid>().ok();
+        c.by_id.values().any(|s| {
+            let named = s.closed.is_none()
+                && (s.handle == chat
+                    || (s.label.as_deref()).is_some_and(|l| l.eq_ignore_ascii_case(chat)));
+            (id == Some(s.id) || named) && self.mine(&c, s)
+        })
     }
 
     /// The open sessions this server may see.
@@ -215,7 +276,7 @@ impl Server {
         let c = self.chats.lock().unwrap_or_else(|e| e.into_inner());
         c.by_id
             .values()
-            .filter(|s| s.closed.is_none() && self.mine(&s.cwd))
+            .filter(|s| s.closed.is_none() && self.mine(&c, s))
             .cloned()
             .collect()
     }
@@ -405,15 +466,16 @@ impl Server {
         self.ready().await;
         let c = self.chats.lock().unwrap_or_else(|e| e.into_inner());
         if let Ok(sid) = chat.parse::<Sid>() {
-            // a guest's id of a chat that is not theirs reads as no chat at all
-            let theirs = c.by_id.get(&sid).is_some_and(|s| self.mine(&s.cwd));
-            anyhow::ensure!(self.guest.is_none() || theirs, "no chat {chat:?}");
+            // the id of a chat that this server may not see reads as no chat at all
+            let theirs = c.by_id.get(&sid).is_some_and(|s| self.mine(&c, s));
+            let all = self.guest.is_none() && self.ours.is_none();
+            anyhow::ensure!(all || theirs, "no chat {chat:?}");
             return Ok(sid);
         }
         let open = || {
             c.by_id
                 .values()
-                .filter(|s| s.closed.is_none() && self.mine(&s.cwd))
+                .filter(|s| s.closed.is_none() && self.mine(&c, s))
         };
         if let Some(s) = open().find(|s| s.handle == chat) {
             return Ok(s.id);
@@ -442,7 +504,7 @@ impl Server {
         let mut open: Vec<&Session> = c
             .by_id
             .values()
-            .filter(|s| s.closed.is_none() && self.mine(&s.cwd))
+            .filter(|s| s.closed.is_none() && self.mine(&c, s))
             .collect();
         open.sort_by_key(|s| std::cmp::Reverse(s.created));
         if open.is_empty() {
@@ -468,8 +530,11 @@ impl Server {
                         .map(|m| format!(" [{m}]"))
                         .unwrap_or_default(),
                     s.parent
-                        .and_then(|p| c.by_id.get(&p))
-                        .map(|p| format!(" spawned by {}", p.handle))
+                        .and_then(|p| match c.by_id.get(&p) {
+                            Some(p) => Some(&p.handle),
+                            None => self.ours.as_ref()?.get(&p),
+                        })
+                        .map(|handle| format!(" spawned by {handle}"))
                         .unwrap_or_default(),
                 )
             })
