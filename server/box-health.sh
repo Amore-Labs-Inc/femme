@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The box's hourly check-up (femme-box-health.timer). Housekeeping first: old cargo build output,
 # stale Claude scratch dirs in /tmp, Docker build cache and dangling images, the journal. Then the
-# checks: disk, load, swap, and orphaned femme-desktop/Xvfb processes (a recording whose parent died),
-# which it kills. Every problem goes to the journal as a warning, to ~/.local/state/femme/box-health.json
+# checks: disk, load, swap, orphaned femme-desktop/Xvfb processes (a recording whose parent died),
+# which it kills, and the nightly copies of the disk (backup-check.sh; tell-desk.sh tells Desk). Every problem goes to the journal as a warning, to ~/.local/state/femme/box-health.json
 # ({ok, at, problems}) and, once per kind while it is open, to a GitHub issue "box: <problem>" labelled
 # box-health on this checkout's repo. Those issues are safe: the femmed scheduler only works the
 # board's own issues (femme.db), never GitHub's. Exits 1 when there was a problem, so the unit shows failed.
@@ -60,6 +60,18 @@ while read -r pid ppid age comm; do
   problem "leaked $comm (pid $pid, display ${disp:-?}, $((age / 60)) min, orphaned) killed"
 done < <(ps -u "$(id -u)" -o pid=,ppid=,etimes=,comm=)
 
+# The nightly copies of the disk. Desk is told once; an unknown (AWS away) is only a line here.
+backup=$(./server/backup-check.sh) || backup='skipped: the check itself failed'
+what=${backup%%$'\n'*} why=''
+[ "$what" = "$backup" ] || why=" AWS says: ${backup#*$'\n'}"
+echo "backup $what"
+case $what in
+  fault:*)
+    problem "backup: ${what#fault: }"
+    ./server/tell-desk.sh backup fault "For the owner: the box's nightly backup is broken: ${what#fault: }.$why Until it is mended there is no fresh copy of the box. What to do: docs/troubleshooting.md, 'box: nightly backup'." || true ;;
+  ok:*) ./server/tell-desk.sh backup ok "The box's nightly backup works again: ${what#ok: }." || true ;;
+esac
+
 # Report.
 printf '%s' "$problems" | jq -Rs --arg at "$(date -Is)" 'split("\n") | map(select(. != "")) | {ok: (length == 0), at: $at, problems: .}' \
   >"$state/box-health.json.new" && mv "$state/box-health.json.new" "$state/box-health.json"
@@ -75,6 +87,7 @@ if command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then
       disk*) t='box: disk / over 85 %' ;;
       load*) t='box: load over 2x cores' ;;
       swap*) t='box: swap over 2 GB' ;;
+      backup*) t='box: nightly backup' ;;
       leaked*) t='box: leaked femme-desktop/Xvfb' ;;
       *) t="box: $p" ;;
     esac
