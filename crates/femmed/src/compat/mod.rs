@@ -11,6 +11,7 @@
 #![allow(clippy::result_large_err)]
 
 mod accounts;
+mod agy_usage;
 mod agents;
 mod claude_hold;
 mod devlog;
@@ -72,6 +73,8 @@ pub(crate) struct App {
     openers: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// `account_status()`, refreshed in the background.
     accounts: Mutex<Value>,
+    /// Antigravity's limits, read when somebody asks.
+    agy_usage: agy_usage::AgyUsage,
     /// Sign-ins waiting for their code: `claude`, `gh:<key name>`.
     logins: Mutex<HashMap<String, Login>>,
     /// The daemon's Codex accounts (the same instance the chats use).
@@ -155,6 +158,7 @@ fn app(core: Arc<dyn Core>) -> Arc<App> {
         heads: Mutex::default(),
         openers: Mutex::default(),
         accounts: Mutex::new(Value::Null),
+        agy_usage: Default::default(),
         logins: Mutex::default(),
         github_errors: Mutex::default(),
     })

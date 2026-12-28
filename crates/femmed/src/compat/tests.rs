@@ -410,6 +410,8 @@ fn setup_with(tweak: impl FnOnce(&mut Config)) -> Harness {
     fs::create_dir_all(&state).unwrap();
     let core = Arc::new(FakeCore::new(cfg));
     let (router, app) = build(core.clone(), false);
+    // a test that asks for the accounts must not start the `agy` of the machine it runs on
+    agy_usage::tests::asked(&app, now());
     Harness {
         log: dir.path().join("tools.log"),
         _dir: dir,
@@ -3107,6 +3109,49 @@ async fn the_accounts_window_shows_cswap_and_aws() {
             Some("Unable to locate credentials")
         )
     );
+}
+
+/// Antigravity's limits are read when somebody asks, once per while, and never hold up the answer. A
+/// reading that fails keeps the last good one and says why.
+#[tokio::test]
+async fn the_accounts_have_antigravitys_limits() {
+    // only the stand-ins: the machine may have an `agy` of its own
+    let h = setup_with(|cfg| {
+        let path = cfg.tool_path.take().unwrap();
+        cfg.tool_path = path.split(':').next().map(str::to_owned);
+    });
+    let cookie = h.cookie().await;
+    let get = || async { h.get("/api/accounts").cookie(&cookie).send().await.json() };
+    agy_usage::refresh(&h.app).await;
+    assert!(get().await["antigravity"].is_null(), "no agy, no entry");
+
+    h.tool("agy", &format!("printf '%s' '{}'", agy_usage::tests::SAID));
+    // the last try is long ago: asking for the accounts starts a reading
+    agy_usage::tests::asked(&h.app, 0);
+    for _ in 0..200 {
+        if !get().await["antigravity"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let agy = get().await["antigravity"]["accounts"][0].clone();
+    assert_eq!(agy["usage"]["windows"][0]["used_percent"], 2.0);
+    assert_eq!(agy["usage_others"]["windows"][0]["used_percent"], 100.0);
+    assert!(agy["problem"].is_null() && agy["usage_at"].as_u64() > Some(0));
+    for _ in 0..3 {
+        get().await;
+    }
+    assert_eq!(
+        h.tool_log(),
+        "agy usage --json\n",
+        "a fresh one is not read again"
+    );
+
+    h.tool("agy", "echo 'not signed in' >&2; exit 1");
+    agy_usage::refresh(&h.app).await;
+    let agy = get().await["antigravity"]["accounts"][0].clone();
+    assert_eq!(agy["problem"], "agy usage: not signed in");
+    assert_eq!(agy["usage"]["windows"][1]["used_percent"], 14.1);
 }
 
 #[tokio::test]

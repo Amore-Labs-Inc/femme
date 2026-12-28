@@ -74,7 +74,8 @@ pub(super) fn account_status(cfg: &Config) -> Value {
     json!({"cswap": cswap_list(cfg), "aws": aws})
 }
 
-/// The cached status plus the sign-in links of the logins in progress, and Codex's accounts under `codex`.
+/// The cached status plus the sign-in links of the logins in progress, Codex's accounts under
+/// `codex`, and Antigravity's one under `antigravity`.
 pub(super) fn accounts_json(app: &App) -> Value {
     let mut v = lock(&app.accounts).clone();
     v["login"] = lock(&app.logins)
@@ -82,6 +83,9 @@ pub(super) fn accounts_json(app: &App) -> Value {
         .filter_map(|(k, l)| Some((k.clone(), Value::from(l.url()?))))
         .collect();
     v["codex"] = app.codex_accounts.view();
+    if let Some(agy) = super::agy_usage::view(app) {
+        v["antigravity"] = agy;
+    }
     if let Value::Object(hold) = super::claude_hold::view(app.cfg()) {
         for (k, h) in hold {
             v[k] = h;
@@ -128,6 +132,7 @@ pub(super) async fn list(app: &Arc<App>) -> Response {
     for l in expired {
         discard(Some(l)).await;
     }
+    super::agy_usage::refresh_if_old(app);
     ok(accounts_json(app))
 }
 
