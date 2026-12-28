@@ -197,7 +197,7 @@ Keep it current: when your module's public API changes, edit your section in the
   new listens and it can do no more than `pc` can; the task travels on stdin. It needs FEMME open on
   the laptop. A laptop that is asleep, away or without FEMME is an error at once (exit code 1), and
   the chat is never started on the server instead. `femmed wait`, `read`, `send`, `stop` and `close`
-  take the ids of these chats too, and `femmed chats` lists them with `(local: on the laptop)`: only
+  take the ids and handles of these chats too (a label means a chat of the server first), and `femmed chats` lists them with `(local: on the laptop)`: only
   those that a chat of the server started, never the ones you opened on the laptop yourself. When
   the link drops, a message is sent again under the same number, which the laptop runs once; if the
   link stays away the command says that it is not known whether it arrived. Code:

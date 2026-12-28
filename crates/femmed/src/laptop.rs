@@ -53,13 +53,17 @@ fn ssh(script: &str) -> Command {
     ] {
         cmd.args(["-o", o]);
     }
-    // another daemon there than the app's: how this is tried without touching the user's chats
-    let other = std::env::var("FEMME_LAPTOP_SOCK").ok();
-    let other = other.filter(|s| plain_path(s));
-    let set = other.map_or(String::new(), |s| format!("FEMME_LAPTOP_SOCK={s}; "));
+    let set = other_sock().map_or(String::new(), |s| format!("FEMME_LAPTOP_SOCK={s}; "));
     // the login shell there may be any: only `sh` reads the script, which has no single quote
     cmd.args(["--", HOST, &format!("sh -c '{set}{FIND}; {script}'")]);
     cmd
+}
+
+/// The socket of another daemon there than the app's: how this is tried without touching the user's
+/// chats.
+fn other_sock() -> Option<String> {
+    let sock = std::env::var("FEMME_LAPTOP_SOCK").ok();
+    sock.filter(|s| !s.is_empty())
 }
 
 /// Whether `s` means itself in a shell, quoted or not.
@@ -122,6 +126,11 @@ pub(crate) async fn ready(dir: &str) -> anyhow::Result<String> {
     anyhow::ensure!(
         linked().await,
         "no laptop is linked to this machine (~/.ssh/config has no `Host {HOST}`)"
+    );
+    // never the app's daemon instead of the one that was named
+    anyhow::ensure!(
+        other_sock().is_none_or(|s| plain_path(&s)),
+        "FEMME_LAPTOP_SOCK is not a plain absolute path"
     );
     let ask = "IFS= read -r d; [ -n \"$f\" ] || { echo nofemmed; exit; }; \
         FEMME_SOCK=$s \"$f\" proxy </dev/null >/dev/null 2>&1 || { echo off; exit; }; \
