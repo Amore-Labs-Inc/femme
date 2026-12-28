@@ -77,9 +77,15 @@ impl Panel {
                 .collect(),
             None => "none".to_owned(),
         };
-        let body = serde_json::json!({
+        let of = self.versions[self.at].clone();
+        let mut body = serde_json::json!({
             "root": repo.root, "path": path, "text": &**text, "expect": expect,
         });
+        // From a commit it is written as git checks it out, with the line ends it has on the disk.
+        if let Version::Commit(c) = &of {
+            body["rev"] = c.hash.clone().into();
+            body["name"] = c.path.as_ref().unwrap_or(path).clone().into();
+        }
         let said = self.wire.ask(
             self.sid,
             "POST",
@@ -87,9 +93,11 @@ impl Panel {
             body.to_string(),
             cx,
         );
-        let of = self.versions[self.at].clone();
+        let path = path.clone();
         self.restoring = Some(cx.spawn(async move |this, cx| {
-            let said = answer::<serde_json::Value>(said.await);
+            let said = said.await;
+            let answered = said.is_ok();
+            let said = answer::<serde_json::Value>(said);
             this.update(cx, |p, cx| {
                 p.restoring = None;
                 match said {
@@ -97,6 +105,18 @@ impl Panel {
                         p.note = Some(format!("put back: {}", version_name(&of)).into());
                         p.at = 0;
                         p.version_text = None;
+                        p.changed(cx);
+                    }
+                    // It may have been put back all the same: what is on the disk now is read again.
+                    Err(why) if !answered => {
+                        let name = path.rsplit('/').next().unwrap_or(&path);
+                        p.note = Some(
+                            format!(
+                                "the box did not answer ({why}): whether {name} was put back is not \
+                                 known. It is read again; look at it before you go on"
+                            )
+                            .into(),
+                        );
                         p.changed(cx);
                     }
                     Err(why) => p.note = Some(format!("not put back: {why}").into()),

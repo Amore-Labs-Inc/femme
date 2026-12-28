@@ -19,7 +19,8 @@ pub(crate) enum Wire {
     /// No daemon: every call fails.
     Nobody,
     Net(Entity<Net>),
-    /// Answers `(path, body)`. A `watch` that it answers with 0 never comes back.
+    /// Answers `(path, body)`. A `watch` that it answers with 0 never comes back, a call that it
+    /// answers with 1 fails on the way.
     #[cfg(test)]
     Fake(Said),
 }
@@ -50,6 +51,9 @@ impl Wire {
                 let (status, body) = said(&path, &body);
                 if status == 0 {
                     return cx.spawn(async move |_| std::future::pending().await);
+                }
+                if status == 1 {
+                    return Task::ready(Err("no answer in 40 s".to_owned()));
                 }
                 Task::ready(Ok(Resp::BoardApi { status, body }))
             }

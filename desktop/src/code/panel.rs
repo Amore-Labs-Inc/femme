@@ -163,7 +163,7 @@ pub(crate) struct Panel {
     commits: Vec<model::Commit>,
     /// The text of the version stepped back to, and of the file as it is now.
     version_text: Option<Arc<str>>,
-    now_text: Option<Arc<str>>,
+    pub(super) now_text: Option<Arc<str>>,
     /// "Restore this version" was pressed and waits for the yes.
     pub(super) confirm: bool,
     pub(super) restoring: Option<Task<()>>,

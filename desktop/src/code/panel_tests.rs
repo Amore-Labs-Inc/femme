@@ -395,6 +395,11 @@ fn a_version_is_put_back_after_a_yes_and_that_can_be_undone(cx: &mut TestAppCont
         assert_eq!(body["text"], text(&lines(80)));
         // the daemon is told which text the user saw there
         assert_eq!(body["expect"].as_str().unwrap().len(), 64);
+        // and which commit it is from, for the line ends
+        assert_eq!(
+            (&body["rev"], &body["name"]),
+            (&json!(HEAD), &json!("a.rs"))
+        );
         assert_eq!(
             (&body["root"], &body["path"]),
             (&json!("/w/shop"), &json!("a.rs"))
@@ -430,6 +435,28 @@ fn a_question_is_dropped_when_the_file_changes_and_a_refusal_is_told(cx: &mut Te
     assert!(
         note.contains("not put back") && note.contains("builder is at work"),
         "{note}"
+    );
+}
+
+#[gpui::test]
+fn a_restore_without_an_answer_is_not_called_undone(cx: &mut TestAppContext) {
+    let mut s = stage(cx, &text(&changed(80, 40)));
+    s.on(true);
+    s.panel.update(s.cx, |p, cx| p.set_version(1, cx));
+    s.cx.run_until_parked();
+    s.disk.borrow_mut().refuse = Some((1, ""));
+    // it was written, only the answer was lost
+    s.disk.borrow_mut().put("work", "a.rs", &text(&lines(80)));
+    s.panel.update(s.cx, |p, cx| p.restore(cx));
+    s.cx.run_until_parked();
+    let note = s.see(|p| p.note.clone()).unwrap();
+    assert!(
+        note.contains("not known") && !note.contains("not put back"),
+        "{note}"
+    );
+    assert_eq!(
+        s.see(|p| p.now_text.clone()).unwrap().as_ref(),
+        text(&lines(80))
     );
 }
 
