@@ -177,8 +177,9 @@ class NoteDraft {
           // a call may have been on its way when the app ended: look before saving over it
           ..unsure = j['unsure'] == true || (j['tried'] as List).isNotEmpty
           ..words = j['words'] as String?
-          .._full = j['full'] as String
-          .._most = j['most'] as int
+          // a file from before these were kept has neither: then what it says now is something
+          .._full = j['full'] as String? ?? j['text'] as String
+          .._most = j['most'] as int? ?? 3
           ..at = j['at'] as int? ?? 0;
     return d;
   }
@@ -211,9 +212,9 @@ const _few = 40;
 
 String _longer(String a, String b) => b.length > a.length ? b : a;
 
-/// How many letters it has as they are seen, the marks aside: an emoji of several parts is one.
+/// How many letters it has, the marks aside, counted as the desktop does: an emoji may be several.
 int _letters(String text) =>
-    linesOf(text).fold(0, (n, l) => n + plainWords(text, l).characters.length);
+    linesOf(text).fold(0, (n, l) => n + plainWords(text, l).runes.length);
 
 /// What is on its way: a text, or (null) a look at what the box has after a call without answer.
 class _Sent {
@@ -386,7 +387,7 @@ class NoteOutbox {
     final d = _drafts[id], words = d?.words;
     if (d == null || words == null) return null;
     final lines = _lines(words);
-    final few = lines.length == 1 && lines.single.characters.length <= _few;
+    final few = lines.length == 1 && lines.single.runes.length <= _few;
     return d.base == null && few ? null : words;
   }
 
@@ -526,7 +527,8 @@ class NoteOutbox {
     }
   }
 
-  /// The call [next] gave was answered with [note]. [seen] is the highest rev of it that is known:
+  /// The call [next] gave was answered with [note]. [seen] is the highest rev of it that was known
+  /// when the call left:
   /// the base has rev 0 where the box is to merge.
   Came answered(String id, Note note, {int seen = 0}) {
     final d = _drafts[id];

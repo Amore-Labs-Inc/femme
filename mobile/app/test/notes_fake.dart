@@ -90,6 +90,9 @@ class NotesBox implements Requester {
       if (n['deleted'] == null) n['body']! as String,
   ];
 
+  /// What each save said it was typed over.
+  final bases = <String>[];
+
   /// The texts of those that are.
   List<String> get goneTexts => [
     for (final n in notes.values)
@@ -206,6 +209,7 @@ class NotesBox implements Requester {
     if (now == null) return (404, {'error': 'no such note'});
     switch (method) {
       case 'PATCH':
+        bases.add('${body['base']}');
         final was = now['body']! as String, scope = now['scope']! as String;
         if (was == text || body['base'] == text) return note(id);
         if (body['base_rev'] == now['rev']) {

@@ -496,7 +496,7 @@ void main() {
     n.bin(id(1));
     expect([n.gone, n.unsent, n.all()], [null, 0, isEmpty]);
     // the same where the app was ended over it
-    n.typed(id(2), to: 'chat:a', text: '👨‍👩‍👧ı');
+    n.typed(id(2), to: 'chat:a', text: '😀ı');
     n.typed(id(2), to: 'chat:a', text: '');
     // and one letter more is something
     n.typed(id(3), to: 'chat:a', text: 'çay');
@@ -690,8 +690,45 @@ void main() {
     );
     type(2, 'b' * 41);
     type(3, 'two\nlines');
+    // as the desktop counts: 21 of these are 42
+    type(4, '👍🏽' * 21);
+    type(5, '- [ ] ${'😀' * 40}');
     await wait(t);
-    expect(b.goneTexts, unorderedEquals(['b' * 41, 'two\nlines']));
+    expect(b.goneTexts, unorderedEquals(['b' * 41, 'two\nlines', '👍🏽' * 21]));
+  });
+
+  run('a paragraph written offline, cleared and written anew is not lost', (
+    t,
+  ) async {
+    final long = 'Bu akşam ${'çarşıdan ılık ekmek ve süt al, ' * 40}sonra dön.';
+    final b = NotesBox()..isOnline = false;
+    final n = start(b);
+    await wait(t);
+    // one emptied with a key held down, one all selected and deleted, one all selected and typed
+    // over; and the app is ended over the last
+    n.typed(id(1), to: 'chat:a', text: long);
+    hold(n, 1, long);
+    n
+      ..typed(id(1), to: 'chat:a', text: 'one')
+      ..left(id(1))
+      ..typed(id(2), to: 'chat:a', text: '2$long')
+      ..typed(id(2), to: 'chat:a', text: '')
+      ..typed(id(2), to: 'chat:a', text: 'two')
+      ..left(id(2))
+      ..typed(id(3), to: 'chat:a', text: '3$long')
+      ..typed(id(3), to: 'chat:a', text: 't', over: '3$long')
+      ..typed(id(3), to: 'chat:a', text: 'three');
+    await wait(t);
+    expect(titles(n.all()), unorderedEquals(['one', 'two', 'three']));
+    end(n);
+    b.isOnline = true;
+    final again = start(b);
+    await wait(t);
+    expect(b.texts, unorderedEquals(['one', 'two', 'three']));
+    expect(b.goneTexts, unorderedEquals([long, '2$long', '3$long']));
+    expect(again.deleted, hasLength(3));
+    expect(await again.bringBack(again.deleted.first.id), isTrue);
+    expect(b.texts, hasLength(4));
   });
 
   run('typed over whole and the app ended: it is there at the next start', (
@@ -802,6 +839,33 @@ void main() {
     await wait(t);
     expect(titles(n.all()), unorderedEquals(['x', 'Long']));
     expect(n.all().singleWhere((h) => h.said.title == 'Long').refused, isTrue);
+  });
+
+  run('a change that comes in during a look does not make its answer old', (
+    t,
+  ) async {
+    final b = NotesBox()..put(id(1), 'chat:a', 'T\none');
+    final n = start(b);
+    await wait(t);
+    final base = NoteBase.of(n[id(1)]!);
+    n.watch();
+    b.fate.add('unheard');
+    n.typed(id(1), to: 'chat:a', base: base, text: 'T\none A');
+    await wait(t);
+    n.typed(id(1), to: 'chat:a', base: base, text: 'T\none Ax');
+    // the look is answered with 'A', and another device's line overtakes that answer
+    b.slow = Completer();
+    await wait(t);
+    final saves = b.calls.length;
+    b.put(id(1), 'chat:a', 'T\none A\ntheirs');
+    await t.pump(const Duration(milliseconds: 50));
+    expect(n[id(1)]!.body, contains('theirs'));
+    b.slow!.complete();
+    b.slow = null;
+    await wait(t, 0);
+    expect(b.calls.length, greaterThan(saves));
+    expect(b.bases, contains('T\none A'), reason: 'typed over what was saved');
+    n.unwatch();
   });
 
   run('a delete whose answer is lost is not said to have failed', (t) async {

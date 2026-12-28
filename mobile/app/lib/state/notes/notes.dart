@@ -380,12 +380,15 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
     if (call == null) return;
     // before it leaves: an app that is ended now looks first when it is back
     _keep(id);
+    // what is known as the call leaves: a change that comes in while it is away makes its answer
+    // no older
+    final seen = _notes[id]?.rev ?? 0;
     Came came;
     try {
       final note = await askNote(_link, call);
       if (_disposed) return;
       _put(note);
-      came = _out.answered(id, note, seen: _notes[id]?.rev ?? 0);
+      came = _out.answered(id, note, seen: seen);
     } on NoteTrouble catch (e) {
       if (_disposed) return;
       came = _out.failed(id, e);
