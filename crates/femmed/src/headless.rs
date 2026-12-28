@@ -7896,11 +7896,8 @@ mod tests {
         }
     }
 
-    /// A turn nobody asked for begins before the `/compact` that is on its way. It is stopped, its
-    /// open block is closed by its result, and that does not stop the `/compact`.
-    #[tokio::test]
-    async fn the_end_of_a_stopped_turn_does_not_stop_the_compaction_after_it() {
-        let (mut rig, uuid) = at_step(Step::Compacting, None).await;
+    /// Claude begins a turn by itself, and its first block stays open.
+    async fn thinks(rig: &mut Rig) {
         let event =
             |e: Value| json!({"type": "stream_event", "event": e, "parent_tool_use_id": null});
         for e in [
@@ -7908,8 +7905,16 @@ mod tests {
             json!({"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}}),
             json!({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "so"}}),
         ] {
-            says(&mut rig, event(e)).await;
+            says(rig, event(e)).await;
         }
+    }
+
+    /// A turn nobody asked for begins before the `/compact` that is on its way. It is stopped, its
+    /// open block is closed by its result, and that does not stop the `/compact`.
+    #[tokio::test]
+    async fn the_end_of_a_stopped_turn_does_not_stop_the_compaction_after_it() {
+        let (mut rig, uuid) = at_step(Step::Compacting, None).await;
+        thinks(&mut rig).await;
         assert_eq!(stops(&rig), 1, "it would work on Haiku");
         says(
             &mut rig,
@@ -7920,6 +7925,23 @@ mod tests {
         begins(&mut rig, &uuid).await;
         assert_eq!(stops(&rig), 1, "the compaction was stopped");
         assert!(rig.a.recompact.as_ref().unwrap().resume);
+    }
+
+    /// Such a turn is stopped by us, and by the user before its end: the work does not go on after the
+    /// compaction, also when the end closes an open block.
+    #[tokio::test]
+    async fn the_end_of_a_stopped_turn_does_not_take_back_the_users_stop() {
+        let (mut rig, _) = at_step(Step::Compacting, None).await;
+        thinks(&mut rig).await;
+        assert!(rig.a.recompact.as_ref().unwrap().resume);
+        rig.a.interrupt().await.unwrap();
+        assert!(!rig.a.recompact.as_ref().unwrap().resume);
+        says(
+            &mut rig,
+            json!({"type": "result", "subtype": "error_during_execution", "is_error": true}),
+        )
+        .await;
+        assert!(!rig.a.recompact.as_ref().unwrap().resume);
     }
 
     /// The user's stop while a step's command is on its way: the work does not go on afterwards,

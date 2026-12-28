@@ -310,11 +310,12 @@ impl Actor {
         let Some(r) = self.recompact.as_mut().filter(|r| !r.on_own_model()) else {
             return;
         };
-        r.resume = true;
-        // its end closes what was open, too: a stop now would be for the step on its way
+        // Its end closes what was open, too. That is no new beginning: a stop now would be for the
+        // step on its way, and the user may have said meanwhile that the work does not go on.
         if !self.turn {
             return;
         }
+        r.resume = true;
         if let Err(e) = self.driver.interrupt(&mut self.out) {
             tracing::warn!(sid = %self.sid, %e, "a turn that began on Haiku was not stopped");
         }
