@@ -56,7 +56,8 @@ pub(crate) fn wire(e: CoreError) -> WireErr {
 /// seconds while its panel is open: its 8 KiB answers are not kept. The MCP requests answer with what
 /// is so now (a list, a fresh sign-in link): a retry asks again. Nor is anything of a meeting
 /// ([`crate::meetings`]): what people said stays out of the table, and a meeting has its own id. Nor
-/// is anything of the notes ([`crate::notes`]): the same, and each of their calls is safe to repeat.
+/// is anything of the notes ([`crate::notes`]): the same, and each of their calls is safe to repeat. Nor is a
+/// question of coding mode that is a POST for its length ([`crate::code::only_asks`]).
 pub(crate) fn mutates(req: &Req) -> bool {
     if let Req::BoardApi { method, path, .. } = req {
         // The answer to a reveal is a secret's value: it is never kept, so a retry asks again.
@@ -65,7 +66,8 @@ pub(crate) fn mutates(req: &Req) -> bool {
             // it holds for this connection alone
             && path != crate::here::API
             && !crate::meetings::is_ours(path)
-            && !crate::notes::is_ours(path);
+            && !crate::notes::is_ours(path)
+            && !crate::code::only_asks(path);
     }
     !matches!(
         req,
@@ -857,6 +859,8 @@ mod tests {
         let restore = call("POST", "/api/code/restore");
         // run again it would only say that the file changed: the first try changed it
         assert!(mutates(&restore));
+        let names = call("POST", "/api/code/names");
+        assert!(!mutates(&names), "words of messages are not kept");
         assert!(body_max(&restore) >= BODY_MAX + 2 * (2 << 20));
         assert_eq!(crate::usage::features(&restore), ["code: restore"]);
         for path in ["/api/code/watch?root=x", "/api/code/repos?sid=x"] {

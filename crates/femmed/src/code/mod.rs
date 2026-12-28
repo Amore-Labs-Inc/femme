@@ -68,6 +68,12 @@ fn is_restore(path: &str) -> bool {
     path.split('?').next() == Some("/api/code/restore")
 }
 
+/// Whether a `POST` only asks: `names` has its words in the body because they are many. They are words of
+/// messages, asked for each screenful, and no retry needs the first answer.
+pub(crate) fn only_asks(path: &str) -> bool {
+    path.split('?').next() == Some("/api/code/names")
+}
+
 /// The most a restore may weigh beside a usual request: its text, each byte of it escaped in the
 /// longest way JSON has.
 pub(crate) fn body_max(path: &str) -> Option<usize> {
