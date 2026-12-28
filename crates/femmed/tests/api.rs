@@ -232,7 +232,11 @@ async fn screen_reads_stay_under_the_budget_in_both_modes() {
         t.sort();
         let (p50, p99, max) = (t[100], t[198], t[199]);
         eprintln!("/screen {what}: p50 {p50:?} p99 {p99:?} max {max:?}");
-        assert!(p99 < Duration::from_millis(20), "{what}: p99 {p99:?}");
+        common::in_time(
+            &format!("/screen {what}, p99,"),
+            p99,
+            Duration::from_millis(20),
+        );
         d.close_session(sid).await.unwrap();
     }
 }
