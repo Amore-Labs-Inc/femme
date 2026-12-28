@@ -12,6 +12,15 @@ pub(crate) const RED: [u8; 4] = [255, 0, 0, 255];
 pub(crate) const GREEN: [u8; 4] = [0, 255, 0, 255];
 pub(crate) const BLUE: [u8; 4] = [0, 0, 255, 255];
 
+/// The limit on pictures made small at once, one for each test: tests run side by side, and one
+/// that waited for the pictures of another would wait on a thread its own clock knows nothing of.
+pub(super) fn shrinking() -> Arc<Semaphore> {
+    thread_local! {
+        static SHRINKING: Arc<Semaphore> = Arc::new(Semaphore::new(2));
+    }
+    SHRINKING.with(Arc::clone)
+}
+
 fn plain(w: u32, h: u32, colour: [u8; 4]) -> RgbaImage {
     RgbaImage::from_pixel(w, h, Rgba(colour))
 }

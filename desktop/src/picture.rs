@@ -47,6 +47,7 @@ const SLOW: Duration = Duration::from_millis(300);
 
 /// How many pictures are made small at once: a chat full of photos asks for all of them together,
 /// and each takes its full size in memory while it is read.
+#[cfg(not(test))]
 static SHRINKING: Semaphore = Semaphore::const_new(2);
 
 // ---------------------------------------------------------------------------------------------
@@ -341,7 +342,10 @@ pub(crate) fn make_copies(
 ) -> Task<Result<Copies, String>> {
     let svg = cx.svg_renderer();
     cx.background_spawn(async move {
+        #[cfg(not(test))]
         let _turn = SHRINKING.acquire().await;
+        #[cfg(test)]
+        let _turn = tests::shrinking().acquire_owned().await;
         copies(&image, &svg, sf, boxes)
     })
 }
