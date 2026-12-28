@@ -183,7 +183,10 @@ class _NotesPageState extends State<NotesPage> {
       if (manager != null)
         SliverToBoxAdapter(
           child: NoteSection(
-            head: 'Manager notes · ${_notes.scope(manager).title}',
+            // with large words the name must still be read: two lines, not three
+            head:
+                '${MediaQuery.textScalerOf(context).scale(10) > 15 ? 'Manager' : 'Manager notes'}'
+                ' · ${_notes.scope(manager).title}',
             onNew: () => _new(manager),
             newLabel: 'New note in the manager’s notes',
             rows: [

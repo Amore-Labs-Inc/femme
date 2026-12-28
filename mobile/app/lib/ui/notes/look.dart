@@ -10,6 +10,9 @@ import '../femme.dart';
 import '../theme.dart';
 import '../widgets.dart';
 
+/// Where the words of a row begin, and the line between two rows with them.
+const _rowEdge = 20.0;
+
 /// One note of a list, as it is drawn.
 class NoteRow extends StatelessWidget {
   const NoteRow({
@@ -65,6 +68,7 @@ class NoteRow extends StatelessWidget {
                 color: done == total ? null : link,
               ),
             ),
+      padding: const EdgeInsetsDirectional.fromSTEB(_rowEdge, 7, 14, 9),
       onTap: onTap,
     );
   }
@@ -100,6 +104,8 @@ class NoteSection extends StatelessWidget {
   Widget build(BuildContext context) => CupertinoListSection.insetGrouped(
     backgroundColor: FemmeColors.paperC,
     decoration: sectionBox(context),
+    dividerMargin: _rowEdge,
+    additionalDividerMargin: 0,
     header: head == null
         ? null
         : Row(

@@ -106,6 +106,7 @@ class ListRow extends StatelessWidget {
     this.leadingSize = 28,
     this.leadingToTitle = 16,
     this.backgroundColor,
+    this.padding,
   });
   final Widget title;
   final Widget? subtitle;
@@ -116,6 +117,9 @@ class ListRow extends StatelessWidget {
   final double leadingSize;
   final double leadingToTitle;
   final Color? backgroundColor;
+
+  /// Around what is in it; the system's when null.
+  final EdgeInsetsGeometry? padding;
 
   @override
   Widget build(BuildContext context) {
@@ -150,6 +154,7 @@ class ListRow extends StatelessWidget {
       onTap: onTap,
       leadingSize: leadingSize,
       leadingToTitle: leadingToTitle,
+      padding: padding,
       backgroundColor: backgroundColor,
       backgroundColorActivated: FemmeColors.panelC.resolveFrom(context),
     );
