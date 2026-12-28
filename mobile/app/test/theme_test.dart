@@ -52,7 +52,11 @@ void main() {
         .map((m) => m.group(1)!)
         .toSet();
     expect(named.length, greaterThan(10));
-    final list = source.substring(source.indexOf('static const words'));
+    // the two lists alone: a colour the theme only uses further down is not measured by that
+    final list = source.substring(
+      source.indexOf('static const words'),
+      source.indexOf('CupertinoThemeData femmeTheme('),
+    );
     for (final name in named.difference({'lineC'})) {
       expect(
         RegExp('\\b$name\\b').hasMatch(list),
