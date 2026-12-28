@@ -450,7 +450,10 @@ class PlanRow extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('plan', style: mono(context, size: 12, color: planPurple)),
+            Text(
+              'plan',
+              style: mono(context, size: 12, color: linkText(context)),
+            ),
             const SizedBox(height: 6),
             Md(text),
             if (ask != null) ...[
