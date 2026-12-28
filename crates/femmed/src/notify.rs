@@ -857,6 +857,10 @@ impl Notifier {
                             asked(&question);
                             if !me.seen_since(question.sid, began) {
                                 me.missed(question.sid, &label, question.attention);
+                                // looked at just now, before there was anything to forget
+                                if me.seen_since(question.sid, began) {
+                                    me.missed.lock().unwrap().forget(question.sid);
+                                }
                             }
                             return;
                         }
