@@ -8,7 +8,7 @@
 #          written while it runs is folded in like the CLI does at a tool boundary: echoed at once
 #          with isReplay, "echo: <it>" appended to the stream, both uuids in the one result
 #   on and on  terminal only: a line every 200 ms, 50 at least, until the file `claude.enough` is in
-#          HOME; then "<how many> ticks"
+#          HOME (3000 at most, ten minutes); then "<how many> ticks"
 #   compact  headless only: a big call (150002 tokens read), the compaction, then 50 lines 200 ms apart
 #   bgtask headless only: a Bash call run as a foreground task (`task_started`) for 5 s; a
 #          `background_tasks` control request moves it to the background (claude 2.1.319): the
@@ -139,7 +139,7 @@ def tui():
                 time.sleep(0.2)
         elif line == "on and on":
             i = 0
-            while i < 50 or not os.path.exists(os.path.join(HOME, "claude.enough")):
+            while i < 50 or (i < 3000 and not os.path.exists(os.path.join(HOME, "claude.enough"))):
                 i += 1
                 say(f"tick {i}")
                 time.sleep(0.2)
