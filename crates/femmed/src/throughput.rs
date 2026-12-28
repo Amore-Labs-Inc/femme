@@ -37,7 +37,7 @@ impl Turn {
     /// Output tokens a second of model time; `None` for a turn too short or silent to say.
     pub fn tok_s(&self) -> Option<f64> {
         let ms = self.model_ms();
-        (self.output > 0 && ms >= 200).then(|| self.output as f64 * 1000.0 / ms as f64)
+        (self.output > 0 && ms >= 200).then_some(self.output as f64 * 1000.0 / ms as f64)
     }
 }
 
