@@ -78,6 +78,39 @@ void main() {
       int.tryParse(Platform.environment['NOTES_LIVE_SEED'] ?? '') ??
       DateTime.now().millisecondsSinceEpoch;
 
+  test('letters typed between a save and its merged answer stay', () async {
+    WidgetsFlutterBinding.ensureInitialized();
+    final pair = PairLink.parse(where!.split(' ').first)!;
+    final link = Link(clientInstance: 1)..connect(pair.address, pair.token);
+    addTearDown(link.close);
+    while (!link.isOnline) {
+      await sleep(20);
+    }
+    final id = Notes.newId(), to = 'chat:$chat';
+    final first = await askNote(link, makeNote(id, to, 'Başlık\nab\nson'));
+    final out = NoteOutbox(null);
+    void write(String text) => out.write(
+      id,
+      to: to,
+      box: const NoteBox(),
+      base: NoteBase.of(first),
+      text: text,
+    );
+    write('Başlık\nabc\nson');
+    final sent = out.next(id)!;
+    write('Başlık\nabcde\nson');
+    // another device puts a line in meanwhile
+    await askNote(
+      link,
+      saveNote(id, 'Başlık\nab\nson\ntelefon', first.body, first.rev),
+    );
+    expect(out.answered(id, await askNote(link, sent)), isA<CameMore>());
+    write('Başlık!\nabcde\nson');
+    final now = await askNote(link, out.next(id)!);
+    expect(out.answered(id, now), isA<CameSaved>());
+    expect(now.body, 'Başlık!\nabcde\nson\ntelefon');
+  }, skip: where == null || chat == null ? 'no throwaway daemon given' : null);
+
   for (final sameLine in [false, true]) {
     test(
       'two phones, ${sameLine ? 'in the same lines: no word is lost' : 'line by line: each word stands once'}',
