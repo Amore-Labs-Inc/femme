@@ -8,7 +8,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use crate::{Error, Result};
 
 /// Every migration, oldest first. Index + 1 is the `user_version` it leaves behind.
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11];
 
 // Notes on the shape (plan §7):
 // - STRICT: SQLite refuses a TEXT in a BLOB column and the like, so an encoding slip is an error
@@ -201,7 +201,12 @@ const V11: &str = "ALTER TABLE sessions ADD COLUMN parent BLOB;";
 
 /// The user's notes (`femme_store::notes`). `rev` is from the one counter; the global feed does not
 /// carry them.
-const V12: &str = r#"
+///
+/// Not a migration: a daemon from before notes refuses a file with a newer `user_version`, and it has
+/// to open this one (a release taken back, a CLI not yet replaced). It does not know the table and
+/// leaves it alone, with the notes in it. So a change of its shape has to be one that is safe to look
+/// for and make here as well, or a migration after all.
+const NOTES: &str = r#"
 CREATE TABLE notes (
     id      TEXT NOT NULL PRIMARY KEY,
     scope   TEXT NOT NULL,
@@ -215,6 +220,8 @@ CREATE TABLE notes (
 CREATE INDEX notes_rev ON notes(rev);
 CREATE INDEX notes_scope ON notes(scope);
 "#;
+
+const HAS_NOTES: &str = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notes'";
 
 /// Brings the database up to [`MIGRATIONS`]'s last version. Safe to run from two processes at
 /// once: each script runs inside `BEGIN IMMEDIATE` after re-reading the version.
@@ -233,6 +240,14 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
         }
         tx.execute_batch(sql)?;
         tx.pragma_update(None, "user_version", (i + 1) as i64)?;
+        tx.commit()?;
+    }
+    if !crate::exists(conn, HAS_NOTES, [])? {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // asked again: another process may have made it in between
+        if !crate::exists(&tx, HAS_NOTES, [])? {
+            tx.execute_batch(NOTES)?;
+        }
         tx.commit()?;
     }
     Ok(())

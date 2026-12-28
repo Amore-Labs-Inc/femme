@@ -1,4 +1,4 @@
-//! The user's notes in the store: the migration that brings the table, the feed of changes, and
+//! The user's notes in the store: the table that older daemons do not mind, the feed of changes, and
 //! that nothing is ever dropped.
 
 use femme_proto::rpc::Scope;
@@ -30,10 +30,9 @@ fn a_database_from_before_notes_gets_the_table_and_keeps_what_it_has() {
         s.epoch()
     };
     {
-        // as version 11 left it
+        // as a daemon from before notes left it
         let c = Connection::open(&path).unwrap();
-        c.execute_batch("DROP TABLE notes; PRAGMA user_version = 11;")
-            .unwrap();
+        c.execute_batch("DROP TABLE notes").unwrap();
     }
     let s = Store::open(&path).unwrap();
     assert_eq!((s.epoch(), s.rev().unwrap()), (epoch, 1));
@@ -43,6 +42,11 @@ fn a_database_from_before_notes_gets_the_table_and_keeps_what_it_has() {
     drop(s);
     let s = Store::open(&path).unwrap();
     assert_eq!(get(&s, A), made);
+    // One from before notes refuses a version above 11, and must open this file.
+    let version: i64 = s
+        .read(|c| Ok(c.pragma_query_value(None, "user_version", |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(version, 11);
     let issues = s.read(femme_store::issues::list_issues).unwrap();
     assert_eq!(issues[0].title, "older");
 }
@@ -95,6 +99,28 @@ fn a_deleted_note_keeps_its_text_and_comes_back() {
     s.write(|tx| tx.note_mark(A, true)).unwrap();
     let saved = s.write(|tx| tx.note_save(A, "one, more")).unwrap();
     assert_eq!(saved.deleted, None, "a save brings it back");
+}
+
+#[test]
+fn a_chat_that_is_closed_or_gone_leaves_its_notes() {
+    let s = Store::open_memory().unwrap();
+    let sid = femme_proto::Id::new();
+    let blob = sid.0.to_be_bytes();
+    s.write(|tx| {
+        tx.execute(
+            "INSERT INTO sessions (id, handle, rev, owner, agent, mode, cwd, status, attention, created)
+             VALUES (?1, 'h', 1, 'user', 'claude', 'headless', '/', 'idle', 'none', 1)",
+            [blob],
+        )?;
+        tx.note_create(A, &format!("chat:{sid}"), "one")
+    })
+    .unwrap();
+    let there = || s.read(|c| list_notes(c, None)).unwrap().len();
+    s.write(|tx| tx.close_session(sid, 2)).unwrap();
+    assert_eq!(there(), 1);
+    s.write(|tx| tx.delete_session(sid)).unwrap();
+    s.retain(4_000_000_000_000).unwrap();
+    assert_eq!((there(), get(&s, A).body.as_str()), (1, "one"));
 }
 
 #[test]
