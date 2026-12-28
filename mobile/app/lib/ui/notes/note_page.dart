@@ -256,14 +256,16 @@ class _NotePageState extends State<NotePage> {
       return null;
     }
     final s = _notes.scope(scope);
+    // what the chat's own page calls it; the box knows only the name it was given
+    final title = s.manager
+        ? s.title
+        : scopeTitle(context, NoteScope('', sid: widget.from));
     return ListenableBuilder(
       listenable: Listenable.merge([c, _notes]),
       builder: (context, _) => c.text.trim().isNotEmpty
           ? const SizedBox.shrink()
           : Text(
-              s.sid == null && !s.manager
-                  ? 'New note in this chat'
-                  : 'New note in ${s.title}',
+              'New note in ${title.isEmpty ? 'this chat' : title}',
               key: const ValueKey('note-where'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
@@ -320,7 +322,10 @@ class _NotePageState extends State<NotePage> {
           ListenableBuilder(
             listenable: c,
             builder: (context, _) =>
-                NoteBar(onPress: _press, canUndo: c.canUndo),
+                // part of the field: a mouse on it does not put the keyboard away
+                TextFieldTapRegion(
+                  child: NoteBar(onPress: _press, canUndo: c.canUndo),
+                ),
           ),
       ],
     );
@@ -391,7 +396,7 @@ class _NotePageState extends State<NotePage> {
     final s = _notes.scope(scope);
     final sid = s.sid;
     final words = Text(
-      s.manager ? '${s.title} · manager' : s.title,
+      s.manager ? '${s.title} · manager' : scopeTitle(context, s),
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: TextStyle(

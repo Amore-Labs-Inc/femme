@@ -10,6 +10,7 @@ import 'package:femme_mobile/ui/notes/editor.dart';
 import 'package:femme_mobile/ui/notes/notes_page.dart';
 import 'package:femme_mobile/ui/theme.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -332,6 +333,26 @@ void main() {
     await s.wait(5000);
     expect(s.box.texts, ['süt']);
     expect(find.textContaining('not sent yet'), findsNothing);
+  });
+
+  run('a mouse on a tick or a button leaves the keyboard where it is', (
+    s,
+  ) async {
+    await s.tap('notes-new');
+    await s.type('T');
+    await s.type('\n');
+    final field = find.byType(EditableText);
+    bool has() => s.t.widget<EditableText>(field).focusNode.hasFocus;
+    Future<void> click(Offset at) async {
+      final m = await s.t.startGesture(at, kind: PointerDeviceKind.mouse);
+      await m.up();
+      await s.wait();
+      await m.removePointer();
+    }
+
+    await click(s.t.getCenter(find.byKey(const ValueKey('note-check'))));
+    expect(has(), isTrue);
+    expect(s.t.widget<EditableText>(field).controller.text, 'T\n- [ ] ');
   });
 
   run('a new note says whose it is until there is a word in it', (s) async {

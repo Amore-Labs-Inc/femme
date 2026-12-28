@@ -115,42 +115,44 @@ class _NoteFieldState extends State<NoteField> {
       onTick: _tick,
       reads: () => !widget.focus.hasFocus,
     );
-    return Stack(
-      children: [
-        CupertinoTextField(
-          key: _field,
-          controller: widget.controller,
-          focusNode: widget.focus,
-          autofocus: widget.autofocus,
-          inputFormatters: [widget.controller.formatter],
-          decoration: null,
-          maxLines: null,
-          keyboardType: TextInputType.multiline,
-          textCapitalization: TextCapitalization.sentences,
-          scrollPhysics: const NeverScrollableScrollPhysics(),
-          padding: EdgeInsets.fromLTRB(g.column, 10, 18, 24),
-          // the first letter is a title's: the cursor waits for it at that size
-          style: _empty
-              ? noteTitle
-              : const TextStyle(fontSize: noteSize, height: noteLine),
-          // each line is as high as what stands in it: a title, a tick
-          strutStyle: StrutStyle.disabled,
-          placeholder: widget.hint,
-          placeholderStyle: noteTitle.copyWith(color: muted),
-        ),
-        Positioned.fill(
-          child: GestureDetector(
-            // only the ticks take a finger: the rest is the field's
-            onTapUp: (d) {
-              final i = ticks.lineOf(d.localPosition);
-              if (i != null) return _tick(i);
-              final url = ticks.linkAt(d.localPosition);
-              if (url != null) widget.onLink(url);
-            },
-            child: CustomPaint(painter: ticks),
+    return TextFieldTapRegion(
+      child: Stack(
+        children: [
+          CupertinoTextField(
+            key: _field,
+            controller: widget.controller,
+            focusNode: widget.focus,
+            autofocus: widget.autofocus,
+            inputFormatters: [widget.controller.formatter],
+            decoration: null,
+            maxLines: null,
+            keyboardType: TextInputType.multiline,
+            textCapitalization: TextCapitalization.sentences,
+            scrollPhysics: const NeverScrollableScrollPhysics(),
+            padding: EdgeInsets.fromLTRB(g.column, 10, 18, 24),
+            // the first letter is a title's: the cursor waits for it at that size
+            style: _empty
+                ? noteTitle
+                : const TextStyle(fontSize: noteSize, height: noteLine),
+            // each line is as high as what stands in it: a title, a tick
+            strutStyle: StrutStyle.disabled,
+            placeholder: widget.hint,
+            placeholderStyle: noteTitle.copyWith(color: muted),
           ),
-        ),
-      ],
+          Positioned.fill(
+            child: GestureDetector(
+              // only the ticks take a finger: the rest is the field's
+              onTapUp: (d) {
+                final i = ticks.lineOf(d.localPosition);
+                if (i != null) return _tick(i);
+                final url = ticks.linkAt(d.localPosition);
+                if (url != null) widget.onLink(url);
+              },
+              child: CustomPaint(painter: ticks),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

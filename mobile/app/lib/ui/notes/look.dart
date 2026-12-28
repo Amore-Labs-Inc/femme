@@ -3,7 +3,10 @@ library;
 
 import 'package:flutter/cupertino.dart';
 
+import '../../state/chat.dart' show sessionTitle;
+import '../../state/notes/api.dart';
 import '../desk.dart';
+import '../femme.dart';
 import '../theme.dart';
 import '../widgets.dart';
 
@@ -65,6 +68,14 @@ class NoteRow extends StatelessWidget {
       onTap: onTap,
     );
   }
+}
+
+/// What a scope is called here: a chat as its own page has it (the box knows only the name it was
+/// given, and else its handle), and a manager by name.
+String scopeTitle(BuildContext context, NoteScope s) {
+  final sid = s.sid;
+  final chat = sid == null ? null : Femme.of(context).store.session(sid);
+  return chat == null ? s.title : sessionTitle(chat);
 }
 
 /// A block of notes under a [head].

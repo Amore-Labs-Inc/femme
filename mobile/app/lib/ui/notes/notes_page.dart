@@ -97,7 +97,7 @@ class _NotesPageState extends State<NotesPage> {
         : h.waits
         ? 'not sent yet'
         : ago(DateTime.fromMillisecondsSinceEpoch(h.at)),
-    whose: _all ? _notes.scope(h.scope).title : '',
+    whose: _all ? scopeTitle(context, _notes.scope(h.scope)) : '',
     onTap: () =>
         openNote(context, _notes, id: h.id, scope: h.scope, from: widget.sid),
   );
