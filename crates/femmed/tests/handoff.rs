@@ -228,10 +228,12 @@ async fn a_chat_moves_to_another_engine_with_its_history_and_back_to_its_own_con
     .await;
     // (the fake forgets its sessions with its process and says so; the real agy keeps them)
     assert!(s.agent_sid.is_some());
-    let resumed = texts(&items(&d, sid), ItemKind::Event)
-        .iter()
-        .any(|t| t.contains("could not resume session") && t.contains(&agy_conv));
-    assert!(resumed, "agy was started on the chat's own session");
+    wait_items(&d, sid, "agy started on the chat's own session", |v| {
+        texts(v, ItemKind::Event)
+            .iter()
+            .any(|t| t.contains("could not resume session") && t.contains(&agy_conv))
+    })
+    .await;
     let v = turn(&d, sid, &pane, "and now?", "and now?").await;
     let reply = texts(&v, ItemKind::AssistantMessage).pop().unwrap();
     assert!(
