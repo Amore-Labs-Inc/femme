@@ -651,6 +651,10 @@ const LEAD_STOPPED: &str = "this lead stopped and did not start again, so it did
 const NOT_BACK: &str = "FEMME has just restarted and this chat is not back yet, so it did not get \
     this message. Send it again in a moment.";
 
+/// The answer to a stop while the chat changes engines and a message waits for the new one.
+const MOVING: &str = "not stopped, the chat is still moving to the other engine: stop it again \
+                      when the answer begins";
+
 /// Why a message did not reach a chat whose process did not start.
 const NOT_STARTED: &str =
     "the chat did not start, so it did not get this message. Send it again to try once more.";
@@ -1435,6 +1439,10 @@ impl Actor {
     }
 
     async fn interrupt(&mut self) -> Result<(), CoreError> {
+        // the message waits for an engine that is not there yet to be told
+        if self.moving.is_some() && !self.resend.is_empty() {
+            return Err(CoreError::Conflict(MOVING.into()));
+        }
         if self.saved.asleep {
             return Ok(()); // nothing runs
         }
@@ -7406,6 +7414,24 @@ mod tests {
         let marks: Vec<bool> = rig.a.driver.held_prompts().iter().map(ours).collect();
         assert_eq!(marks[4..], [true, false, true], "the command is the user's");
         assert_eq!(rig.d.session(SID).unwrap().status, SessionStatus::Idle);
+    }
+
+    /// A stop while the chat changes engines cannot reach the message that waits for the new one: it
+    /// says so, and the message stays. With none waiting there is nothing to say.
+    #[tokio::test]
+    async fn a_stop_during_a_move_says_that_it_did_not_stop() {
+        let mut rig = Rig::over(Mode::Headless, daemon()).await;
+        rig.row();
+        let spec = crate::models::resolve("antigravity", None).unwrap();
+        rig.a.moving = Some((spec, Instant::now() + Duration::from_secs(9)));
+        assert_eq!(rig.a.interrupt().await, Ok(()));
+        rig.a
+            .prompt(&rig.d, "hello", PromptHow::Queue, None)
+            .await
+            .unwrap();
+        let r = rig.a.interrupt().await;
+        assert_eq!(r, Err(CoreError::Conflict(MOVING.into())));
+        assert_eq!(rig.a.resend.len(), 1);
     }
 
     /// A rig whose chat may be restarted for a new Claude Code at once (no quiet time asked): its

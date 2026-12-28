@@ -238,7 +238,8 @@ Keep it current: when your module's public API changes, edit your section in the
   turn as Esc does, and `femmed close <chat>` ends it for good (a killed agent process is
   started again by its holder; a closed chat is not). A stop that comes before the agent has
   begun the message, or while it still starts, is kept for that message alone: it is stopped as
-  soon as it begins, and whatever is written after the stop runs. `<chat>` is an id, a handle or a label only
+  soon as it begins, and whatever is written after the stop runs. While a chat moves to
+  another engine a message that waits for that one cannot be stopped yet: the stop says so. `<chat>` is an id, a handle or a label only
   one open chat has. A sent message opens with the sender's handle and the command that answers
   it, and a spawned chat's task ends with a line naming its parent and these commands, so an
   agent that has never heard of FEMME can still reply. The same tools are `femmed mcp`'s
