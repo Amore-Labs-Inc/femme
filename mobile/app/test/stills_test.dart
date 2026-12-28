@@ -17,6 +17,7 @@ import 'package:femme_mobile/ui/app.dart';
 import 'package:femme_mobile/ui/chat/transcript.dart';
 import 'package:femme_mobile/ui/femme.dart';
 import 'package:femme_mobile/ui/files/browser.dart';
+import 'package:femme_mobile/ui/pair.dart';
 import 'package:femme_mobile/ui/theme.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/rendering.dart';
@@ -391,6 +392,30 @@ void main() {
           () => Future<void>.delayed(const Duration(milliseconds: 200)),
         );
         for (var i = 0; i < 5; i++) {
+          await t.pump(const Duration(milliseconds: 300));
+        }
+      }
+      await save(t, name);
+    });
+  }
+
+  // before there is a box: the page that pairs, and the scanner (no camera here: its words)
+  for (final (name, scan) in const [
+    ('18-pairing', false),
+    ('19-scanner', true),
+  ]) {
+    testWidgets(name, skip: skip, (t) async {
+      await show(t, made(quiet: true));
+      final f = Femme.of(t.element(find.byType(Shell)));
+      Navigator.of(t.element(find.byType(Shell)), rootNavigator: true).push(
+        CupertinoPageRoute<void>(builder: (_) => PairScreen(prefs: f.prefs)),
+      );
+      for (var i = 0; i < 4; i++) {
+        await t.pump(const Duration(milliseconds: 300));
+      }
+      if (scan) {
+        await t.tap(find.textContaining('Scan').first);
+        for (var i = 0; i < 4; i++) {
           await t.pump(const Duration(milliseconds: 300));
         }
       }
