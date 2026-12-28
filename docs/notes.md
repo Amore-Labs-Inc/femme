@@ -1,0 +1,146 @@
+# Notes
+
+The user's own notes, kept per chat and the same on the desktop and the phone. They are plain
+Markdown, stored by the daemon in `femme.db`.
+
+## Whose note is it
+
+A note belongs to one scope.
+
+| scope | whose | which chats show it |
+|---|---|---|
+| `org:<person>` | a manager, as a whole | every seat of that manager: both co-leads of a pair, and whatever model or chat sits there later |
+| `chat:<sid>` | every other chat | that chat, and a chat that resumed its conversation |
+
+A chat that is filed under a manager (`person_of` in `crates/femmed/src/org/`: its own filing, else its
+parent's) shows its own notes and, apart from them, its manager's. It is never the other way round:
+a manager's chat does not list its workers' notes. All Notes lists everything.
+
+Closing a chat leaves its notes where they are: All Notes still finds them.
+
+## What an agent sees
+
+Nothing, unless the user speaks of their notes.
+
+- FEMME never puts a note, a title or the fact that there is one into a prompt, a system prompt, a
+  notebook or a message.
+- `femmed notes` reads and never writes. It answers inside a FEMME chat only, with that chat's notes
+  and its manager's. Notes of other chats are not found by it.
+- The one line agents are given (`server/rules/femme.md`) says to run it only when the user refers to
+  their notes.
+- A note's text is in no log and not in the `ops` table.
+
+```
+femmed notes                    this chat's notes, and its manager's
+femmed notes read <id>          one note (the start of its id, or its title)
+femmed notes search <words>     those with all the words
+```
+
+This is a rule for agents, not a lock: they run as the user on the user's machine.
+
+## The text
+
+`body` is Markdown and the whole note. The first line with something in it is the title: the apps draw it
+bold, and it carries no `#`.
+
+| in the text | drawn as |
+|---|---|
+| `# `, `## `, `### ` | headings |
+| `- [ ] milk`, `- [x] milk` | a round tick, open or done; a tap changes the one character |
+| `- ` or `* ` | a bullet |
+| `1. ` | a number |
+| two spaces before any list line | one step in |
+| `**bold**`, `*italic*`, `` `code` `` | bold, italic, code |
+| `[words](https://…)`, `https://…` | a link |
+
+Anything else is shown as it is written. An app keeps what it does not know: it changes the lines
+the user changes and no others.
+
+## API
+
+Paths under `/api/notes` of `Req::BoardApi` (`crates/femmed/src/notes/`). A daemon from before notes
+answers 404. Bodies and answers are JSON. A failure is `{"error": "<words>"}` with its status.
+
+### Shapes
+
+A **head**, as lists carry it:
+
+```json
+{"id": "01KD…", "scope": "chat:01KC…", "title": "Launch", "snippet": "ask Dora about the price",
+ "done": 2, "total": 5, "rev": 90412, "created": 1798456000000, "updated": 1798457000000}
+```
+
+`done` of `total` ticks (`total` 0: no checklist). `snippet` is the first line after the title without
+its marks; in a search, the line that matched. Times are Unix ms.
+
+A **note** is a head with `"body"` and `"deleted"` (null, or when).
+
+**scopes** names each scope a list speaks of, by its key:
+
+```json
+{"chat:01KC…": {"kind": "chat", "title": "Fix the login", "sid": "01KC…", "open": true},
+ "org:femme": {"kind": "manager", "title": "FEMME", "person": "femme", "open": true}}
+```
+
+### Calls
+
+| call | answer |
+|---|---|
+| `GET /api/notes?chat=<sid>` | `{"v":1, "rev", "scope", "notes":[head], "manager": {"scope", "notes":[head]} or null, "scopes"}` |
+| `GET /api/notes?scope=<scope>` | the same for a scope by its key (a manager's page, with no one chat on show) |
+| `GET /api/notes?all=1` | `{"v":1, "rev", "notes":[head], "scopes"}`: every note |
+| `GET /api/notes/<id>` | `{"note"}`, a deleted one too |
+| `GET /api/notes/changes?since=<rev>` | `{"rev", "notes":[note], "more"}`: every note changed after `rev`, deleted ones too, oldest change first; `more`: ask again from this `rev` |
+| `POST /api/notes` | makes one: `{"id"?, "chat" or "scope", "body"}` → `{"note"}` |
+| `PATCH /api/notes/<id>` | `{"body", "base_rev", "base"?}` → `{"note", "merged"}` |
+| `DELETE /api/notes/<id>?base_rev=<rev>` | `{"note"}`, with `deleted` set |
+| `POST /api/notes/<id>/restore` | `{"note"}`, back where it was |
+
+Lists are newest change first. `q=<words>` (percent-encoded) on any of the three lists keeps the
+notes with all the words, in any case, and with or without the Turkish dots and accents
+(`degisiklik` finds `Değişiklik`).
+
+A note's text is at most 256 KiB (413).
+
+### Staying the same everywhere
+
+`rev` grows with every change of any note and is a whole number a double holds. Each note carries the
+`rev` of its own last change.
+
+`since=<rev>&wait=<seconds>` on any list, and on `changes`, holds the answer until the newest `rev` is not
+`since` any more, at most 25 s. So an app that shows notes asks, draws, and asks again with the
+`rev` it was given. An app that keeps a copy (the phone, for offline) follows `changes`, starting at
+`since=0`.
+
+### Saving, and two devices at once
+
+The app chooses a new note's `id` (a ULID; 8 to 64 letters, digits and `-`). Making the same one twice is
+one note, so a retry is safe.
+
+A save says what it was typed over: `base_rev`, the note's `rev` then, and `base`, its text then.
+
+1. Nobody else changed it since (`base_rev` is the note's `rev`): the text is stored.
+2. Somebody did, and `base` is there: the daemon merges both by lines and answers with the result and
+   `"merged": true`. Where both changed the same lines, both versions stay, one after the other.
+   Nothing typed is dropped.
+3. Somebody did and there is no `base`: 409 with `{"error", "note"}`, the note as it is now. Nothing is
+   stored.
+
+The app then shows the note it was given. If the user typed on in the meantime, it keeps `base` and
+`base_rev` of the save before and makes the text it sent the new `base`.
+
+A save to a deleted note brings it back: somebody was still writing in it. A delete with an old `base_rev`
+is a 409 with the note, which stays: it says something the user has not seen. Without `base_rev` it
+is deleted as it is.
+
+Deleting only marks: the text stays in `femme.db`, and `restore` brings it back. Retention does not
+touch notes.
+
+### The table
+
+`notes` (`crates/femme-store/src/notes.rs`): `id`, `scope`, `title`, `body`, `rev`, `created`,
+`updated`, `deleted`. `rev` comes from the store's one counter, so `WHERE rev > ?` is every change.
+
+## On the desktop
+
+See "Notes" in `docs/desktop-ui.md`.
