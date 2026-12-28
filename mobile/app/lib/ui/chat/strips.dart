@@ -102,7 +102,7 @@ class _XpBarState extends State<XpBar> with SingleTickerProviderStateMixin {
     final level = (c?.compactions ?? 0) + 1;
     final red = frac >= 0.9;
     // notches cut the capsule in the page colour, as gaps between segments
-    final rule = CupertinoColors.systemBackground.resolveFrom(context);
+    final rule = paper(context);
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () => _note(
@@ -138,7 +138,9 @@ class _XpBarState extends State<XpBar> with SingleTickerProviderStateMixin {
                           alignment: Alignment.centerLeft,
                           widthFactor: frac,
                           child: Container(
-                            color: red ? FemmeColors.bad : FemmeColors.accent,
+                            color: red
+                                ? FemmeColors.bad
+                                : FemmeColors.deepC.resolveFrom(context),
                           ),
                         ),
                       ),
@@ -202,7 +204,7 @@ class _XpBarState extends State<XpBar> with SingleTickerProviderStateMixin {
               style: mono(
                 context,
                 size: 11,
-                color: red ? FemmeColors.bad : muted(context),
+                color: red ? badText(context) : muted(context),
               ),
             ),
           ],
@@ -299,7 +301,7 @@ class _WorkingLineState extends State<WorkingLine> {
           bytes,
           DateTime.now().millisecondsSinceEpoch,
         ),
-        style: mono(context, size: 13, color: FemmeColors.neon),
+        style: mono(context, size: 13, color: linkText(context)),
       ),
     );
   }

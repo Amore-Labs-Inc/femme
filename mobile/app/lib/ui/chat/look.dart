@@ -19,7 +19,7 @@ Color permissionColor(String? p) => switch (p) {
   null || '' || 'default' => FemmeColors.work,
   'acceptEdits' => FemmeColors.pause,
   'plan' => planPurple,
-  'auto' => FemmeColors.neon,
+  'auto' => FemmeColors.accent,
   'bypassPermissions' => FemmeColors.bad,
   _ => FemmeColors.done,
 };
@@ -57,6 +57,15 @@ Color ink(BuildContext context) => FemmeColors.inkC.resolveFrom(context);
 Color panel(BuildContext context) => FemmeColors.panelC.resolveFrom(context);
 Color paper(BuildContext context) => FemmeColors.paperC.resolveFrom(context);
 
+/// Words that say something failed; a mark for it (a dot, a border) is `badText(context)`.
+Color badText(BuildContext context) => FemmeColors.badC.resolveFrom(context);
+
+/// Words that lead somewhere or stand for what runs.
+Color linkText(BuildContext context) => FemmeColors.linkC.resolveFrom(context);
+
+/// A block set into the paper: code, a card in the talk.
+Color wash(BuildContext context) => FemmeColors.washC.resolveFrom(context);
+
 /// The phone's iOS shapes (the desktop's square, hard-shadowed look is not used here).
 const bubbleRadius = 18.0;
 const cardRadius = 12.0;
@@ -69,6 +78,25 @@ const composerRadius = 28.0;
 const softShadow = [
   BoxShadow(color: Color(0x1F000000), blurRadius: 12, offset: Offset(0, 4)),
 ];
+
+/// What is read in a chat lies on one sheet of paper on the desk: the talk and the lines that
+/// belong to it (the state, the goal, the context), with round corners. The header and the box
+/// stay on the desk.
+class PaperPanel extends StatelessWidget {
+  const PaperPanel({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    margin: const EdgeInsets.fromLTRB(8, 2, 8, 6),
+    clipBehavior: Clip.antiAlias,
+    decoration: BoxDecoration(
+      color: paper(context),
+      borderRadius: BorderRadius.circular(22),
+    ),
+    child: child,
+  );
+}
 
 /// The hairline width: one physical pixel.
 double hairline(BuildContext context) =>

@@ -13,6 +13,7 @@ import '../files.dart';
 import '../new_chat.dart';
 import '../session_info.dart';
 import '../terminal.dart';
+import '../theme.dart';
 import '../widgets.dart';
 import 'look.dart';
 import 'turns.dart';
@@ -20,6 +21,9 @@ import 'turns.dart';
 ObstructingPreferredSizeWidget chatNavBar(BuildContext context, String sid) {
   final s = Femme.of(context).store.sessions[sid];
   return CupertinoNavigationBar(
+    // the header is part of the desk
+    backgroundColor: FemmeColors.deskC,
+    border: null,
     middle: Semantics(
       button: true,
       hint: 'session info',

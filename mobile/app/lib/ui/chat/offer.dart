@@ -123,7 +123,9 @@ class OfferLook extends StatelessWidget {
             const SizedBox(height: 6),
             Text(
               'That did not work: $error',
-              style: small.copyWith(color: FemmeColors.bad),
+              style: small.copyWith(
+                color: FemmeColors.badC.resolveFrom(context),
+              ),
             ),
           ],
           const SizedBox(height: 10),

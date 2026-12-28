@@ -157,7 +157,7 @@ class _AgentStripState extends State<AgentStrip> {
                   height: 7,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    color: a.running ? FemmeColors.neon : FemmeColors.done,
+                    color: a.running ? FemmeColors.accent : FemmeColors.done,
                   ),
                 ),
                 const SizedBox(width: 5),

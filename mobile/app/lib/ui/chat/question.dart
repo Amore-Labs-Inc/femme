@@ -84,7 +84,7 @@ class QuestionRow extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: CupertinoColors.secondarySystemBackground.resolveFrom(context),
+          color: wash(context),
           borderRadius: BorderRadius.circular(cardRadius),
         ),
         // its ticks and typed words are this request's alone
@@ -202,7 +202,7 @@ class _QuestionBodyState extends State<QuestionBody> {
             style: mono(
               context,
               size: 13,
-              color: why != null ? FemmeColors.bad : mutedC,
+              color: why != null ? badText(context) : mutedC,
             ),
           ),
         ),
@@ -264,6 +264,14 @@ class _QuestionBodyState extends State<QuestionBody> {
                 ? 'or say what to do instead'
                 : 'or type an answer',
             textInputAction: TextInputAction.send,
+            // paper with a hair line and quiet words: the system's own box is black on a dark
+            // phone and its placeholder too faint to read
+            decoration: BoxDecoration(
+              color: paper(context),
+              border: Border.all(color: FemmeColors.lineC.resolveFrom(context)),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            placeholderStyle: TextStyle(color: mutedC),
             onChanged: (t) => draft.text = t,
             onSubmitted: (t) {
               if (t.trim().isNotEmpty) send(Answer.text(t.trim()));
@@ -298,7 +306,7 @@ class _QuestionBodyState extends State<QuestionBody> {
             Expanded(
               child: Text(
                 note,
-                style: mono(context, size: 12, color: FemmeColors.bad),
+                style: mono(context, size: 12, color: badText(context)),
               ),
             ),
           if (note == null) const Spacer(),
@@ -341,10 +349,12 @@ class _OptionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final fill = primary ? FemmeColors.accent : paper(context);
+    final fill = primary
+        ? FemmeColors.deepC.resolveFrom(context)
+        : paper(context);
     final fg = primary
-        ? FemmeColors.paper
-        : (danger ? FemmeColors.bad : ink(context));
+        ? FemmeColors.onDeepC.resolveFrom(context)
+        : (danger ? badText(context) : ink(context));
     return GestureDetector(
       onTap: onTap,
       child: Opacity(

@@ -458,7 +458,7 @@ class _FileChip extends StatelessWidget {
                           style: mono(
                             context,
                             size: 11,
-                            color: failed ? FemmeColors.bad : muted(context),
+                            color: failed ? badText(context) : muted(context),
                           ),
                         ),
                       ),

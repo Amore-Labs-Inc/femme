@@ -18,6 +18,7 @@ import 'chat/strips.dart';
 import 'chat/transcript.dart';
 import 'chat/turns.dart';
 import 'femme.dart';
+import 'theme.dart';
 
 export 'chat/header.dart' show showChatMenu;
 
@@ -92,6 +93,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final working = s?.status == SessionStatus.working;
 
     return CupertinoPageScaffold(
+      backgroundColor: FemmeColors.deskC,
       navigationBar: chatNavBar(context, widget.sid),
       child: SafeArea(
         bottom: false,
@@ -99,25 +101,34 @@ class _ChatScreenState extends State<ChatScreen> {
           controller: _ctrl,
           child: Column(
             children: [
-              // shows only while loading or offline; state, model and permission are in `…`
-              SubtitleStrip(sid: widget.sid),
               Expanded(
-                child: TranscriptView(
-                  sid: widget.sid,
-                  footer: [
-                    if (s != null && s.needsYou && pending == null)
-                      BlockedCard(sid: widget.sid),
-                    if (working)
-                      WorkingLine(
-                        verb: workingVerb(main),
-                        since: lastUserTs(main),
+                child: PaperPanel(
+                  child: Column(
+                    children: [
+                      // shows only while loading or offline; state, model and permission
+                      // are in `…`
+                      SubtitleStrip(sid: widget.sid),
+                      Expanded(
+                        child: TranscriptView(
+                          sid: widget.sid,
+                          footer: [
+                            if (s != null && s.needsYou && pending == null)
+                              BlockedCard(sid: widget.sid),
+                            if (working)
+                              WorkingLine(
+                                verb: workingVerb(main),
+                                since: lastUserTs(main),
+                              ),
+                          ],
+                        ),
                       ),
-                  ],
+                      GoalStrip(s?.goal),
+                      if (s != null && s.agent != Agent.shell) XpBar(s.context),
+                      OfferCard(sid: widget.sid),
+                    ],
+                  ),
                 ),
               ),
-              GoalStrip(s?.goal),
-              if (s != null && s.agent != Agent.shell) XpBar(s.context),
-              OfferCard(sid: widget.sid),
               SafeArea(top: false, child: Composer(sid: widget.sid)),
             ],
           ),
@@ -132,7 +143,10 @@ class _ChatScreenState extends State<ChatScreen> {
     final s = store.session(widget.sid);
     final line = BorderSide(color: panel(context), width: 1);
     return CupertinoPageScaffold(
+      backgroundColor: FemmeColors.deskC,
       navigationBar: CupertinoNavigationBar(
+        backgroundColor: FemmeColors.deskC,
+        border: null,
         middle: Text(
           s == null ? 'chat' : sessionTitle(s),
           maxLines: 1,
@@ -140,43 +154,44 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       ),
       child: SafeArea(
-        bottom: false,
-        child: ChatScope(
-          controller: _ctrl,
-          child: Column(
-            children: [
-              Container(
-                width: double.infinity,
-                decoration: BoxDecoration(border: Border(bottom: line)),
-                padding: const EdgeInsets.all(8),
-                child: Text(
-                  'session closed',
-                  style: mono(context, size: 12, color: muted(context)),
-                ),
-              ),
-              Expanded(child: TranscriptView(sid: widget.sid)),
-              SafeArea(
-                top: false,
-                child: Container(
-                  decoration: BoxDecoration(border: Border(top: line)),
-                  padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'this session has ended',
-                          style: TextStyle(color: muted(context)),
-                        ),
-                      ),
-                      CupertinoButton(
-                        onPressed: () => Navigator.of(context).maybePop(),
-                        child: const Text('Close'),
-                      ),
-                    ],
+        child: PaperPanel(
+          child: ChatScope(
+            controller: _ctrl,
+            child: Column(
+              children: [
+                Container(
+                  width: double.infinity,
+                  decoration: BoxDecoration(border: Border(bottom: line)),
+                  padding: const EdgeInsets.all(8),
+                  child: Text(
+                    'session closed',
+                    style: mono(context, size: 12, color: muted(context)),
                   ),
                 ),
-              ),
-            ],
+                Expanded(child: TranscriptView(sid: widget.sid)),
+                SafeArea(
+                  top: false,
+                  child: Container(
+                    decoration: BoxDecoration(border: Border(top: line)),
+                    padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'this session has ended',
+                            style: TextStyle(color: muted(context)),
+                          ),
+                        ),
+                        CupertinoButton(
+                          onPressed: () => Navigator.of(context).maybePop(),
+                          child: const Text('Close'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),

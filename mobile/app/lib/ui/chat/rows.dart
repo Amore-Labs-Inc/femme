@@ -147,7 +147,7 @@ class RetryLine extends StatelessWidget {
       padding: EdgeInsets.symmetric(horizontal: indent),
       child: Text(
         "couldn't load · retry",
-        style: small(context, color: FemmeColors.bad),
+        style: small(context, color: badText(context)),
       ),
     ),
   );
@@ -161,7 +161,7 @@ class Cursor extends StatelessWidget {
     margin: const EdgeInsets.only(top: 2),
     width: 8,
     height: 14,
-    color: FemmeColors.neon,
+    color: FemmeColors.accent,
   );
 }
 
@@ -257,7 +257,7 @@ class UserBubble extends StatelessWidget {
                   padding: EdgeInsets.only(top: 4, bottom: red ? 8 : 0),
                   child: Text(
                     line,
-                    style: small(context, color: red ? FemmeColors.bad : null),
+                    style: small(context, color: red ? badText(context) : null),
                   ),
                 ),
               ),
@@ -298,9 +298,7 @@ class PeerCard extends StatelessWidget {
           width: double.infinity,
           padding: const EdgeInsets.all(10),
           decoration: BoxDecoration(
-            color: CupertinoColors.secondarySystemBackground.resolveFrom(
-              context,
-            ),
+            color: wash(context),
             borderRadius: BorderRadius.circular(cardRadius),
           ),
           child: Column(
@@ -345,7 +343,7 @@ class AssistantRow extends StatelessWidget {
                 padding: const EdgeInsets.only(top: 4),
                 child: Text(
                   'cut off',
-                  style: small(context, color: FemmeColors.bad),
+                  style: small(context, color: badText(context)),
                 ),
               ),
           ],
@@ -387,7 +385,7 @@ class FoldLine extends StatelessWidget {
               style: mono(
                 context,
                 size: 12,
-                color: red ? FemmeColors.bad : muted(context),
+                color: red ? badText(context) : muted(context),
               ),
             ),
           ),
@@ -446,7 +444,7 @@ class PlanRow extends StatelessWidget {
         width: double.infinity,
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: CupertinoColors.secondarySystemBackground.resolveFrom(context),
+          color: wash(context),
           borderRadius: BorderRadius.circular(cardRadius),
         ),
         child: Column(
@@ -486,7 +484,7 @@ class NoteLine extends StatelessWidget {
           context,
           size: 12,
           color: red
-              ? FemmeColors.bad
+              ? badText(context)
               : warn
               ? FemmeColors.warnTextC.resolveFrom(context)
               : muted(context),

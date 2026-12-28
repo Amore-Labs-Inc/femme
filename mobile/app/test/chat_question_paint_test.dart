@@ -55,7 +55,8 @@ String ask(String prompt, List<String> options) => jsonEncode({
   'request_id': 'toolu_01ABC',
 });
 
-/// Every place the answer [label] is drawn: is it filled with the app's accent there?
+/// Every place the answer [label] is drawn: is it filled with the deep pink of the one thing to
+/// do there? (The tests draw a light phone.)
 List<bool> painted(WidgetTester t, String label) => [
   for (final e in find.text(label).evaluate())
     t
@@ -67,7 +68,8 @@ List<bool> painted(WidgetTester t, String label) => [
         )
         .any((c) {
           final d = c.decoration;
-          return d is BoxDecoration && d.color == FemmeColors.accent;
+          return d is BoxDecoration &&
+              d.color?.toARGB32() == FemmeColors.deepC.color.toARGB32();
         }),
 ];
 

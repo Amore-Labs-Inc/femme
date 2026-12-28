@@ -235,8 +235,8 @@ class _TranscriptViewState extends State<TranscriptView> {
                   ),
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
-                    color: CupertinoColors.secondarySystemGroupedBackground
-                        .resolveFrom(context),
+                    // off the paper it lies on, also where a shadow does not show
+                    color: panel(context),
                     borderRadius: BorderRadius.circular(999),
                     boxShadow: softShadow,
                   ),
@@ -245,7 +245,7 @@ class _TranscriptViewState extends State<TranscriptView> {
                     style: mono(
                       context,
                       size: 14,
-                      color: _count > _seen ? FemmeColors.accent : null,
+                      color: _count > _seen ? linkText(context) : null,
                     ),
                   ),
                 ),
@@ -280,7 +280,7 @@ class _TranscriptViewState extends State<TranscriptView> {
         child: Text(
           'older messages failed: $_olderError · retry',
           textAlign: TextAlign.center,
-          style: small(context, color: FemmeColors.bad),
+          style: small(context, color: badText(context)),
         ),
       );
     }
