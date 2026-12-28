@@ -21,6 +21,12 @@ pub fn accounts() -> Req {
     board("GET", "/api/accounts", None)
 }
 
+/// [`accounts`] with Antigravity's last reading, however old: the box does not ask `agy` for it. (A daemon
+/// that does not know the query answers as to [`accounts`].)
+pub fn accounts_as_known() -> Req {
+    board("GET", "/api/accounts?agy=last", None)
+}
+
 /// `GET /api/keys`.
 pub fn keys() -> Req {
     board("GET", "/api/keys", None)

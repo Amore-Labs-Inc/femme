@@ -122,6 +122,8 @@ pub struct Account {
     pub scoped: Vec<Scoped>,
     /// Why there is no (fresh) usage, in words.
     pub reason: Option<String>,
+    /// The sign-in is gone: only signing in again brings the account back.
+    pub signed_out: bool,
     /// The windows are the last good ones, not the latest reading.
     pub stale: bool,
     /// When the windows were read, seconds since the epoch.
@@ -200,6 +202,7 @@ impl Account {
                     text(a, "usageError"),
                 )
             }),
+            signed_out: text(a, "usageStatus") == Some("relogin_required"),
             stale,
             fetched_at: fetched.and_then(clock::parse_iso),
             login_ends: text(a, "loginExpiresAt").and_then(clock::parse_iso),

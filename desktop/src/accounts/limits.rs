@@ -45,6 +45,14 @@ impl Window {
         format!("{} {about}{}%", self.label, percent(self.usage.pct))
     }
 
+    /// `5h 29% · 2h 9m`, for the card; `5h reset since` when the number says nothing any more.
+    pub fn long(&self, now: i64) -> String {
+        if self.over {
+            return format!("{} reset since", self.label);
+        }
+        format!("{} {}", self.label, self.usage.text(now))
+    }
+
     /// How loud the number is; an old one never is.
     pub fn tone(&self) -> Tone {
         match self.usage.pct {
@@ -63,7 +71,8 @@ pub struct Row {
     pub name: String,
     /// The engine runs on it now.
     pub active: bool,
-    /// The 5-hour window first; one that is not known is left out.
+    /// The 5-hour window first; one that is not known is left out. None for an account that must sign in
+    /// again.
     pub windows: Vec<Window>,
     /// What else there is to say: disabled, held, at its limit, an old reading.
     pub note: Option<String>,
@@ -137,6 +146,7 @@ fn claude(doc: &AccountsDoc, now: i64) -> Option<Limits> {
         windows: windows(
             [("5h", &a.five_hour), ("7d", &a.seven_day)]
                 .into_iter()
+                .filter(|_| !a.signed_out)
                 .filter_map(|(l, u)| Some((l, u.as_ref()?))),
             a.fetched_at,
             a.stale,
@@ -145,7 +155,11 @@ fn claude(doc: &AccountsDoc, now: i64) -> Option<Limits> {
         note: note([
             a.disabled.then(|| "disabled".to_owned()),
             held(doc.hold.as_ref(), a.number, now, offset),
-            a.note(now),
+            if a.signed_out {
+                Some("sign in again".to_owned())
+            } else {
+                a.note(now)
+            },
         ]),
     };
     let rows = accounts.iter().map(row).collect();
@@ -167,14 +181,19 @@ fn codex(of: &'static str, doc: &CodexDoc, now: i64) -> Limits {
             _ => "this box's account".to_owned(),
         },
         active: a.active,
-        windows: windows(a.bars(), a.usage_at, false, now),
+        windows: windows(
+            a.bars().into_iter().filter(|_| a.signed_in),
+            a.usage_at,
+            false,
+            now,
+        ),
         note: note([
             a.sign_in_problem().or_else(|| a.problem.clone()),
             a.disabled.then(|| "disabled".to_owned()),
             a.limited.then(|| "limit reached".to_owned()),
             held(doc.hold.as_ref(), a.number, now, offset),
             // why there is no reading is said already
-            a.note(now).filter(|_| a.signed_in || !a.windows.is_empty()),
+            a.note(now).filter(|_| a.signed_in),
         ]),
     };
     let rows = doc.accounts.iter().map(row).collect();
@@ -332,6 +351,39 @@ mod tests {
         let week = ("7d 48%", Tone::Calm);
         assert_eq!(said(&full(NOW + 1)), [("5h 97%", Tone::Full), week]);
         assert_eq!(said(&full(NOW)), [week]);
+    }
+
+    #[test]
+    fn the_card_says_reset_since_instead_of_an_old_number() {
+        let mut v = body();
+        v["cswap"]["accounts"][1]["usage"]["fiveHour"] =
+            json!({"pct": 97, "resetsAt": iso(NOW - 1)});
+        v["cswap"]["accounts"][1]["usage"]["sevenDay"] =
+            json!({"pct": 62, "resetsAt": iso(NOW + 7200)});
+        let l = of(&doc(&v), Agent::Claude, None, NOW).unwrap();
+        let long: Vec<_> = l.rows[1].windows.iter().map(|w| w.long(NOW)).collect();
+        assert_eq!(long, ["5h reset since", "7d 62% · 2h 0m"]);
+        assert_eq!(l.rows[1].windows[0].tone(), Tone::Calm);
+    }
+
+    #[test]
+    fn an_account_that_must_sign_in_again_says_that_and_no_number() {
+        let mut v = body();
+        let a = &mut v["cswap"]["accounts"][1];
+        a["lastGoodUsage"] = a["usage"].take();
+        a["lastGoodFetchedAt"] = iso(NOW - 7200);
+        a["usageStatus"] = json!("relogin_required");
+        a["disabled"] = json!(true);
+        v["codex"]["accounts"][0]["signed_in"] = json!(false);
+        let d = doc(&v);
+        for (agent, n, says) in [
+            (Agent::Claude, 1, "disabled · sign in again"),
+            (Agent::Codex, 0, "sign in again"),
+        ] {
+            let l = of(&d, agent, None, NOW).unwrap();
+            assert_eq!(l.rows[n].windows, [], "{agent:?}");
+            assert_eq!(l.rows[n].note.as_deref(), Some(says));
+        }
     }
 
     #[test]

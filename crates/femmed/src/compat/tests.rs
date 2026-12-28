@@ -358,6 +358,7 @@ fn client_ip_is_the_proxys_word() {
             headers.insert("x-forwarded-for", HeaderValue::from_str(v).unwrap());
         }
         Req {
+            query: String::new(),
             method: Method::GET,
             headers,
             peer: Some(peer),
@@ -3145,6 +3146,11 @@ async fn the_accounts_have_antigravitys_limits() {
     h.tool("agy", &format!("printf '%s' '{}'", agy_usage::tests::SAID));
     // the last try is long ago: asking for the accounts starts a reading
     agy_usage::tests::asked(&h.app, 0);
+    // unless whoever asks shows no Antigravity chat
+    let v = h.get("/api/accounts?agy=last").cookie(&cookie).send().await;
+    assert!(v.json()["antigravity"].is_null());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(h.tool_log(), "");
     for _ in 0..200 {
         if !get().await["antigravity"].is_null() {
             break;
@@ -3163,6 +3169,10 @@ async fn the_accounts_have_antigravitys_limits() {
         "agy usage --json\n",
         "a fresh one is not read again"
     );
+    // it hands out the last reading all the same
+    let v = h.get("/api/accounts?agy=last").cookie(&cookie).send().await;
+    let agy = v.json()["antigravity"]["accounts"][0].clone();
+    assert_eq!(agy["usage"]["windows"][0]["used_percent"], 2.0);
 
     h.tool("agy", "echo 'not signed in' >&2; exit 1");
     agy_usage::refresh(&h.app).await;

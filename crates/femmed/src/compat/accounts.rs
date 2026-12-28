@@ -118,7 +118,9 @@ pub(super) fn spawn_refresh(app: &Arc<App>) {
     });
 }
 
-pub(super) async fn list(app: &Arc<App>) -> Response {
+/// The accounts. With `agy_last` (`?agy=last`, a desktop with no Antigravity chat on show) its last reading
+/// will do, however old, and `agy` is not asked.
+pub(super) async fn list(app: &Arc<App>, agy_last: bool) -> Response {
     // Their codes would have expired.
     let expired: Vec<Login> = {
         let mut logins = lock(&app.logins);
@@ -132,7 +134,9 @@ pub(super) async fn list(app: &Arc<App>) -> Response {
     for l in expired {
         discard(Some(l)).await;
     }
-    super::agy_usage::refresh_if_old(app);
+    if !agy_last {
+        super::agy_usage::refresh_if_old(app);
+    }
     ok(accounts_json(app))
 }
 

@@ -11,8 +11,8 @@
 #![allow(clippy::result_large_err)]
 
 mod accounts;
-mod agy_usage;
 mod agents;
+mod agy_usage;
 mod claude_hold;
 mod devlog;
 mod issues;
@@ -167,6 +167,8 @@ fn app(core: Arc<dyn Core>) -> Arc<App> {
 /// One request: its head, the peer and the body (taken once by whichever handler reads it).
 pub(crate) struct Req {
     method: Method,
+    /// What stands after the `?`, or "".
+    query: String,
     headers: HeaderMap,
     peer: Option<SocketAddr>,
     body: Option<Body>,
@@ -250,12 +252,14 @@ impl Req {
 async fn dispatch(State(app): State<Arc<App>>, http: axum::extract::Request) -> Response {
     let (head, body) = http.into_parts();
     let path = head.uri.path().to_string();
+    let query = head.uri.query().unwrap_or_default().to_owned();
     let peer = head
         .extensions
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0);
     let mut req = Req {
         method: head.method,
+        query,
         headers: head.headers,
         peer,
         body: Some(body),
@@ -357,7 +361,10 @@ async fn route(app: &Arc<App>, req: &mut Req, parts: &[&str]) -> Response {
         ("GET", ["api", "throughput", days]) => throughput::get(app, Some(days)).await,
         // The newest model of each Claude family (`models.rs`), for the apps' model menus.
         ("GET", ["api", "models"]) => ok(crate::models::claude_models_json(&app.cfg().state_dir)),
-        ("GET", ["api", "accounts"]) => accounts::list(app).await,
+        ("GET", ["api", "accounts"]) => {
+            let agy_last = req.query == "agy=last";
+            accounts::list(app, agy_last).await
+        }
         // Codex's accounts: the same window's `codex` key; the DELETE of the sign-in is before the generic one below.
         ("POST", ["api", "accounts", "codex", "switch"]) => accounts::codex_switch(app, req).await,
         ("POST", ["api", "accounts", "codex", "release"]) => accounts::codex_release(app).await,

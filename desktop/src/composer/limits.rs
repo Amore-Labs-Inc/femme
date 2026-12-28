@@ -2,10 +2,11 @@
 //! runs on has used, in two quiet lines. Hovered, every account of that engine. Chats on engines without
 //! such limits show nothing.
 
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::time::Duration;
 
-use femme_proto::rpc::Resp;
+use femme_proto::rpc::{Req, Resp};
 use femme_proto::state::Agent;
 use gpui::{
     div, px, App, AppContext as _, Context, Entity, EntityId, FontWeight, Global,
@@ -36,6 +37,10 @@ pub struct Accounts {
     source: Source,
     /// What each box said last, and when.
     docs: HashMap<BoxId, (AccountsDoc, i64)>,
+    /// When an Antigravity chat of each box was last on show. Only then is its `agy` asked.
+    agy: RefCell<HashMap<BoxId, i64>>,
+    /// So many rounds more follow [`SOON`]: one starts `agy`, the next has its answer.
+    quick: Cell<u8>,
     _poll: Task<()>,
 }
 
@@ -65,7 +70,7 @@ impl Accounts {
                     (Source::Fixture(_), BoxId::Local) => None,
                     (Source::Fixture(_), _) => Some(this.source.send(api::accounts(), cx)),
                     _ => net
-                        .update(cx, |n, cx| n.try_run_on(b, api::accounts(), cx))
+                        .update(cx, |n, cx| n.try_run_on(b, this.ask(b, clock::now()), cx))
                         .ok(),
                 });
                 let Ok(asked) = asked else { return };
@@ -78,14 +83,22 @@ impl Accounts {
                     return;
                 }
             }
-            let Ok(wait) = this.update(cx, |this, _| pause(!this.docs.is_empty())) else {
-                return;
-            };
-            cx.background_executor().timer(wait).await;
+            let mut waited = Duration::ZERO;
+            loop {
+                cx.background_executor().timer(SOON).await;
+                waited += SOON;
+                match this.update(cx, |this, _| this.due(waited)) {
+                    Ok(true) => break,
+                    Ok(false) => {}
+                    Err(_) => return,
+                }
+            }
         });
         Self {
             source: Source::pick(None),
             docs: HashMap::new(),
+            agy: RefCell::default(),
+            quick: Cell::new(0),
             _poll: poll,
         }
     }
@@ -98,8 +111,37 @@ impl Accounts {
         cx.notify();
     }
 
+    /// What box `b` is asked.
+    fn ask(&self, b: BoxId, now: i64) -> Req {
+        // a chat on show is drawn again in every round
+        let shown = self.agy.borrow().get(&b).copied();
+        if shown.is_some_and(|at| now - at <= 2 * EVERY.as_secs() as i64) {
+            api::accounts()
+        } else {
+            api::accounts_as_known()
+        }
+    }
+
+    /// Whether the boxes are asked again, `waited` after the last round. Called every [`SOON`].
+    fn due(&self, waited: Duration) -> bool {
+        let quick = self.quick.get();
+        self.quick.set(quick.saturating_sub(1));
+        quick > 0 || waited >= EVERY || self.docs.is_empty()
+    }
+
+    /// An Antigravity chat of box `b` is on show.
+    fn agy_shown(&self, b: BoxId, now: i64) {
+        let before = self.agy.borrow_mut().insert(b, now);
+        if before.is_none_or(|at| now - at > 2 * EVERY.as_secs() as i64) {
+            self.quick.set(2);
+        }
+    }
+
     /// The limits behind a chat on box `b`, from what that box said last.
     pub fn limits(&self, b: BoxId, agent: Agent, model: Option<&str>, now: i64) -> Option<Limits> {
+        if agent == Agent::Antigravity {
+            self.agy_shown(b, now);
+        }
         let (doc, at) = self.docs.get(&b)?;
         let mut limits = limits::of(doc, agent, model, now)?;
         if now - at > OLD {
@@ -118,15 +160,6 @@ pub fn heard(net: &Entity<Net>, doc: &AccountsDoc, cx: &mut App) {
     };
     let b = net.read(cx).model.route(&api::accounts());
     accounts.update(cx, |a, cx| a.got(b, Some(doc.clone()), cx));
-}
-
-/// How long until the boxes are asked again.
-fn pause(known: bool) -> Duration {
-    if known {
-        EVERY
-    } else {
-        SOON
-    }
 }
 
 fn color(tone: Tone) -> Rgba {
@@ -199,10 +232,10 @@ fn account(row: &Row, now: i64) -> impl IntoElement {
             .w(px(132.))
             .whitespace_nowrap()
             .text_color(match w.tone() {
-                Tone::Calm => ink(),
+                Tone::Calm if !w.over => ink(),
                 t => color(t),
             })
-            .child(format!("{} {}", w.label, w.usage.text(now)))
+            .child(w.long(now))
     });
     let windows: Vec<_> = windows.collect();
     div()
@@ -232,7 +265,6 @@ fn account(row: &Row, now: i64) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
     use std::rc::Rc;
 
     use gpui::TestAppContext;
@@ -246,6 +278,8 @@ mod tests {
         let accounts = cx.new(|_| Accounts {
             source: Source::pick(None),
             docs: HashMap::new(),
+            agy: RefCell::default(),
+            quick: Cell::new(0),
             _poll: Task::ready(()),
         });
         let drawn = Rc::new(Cell::new(0));
@@ -270,10 +304,44 @@ mod tests {
         });
     }
 
+    fn silent() -> Accounts {
+        Accounts {
+            source: Source::Detached,
+            docs: HashMap::new(),
+            agy: RefCell::default(),
+            quick: Cell::new(0),
+            _poll: Task::ready(()),
+        }
+    }
+
     #[test]
     fn a_box_that_has_not_answered_is_asked_again_soon() {
-        assert_eq!(pause(false), SOON);
-        assert_eq!(pause(true), EVERY);
+        let mut a = silent();
+        assert!(a.due(SOON));
+        let doc = parse_accounts("{}").unwrap();
+        a.docs.insert(BoxId::Remote, (doc, 0));
+        assert!(!a.due(SOON) && !a.due(EVERY - SOON));
+        assert!(a.due(EVERY));
+    }
+
+    #[test]
+    fn agy_is_asked_only_while_an_antigravity_chat_is_on_show() {
+        let mut a = silent();
+        let doc = parse_accounts("{}").unwrap();
+        a.docs.insert(BoxId::Remote, (doc, 0));
+        let full = |a: &Accounts, b, now| a.ask(b, now) == api::accounts();
+        a.limits(BoxId::Remote, Agent::Claude, None, 1000);
+        assert!(!full(&a, BoxId::Remote, 1000) && !a.due(SOON));
+
+        a.limits(BoxId::Remote, Agent::Antigravity, None, 1000);
+        assert!(full(&a, BoxId::Remote, 1000) && !full(&a, BoxId::Local, 1000));
+        // one round starts the reading, one fetches it, then it is every round as before
+        assert_eq!([(); 3].map(|()| a.due(SOON)), [true, true, false]);
+        a.limits(BoxId::Remote, Agent::Antigravity, None, 1030);
+        assert!(!a.due(SOON), "still the same chat");
+
+        assert!(full(&a, BoxId::Remote, 1090));
+        assert!(!full(&a, BoxId::Remote, 1091), "it was closed");
     }
 
     /// The lines are read on the composer's paper, small.
