@@ -33,12 +33,16 @@ struct Rig {
 impl Rig {
     /// The process runs and has not answered yet.
     fn starting(engine: Engine) -> Rig {
-        let mut d: Box<dyn Driver> = match engine {
+        let d: Box<dyn Driver> = match engine {
             Claude => Box::new(ClaudeDriver::new()),
             Codex => Box::new(CodexDriver::new()),
             Agy => Box::new(AgyDriver::new()),
             Pi => Box::new(PiDriver::new()),
         };
+        Rig::of(engine, d)
+    }
+
+    fn of(engine: Engine, mut d: Box<dyn Driver>) -> Rig {
         let mut out = Out::default();
         d.on_start(&Launch::default(), &mut out);
         let (at, turns) = (0, 0);
@@ -596,4 +600,53 @@ fn the_same_message_sent_twice_is_two_messages() {
         )
     });
     assert_eq!(rows.count(), 2, "{ev:#?}");
+}
+
+/// A prompt the agent runs by itself (Qwen Code's scheduled ones and loop ticks, which name their
+/// source) is a message of its own, also with the words of one of ours.
+#[test]
+fn a_prompt_the_agent_runs_by_itself_keeps_its_message() {
+    for d in [
+        Box::new(femme_agents::qwen::QwenDriver::new()) as Box<dyn Driver>,
+        Box::new(AgyDriver::new()),
+    ] {
+        let mut r = Rig::of(Agy, d);
+        r.ready();
+        r.says("look at the build", Queue);
+        r.begins();
+        r.ends();
+        let mut ev = Vec::new();
+        for (text, meta) in [
+            ("look at the build", Value::Null),
+            ("look at the build", json!({"source": "cron"})),
+            ("Loop tick", json!({"source": "loop"})),
+            ("look at the tests", Value::Null),
+        ] {
+            for (kind, text, meta) in [
+                ("user_message_chunk", text, meta),
+                ("agent_message_chunk", ".", Value::Null),
+            ] {
+                ev.extend(
+                    r.line(json!({"jsonrpc":"2.0","method":"session/update","params":{
+                    "sessionId":"s","update":{"sessionUpdate":kind,"_meta":meta,
+                    "content":{"type":"text","text":text}}}})),
+                );
+            }
+        }
+        let rows: Vec<&Value> = ev
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::ItemCompleted {
+                    kind: ItemKind::UserMessage,
+                    body,
+                    ..
+                } => Some(&body["text"]),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            ["look at the build", "Loop tick", "look at the tests"]
+        );
+    }
 }

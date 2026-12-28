@@ -42,7 +42,7 @@
 //! | ACP | item |
 //! |---|---|
 //! | marker answer (above) | `UserMessage` `o<offset>` |
-//! | `user_message_chunk` (history of `session/load`; else ignored) | `UserMessage` `o<offset of its first chunk>` |
+//! | `user_message_chunk` (history of `session/load`, a scheduled prompt; a prompt of ours said back is ignored) | `UserMessage` `o<offset of its first chunk>` |
 //! | `agent_message_chunk`, `agent_thought_chunk` | `AssistantMessage`, `Thinking` `o<offset of the first chunk>`: consecutive chunks of one kind are one item |
 //! | `tool_call`, `tool_call_update` | `ToolCall` with the agent's `toolCallId` (`name`, `rawInput`); at `completed`/`failed` also `ToolResult` `<toolCallId>:result` |
 //! | `tool_call` named `ask_question` (agy) | `QuestionAsked` per question, id = `toolCallId` (`<toolCallId>#<n>` when it asks several) |
@@ -190,6 +190,8 @@ pub struct AcpDriver<F: Flavor> {
     turn: Option<Turn>,
     /// The agent showed something of the prompt written last: it works on it.
     said: bool,
+    /// The texts of the last two prompts written: agy says one back now and then.
+    asked: [Option<String>; 2],
     /// How many cancels went out since that prompt, and when the last one did.
     cancels: u32,
     cancelled_at: Option<Instant>,
@@ -372,6 +374,7 @@ impl<F: Flavor> AcpDriver<F> {
         let text = h.text.clone();
         self.said = false;
         self.cancels = 0;
+        self.asked = [self.asked[1].take(), Some(text.clone())];
         let pid = self.send(out, "session/prompt", p, Req::Prompt(h));
         out.line(&json!({"jsonrpc": "2.0", "id": format!("{pid}:turn:{text}"), "method": MARK}));
     }
@@ -416,6 +419,14 @@ impl<F: Flavor> AcpDriver<F> {
             Some(pid) if !self.said => Stop::Early(pid),
             _ => Stop::Told,
         };
+    }
+
+    /// agy now and then says a prompt back, also a stopped one when the next is already written. Its
+    /// row is made from the marker, and it is no sign that the next one's work has begun. A prompt
+    /// the agent runs by itself is a message of its own: Qwen Code names the `source` of one.
+    fn is_ours(&self, update: &Value, text: &str) -> bool {
+        update["_meta"]["source"].is_null()
+            && self.asked.iter().flatten().any(|p| p.trim() == text.trim())
     }
 
     /// The agent is not ready for the first prompt of the queue.

@@ -29,10 +29,7 @@ impl<F: Flavor> AcpDriver<F> {
                 }
                 if kind != ItemKind::UserMessage {
                     self.compact_spoke();
-                } else if self.ready && !self.loading {
-                    // No history: agy now and then says a prompt back, also a stopped one when the
-                    // next is already written. Its row is made from the marker, and it is no sign
-                    // that the next one's work has begun.
+                } else if !self.loading && self.is_ours(u, &text) {
                     return;
                 }
                 self.content(offset, ev);
