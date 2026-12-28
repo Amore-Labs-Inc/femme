@@ -108,7 +108,7 @@ impl Doc {
 
 /// `line` as it is drawn: cut at [`MAX_LINE_BYTES`], tabs expanded to spaces, and the highlight
 /// spans (in bytes of the original line) moved to match.
-fn layout_line(line: &str, spans: &[Span]) -> (SharedString, Vec<(Range<usize>, HighlightStyle)>) {
+pub(crate) fn layout_line(line: &str, spans: &[Span]) -> (SharedString, Vec<(Range<usize>, HighlightStyle)>) {
     let mut end = line.len().min(MAX_LINE_BYTES);
     while !line.is_char_boundary(end) {
         end -= 1;

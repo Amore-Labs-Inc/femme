@@ -1,0 +1,14 @@
+//! Coding mode: the code of a git repository on the box, beside the chat (docs/coding-mode.md). One
+//! [`Panel`] per chat, shown in the docked tile (`app/dock.rs`). It reads git and the disk through the
+//! daemon, never what an agent said it changed.
+//!
+//! * [`model`]: what the daemon says; [`wire`]: how it is asked.
+//! * [`text`], [`diff`]: a file's lines and the rows of two versions against each other.
+//! * [`words`]: which words of a message open the panel.
+//! * [`comments`]: the user's comments, and the one message they go to the chat in.
+//! * [`versions`]: the versions of a file to step back to.
+//! * [`panel`]: the state; [`view`] and [`rows`]: how it is drawn.
+
+pub(crate) mod diff;
+pub(crate) mod text;
+

@@ -10,6 +10,7 @@ pub mod app;
 pub mod appscreen;
 pub mod bench;
 pub mod board;
+pub(crate) mod code;
 pub mod composer;
 pub mod connect;
 pub mod display;

@@ -15,10 +15,10 @@
 mod bitmap;
 mod chrome;
 mod hex;
-mod highlight;
+pub(crate) mod highlight;
 mod kind;
 mod pdf;
-mod text;
+pub(crate) mod text;
 
 pub(crate) use bitmap::decode_svg;
 
