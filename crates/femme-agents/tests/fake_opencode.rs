@@ -146,16 +146,13 @@ fn the_fake_opencode_drives_every_path_the_daemon_uses() {
     }
     let dir = std::env::temp_dir().join(format!("femme-fake-opencode-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join("opencode"),
-        include_str!("../fixtures/opencode/fake-opencode.py"),
-    )
-    .unwrap();
-    std::fs::set_permissions(
-        dir.join("opencode"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
+    // written by another process, so that no fork of this one can hold it open when it is run
+    let wrote = std::process::Command::new("sh")
+        .args(["-c", "printf %s \"$1\" > \"$0\" && chmod 755 \"$0\""])
+        .arg(dir.join("opencode"))
+        .arg(include_str!("../fixtures/opencode/fake-opencode.py"))
+        .status();
+    assert!(wrote.unwrap().success());
     let bin = dir.display().to_string();
     let launch = Launch {
         cwd: std::env::temp_dir().display().to_string(),

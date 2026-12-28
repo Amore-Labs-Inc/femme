@@ -77,12 +77,13 @@ fn the_fake_claude_drives_every_path_the_daemon_uses() {
     std::fs::create_dir_all(&dir).unwrap();
     let script =
         include_str!("../fixtures/claude/fake-claude.py").replace("__FEMMED__", "/bin/true");
-    std::fs::write(dir.join("claude"), script).unwrap();
-    std::fs::set_permissions(
-        dir.join("claude"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
+    // written by another process, so that no fork of this one can hold it open when it is run
+    let wrote = std::process::Command::new("sh")
+        .args(["-c", "printf %s \"$1\" > \"$0\" && chmod 755 \"$0\""])
+        .arg(dir.join("claude"))
+        .arg(script)
+        .status();
+    assert!(wrote.unwrap().success());
     let bin = dir.display().to_string();
     let driver = driver_for(Agent::Claude);
     let launch = Launch {
