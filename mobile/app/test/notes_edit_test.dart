@@ -192,7 +192,10 @@ void main() {
 
   test('a letter typed before the keyboard heard of a change is not lost', () {
     String late(String before, String after, String now) => say(
-      (KeyboardText()..told(v(before), v(after))).heard(v(after), v(now)) ??
+      (KeyboardText()..told(v(before), v(after), theirs: true)).heard(
+            v(after),
+            v(now),
+          ) ??
           v('none|'),
     );
     // the list went on by itself
@@ -219,7 +222,10 @@ void main() {
     // and a letter typed before the keyboard heard of it
     for (final now in ['a\nmilks|\nb', 'a\nmil|\nb']) {
       final (had, has) = (v('a\nmilk|\nb'), v('a!\nmilk|\nb!'));
-      final then = (KeyboardText()..told(had, has)).heard(has, v(now))!;
+      final then = (KeyboardText()..told(had, has, theirs: true)).heard(
+        has,
+        v(now),
+      )!;
       expect(say(then), now.replaceAll('a', 'a!').replaceAll('b', 'b!'));
     }
   });

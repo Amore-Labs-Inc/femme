@@ -499,8 +499,21 @@ TextEditingValue taken(TextEditingValue v, String body) => TextEditingValue(
 /// on, words came from another device) a moment later, and what it says till then is still about
 /// the text before. Each time it says all of the text, so a press is what differs from what it
 /// said last, not from the text before the change: else a word it types meanwhile is put in
-/// again with every letter. There is no telling how long it takes, so no clock is asked.
+/// again with every letter.
 class KeyboardText {
+  KeyboardText({DateTime Function()? now}) : _now = now ?? DateTime.now;
+  final DateTime Function() _now;
+
+  /// When it was last sent a text, or last said something about an older one. It has heard of all
+  /// when nothing came for a while: soon where he changed the text himself (a button, a step
+  /// back), for then he types on what he sees.
+  DateTime _at = DateTime(0);
+  static const _ownPause = Duration(milliseconds: 500),
+      _pause = Duration(milliseconds: 1500);
+
+  /// Another device's words are among the changes.
+  bool _hasTheirs = false;
+
   /// From what it said last to what the field has now, one change at each step.
   final _way = <TextEditingValue>[];
 
@@ -513,8 +526,17 @@ class KeyboardText {
   /// The most steps that are kept, and the most text in them.
   static const _most = 64, _mostText = 4 << 20;
 
-  /// The field had [was] and has [now], and the keyboard is told.
-  void told(TextEditingValue was, TextEditingValue now) {
+  void _clear() {
+    _way.clear();
+    _sent.clear();
+    _hasTheirs = false;
+  }
+
+  /// The field had [was] and has [now], and the keyboard is told. [theirs]: another device's words.
+  void told(TextEditingValue was, TextEditingValue now, {bool theirs = false}) {
+    _dropOld();
+    _at = _now();
+    _hasTheirs |= theirs;
     if (_way.isEmpty) _way.add(was);
     _way.add(now);
     _sent.add(now);
@@ -528,15 +550,20 @@ class KeyboardText {
     }
   }
 
+  void _dropOld() {
+    if (_now().difference(_at) > (_hasTheirs ? _pause : _ownPause)) _clear();
+  }
+
   static bool _isMuch(List<TextEditingValue> l) =>
       l.length > _most || l.fold(0, (n, v) => n + v.text.length) > _mostText;
 
   /// It says [now]. Null: that is about what the [field] has. Else what the field is to have:
   /// the same press made there. The keyboard is to be told of that, and this counts on it.
   TextEditingValue? heard(TextEditingValue field, TextEditingValue now) {
+    _dropOld();
     if (_sent.isEmpty) return null;
     if (_sent.last.text != field.text) told(_sent.last, field);
-    final best = _nearest(now);
+    final best = _nearest(field, now);
     final from = best < 0 ? _way.first : _sent[best];
     final steps = best < 0 ? _way.toList() : _sent.sublist(best);
     if (best >= 0) _sent.removeRange(0, best + 1);
@@ -545,8 +572,9 @@ class KeyboardText {
       ..add(now);
     if (from.text == field.text) {
       if (_sent.isEmpty) {
-        _way.clear();
+        _clear();
       } else {
+        _at = _now();
         // the same text as now, but from before others that it may still hear of
         if (_isOwn) _sent.removeLast();
         _sent.add(now);
@@ -557,6 +585,7 @@ class KeyboardText {
     for (var i = 1; i < steps.length; i++) {
       _way.add(_carried(steps[i - 1], steps[i], _way.last));
     }
+    _at = _now();
     _sent.add(_way.last);
     _isOwn = _way.last == now;
     return _way.last;
@@ -565,14 +594,22 @@ class KeyboardText {
   /// Which text [now] is about: a place in [_sent], or -1 for what it said last. A press changes
   /// little, so it is the nearest one; of two the later, but of two that are the same the earlier,
   /// for then the later may still be on its way.
-  int _nearest(TextEditingValue now) {
+  int _nearest(TextEditingValue field, TextEditingValue now) {
     final caret = now.selection.isCollapsed ? now.selection.extentOffset : -1;
+    // The very text from before a change: it says it again, or he took a step back and types or
+    // pastes the same once more. Only where another device's words would go is it the first.
+    final isAgain =
+        _hasTheirs &&
+        changeOf(field.text, now.text, caret: caret).removed.isNotEmpty;
     double far(int i) {
       final from = i < 0 ? _way.first : _sent[i];
       final c = changeOf(from.text, now.text, caret: caret);
       final n = c.removed.length + c.added.length;
-      // a letter taken away again can look like a text from before it: that is a press, too
-      return n == 0 && i >= 0 && i < _sent.length - 1 ? 1.5 : n.toDouble();
+      // but a letter taken away again is a press, too
+      if (n == 0 && i < _sent.length - 1) {
+        return isAgain ? 1.5 : double.infinity;
+      }
+      return n.toDouble();
     }
 
     String text(int i) => (i < 0 ? _way.first : _sent[i]).text;

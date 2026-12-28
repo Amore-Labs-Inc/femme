@@ -55,7 +55,7 @@ class NoteController extends TextEditingController {
   /// When a letter was last typed, and where the cursor was then.
   (DateTime, int)? _typedAt;
 
-  final _keyboard = KeyboardText();
+  late final _keyboard = KeyboardText(now: _now);
 
   bool get canUndo => _undo.isNotEmpty;
 
@@ -153,7 +153,7 @@ class NoteController extends TextEditingController {
     _undo.clear();
     _typedAt = null;
     final then = taken(value, body);
-    _keyboard.told(value, then);
+    _keyboard.told(value, then, theirs: true);
     super.value = then;
     return true;
   }

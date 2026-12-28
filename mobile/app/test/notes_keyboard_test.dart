@@ -10,7 +10,8 @@ import 'package:flutter_test/flutter_test.dart';
 /// The field and the keyboard as Flutter ties them: each has a text of its own, and what one says
 /// reaches the other later, in the order it was said.
 class Pair {
-  Pair(String text) : note = NoteController(text: text) {
+  Pair(String text, {DateTime Function()? now})
+    : note = NoteController(text: text, now: now) {
     note.selection = TextSelection.collapsed(offset: text.length);
     keys = note.value;
   }
@@ -38,6 +39,11 @@ class Pair {
     final was = note.value;
     note.take(text);
     if (note.value != was) toKeys.add(note.value);
+  }
+
+  void undo() {
+    note.undo();
+    toKeys.add(note.value);
   }
 
   void hearNote() {
@@ -69,6 +75,64 @@ void main() {
     p.settle();
     expect(p.note.text, 'Plan\ndesk\nönce çarşıya');
     expect(p.keys.text, p.note.text);
+  });
+
+  test('after a step back the same can be typed and pasted again', () {
+    for (final word in ['s', 'words', 'two\nlines']) {
+      final p = Pair('Plan\nmilk');
+      for (var i = 0; i < 3; i++) {
+        p
+          ..press(word)
+          ..settle();
+        expect(p.note.text, 'Plan\nmilk$word', reason: '$word, time $i');
+        p.undo();
+        p.settle();
+        expect([p.note.text, p.keys.text], ['Plan\nmilk', 'Plan\nmilk']);
+      }
+    }
+  });
+
+  test('what is taken away again after a step back goes', () {
+    final p = Pair('Plan\nmilk');
+    for (var i = 0; i < 3; i++) {
+      p
+        ..press(null)
+        ..settle();
+      expect(p.note.text, 'Plan\nmil');
+      p
+        ..undo()
+        ..settle();
+      expect(p.keys.text, 'Plan\nmilk');
+    }
+  });
+
+  test('a list mark taken away can be typed again', () {
+    final p = Pair('Plan\n- ');
+    p
+      ..press(null)
+      ..settle();
+    expect(p.note.text, 'Plan\n');
+    for (final c in ['-', ' ', 'a']) {
+      p
+        ..press(c)
+        ..settle();
+    }
+    expect(p.note.text, 'Plan\n- a');
+  });
+
+  test('a longer word pasted a while after a step back is whole', () {
+    var now = DateTime(2026);
+    final p = Pair('Plan ', now: () => now);
+    p
+      ..press('word')
+      ..settle()
+      ..undo()
+      ..settle();
+    now = now.add(const Duration(seconds: 1));
+    p
+      ..press('words')
+      ..settle();
+    expect(p.note.text, 'Plan words');
   });
 
   /// Runs of presses and of another device's lines, each heard some time later. How many end with
