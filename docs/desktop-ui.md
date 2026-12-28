@@ -495,7 +495,8 @@ Keep it current: when your module's public API changes, edit your section in the
   (Duyu-small: Turkish, English or both in one sentence; on the processor, no graphics memory)
   and unloads it again; the choice is kept in `$XDG_STATE_HOME/femme/dictation`. While it is on,
   holding Ctrl+Alt (and nothing else) in a message box records the microphone (`pw-record`), and
-  letting go writes what was said at the caret. Esc, or any other key, drops the recording, and so
+  letting go writes what was said at the caret, or at the end of
+  that chat's draft when another chat is on show by then. Esc, or any other key, drops the recording, and so
   does letting go within 0.3 s. Meanwhile the box has a neon border and a small moving sound wave
   over the input (drawn from the clock, not the microphone's level), which lies flat while the text
   is being written. The Fn key cannot be used: the laptop's keyboard does not report it to Linux.
