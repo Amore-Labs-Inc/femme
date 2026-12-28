@@ -73,16 +73,19 @@ const _changedElsewhere =
     'not deleted: it was changed on another device just now';
 
 class Notes extends ChangeNotifier with WidgetsBindingObserver {
-  /// [dir] is where the phone keeps them (null: in memory only). [host] says which box the phone
+  /// [dir] is where the phone keeps them (null: in memory only), [copyDir] where the copy of what
+  /// the box has: it can be asked for again, so it belongs in no backup. [host] says which box the phone
   /// is paired with, [epoch] which database the box has.
   Notes(
     this._link, {
     Directory? dir,
+    Directory? copyDir,
     String? Function()? host,
     int? Function()? epoch,
     this._linkState,
     DateTime Function()? now,
   }) : _dir = dir,
+       _copyDir = copyDir ?? dir,
        _host = host ?? (() => null),
        _epoch = epoch ?? (() => null),
        _now = now ?? DateTime.now,
@@ -94,7 +97,7 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   final Requester _link;
-  final Directory? _dir;
+  final Directory? _dir, _copyDir;
   final String? Function() _host;
   final int? Function() _epoch;
   final Listenable? _linkState;
@@ -127,12 +130,16 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
   String? notice;
 
   /// Why the words of [id] are not at the box; null when they are, or on their way.
-  String? unsaved(String id) => _out[id] == null ? null : _unsaved[id];
+  String? unsaved(String id) {
+    final d = _out[id];
+    if (d == null) return null;
+    return _isHere(d) ? _unsaved[id] : 'it was written for another box';
+  }
 
   /// The same for all that wait: the first of them, with the note's title.
   String? get waiting {
     for (final MapEntry(key: id, value: d) in _out.drafts) {
-      final why = d.refused ?? _unsaved[id];
+      final why = d.refused ?? unsaved(id);
       if (why == null || d.bin) continue;
       final title = saidOf(d.text).title;
       return '${title.isEmpty ? 'A note' : '“$title”'} is only on this phone yet: $why';
@@ -184,7 +191,7 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
     }
     for (final MapEntry(key: id, value: d) in _out.drafts) {
       if (d.bin || _notes.containsKey(id)) continue;
-      out.add(_headOf(id, _scopeOf(d.to), d.text, d.at, d));
+      out.add(_headOf(id, scopeOf(d.to), d.text, d.at, d));
     }
     out.sort((a, b) {
       final at = b.at.compareTo(a.at);
@@ -209,7 +216,7 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
   );
 
   /// The scope a new note of [to] gets: a manager's chat has the manager's.
-  String _scopeOf(String to) =>
+  String scopeOf(String to) =>
       to.startsWith('chat:') ? _whose[to.substring(5)]?.scope ?? to : to;
 
   /// The notes chat [sid] shows.
@@ -560,15 +567,20 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
   void _meet() {
     final now = NoteBox(host: _host(), epoch: _epoch());
     if (now.epoch != null && _box.epoch != null && _box.epoch != now.epoch) {
-      _forgetCopy();
+      _dropCopy();
     }
     _box = NoteBox(host: now.host, epoch: now.epoch ?? _box.epoch);
     _out.newDatabase(_box);
   }
 
-  /// The phone is not paired any more: the box's notes go from it. What the box never had stays,
+  /// The phone is not paired any more, or with another box: the notes of this one go from it. What the box never had stays,
   /// and is sent when the phone is paired with it again.
   void forget() {
+    _dropCopy();
+    notifyListeners();
+  }
+
+  void _dropCopy() {
     _forgetCopy();
     _saving?.cancel();
     _saving = null;
@@ -578,7 +590,6 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
     } on FileSystemException catch (e) {
       debugPrint('femme notes: the copy is not deleted: ${e.message}');
     }
-    notifyListeners();
   }
 
   void _forgetCopy() {
@@ -702,7 +713,8 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
 
   // ---- the copy on the phone ----
 
-  File? get _file => _dir == null ? null : File('${_dir.path}/copy.json');
+  File? get _file =>
+      _copyDir == null ? null : File('${_copyDir.path}/copy.json');
   Timer? _saving;
 
   void _load() {
@@ -714,7 +726,7 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
       final host = _host();
       if (host != null && _box.host != host) {
         _box = const NoteBox();
-        return;
+        return _dropCopy();
       }
       for (final n in j['notes'] as List) {
         final note = Note.fromJson(n);

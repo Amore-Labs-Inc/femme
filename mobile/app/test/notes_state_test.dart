@@ -199,6 +199,45 @@ void main() {
     expect(b.texts, ['T']);
   });
 
+  run('paired with another box the copy goes, unsent words stay and say so', (
+    t,
+  ) async {
+    final b = NotesBox()..put(id(1), 'chat:a', 'T');
+    final copy = Directory('${dir.path}/cache');
+    Notes at(NotesBox b, String host, int epoch) {
+      final n = Notes(
+        b,
+        dir: dir,
+        copyDir: copy,
+        host: () => host,
+        epoch: () => epoch,
+        linkState: b.line,
+      );
+      open.add(n);
+      return n;
+    }
+
+    final n = at(b, 'box.example', 7);
+    await wait(t, 1500);
+    b.isOnline = false;
+    n.typed(id(2), to: 'chat:a', text: 'süt');
+    end(n);
+    final file = File('${copy.path}/copy.json');
+    expect(file.existsSync(), isTrue);
+    expect(File('${dir.path}/copy.json').existsSync(), isFalse);
+    // a box from before notes writes no copy of its own over it
+    final other = at(NotesBox()..old = true, 'other.example', 9);
+    await wait(t);
+    expect(file.existsSync(), isFalse);
+    expect(titles(other.all()), ['süt']);
+    expect(other.waiting, contains('another box'));
+    end(other);
+    b.isOnline = true;
+    at(b, 'box.example', 7);
+    await wait(t);
+    expect(b.texts, ['T', 'süt']);
+  });
+
   run('deleted: at once, with its last words, and back again', (t) async {
     final b = NotesBox();
     final n = start(b);

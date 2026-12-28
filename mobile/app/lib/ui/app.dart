@@ -30,11 +30,13 @@ class FemmeApp extends StatefulWidget {
     this.links,
     this.link,
     this.notesDir,
+    this.notesCopyDir,
   });
   final Prefs prefs;
 
-  /// Where the notes are kept; null when the phone gives no place.
-  final Directory? notesDir;
+  /// Where the notes are kept, and the copy of what the box has of them; null when the phone
+  /// gives no place.
+  final Directory? notesDir, notesCopyDir;
 
   /// The connection to use; a new [Link] when null (tests hand one that never dials).
   final Link? link;
@@ -58,6 +60,7 @@ class _FemmeAppState extends State<FemmeApp> {
   late final Notes _notes = Notes(
     _link,
     dir: widget.notesDir,
+    copyDir: widget.notesCopyDir,
     host: () => widget.prefs.host,
     epoch: () => _store.epoch,
     linkState: _link.state,
@@ -125,12 +128,14 @@ class _FemmeAppState extends State<FemmeApp> {
     final p = widget.prefs;
     final target = p.paired ? (p.host!, p.token!) : null;
     if (target != _connectedTo) {
+      if (_connectedTo case (final had, _) when had != target?.$1) {
+        _notes.forget();
+      }
       _connectedTo = target;
       // another box, or none: its managers are not this one's
       _org.reset();
       if (target == null) {
         _link.pause();
-        _notes.forget();
       } else {
         _link.connect(target.$1, target.$2);
       }
