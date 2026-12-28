@@ -541,7 +541,7 @@ impl Panel {
                 "go to the change",
                 cx.listener(|p, _, _, cx| p.show_landed(cx)),
             ));
-        } else if !self.whole {
+        } else if !self.whole && self.shown.is_some() {
             row = row.child(counts(add, del));
         }
         if self.versions.len() > 1 {
@@ -579,7 +579,7 @@ impl Panel {
             let button = tip(
                 // One width: the arrows beside it stay under the pointer from step to step.
                 tab("code-versions", words, self.menu == Some(Menu::Versions))
-                    .w(px(128.))
+                    .w(px(156.))
                     .justify_between()
                     .child(icon(Glyph::Down)),
                 "every version of this file",
