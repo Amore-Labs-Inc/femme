@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use femme_client::{Client, Event};
 use femme_proto::rpc::{PromptHow, Req, Resp, Scope};
-use femme_proto::state::{Agent, ItemKind, Mode, Row, Session};
+use femme_proto::state::{Agent, ItemKind, ItemStatus, Mode, Row, Session};
 use femme_proto::Sid;
 use femme_transport::DeviceIdentity;
 use serde_json::{json, Value};
@@ -568,23 +568,26 @@ impl Server {
             anyhow::bail!("unexpected answer");
         };
         items.sort_by_key(|i| i.seq);
-        let lines: Vec<String> = items
-            .iter()
-            .filter(|i| i.parent.is_none())
-            .filter_map(|i| {
-                let who = match i.kind {
-                    ItemKind::UserMessage => "user",
-                    ItemKind::PeerMessage => "peer",
-                    ItemKind::AssistantMessage => "assistant",
-                    ItemKind::ToolCall => "tool",
-                    ItemKind::Question => "question",
-                    ItemKind::Plan => "plan",
-                    ItemKind::Event => "event",
-                    _ => return None,
-                };
-                Some(format!("[{who}] {}", i.preview.trim()))
-            })
-            .collect();
+        let mut lines: Vec<String> = Vec::new();
+        for i in items.iter().filter(|i| i.parent.is_none()) {
+            let who = match i.kind {
+                ItemKind::UserMessage => "user",
+                ItemKind::PeerMessage => "peer",
+                ItemKind::AssistantMessage => "assistant",
+                ItemKind::ToolCall => "tool",
+                // what a chat waits for is said whole
+                ItemKind::Question if i.status == ItemStatus::Pending => {
+                    let q = crate::spawn::asked(&self.client, i).await;
+                    lines.push(format!("[question] {q}"));
+                    continue;
+                }
+                ItemKind::Question => "question",
+                ItemKind::Plan => "plan",
+                ItemKind::Event => "event",
+                _ => continue,
+            };
+            lines.push(format!("[{who}] {}", i.preview.trim()));
+        }
         Ok(if lines.is_empty() {
             "nothing yet".into()
         } else {

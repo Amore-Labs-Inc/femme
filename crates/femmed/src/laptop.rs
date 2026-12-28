@@ -10,6 +10,8 @@
 //! Only chats that were started from this machine are seen ([`Server::ours`]): the ones the user
 //! opened on the laptop are not this machine's to read or write.
 //!
+//! A chat there reports back with `femmed send`: [`back`].
+//!
 //! A laptop that cannot be reached is an error. Nothing here ever falls back to this machine: who
 //! asks for the laptop may have a reason why the work must not run anywhere else.
 //!
@@ -26,21 +28,28 @@ use tokio::process::Command;
 
 use crate::mcp::{follow, Server};
 
+pub(crate) mod back;
+
 /// The laptop's name in `~/.ssh/config`: the one `pc` uses.
 const HOST: &str = "pc";
+/// Names another socket there than the app's daemon has.
+const OTHER: &str = "FEMME_LAPTOP_SOCK";
 /// How long the laptop may take to say whether it can start a chat.
 const LOOK: Duration = Duration::from_secs(10);
 /// How long its daemon may take to give its list of chats once it answers.
 const LIST: Duration = Duration::from_secs(15);
 
-/// Sets `$s` to the socket of the laptop's daemon and `$f` to its `femmed`. `ssh` runs a shell that
-/// has read no profile, so neither is on its `PATH`.
-const FIND: &str =
-    "s=${FEMME_LAPTOP_SOCK:-${XDG_STATE_HOME:-$HOME/.local/state}/femme-local/femmed.sock}; \
-    f=$HOME/.local/bin/femmed; [ -x \"$f\" ] || f=$(command -v femmed)";
+/// Sets `$f` to the other machine's `femmed`. `ssh` runs a shell that has read no profile, so it is
+/// not on its `PATH`.
+const FEMMED: &str = "f=$HOME/.local/bin/femmed; [ -x \"$f\" ] || f=$(command -v femmed)";
+/// `$s` of the laptop: the socket of the daemon the app runs there.
+const SOCK: &str = "${XDG_STATE_HOME:-$HOME/.local/state}/femme-local/femmed.sock";
+/// Speaks to the daemon at `$s` on stdin and stdout.
+const PROXY: &str = "exec env FEMME_SOCK=$s \"$f\" proxy 2>/dev/null";
 
-/// `ssh pc`, with a connection of its own: a shared one left from before the laptop slept hangs.
-fn ssh(script: &str) -> Command {
+/// `script` on `host`, with `$s` set to `sock` and `$f` to its `femmed`. The connection is its own:
+/// a shared one left from before a machine slept hangs.
+fn ssh(host: &str, sock: &str, script: &str) -> Command {
     let mut cmd = Command::new("ssh");
     cmd.args(["-T", "-q"]);
     for o in [
@@ -53,17 +62,47 @@ fn ssh(script: &str) -> Command {
     ] {
         cmd.args(["-o", o]);
     }
-    let set = other_sock().map_or(String::new(), |s| format!("FEMME_LAPTOP_SOCK={s}; "));
     // the login shell there may be any: only `sh` reads the script, which has no single quote
-    cmd.args(["--", HOST, &format!("sh -c '{set}{FIND}; {script}'")]);
+    cmd.args([
+        "--",
+        host,
+        &format!("sh -c 'export s={sock}; {FEMMED}; {script}'"),
+    ]);
     cmd
 }
 
-/// The socket of another daemon there than the app's: how this is tried without touching the user's
-/// chats.
-fn other_sock() -> Option<String> {
-    let sock = std::env::var("FEMME_LAPTOP_SOCK").ok();
-    sock.filter(|s| !s.is_empty())
+/// What `cmd` prints, given `line` on its stdin; `None` when it failed or took longer than [`LOOK`].
+async fn ask(mut cmd: Command, line: &str) -> Option<String> {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .ok()?;
+    if let Some(mut to) = child.stdin.take() {
+        // one that ended already is seen below
+        let _ = to.write_all(format!("{line}\n").as_bytes()).await;
+    }
+    let out = tokio::time::timeout(LOOK, child.wait_with_output()).await;
+    let out = out.ok()?.ok().filter(|o| o.status.success())?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The socket in the environment variable `name`, else `usual`: another daemon than the live one is
+/// how this is tried without touching the user's chats. One that is not a plain path is an error,
+/// never the live daemon instead.
+fn sock(name: &str, usual: &str) -> anyhow::Result<String> {
+    let named = std::env::var(name).ok().filter(|s| !s.is_empty());
+    let ok = named.as_deref().is_none_or(plain_path);
+    anyhow::ensure!(ok, "{name} is not a plain absolute path");
+    Ok(named.unwrap_or_else(|| usual.to_owned()))
+}
+
+/// Whether this chat runs on the laptop itself: in the daemon the app runs there, which names its
+/// socket to its chats.
+pub(crate) fn is_here() -> bool {
+    std::env::var("FEMME_SOCK").is_ok_and(|s| s.ends_with("/femme-local/femmed.sock"))
 }
 
 /// Whether `s` means itself in a shell, quoted or not.
@@ -127,30 +166,12 @@ pub(crate) async fn ready(dir: &str) -> anyhow::Result<String> {
         linked().await,
         "no laptop is linked to this machine (~/.ssh/config has no `Host {HOST}`)"
     );
-    // never the app's daemon instead of the one that was named
-    anyhow::ensure!(
-        other_sock().is_none_or(|s| plain_path(&s)),
-        "FEMME_LAPTOP_SOCK is not a plain absolute path"
-    );
-    let ask = "IFS= read -r d; [ -n \"$f\" ] || { echo nofemmed; exit; }; \
+    let look = "IFS= read -r d; [ -n \"$f\" ] || { echo nofemmed; exit; }; \
         FEMME_SOCK=$s \"$f\" proxy </dev/null >/dev/null 2>&1 || { echo off; exit; }; \
         case $d in \"~\") d=$HOME;; \"~/\"*) d=$HOME/${d#??};; esac; \
         if [ -d \"$d\" ]; then echo ready; else echo nofolder; fi; printf \"%s\\n\" \"$d\"";
-    let mut child = ssh(ask)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| anyhow::anyhow!("cannot run ssh: {e}"))?;
-    if let Some(mut to) = child.stdin.take() {
-        // an ssh that ended already is said below
-        let _ = to.write_all(format!("{dir}\n").as_bytes()).await;
-    }
-    let answer = match tokio::time::timeout(LOOK, child.wait_with_output()).await {
-        Ok(Ok(o)) if o.status.success() => said(&String::from_utf8_lossy(&o.stdout)),
-        _ => Said::Nothing,
-    };
+    let there = ask(ssh(HOST, &sock(OTHER, SOCK)?, look), dir).await;
+    let answer = said(&there.unwrap_or_default());
     match answer {
         Said::Ready(dir) => Ok(dir),
         Said::NoFolder(dir) => {
@@ -169,12 +190,9 @@ pub(crate) async fn ready(dir: &str) -> anyhow::Result<String> {
 /// A client of the laptop's daemon that sees the chats started from this machine: those whose line
 /// of parents leads to one of `here`. Call [`ready`] first: this one waits for a laptop that is away.
 pub(crate) async fn connect(name: &str, here: HashMap<Sid, String>) -> anyhow::Result<Server> {
-    let mut srv = tokio::time::timeout(
-        LIST,
-        follow(name, ssh("exec env FEMME_SOCK=$s \"$f\" proxy")),
-    )
-    .await
-    .map_err(|_| anyhow::anyhow!("the laptop does not answer: its link went down"))??;
+    let mut srv = tokio::time::timeout(LIST, follow(name, ssh(HOST, &sock(OTHER, SOCK)?, PROXY)))
+        .await
+        .map_err(|_| anyhow::anyhow!("the laptop does not answer: its link went down"))??;
     srv.ours = Some(here);
     Ok(srv)
 }
@@ -183,6 +201,19 @@ pub(crate) async fn connect(name: &str, here: HashMap<Sid, String>) -> anyhow::R
 pub(crate) async fn reach(name: &str, here: HashMap<Sid, String>) -> anyhow::Result<Server> {
     ready("/").await?;
     connect(name, here).await
+}
+
+/// Why the chats there are not answering now, once their link has been away for a while; `None` when
+/// the laptop can be reached. What a chat was doing goes on without the app: its agent does not run
+/// in the app's daemon, which takes it back when it starts again.
+pub(crate) async fn away() -> Option<String> {
+    let why = ready("/").await.err()?.to_string();
+    Some(match why.contains("not open") {
+        true => "FEMME on the laptop was closed. What these chats were doing goes on without it, \
+                 and their answers can be read once it is open there again"
+            .to_owned(),
+        false => why,
+    })
 }
 
 /// `e` as the one who asked reads it. A request is sent again on every new connection under its own
@@ -225,7 +256,7 @@ mod tests {
 
     #[test]
     fn the_script_cannot_be_broken_out_of() {
-        assert!(!FIND.contains('\''));
+        assert!(![FEMMED, SOCK, PROXY].concat().contains('\''));
         assert!(plain_path("/tmp/a-b_c/femmed.sock"));
         for bad in [
             "/tmp/a b",

@@ -22,6 +22,8 @@ use crate::{cli, laptop, models};
 const ANSWER_WAIT: Duration = Duration::from_secs(20);
 /// How often `wait` looks at a chat that is not working.
 const POLL: Duration = Duration::from_secs(2);
+/// How long the app on the laptop may be closed before `wait` says so: it restarts for an update.
+const RESTART: Duration = Duration::from_secs(15);
 
 /// The chat this process runs in: the one of the Claude above it, else `FEMME_SID`.
 async fn own_sid(client: &Client) -> Option<Sid> {
@@ -73,6 +75,8 @@ pub async fn spawn(
     local: bool,
     task: String,
 ) -> anyhow::Result<String> {
+    // on the laptop itself, here is there
+    let local = local && !laptop::is_here();
     let specs = names
         .iter()
         .map(|n| models::resolve(n, effort.as_deref()))
@@ -160,12 +164,13 @@ fn spawned_note(parent: &str) -> String {
     )
 }
 
-/// [`spawned_note`] for a chat on the laptop, whose FEMME does not know chat `parent`.
+/// [`spawned_note`] for a chat on the laptop.
 fn local_note(parent: &str) -> String {
     format!(
         "(FEMME: you run on the user's laptop and were started from their server by chat {parent}. \
-         `femmed send` does not reach that chat from here: it reads your last message when your \
-         turn ends, so end with your whole report. It can message you, stop you or close you.)"
+         To tell it something or ask it, run `femmed send {parent} \"<text>\"`; it is the only chat of \
+         the server you can write to, and it can message you, stop you or close you. End your turn \
+         with your whole report too: that is what it reads when a message does not get through.)"
     )
 }
 
@@ -174,6 +179,7 @@ fn local_note(parent: &str) -> String {
 /// answer the same way. A chat this machine does not have is looked for on the laptop.
 pub async fn chat(tool: &str, mut args: Value) -> anyhow::Result<String> {
     let srv = crate::mcp::connect("femmed chat").await?;
+    let mut parent = None;
     if tool == "list_chats" {
         let (here, there) = tokio::join!(srv.call(tool, &args), on_the_laptop(&srv));
         return Ok(format!("{}{there}", here?));
@@ -183,12 +189,20 @@ pub async fn chat(tool: &str, mut args: Value) -> anyhow::Result<String> {
             Some(sid) => srv.session(sid).await,
             None => None,
         };
+        parent = from.as_ref().and_then(|s| s.parent);
         if let (Some(by), Some(text)) = (from, args["text"].as_str()) {
             args["text"] = Value::String(signed(&by.handle, by.label.as_deref(), text));
         }
     }
     let chat = args["chat"].as_str().unwrap_or_default();
-    if srv.has(chat).await || !laptop::linked().await {
+    let here = srv.has(chat).await;
+    if let Some(parent) = parent.filter(|_| !here && laptop::is_here()) {
+        // one that a chat here started has its parent here
+        if srv.session(parent).await.is_none() {
+            return laptop::back::send(parent, chat, &args).await;
+        }
+    }
+    if here || !laptop::linked().await {
         return srv.call(tool, &args).await;
     }
     let there = laptop::reach("femmed chat", srv.all().await)
@@ -248,8 +262,8 @@ pub(crate) fn verdict(
     }
 }
 
-/// An item's whole text: its body (inline, or the blob a long one went to), else its preview.
-pub(crate) async fn text(client: &Client, item: &Item) -> String {
+/// An item's body: inline, or the blob a long one went to.
+async fn body(client: &Client, item: &Item) -> Option<Value> {
     let body = match (&item.body, item.blob_hash) {
         (Some(b), _) => Some(b.clone()),
         (None, Some(hash)) => match client
@@ -261,9 +275,28 @@ pub(crate) async fn text(client: &Client, item: &Item) -> String {
         },
         (None, None) => None,
     };
-    body.and_then(|b| serde_json::from_str::<Value>(&b).ok())
+    serde_json::from_str(&body?).ok()
+}
+
+/// An item's whole text: its body, else its preview.
+pub(crate) async fn text(client: &Client, item: &Item) -> String {
+    (body(client, item).await)
         .and_then(|v| v["text"].as_str().map(str::to_owned))
         .unwrap_or_else(|| item.preview.clone())
+}
+
+/// A question as the one who reads it from another chat needs it: its choices, and while it waits,
+/// how it is answered.
+pub(crate) async fn asked(client: &Client, item: &Item) -> String {
+    let body = body(client, item).await;
+    let q = crate::headless::question_lines(item, &body.unwrap_or(Value::Null));
+    match item.status {
+        ItemStatus::Pending => format!(
+            "{q}\n(it waits for an answer, which the user gives in the FEMME app. To answer it from another \
+             chat: `femmed stop <chat>`, then `femmed send <chat> \"<answer>\"`)"
+        ),
+        _ => q,
+    }
 }
 
 /// The last thing said in the chat's own transcript (the user's or the agent's), and the question
@@ -318,6 +351,7 @@ pub async fn wait(ids: Vec<String>, limit: Duration) -> anyhow::Result<String> {
         boxes[0].1.append(&mut there);
     }
     let started = Instant::now();
+    let mut lost: Option<Instant> = None;
     while boxes.iter().any(|(_, ids)| !ids.is_empty()) && started.elapsed() < limit {
         tokio::time::sleep(POLL).await;
         for (srv, pending) in &mut boxes {
@@ -329,24 +363,29 @@ pub async fn wait(ids: Vec<String>, limit: Duration) -> anyhow::Result<String> {
             }
             *pending = left;
         }
+        // the laptop is away: a short while is a restart of the app there, longer is said
+        let gone = |(s, ids): &(&Server, Vec<Sid>)| !ids.is_empty() && s.client.link().is_none();
+        match boxes.get(1).is_some_and(gone) {
+            false => lost = None,
+            true if lost.get_or_insert_with(Instant::now).elapsed() < RESTART => {}
+            true => match laptop::away().await {
+                None => lost = None,
+                Some(why) => {
+                    anyhow::bail!("{why}. Then run `femmed wait` again on {}", names(&boxes))
+                }
+            },
+        }
     }
-    let ids: Vec<String> = boxes
-        .iter()
-        .flat_map(|(_, ids)| ids.iter().map(Sid::to_string))
-        .collect();
-    let away = (boxes.get(1)).is_some_and(|(s, ids)| !ids.is_empty() && s.client.link().is_none());
-    Ok(match (ids.is_empty(), away) {
-        (true, _) => "all answered".to_owned(),
-        (false, false) => format!(
-            "still working (run `femmed wait` on them again): {}",
-            ids.join(" ")
-        ),
-        (false, true) => format!(
-            "not answered, and the laptop is not linked now (run `femmed wait` on them again once \
-             it is): {}",
-            ids.join(" ")
-        ),
+    Ok(match names(&boxes) {
+        ids if ids.is_empty() => "all answered".to_owned(),
+        ids => format!("still working (run `femmed wait` on them again): {ids}"),
     })
+}
+
+/// The chats in `boxes`, by their ids.
+fn names(boxes: &[(&Server, Vec<Sid>)]) -> String {
+    let all = boxes.iter().flat_map(|(_, ids)| ids);
+    all.map(Sid::to_string).collect::<Vec<_>>().join(" ")
 }
 
 /// Prints the answer of chat `sid` when it needs no more waiting, and whether it did.
@@ -362,6 +401,7 @@ async fn answered(srv: &Server, sid: Sid) -> anyhow::Result<bool> {
         return Ok(false);
     };
     let said = match &last {
+        Some(i) if i.kind == ItemKind::Question => asked(&srv.client, i).await,
         Some(i) if i.kind != ItemKind::UserMessage => text(&srv.client, i).await,
         _ => String::new(),
     };
@@ -385,8 +425,7 @@ mod tests {
         );
         assert!(signed("ab12cd", None, "hi").starts_with("[from FEMME chat ab12cd; answer"));
         assert!(spawned_note("cnjnwr").contains("femmed send cnjnwr"));
-        // a chat on the laptop is not told a command that does not work there
-        assert!(!local_note("cnjnwr").contains("femmed send cnjnwr"));
+        assert!(local_note("cnjnwr").contains("femmed send cnjnwr"));
     }
 
     #[test]

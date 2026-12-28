@@ -4422,7 +4422,7 @@ fn render(items: &[(Item, Value)], streams: &HashMap<String, String>) -> String 
     out
 }
 
-fn question_lines(item: &Item, b: &Value) -> String {
+pub(crate) fn question_lines(item: &Item, b: &Value) -> String {
     let Ok(q) = serde_json::from_value::<QuestionItem>(b.clone()) else {
         return format!("? {}", item.preview);
     };
