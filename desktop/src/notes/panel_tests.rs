@@ -1111,3 +1111,30 @@ fn an_older_box_ends_with_the_old_text_deleted_too(cx: &mut TestAppContext) {
     let calls = s.box_.borrow().calls.clone();
     assert_eq!(calls.iter().filter(|c| c.starts_with("DELETE")).count(), 2);
 }
+
+#[gpui::test]
+fn a_note_cleared_and_written_anew_leaves_its_old_text_too(cx: &mut TestAppContext) {
+    // Backspace held down, by words (the last one is more than a letter), and all at once.
+    let held = ["backspace"; 9].join(" ");
+    let ctrl = ["ctrl-backspace"; 4].join(" ");
+    for clear in [&*held, &*ctrl, "ctrl-a backspace"] {
+        let sid = Sid::new();
+        let mut box_ = Box_::default();
+        box_.put("a", &chat(sid), "List\nmilk");
+        let mut s = Stage::new(cx, box_, sid);
+        s.open();
+        s.click("note-a");
+        s.keys(clear);
+        assert_eq!(s.text().as_deref(), Some(""), "{clear}");
+        s.keys("n e w");
+        s.wait(450);
+        assert_eq!(s.box_.borrow().notes.len(), 1, "not while it is open");
+        s.keys("escape");
+        s.wait(50);
+        assert_eq!(s.texts(), ["new"]);
+        let box_ = s.box_.borrow();
+        let gone: Vec<_> = box_.notes.values().filter(|n| n.3).collect();
+        assert_eq!(gone.len(), 1, "{clear}");
+        assert_eq!(gone[0].1, "List\nmilk");
+    }
+}

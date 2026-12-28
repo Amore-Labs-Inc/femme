@@ -751,9 +751,11 @@ impl Notes {
             }
             return self.keep();
         }
+        // Emptied before, in whatever way: what is typed now is typed over all it had.
+        let had = self.out.words(&open.id).map(str::to_owned);
         self.out
             .write(&open.id, &open.to, open.local, open.base.as_ref(), text);
-        if let Some(old) = over {
+        if let Some(old) = had.or(over).filter(|_| !text.trim().is_empty()) {
             let new = ulid::Ulid::generate().to_string();
             let to = (&open.to, open.local);
             self.out.typed_over(&open.id, new, to, old, text);
