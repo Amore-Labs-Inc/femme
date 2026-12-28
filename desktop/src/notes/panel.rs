@@ -967,9 +967,32 @@ impl Notes {
         let Some(gone) = self.gone.take() else { return };
         // Not gone yet: then it need not go at all.
         if let Some(scope) = self.out.get(&gone.id).map(|d| d.to.key()) {
-            return self.show(&gone.id, &scope, window, cx);
+            // But where its last words were refused it went without them.
+            let there = self.out.given_up(&gone.id);
+            self.show(&gone.id, &scope, window, cx);
+            if there.is_some_and(|(rev, _)| rev.is_some()) {
+                self.unmark(&gone.id, gone.local, window, cx);
+            }
+            return;
         }
         self.bring_back(&gone.id, gone.local, window, cx);
+    }
+
+    /// Takes the mark off deleted note `id`, which is on show already.
+    fn unmark(&mut self, id: &str, local: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let sent = self.send(model::restore(id), local, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = model::note_of(sent.await);
+            this.update(cx, |t, cx| {
+                match answer {
+                    Ok(note) => t.put(note.head),
+                    Err(why) => t.notice = Some(format!("not brought back: {}", why.words())),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Takes the mark off deleted note `id`, and opens it.

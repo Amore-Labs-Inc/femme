@@ -801,6 +801,11 @@ fn a_note_the_box_refuses_can_be_deleted(cx: &mut TestAppContext) {
     assert_eq!((s.texts().len(), waits()), (0, 0));
     s.click("notes-undo");
     assert_eq!(s.text().as_deref(), Some("older"));
+    // Closed as it is, it is a note again, with its last words waiting here.
+    s.click("note-back");
+    assert_eq!((s.texts(), waits()), (vec!["old".into()], 1));
+    let list = s.notes.update(s.cx, |n, cx| n.shelf(cx)).unwrap();
+    assert_eq!(list.notes.len(), 1);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
