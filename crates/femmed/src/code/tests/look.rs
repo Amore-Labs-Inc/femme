@@ -506,7 +506,7 @@ async fn a_file_with_secrets_does_not_show_them_under_another_name() {
     r.git(&["mv", ".env", "notes.txt"]);
     let hash = r.commit("second");
     let first = r.git(&["rev-parse", "HEAD~1"]);
-    let root = &*r.root();
+    let root = r.root();
     for to in ["work", &hash] {
         let asked = [
             ("root", root),
