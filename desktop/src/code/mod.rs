@@ -10,5 +10,10 @@
 //! * [`panel`]: the state; [`view`] and [`rows`]: how it is drawn.
 
 pub(crate) mod diff;
+pub(crate) mod model;
 pub(crate) mod text;
+pub(crate) mod wire;
+pub(crate) mod words;
 
+pub(crate) use wire::Wire;
+pub(crate) use words::{link_of_address, link_of_code, wanted};

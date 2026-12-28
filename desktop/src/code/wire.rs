@@ -1,0 +1,62 @@
+//! The panel's way to the box: one `Req::BoardApi` call, or a stand-in in tests.
+
+use std::time::Duration;
+
+use femme_proto::rpc::{Req, Resp};
+use femme_proto::Sid;
+use gpui::{App, Entity, Task};
+
+use crate::net::Net;
+
+/// How long a call may take; a `watch` is answered after 10 s at the latest.
+const LIMIT: Duration = Duration::from_secs(40);
+
+#[cfg(test)]
+pub(crate) type Said = std::rc::Rc<dyn Fn(&str, &str) -> (u16, String)>;
+
+#[derive(Clone)]
+pub(crate) enum Wire {
+    /// No daemon: every call fails.
+    Nobody,
+    Net(Entity<Net>),
+    /// Answers `(path, body)`. A `watch` that it answers with 0 never comes back.
+    #[cfg(test)]
+    Fake(Said),
+}
+
+impl Wire {
+    /// Asks the box the chat `sid` runs on.
+    pub(crate) fn ask(
+        &self,
+        sid: Sid,
+        method: &str,
+        path: String,
+        body: String,
+        cx: &mut App,
+    ) -> Task<Result<Resp, String>> {
+        match self {
+            Wire::Nobody => Task::ready(Err("not connected to the box".to_owned())),
+            Wire::Net(net) => net.update(cx, |net, cx| {
+                let on = net.model.box_of(sid);
+                let req = Req::BoardApi {
+                    method: method.to_owned(),
+                    path,
+                    body,
+                };
+                net.try_run_for(on, req, LIMIT, cx)
+            }),
+            #[cfg(test)]
+            Wire::Fake(said) => {
+                let (status, body) = said(&path, &body);
+                if status == 0 {
+                    return cx.spawn(async move |_| std::future::pending().await);
+                }
+                Task::ready(Ok(Resp::BoardApi { status, body }))
+            }
+        }
+    }
+
+    pub(crate) fn get(&self, sid: Sid, path: String, cx: &mut App) -> Task<Result<Resp, String>> {
+        self.ask(sid, "GET", path, String::new(), cx)
+    }
+}
