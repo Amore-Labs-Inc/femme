@@ -1,8 +1,10 @@
 //! Test-only helpers for the modules that run fake external tools (`git`, `gh`, `claude`, ...).
 
 use std::fs;
+use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -21,6 +23,25 @@ fn wrapper() -> &'static Path {
             (dir, path)
         })
         .1
+}
+
+/// Writes the executable `path` as a file of its own, for a test that looks at the file itself (its
+/// version by its path). Another process writes it: a fork of a test beside this one cannot hold a
+/// descriptor this process never had, so it can be run at once ("Text file busy" otherwise).
+pub(crate) fn write_tool(path: &Path, body: &str) {
+    let mut sh = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // the pipe closes at the end of this statement: that is the end of the file
+    sh.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+    assert!(
+        sh.wait().unwrap().success(),
+        "{} not written",
+        path.display()
+    );
 }
 
 /// Installs the fake tool `name` in `bin`: `<name>.sh` holds `script` (shell), and `<name>` is a

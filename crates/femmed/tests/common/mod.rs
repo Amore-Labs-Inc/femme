@@ -79,6 +79,26 @@ pub struct Box_ {
     pub dir: tempfile::TempDir,
 }
 
+/// Writes the executable `path` through another process: a fork of a test beside this one cannot
+/// hold a descriptor this process never had, so it can be run at once ("Text file busy" otherwise).
+pub fn write_tool(path: &Path, body: &str) {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    let mut sh = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // the pipe closes at the end of this statement: that is the end of the file
+    sh.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+    assert!(
+        sh.wait().unwrap().success(),
+        "{} not written",
+        path.display()
+    );
+}
+
 impl Box_ {
     pub fn new() -> Box_ {
         let dir = tempfile::Builder::new()
@@ -95,12 +115,7 @@ impl Box_ {
             ("pi", FAKE_PI),
             ("agy", FAKE_AGY),
         ] {
-            std::fs::write(bin.join(name), body).unwrap();
-            std::fs::set_permissions(
-                bin.join(name),
-                std::os::unix::fs::PermissionsExt::from_mode(0o755),
-            )
-            .unwrap();
+            write_tool(&bin.join(name), body);
         }
         for tool in ["git", "sleep"] {
             std::os::unix::fs::symlink(format!("/usr/bin/{tool}"), bin.join(tool)).unwrap();

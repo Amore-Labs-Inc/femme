@@ -221,9 +221,7 @@ async fn a_hook_from_a_local_session_reaches_the_local_daemon() {
              exec sleep 600\n"
         );
         let path = bin.join("claude");
-        std::fs::write(&path, script).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        common::write_tool(&path, &script);
     })
     .await;
     l.call(Req::Subscribe {

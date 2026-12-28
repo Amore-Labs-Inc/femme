@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use super::remote::{Failure, Refreshed, Remote};
 use super::store;
 use super::{now, pretty, CodexAccounts};
+use crate::testutil::write_tool;
 
 /// A JWT-shaped token with `claims` as its payload. Unsigned: the daemon never verifies one.
 pub(super) fn jwt(claims: Value) -> String {
@@ -667,8 +668,7 @@ async fn card_sign_in_ends(f: &Fixture, auth: &Value) -> (String, String) {
          echo ABCD-12345\ncp '{}/next.json' \"$CODEX_HOME/auth.json\"\n",
         f.home.display()
     );
-    fs::write(f.home.join("codex"), script).unwrap();
-    fs::set_permissions(f.home.join("codex"), fs::Permissions::from_mode(0o755)).unwrap();
+    write_tool(&f.home.join("codex"), &script);
     let path = "/api/providers/codex/login";
     let (status, body) = crate::providers::call(&f.home, &f.ca, "POST", path, "{}").await;
     assert_eq!(
@@ -1664,8 +1664,7 @@ fn codex_signs_in(f: &Fixture, auth: &Value, end: &str) {
          echo https://auth.example.test/device\necho ABCD-12345\n{end}\n",
         f.home.display()
     );
-    fs::write(f.home.join("codex"), script).unwrap();
-    fs::set_permissions(f.home.join("codex"), fs::Permissions::from_mode(0o755)).unwrap();
+    write_tool(&f.home.join("codex"), &script);
 }
 
 /// Cancelled when codex had written the login but not ended: the sign-in was done, and is kept.

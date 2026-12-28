@@ -66,9 +66,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let tool = |name: &str, body: &str| {
             let p = dir.path().join(name);
-            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-                .unwrap();
+            crate::testutil::write_tool(&p, &format!("#!/bin/sh\n{body}\n"));
             p
         };
         let (old, new) = (

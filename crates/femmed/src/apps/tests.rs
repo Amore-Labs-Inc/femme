@@ -1,8 +1,7 @@
-use std::os::unix::fs::PermissionsExt;
-
 use femme_proto::rpc::KeyOp;
 
 use super::*;
+use crate::testutil::write_tool;
 
 /// A fresh folder for one test.
 fn scratch(name: &str) -> PathBuf {
@@ -411,12 +410,10 @@ async fn a_look_asks_the_panel_and_docker_over_ssh_and_no_value_is_kept() {
     .unwrap();
     // The fake: the last argument is the script; the panel's key must have come on stdin.
     let fake = root.join("ssh");
-    std::fs::write(
+    write_tool(
         &fake,
         "#!/bin/sh\nhere=$(dirname \"$0\")\nfor last; do :; done\ncase \"$last\" in\n*curl*) cfg=$(cat)\n  case \"$cfg\" in *panel-key-123*) ;; *) echo no key >&2; exit 9;; esac\n  case \"$cfg\" in *project.all*) cat \"$here/projects\";; *) cat \"$here/ones\";; esac;;\n*docker*) cat \"$here/docker\";;\n*) exit 8;;\nesac\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     // The fake ssh is named by a variable of the whole process: one such test at a time.
     let _alone = FAKE_SSH.lock().await;
     std::env::set_var("FEMME_APPS_SSH", &fake);
@@ -582,8 +579,7 @@ async fn secrets_go_into_the_vault_are_masked_written_back_and_shown_only_to_the
     };
     crate::keys::apply(&state, key).unwrap();
     let fake = root.join("ssh");
-    std::fs::write(&fake, FAKE_PANEL).unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_tool(&fake, FAKE_PANEL);
     // The fake ssh is named by a variable of the whole process: one such test at a time.
     let _alone = FAKE_SSH.lock().await;
     std::env::set_var("FEMME_APPS_SSH", &fake);

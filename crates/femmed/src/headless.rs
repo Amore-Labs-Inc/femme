@@ -7409,9 +7409,7 @@ mod tests {
         let mut rig = Rig::over(Mode::Headless, daemon_with(cfg)).await;
         rig.row();
         let claude = rig._dir.path().join("bin/claude");
-        std::fs::write(&claude, "#!/bin/sh\necho '2.1.331 (Claude Code)'\n").unwrap();
-        std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
+        crate::testutil::write_tool(&claude, "#!/bin/sh\necho '2.1.331 (Claude Code)'\n");
         rig.a.spawn_process(&rig.d, None).await.unwrap();
         // the process was started before the install: its init says the older version
         let init = json!({"type":"system","subtype":"init","session_id":"conv-1",

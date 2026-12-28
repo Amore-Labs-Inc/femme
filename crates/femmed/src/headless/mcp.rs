@@ -170,16 +170,14 @@ impl Daemon {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
+    use crate::testutil::write_tool;
 
     /// A `claude` that runs `script` (sh), and the folder it is in.
     fn fake(script: &str) -> (tempfile::TempDir, String) {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("claude");
-        std::fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_tool(&bin, &format!("#!/bin/sh\n{script}\n"));
         let bin = bin.to_string_lossy().into_owned();
         (dir, bin)
     }

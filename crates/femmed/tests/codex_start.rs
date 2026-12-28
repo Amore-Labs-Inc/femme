@@ -61,8 +61,7 @@ fn codex_box(mode: &str) -> Box_ {
     let b = Box_::new();
     let dir = b.home().parent().unwrap().to_owned();
     let codex = dir.join("bin/codex");
-    std::fs::write(&codex, FAKE_CODEX).unwrap();
-    std::fs::set_permissions(&codex, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    common::write_tool(&codex, FAKE_CODEX);
     std::fs::write(b.home().join("codex.mode"), mode).unwrap();
     let put = |at: std::path::PathBuf, v: serde_json::Value| {
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
