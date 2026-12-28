@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use femme_proto::state::SessionStatus;
+use femme_proto::state::{Session, SessionStatus};
 use femme_store::sessions;
 
 use super::repos::{self, Tops};
@@ -69,7 +69,21 @@ fn is_known(d: &Daemon, top: &Path) -> bool {
     known.unwrap_or(false)
 }
 
-/// The names of the chats that are in the middle of a turn and work in `top`.
+/// Whether a chat may be writing now: in the middle of a turn, or its turn is over and agents or
+/// shells of it go on in the background. A monitor only watches.
+fn is_busy(s: &Session) -> bool {
+    let turn = matches!(
+        s.status,
+        SessionStatus::Working | SessionStatus::Starting | SessionStatus::Blocked
+    );
+    turn || s
+        .bg_tasks
+        .iter()
+        .any(|t| !t.task_type.starts_with("monitor"))
+}
+
+/// The names of the chats that are at work now and named `top` in their newest calls, however many
+/// other repositories they name too.
 pub(super) async fn at_work(d: &Daemon, top: &Path) -> Said<Vec<String>> {
     let (d, top) = (up(d)?, top.to_owned());
     blocking(move || {
@@ -77,15 +91,11 @@ pub(super) async fn at_work(d: &Daemon, top: &Path) -> Said<Vec<String>> {
         let busy = d.store.read(|c| {
             let mut busy = Vec::new();
             for s in sessions::list_sessions(c, false)? {
-                let turn = matches!(
-                    s.status,
-                    SessionStatus::Working | SessionStatus::Starting | SessionStatus::Blocked
-                );
-                if !turn {
+                if !is_busy(&s) {
                     continue;
                 }
                 let (named, _) = repos::named(c, &mut tops, &s)?;
-                if named.iter().take(repos::PER_CHAT).any(|t| *t == top) {
+                if named.contains(&top) {
                     busy.push(repos::name(&s).to_owned());
                 }
             }

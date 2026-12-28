@@ -22,7 +22,7 @@ const ITEMS: usize = 150;
 /// How many of them may be fetched from where the long ones are kept.
 const LONG_MAX: usize = 10;
 /// The most repositories of one chat, and in all.
-pub(super) const PER_CHAT: usize = 3;
+const PER_CHAT: usize = 3;
 const IN_ALL: usize = 12;
 /// The most of one string of a call that is looked through.
 const SCAN_MAX: usize = 16 << 10;

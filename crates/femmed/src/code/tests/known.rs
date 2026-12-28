@@ -151,3 +151,36 @@ async fn nothing_is_put_back_while_a_chat_is_at_work_there() {
     let (code, _) = put(&b, &r, "a.txt", &format!("{was}\n"), &sha("old\n")).await;
     assert_eq!((code, r.read("a.txt")), (200, "now\n".into()));
 }
+
+#[tokio::test]
+async fn work_in_the_background_and_in_a_fourth_repository_counts_too() {
+    let b = Box::new();
+    let r = b.repo("r");
+    r.write("a.txt", "now\n");
+    let others = ["w", "x", "y", "z"].map(|n| b.repo(n));
+    let sid = b.chat("builder", &others[0].0, None);
+    // the repository it just moved to is the one it names least
+    for (n, o) in others.iter().enumerate() {
+        for i in 0..5 {
+            b.calls(sid, (n * 10 + i) as i64, json!({ "file_path": o.at("f") }));
+        }
+    }
+    b.calls(sid, 90, json!({ "file_path": r.at("a.txt") }));
+    let task = |kind: &str| {
+        let task = json!({ "task_id": "t", "task_type": kind, "description": "d" });
+        vec![serde_json::from_value(task).unwrap()]
+    };
+    let now = sha("now\n");
+    b.d.update(sid, |s| s.status = SessionStatus::Working)
+        .unwrap();
+    assert_eq!(put(&b, &r, "a.txt", "old\n", &now).await.0, 409);
+    b.d.update(sid, |s| s.status = SessionStatus::Idle).unwrap();
+    for kind in ["local_agent", "local_bash"] {
+        b.d.update(sid, |s| s.bg_tasks = task(kind)).unwrap();
+        assert_eq!(put(&b, &r, "a.txt", "old\n", &now).await.0, 409, "{kind}");
+    }
+    assert_eq!(r.read("a.txt"), "now\n");
+    b.d.update(sid, |s| s.bg_tasks = task("monitor_mcp"))
+        .unwrap();
+    assert_eq!(put(&b, &r, "a.txt", "old\n", &now).await.0, 200);
+}
