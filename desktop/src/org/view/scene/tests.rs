@@ -1,7 +1,7 @@
 //! The picture in a window: that it gives everything back, stands still when nobody sees it, and
 //! does for the mouse and the keys what the tree does.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{point, size, Entity, Modifiers, Pixels, Render, TestAppContext, VisualTestContext};
@@ -12,6 +12,11 @@ use crate::org::fixture::Fixture;
 use crate::org::source::Source;
 use crate::org::view::OrgEvent;
 use crate::org::Org as Chart;
+
+thread_local! {
+    /// Who moves when in the scenes of this test ([`clock_seed`]). Set it before [`stage`].
+    pub(super) static SEED: Cell<u64> = const { Cell::new(1) };
+}
 
 /// The shell, as far as the org sees it: it draws the view while that has the centre, and has it put
 /// its pictures away each time.
@@ -126,6 +131,21 @@ impl Stage<'_> {
             self.cx.run_until_parked();
         }
         self.drawn() - before
+    }
+
+    /// Goes on to the next 50 ms in which something begins to move after nothing did: how often it
+    /// was drawn in them, and how many move then.
+    fn next_begins(&mut self) -> (usize, usize) {
+        while !self.moving().is_empty() {
+            self.pass(50);
+        }
+        loop {
+            let drawn = self.pass(50);
+            let moving = self.moving().len();
+            if moving > 0 {
+                return (drawn, moving);
+            }
+        }
     }
 
     fn cover(&mut self, on: bool) {
@@ -413,14 +433,7 @@ fn it_wakes_only_for_a_change_and_not_at_all_when_nobody_can_see_one(cx: &mut Te
     let drawn = s.pass(60_000);
     assert!((10..=150).contains(&drawn), "{drawn} redraws in a minute");
     // Somebody begins to move with one redraw, not with several.
-    while !s.moving().is_empty() {
-        s.pass(50);
-    }
-    let mut drawn = 0;
-    while s.moving().is_empty() {
-        drawn = s.pass(50);
-    }
-    assert_eq!(drawn, 1);
+    assert_eq!(s.next_begins(), (1, 1));
 
     let hide = |s: &mut Stage, how| {
         s.cx.simulate_visibility_change(how);
@@ -457,6 +470,18 @@ fn it_wakes_only_for_a_change_and_not_at_all_when_nobody_can_see_one(cx: &mut Te
 
     s.close();
     assert_eq!((s.ticks(), s.pass(20_000)), (false, 0), "closed");
+}
+
+/// About once in a hundred times a second one begins within the same 50 ms: that is a redraw for
+/// each, and none for nothing.
+#[gpui::test]
+fn two_who_begin_almost_together_are_two_redraws(cx: &mut TestAppContext) {
+    SEED.set(42);
+    let mut s = stage(cx, "crowd", ROOM);
+    s.open();
+    s.pass(clock::QUIET - 50);
+    s.pass(60_000);
+    assert_eq!(s.next_begins(), (2, 2));
 }
 
 /// Going to a pair, to the tree or to another scene takes the timer along, whoever draws next.

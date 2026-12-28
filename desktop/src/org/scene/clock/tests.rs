@@ -165,6 +165,29 @@ fn never_more_than_two_move_far_apart_and_everybody_has_a_turn() {
     }
 }
 
+/// A redraw costs battery: while everything rests there is none until something begins to move.
+#[test]
+fn from_rest_nothing_is_drawn_until_something_begins() {
+    for (name, scene) in every_scene() {
+        let r = room(scene, "crowd");
+        for seed in 0..5 {
+            let mut c = Conductor::new(&r.scene, seed);
+            let mut last: Option<(Vec<Option<Cut>>, bool)> = None;
+            let mut begun = 0;
+            run(&r, &mut c, 0, 10 * MINUTE, |c, now| {
+                let (picture, rests) = (r.picture(c, now), c.moving().is_empty());
+                if let Some((before, true)) = &last {
+                    assert!(!rests, "{name}, seed {seed}: woken for nothing at {now}");
+                    assert_ne!(before, &picture, "{name}, seed {seed}: the same at {now}");
+                    begun += 1;
+                }
+                last = Some((picture, rests));
+            });
+            assert!(begun > 50, "{name}, seed {seed}: {begun} beginnings");
+        }
+    }
+}
+
 #[test]
 fn the_next_one_is_across_the_room() {
     let r = room(bento(), "crowd");

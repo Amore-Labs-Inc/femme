@@ -661,8 +661,15 @@ fn seats(org: &Org) -> Vec<String> {
         .collect()
 }
 
-/// A seed for when the rare eggs come: another one each time.
+/// A seed for who moves when: another one each time.
+#[cfg(not(test))]
 fn clock_seed() -> u64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     now.map_or(0, |d| d.as_nanos() as u64)
+}
+
+/// A test plays the same minutes each time: those of [`tests::SEED`].
+#[cfg(test)]
+fn clock_seed() -> u64 {
+    tests::SEED.get()
 }
