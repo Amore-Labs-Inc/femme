@@ -71,6 +71,11 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+def taken() -> None:
+    print(f"femme: port {port} is taken by another program, maybe a second FEMME", flush=True)
+    sys.exit(1)
+
+
 # The port is taken before the model is loaded and listened on after it: a port in use is said soon,
 # and nothing answers /health before the model can. A FEMME that is just closing gets 5 s to let go.
 http = ThreadingHTTPServer(("127.0.0.1", port), Handler, bind_and_activate=False)
@@ -80,8 +85,7 @@ for left in range(10, -1, -1):
         break
     except OSError:
         if not left:
-            print(f"femme: port {port} is taken by another program, maybe a second FEMME", flush=True)
-            sys.exit(1)
+            taken()
         time.sleep(0.5)
 
 print("now: loading the speech model", flush=True)
@@ -92,6 +96,9 @@ model = DuyuSmall(
     lang=None if lang == "auto" else lang,
 )
 model.transcribe(np.zeros(SAMPLE_RATE, np.float32))  # the first run is the slowest: not the user's
-http.server_activate()
+try:
+    http.server_activate()
+except OSError:  # two that started together can both bind; only one can listen
+    taken()
 print("ready", flush=True)
 http.serve_forever()
