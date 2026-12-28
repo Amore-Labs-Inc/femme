@@ -1165,6 +1165,54 @@ async fn an_idle_chat_moves_to_a_newly_installed_claude_code_once() {
     d.close_session(sid).await.unwrap();
 }
 
+/// Stop right after a message, before Claude has begun its turn or has even started: that turn is
+/// stopped when it begins, and what is written after the stop runs, once. The same for "stop and
+/// send" as one step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_right_after_the_message_is_for_that_message_alone() {
+    let b = Box_::new();
+    std::fs::write(b.home().join("claude.late"), "0.5").unwrap();
+    let (d, _stop) = b.start(None).await;
+    for (starting, one_step) in [(false, false), (false, true), (true, false), (true, true)] {
+        let what = format!("while it starts: {starting}, in one step: {one_step}");
+        let s = d.create_session(headless(&b.home())).await.unwrap();
+        let (sid, pane) = (s.sid, pane_of(&s));
+        if !starting {
+            wait_for(&d, sid, "idle", |s| {
+                s.is_some_and(|s| s.status == SessionStatus::Idle)
+            })
+            .await;
+        }
+        let t0 = Instant::now();
+        d.prompt(&pane, "slow").await.unwrap();
+        let how = if one_step {
+            PromptHow::InterruptThenSend
+        } else {
+            d.interrupt(sid).await.expect(&what);
+            PromptHow::Steer
+        };
+        d.prompt_attached(&pane, "hello", &[], how, None)
+            .await
+            .unwrap();
+        let v = wait_items(&d, sid, &what, |v| {
+            has_text(v, ItemKind::AssistantMessage, "echo: hello")
+        })
+        .await;
+        // the slow turn is 10 s
+        assert!(t0.elapsed() < Duration::from_secs(7), "{what}");
+        assert_eq!(
+            texts_of(&v, ItemKind::UserMessage),
+            ["slow", "hello"],
+            "{what}"
+        );
+        let answers = texts_of(&v, ItemKind::AssistantMessage);
+        assert!(!answers.iter().any(|t| t.contains("tick 9")), "{what}");
+        let whole = answers.iter().filter(|t| t.contains("echo: hello"));
+        assert_eq!(whole.count(), 1, "{what}: {answers:?}");
+        d.close_session(sid).await.unwrap();
+    }
+}
+
 /// A quiet chat holds no process: it ends after `idle_sleep`, stays idle through a daemon restart,
 /// and the next message starts it again on the same conversation. Nothing is said in the chat.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

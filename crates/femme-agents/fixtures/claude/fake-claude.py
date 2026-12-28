@@ -67,12 +67,17 @@ def version():
 VERSION = version()
 
 
-def slash_secs():
+def slash_secs(name="claude.slash-secs"):
     try:
-        with open(os.path.join(HOME, "claude.slash-secs")) as f:
+        with open(os.path.join(HOME, name)) as f:
             return float(f.read())
     except OSError:
         return 0
+
+
+def late():
+    """Seconds (the file `claude.late`) before it answers `initialize` and before each turn begins."""
+    time.sleep(slash_secs("claude.late"))
 
 
 def other_owner():
@@ -310,6 +315,7 @@ def control(v):
         rid, req = v.get("request_id", ""), v.get("request", {})
         sub = req.get("subtype")
         if sub == "initialize":
+            late()
             control_ok(rid, {"session_state": "idle", "claude_code_version": "2.1.302", "current_permission_mode": "bypassPermissions"})
             init()
         elif sub == "interrupt":
@@ -428,6 +434,7 @@ def turn(v):
              "result": REFUSAL, "stop_reason": None, "session_id": SID, "total_cost_usd": 0, "usage": usage(0), "uuid": uid()})
         sys.exit(1)
     word = text.split("\n", 1)[0].strip()  # the daemon appends standing orders: the first line is the cue
+    late()
     lifecycle(u, "queued")
     system("session_state_changed", state="running", sdk_host_only=True)
     lifecycle(u, "started")

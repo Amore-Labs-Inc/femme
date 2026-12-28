@@ -1440,7 +1440,7 @@ impl Actor {
         }
         self.ready()?;
         self.driver.interrupt(&mut self.out).map_err(driver_err)?;
-        self.stopped = self.driver.status() != AgentStatus::Idle;
+        self.stopped = self.driver.status() != AgentStatus::Idle || self.driver.stopping();
         if let Some(r) = &mut self.recompact {
             r.resume = false;
         }
@@ -2341,9 +2341,14 @@ impl Actor {
         if !self.live || self.resend.is_empty() {
             return;
         }
-        for mut h in std::mem::take(&mut self.resend) {
+        let mut held = std::mem::take(&mut self.resend);
+        // what was sent to go first goes first, and stops none of the others: they all run
+        if !self.driver.waits() {
+            held.sort_by_key(|h| h.how != PromptHow::InterruptThenSend);
+        }
+        for (i, mut h) in held.into_iter().enumerate() {
             // what waits for an account stops no turn, however it was sent long ago
-            if self.driver.waits() {
+            if self.driver.waits() || (i > 0 && h.how == PromptHow::InterruptThenSend) {
                 h.how = PromptHow::Queue;
             }
             // a `/model` held from before: the control request, as `prompt` sends it, never the
@@ -2479,7 +2484,8 @@ impl Actor {
             }
         }
         if f.turn_started {
-            self.stopped = false;
+            // the one that begins may be the one the user stopped before it did
+            self.stopped = self.driver.stopping();
             let _ = self.machine.step(Ev::TurnStarted);
             if live_line {
                 if let Ok(s) = d.session(self.sid) {
