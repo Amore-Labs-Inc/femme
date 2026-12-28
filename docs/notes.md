@@ -159,9 +159,11 @@ is a 409 with the note, which stays: it says something the user has not seen. Wi
 is deleted as it is. Deleting one that is deleted answers with it.
 
 An app does not save an emptied note over its words. While it is open it waits; when it is left (or the app
-ends) the app saves the last text that said something and then deletes the note, with the `rev` of that
-save as `base_rev`, so that it can be brought back with it, and stays if another device wrote in it. A
-pause while it is cleared bit by bit saves what is left by then: the last text is only that.
+ends) the app saves the words it had and then deletes the note, with the `rev` of that
+save as `base_rev`, so that it can be brought back with them, and stays if another device wrote in it. The
+words it had are the longest of what stood here since the last save, what is on its way, and `base`: with
+Backspace held down the last text is one letter. A pause while it is cleared bit by bit saves what is left
+by then, and that is all it had.
 
 **A deleted note is not erased.** Deleting only marks it: its text stays in `femme.db` on the box, and
 `restore` brings it back. The 30 days of "recently deleted" are how long it is listed, not how long it is

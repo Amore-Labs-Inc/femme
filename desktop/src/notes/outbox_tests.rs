@@ -438,3 +438,48 @@ fn after_a_restart_it_looks_before_it_saves() {
         ("T\nbread", 0)
     );
 }
+
+/// Backspace held down on what note `n` says: a write for each letter less.
+fn erase(out: &mut Outbox, base: Option<&Base>, mut text: String) {
+    while text.pop().is_some() {
+        out.write("n", &to(), false, base, &text);
+    }
+}
+
+#[test]
+fn a_note_cleared_with_backspace_held_down_keeps_all_of_it() {
+    let list = "Shopping\nmilk\nbread";
+    // Saved, and nothing sent on the way down.
+    let base = Base {
+        text: list.into(),
+        rev: 1,
+    };
+    let (mut out, mut box_) = (Outbox::default(), Fake::default());
+    box_.store(list);
+    erase(&mut out, Some(&base), list.into());
+    assert_eq!(out.words("n"), Some(list));
+    assert!(out.bin("n"));
+    let came = send_all(&mut out, &mut box_);
+    assert!(matches!(came, Came::Bin(note, _) if note.body == list));
+    assert_eq!(box_.rev, 1, "the box had it");
+
+    // Never sent; and with a save of it on its way.
+    for sent in [false, true] {
+        let (mut out, mut box_) = (Outbox::default(), Fake::default());
+        out.write("n", &to(), false, None, list);
+        let req = sent.then(|| out.next("n").unwrap());
+        erase(&mut out, None, list.into());
+        if let Some(req) = req {
+            out.answered("n", box_.answer(req));
+        }
+        assert!(out.bin("n"));
+        let came = send_all(&mut out, &mut box_);
+        assert!(matches!(came, Came::Bin(note, _) if note.body == list));
+    }
+
+    // More typed than the box has: that is the fuller one.
+    let (mut out, more) = (Outbox::default(), format!("{list}\neggs"));
+    out.write("n", &to(), false, Some(&base), &more);
+    erase(&mut out, Some(&base), more.clone());
+    assert_eq!(out.words("n"), Some(&*more));
+}

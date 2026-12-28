@@ -41,10 +41,10 @@ pub struct Draft {
     /// What was sent since `base`: the daemon may have any of it.
     #[serde(default)]
     tried: Vec<String>,
-    /// While `text` says nothing: what it said last. An emptied note is not saved over its words: it waits
-    /// until it is left, and then goes with them.
+    /// The longest it said before it was made shorter. An emptied note is not saved over its words: it
+    /// waits until it is left, and then goes with the fullest text there is.
     #[serde(default)]
-    words: Option<String>,
+    full: Option<String>,
     /// Binned: once the daemon has the text, so that it can be brought back, the note is deleted.
     #[serde(default)]
     bin: bool,
@@ -64,14 +64,23 @@ pub struct Draft {
 impl Draft {
     /// Emptied, and still open.
     fn is_emptied(&self) -> bool {
-        self.words.is_some()
+        is_blank(&self.text) && self.full.is_some()
+    }
+
+    /// Backspace held down leaves one letter at the end: what was there before, here or at the daemon, is
+    /// what he had.
+    fn fullest(&self) -> Option<&String> {
+        let there = self.base.iter().map(|b| &b.text);
+        let all = self.tried.iter().chain(there).chain(&self.full);
+        all.max_by_key(|t| t.len())
     }
 
     fn bin(&mut self) {
-        if let Some(words) = self.words.take() {
-            self.text = words;
+        if self.is_emptied() {
+            self.text = self.fullest().cloned().unwrap_or_default();
             self.refused = false;
         }
+        self.full = None;
         self.bin = true;
     }
 
@@ -106,6 +115,9 @@ pub enum Came {
 pub struct Outbox {
     file: Option<PathBuf>,
     drafts: BTreeMap<String, Draft>,
+    /// The fullest text of the note on show, while it reads just what the daemon has and so has no draft:
+    /// on the way to an empty one it may pass there.
+    passed: Option<(String, String)>,
 }
 
 impl Outbox {
@@ -140,7 +152,11 @@ impl Outbox {
                 Err(_) => whole = false,
             }
         }
-        let out = Outbox { file, drafts };
+        let out = Outbox {
+            file,
+            drafts,
+            passed: None,
+        };
         if !whole {
             if let Err(e) = out.set_aside() {
                 eprintln!("femme-desktop: a bad file of unsaved notes stays where it is: {e}");
@@ -177,13 +193,14 @@ impl Outbox {
 
     /// Note `id` reads `text` now.
     pub fn write(&mut self, id: &str, to: &To, local: bool, base: Option<&Base>, text: &str) {
+        let passed = self.passed.take().filter(|(of, _)| of == id);
         let d = self.drafts.entry(id.to_owned()).or_insert_with(|| Draft {
             to: to.clone(),
             local,
             text: base.map_or(String::new(), |b| b.text.clone()),
             base: base.cloned(),
             tried: Vec::new(),
-            words: None,
+            full: passed.map(|(_, full)| full),
             bin: false,
             held: false,
             unsure: false,
@@ -191,10 +208,10 @@ impl Outbox {
             refused: false,
         });
         d.bin = false;
-        if !is_blank(text) {
-            d.words = None;
-        } else if !is_blank(&d.text) {
-            d.words = Some(std::mem::take(&mut d.text));
+        let shorter = text.len() < d.text.len() || is_blank(text);
+        let fuller = d.full.as_ref().is_none_or(|f| f.len() < d.text.len());
+        if shorter && fuller && !is_blank(&d.text) {
+            d.full = Some(std::mem::take(&mut d.text));
         }
         d.text = text.to_owned();
         d.refused = false;
@@ -206,8 +223,14 @@ impl Outbox {
             None => is_blank(text),
         };
         if settled && nothing_new && !d.is_emptied() {
-            self.drafts.remove(id);
+            let full = self.drafts.remove(id).and_then(|d| d.full);
+            self.passed = full.map(|full| (id.to_owned(), full));
         }
+    }
+
+    /// The note on show is left.
+    pub fn left(&mut self) {
+        self.passed = None;
     }
 
     /// Bins `id` with what waits for it. `false`: nothing does.
@@ -217,7 +240,8 @@ impl Outbox {
 
     /// What `id` said before it was emptied.
     pub fn words(&self, id: &str) -> Option<&str> {
-        self.drafts.get(id)?.words.as_deref()
+        let d = self.drafts.get(id).filter(|d| d.is_emptied())?;
+        d.fullest().map(String::as_str)
     }
 
     /// A binned note whose words the daemon refuses: there is nothing to wait for. Its rev there, if it has

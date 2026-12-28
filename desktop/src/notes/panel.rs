@@ -699,6 +699,7 @@ impl Notes {
     /// The note on show is left, whatever is in it.
     fn leave_as_is(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = self.note.take() else { return };
+        self.out.left();
         if let Some(early) = &open.early {
             self.out.hold(early, false);
             if self.out.words(early).is_some() {
@@ -946,7 +947,9 @@ impl Notes {
         if let Some(list) = &mut self.list {
             list.cut(&open.id);
         }
-        if self.out.bin(&open.id) {
+        let waits = self.out.bin(&open.id);
+        self.out.left();
+        if waits {
             self.give_up(&open.id, window, cx);
             self.flush(window, cx);
         } else if let Some(base) = open.base {
