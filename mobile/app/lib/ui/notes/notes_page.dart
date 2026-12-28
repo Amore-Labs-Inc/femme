@@ -380,7 +380,7 @@ class DeletedNotesPage extends StatelessWidget {
                           key: ValueKey('deleted-${h.id}'),
                           title: h.said.title,
                           snippet: h.said.snippet,
-                          whose: notes.scope(h.scope).title,
+                          whose: scopeTitle(context, notes.scope(h.scope)),
                           when: ago(DateTime.fromMillisecondsSinceEpoch(h.at)),
                           onTap: () => _ask(context, h),
                         ),
