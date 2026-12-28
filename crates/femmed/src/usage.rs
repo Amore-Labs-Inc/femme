@@ -96,6 +96,13 @@ pub(crate) fn features(req: &Req) -> Vec<String> {
                 .into_iter()
                 .collect()
         }
+        // The notes: the same, and a save is the app's.
+        Req::BoardApi { method, path, .. } if crate::notes::is_ours(path) => {
+            crate::notes::feature(method, path)
+                .map(str::to_owned)
+                .into_iter()
+                .collect()
+        }
         // The apps: the same.
         Req::BoardApi { method, path, .. } if crate::apps::is_ours(path) => {
             crate::apps::feature(method, path)

@@ -16,6 +16,8 @@
 pub(crate) mod cli;
 mod filing;
 pub(crate) mod hour;
+#[cfg(test)]
+mod notes_tests;
 mod outbox;
 mod people;
 #[cfg(test)]
@@ -56,7 +58,7 @@ use solo::{Caught, Talk};
 
 const PREFIX: &str = "/api/org";
 /// The longest a read is held.
-const WAIT_MAX: u64 = 25;
+pub(crate) const WAIT_MAX: u64 = 25;
 /// The most characters of what a manager does, on a phone's line.
 const LINE: usize = 140;
 /// Rounds kept per person.

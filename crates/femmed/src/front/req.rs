@@ -55,7 +55,8 @@ pub(crate) fn wire(e: CoreError) -> WireErr {
 /// second `POST /api/keys` would only say the name is taken). A `TaskOutput` reads too, every two
 /// seconds while its panel is open: its 8 KiB answers are not kept. The MCP requests answer with what
 /// is so now (a list, a fresh sign-in link): a retry asks again. Nor is anything of a meeting
-/// ([`crate::meetings`]): what people said stays out of the table, and a meeting has its own id.
+/// ([`crate::meetings`]): what people said stays out of the table, and a meeting has its own id. Nor
+/// is anything of the notes ([`crate::notes`]): the same, and each of their calls is safe to repeat.
 pub(crate) fn mutates(req: &Req) -> bool {
     if let Req::BoardApi { method, path, .. } = req {
         // The answer to a reveal is a secret's value: it is never kept, so a retry asks again.
@@ -63,7 +64,8 @@ pub(crate) fn mutates(req: &Req) -> bool {
             && !crate::apps::shows_a_value(path)
             // it holds for this connection alone
             && path != crate::here::API
-            && !crate::meetings::is_ours(path);
+            && !crate::meetings::is_ours(path)
+            && !crate::notes::is_ours(path);
     }
     !matches!(
         req,
@@ -103,12 +105,15 @@ pub(crate) fn mutates(req: &Req) -> bool {
 
 /// The most a request may weigh on the wire: [`BODY_MAX`], and for a `BlobPut` the blob's own cap
 /// besides (its name and framing take the `BODY_MAX` part). A meeting's audio and transcript have
-/// caps of their own too.
+/// caps of their own too, and so has a note.
 pub(crate) fn body_max(req: &Req) -> usize {
     match req {
         Req::BlobPut { .. } => MAX_BLOB_PUT + BODY_MAX,
         Req::FsWrite { .. } => MAX_FS_WRITE + BODY_MAX,
-        Req::BoardApi { path, .. } => crate::meetings::body_max(path).unwrap_or(0) + BODY_MAX,
+        Req::BoardApi { path, .. } => {
+            let own = crate::meetings::body_max(path).or(crate::notes::body_max(path));
+            own.unwrap_or(0) + BODY_MAX
+        }
         _ => BODY_MAX,
     }
 }
@@ -405,6 +410,11 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
         // The org chart (`org/`).
         Req::BoardApi { method, path, body } if crate::org::is_ours(&path) => {
             let (status, body) = crate::org::call(d, &method, &path, &body).await;
+            Ok(Resp::BoardApi { status, body })
+        }
+        // The user's notes (`notes/`).
+        Req::BoardApi { method, path, body } if crate::notes::is_ours(&path) => {
+            let (status, body) = crate::notes::call(d, &method, &path, &body).await;
             Ok(Resp::BoardApi { status, body })
         }
         // The user's apps, wherever they run (`apps/`).
@@ -810,17 +820,18 @@ mod tests {
     }
 
     #[test]
-    fn a_meeting_may_be_big_and_nothing_of_it_is_kept_for_a_retry() {
+    fn a_meeting_or_a_note_may_be_big_and_nothing_of_it_is_kept_for_a_retry() {
         let post = |path: &str| Req::BoardApi {
             method: "POST".to_owned(),
             path: path.to_owned(),
             body: String::new(),
         };
-        for path in ["/api/meetings", "/api/meetings/stt"] {
+        let notes = "/api/notes/01KD0000/restore?x=1";
+        for path in ["/api/meetings", "/api/meetings/stt", "/api/notes", notes] {
             assert!(!mutates(&post(path)), "{path}");
             assert!(body_max(&post(path)) > BODY_MAX, "{path}");
         }
-        assert!(mutates(&post("/api/meetingsx")));
+        assert!(mutates(&post("/api/meetingsx")) && mutates(&post("/api/notesx")));
         assert_eq!(body_max(&post("/api/keys")), BODY_MAX);
     }
 

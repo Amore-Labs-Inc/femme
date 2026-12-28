@@ -245,6 +245,45 @@ async fn ask(ws: &mut Socket, req: Value) -> Value {
     }
 }
 
+/// The notes' methods and paths get through the phone's JSON as they do through the desktop's frames.
+#[tokio::test]
+async fn a_phone_makes_changes_and_deletes_a_note() {
+    let r = rig().await;
+    let mut ws = r.connect(Some(TOKEN)).await.expect("connects");
+    hello(&mut ws).await;
+    let call = |method: &str, path: &str, body: Value| {
+        let path = format!("/api/notes{path}");
+        json!({"BoardApi": {"method": method, "path": path, "body": body.to_string()}})
+    };
+    let read = |v: Value| -> (u64, Value) {
+        let v = &v["Ok"]["BoardApi"];
+        let body = v["body"].as_str().expect("an answer");
+        (
+            v["status"].as_u64().unwrap(),
+            serde_json::from_str(body).unwrap(),
+        )
+    };
+    let id = "phone-note-1";
+    let new = json!({"id": id, "scope": "org:desk", "body": "Çay\n- [ ] demle"});
+    let (status, v) = read(ask(&mut ws, call("POST", "", new)).await);
+    assert_eq!((status, &v["note"]["title"]), (200, &json!("Çay")));
+    let save = json!({"body": "Çay\n- [x] demle", "base_rev": v["note"]["rev"]});
+    let path = format!("/{id}");
+    let (status, v) = read(ask(&mut ws, call("PATCH", &path, save.clone())).await);
+    assert_eq!((status, &v["note"]["done"]), (200, &json!(1)));
+    let stale = json!({"body": "Kahve", "base_rev": save["base_rev"]});
+    let (status, v) = read(ask(&mut ws, call("PATCH", &path, stale)).await);
+    assert_eq!((status, &v["note"]["done"]), (409, &json!(1)));
+    let list = call("GET", "?all=1&q=cay+demle", Value::Null);
+    let (_, v) = read(ask(&mut ws, list).await);
+    assert_eq!(v["notes"][0]["id"], id);
+    let gone = format!("{path}?base_rev={}", v["notes"][0]["rev"]);
+    let (status, _) = read(ask(&mut ws, call("DELETE", &gone, Value::Null)).await);
+    assert_eq!(status, 200);
+    let (_, v) = read(ask(&mut ws, call("GET", "/changes?since=0", Value::Null)).await);
+    assert!(v["notes"][0]["deleted"].is_i64(), "{v}");
+}
+
 #[tokio::test]
 async fn a_phone_registers_for_pushes() {
     let r = rig().await;

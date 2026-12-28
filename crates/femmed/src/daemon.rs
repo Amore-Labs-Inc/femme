@@ -50,6 +50,8 @@ pub struct Daemon {
     pub codex_accounts: Arc<CodexAccounts>,
     /// The org chart: who the user talks with, and whose each chat is.
     pub(crate) org: crate::org::Org,
+    /// The user's notes: who waits for a change of them.
+    pub(crate) notes: crate::notes::Notes,
     /// Which managers the phone heard of within the hour.
     pub(crate) manager_hour: Hour,
     /// To whom each chat (by its handle) sent something in the turn it is at.
@@ -68,6 +70,7 @@ impl Daemon {
             Ok(_) => {}
             Err(e) => tracing::warn!(%e, "saved messages not paired again"),
         }
+        let notes = crate::notes::Notes::load(&store);
         let store = Arc::new(store);
         let hub = Hub::new(Arc::new({
             let store = store.clone();
@@ -84,6 +87,7 @@ impl Daemon {
         let org = crate::org::Org::load(&cfg.state_dir, &cfg.home);
         Ok(Arc::new_cyclic(|me| Daemon {
             org,
+            notes,
             cfg,
             store,
             hub,

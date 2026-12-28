@@ -32,6 +32,7 @@ pub mod keys;
 mod mcp;
 mod meetings;
 mod models;
+mod notes;
 pub mod notify;
 mod org;
 mod providers;
