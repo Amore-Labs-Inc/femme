@@ -307,6 +307,7 @@ impl Actor {
         if !(self.unasked && answers) {
             return;
         }
+        let stopped = self.stopped;
         let Some(r) = self.recompact.as_mut().filter(|r| !r.on_own_model()) else {
             return;
         };
@@ -315,7 +316,8 @@ impl Actor {
         if !self.turn {
             return;
         }
-        r.resume = true;
+        // the last block of a turn the user stopped still comes before its end
+        r.resume |= !stopped;
         if let Err(e) = self.driver.interrupt(&mut self.out) {
             tracing::warn!(sid = %self.sid, %e, "a turn that began on Haiku was not stopped");
         }

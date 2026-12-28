@@ -7936,6 +7936,19 @@ mod tests {
         assert!(rig.a.recompact.as_ref().unwrap().resume);
         rig.a.interrupt().await.unwrap();
         assert!(!rig.a.recompact.as_ref().unwrap().resume);
+        // Claude closes what is open before the result, in the order of fixtures/claude/interrupt.jsonl
+        let block = json!({"type": "thinking", "thinking": "so"});
+        let of = |role: &str, block: Value| json!({"type": role, "message": {"id": "m1", "role": role, "content": [block]}, "parent_tool_use_id": null});
+        let text = json!({"type": "text", "text": "[Request interrupted by user]"});
+        let stop = json!({"type": "content_block_stop", "index": 0});
+        for line in [
+            of("assistant", block),
+            of("user", text),
+            json!({"type": "stream_event", "event": stop, "parent_tool_use_id": null}),
+        ] {
+            says(&mut rig, line).await;
+            assert!(rig.a.turn && !rig.a.recompact.as_ref().unwrap().resume);
+        }
         says(
             &mut rig,
             json!({"type": "result", "subtype": "error_during_execution", "is_error": true}),
