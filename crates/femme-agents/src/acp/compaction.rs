@@ -34,6 +34,8 @@ pub(super) struct Compaction {
     spoke: bool,
     /// The last count came without a word before it.
     silent: bool,
+    /// The counts of this turn may fall for another reason: a `/clear`, or a subagent at work.
+    unsure: bool,
 }
 
 /// `/compact`, with or without something after it.
@@ -97,11 +99,27 @@ impl<F: Flavor> AcpDriver<F> {
             self.compaction.spoke = false;
             self.compact_start(offset, ev);
         }
+        if matches!(
+            text.split_whitespace().next(),
+            Some("/clear" | "/new" | "/reset")
+        ) {
+            self.compaction.unsure = true;
+        }
+    }
+
+    /// The agent uses the tool `name`. No count of a subagent's was ever seen in its parent's chat
+    /// (agy 1.6.4), but a wrong "compacted" is worse than none: that turn's counts are not read.
+    pub(super) fn compact_tool(&mut self, name: &str) {
+        self.compaction.unsure |= name == "invoke_subagent";
     }
 
     /// The turn is over: a compaction still open did not come to its end.
     pub(super) fn compact_turn_over(&mut self, ev: &mut Vec<AgentEvent>) {
         self.compaction.asked = false;
+        if std::mem::take(&mut self.compaction.unsure) {
+            self.compaction.used = None;
+            self.compaction.silent = false;
+        }
         if self.compaction.open {
             self.compact_failed(self.next_line, None, ev);
         }
@@ -181,7 +199,7 @@ impl<F: Flavor> AcpDriver<F> {
         }
         if c.asked && silent {
             self.compact_done(offset, Some(used), None, ev);
-        } else if let Some(before) = before.filter(|_| was_silent) {
+        } else if let Some(before) = before.filter(|_| was_silent && !c.unsure) {
             if used < before / 2 && before - used >= FALL {
                 self.compact_done(offset, Some(before), Some(used), ev);
             }

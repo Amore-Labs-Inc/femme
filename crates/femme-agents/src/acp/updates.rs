@@ -62,6 +62,12 @@ impl<F: Flavor> AcpDriver<F> {
                 });
                 self.plan = Some((id, text));
             }
+            // another conversation's size is not this one's
+            "usage_update"
+                if self.sid.is_some()
+                    && v["params"]["sessionId"]
+                        .as_str()
+                        .is_some_and(|s| Some(s) != self.sid.as_deref()) => {}
             "usage_update" => {
                 let used = num(&u["used"]);
                 ev.push(AgentEvent::Context {
@@ -163,6 +169,7 @@ impl<F: Flavor> AcpDriver<F> {
             (n, _) => n,
         }
         .to_owned();
+        self.compact_tool(&name);
         let input = if u["rawInput"].is_null() {
             u["args"].clone()
         } else {

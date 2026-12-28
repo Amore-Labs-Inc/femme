@@ -210,6 +210,86 @@ fn agys_counts_that_fall_for_another_reason_are_no_compaction() {
     assert_eq!(r.said(), ["turn", "user go on", "end"]);
 }
 
+/// A turn that holds 400k and ends in a call without a word, as before agy's own compaction.
+fn full(r: &mut Rig<AgyDriver>) {
+    let pid = r.turn("go on");
+    r.text("One.");
+    r.used(399_000);
+    r.tool("t1");
+    r.used(400_000);
+    r.over(&pid);
+    r.said();
+}
+
+#[test]
+fn a_clear_typed_to_agy_is_no_compaction() {
+    for command in ["/clear", "/new", "/reset"] {
+        // the small count in the turn of the command itself, or with the next message
+        for within in [true, false] {
+            let mut r = Rig::acp(AgyDriver::new());
+            full(&mut r);
+            let pid = r.turn(command);
+            r.used(if within { 12_000 } else { 400_100 });
+            r.over(&pid);
+            let pid = r.turn("hello");
+            r.text("Hi.");
+            r.used(12_500);
+            r.over(&pid);
+            let said = r.said();
+            assert!(
+                !said.iter().any(|s| s.starts_with("done")),
+                "{command} {within}: {said:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_subagents_counts_are_no_compaction_of_agys() {
+    let mut r = Rig::acp(AgyDriver::new());
+    full(&mut r);
+    let pid = r.turn("look into both");
+    r.feed(upd(
+        json!({"sessionUpdate": "tool_call", "toolCallId": "s1", "name": "invoke_subagent",
+        "title": "Start a subagent", "kind": "other", "status": "in_progress", "content": []}),
+    ));
+    r.used(400_200);
+    // were its counts to come into this chat, or under its own conversation
+    r.used(11_000);
+    r.used(401_000);
+    r.used(12_000);
+    r.over(&pid);
+    r.feed(
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s2",
+        "update": {"sessionUpdate": "usage_update", "used": 13_000, "size": 1_048_576}}}),
+    );
+    assert_eq!(r.said(), ["turn", "user look into both", "end"]);
+    // the turns after it are read again
+    full(&mut r);
+    let pid = r.turn("go on");
+    r.text("Two.");
+    r.used(36_000);
+    r.over(&pid);
+    assert_eq!(r.said(), ["turn", "user go on", "done 400000 36000", "end"]);
+}
+
+#[test]
+fn another_conversations_count_is_not_this_ones() {
+    let mut r = Rig::acp(AgyDriver::new());
+    full(&mut r);
+    let count = |sid: &str, used: u64| {
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid,
+            "update": {"sessionUpdate": "usage_update", "used": used, "size": 1_048_576}}})
+        .to_string()
+    };
+    let ev =
+        r.d.on_line(r.off, count("s2", 13_000).as_bytes(), &mut r.out);
+    assert!(ev.is_empty(), "{ev:?}");
+    let ev =
+        r.d.on_line(r.off, count("s1", 400_300).as_bytes(), &mut r.out);
+    assert_eq!(ev.len(), 1, "{ev:?}");
+}
+
 #[test]
 fn a_history_being_loaded_says_no_compaction() {
     let mut r = Rig::with(AgyDriver::new(), Some("s1"));
