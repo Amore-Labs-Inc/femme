@@ -248,4 +248,51 @@ void main() {
     await t.pump(const Duration(milliseconds: 400));
     await save(t, '6b-chat-box');
   });
+
+  testWidgets('7 a chat, words typed', skip: skip, (t) async {
+    await show(t, made(quiet: true, talk: true));
+    await t.tap(find.byKey(const ValueKey('home-menu')));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    await t.tap(find.byKey(const ValueKey('menu-desk')));
+    for (var i = 0; i < 4; i++) {
+      await t.pump(const Duration(milliseconds: 300));
+    }
+    await t.enterText(
+      find.byType(CupertinoTextField).last,
+      'Print 400 posters next year',
+    );
+    await t.pump(const Duration(milliseconds: 400));
+    await save(t, '7-chat-typing');
+  });
+
+  testWidgets('8 a chat, a question open and its answer not sent', skip: skip, (
+    t,
+  ) async {
+    await show(t, made(permission: false, online: false));
+    await t.tap(find.byKey(const ValueKey('home-menu')));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    await t.tap(find.byKey(const ValueKey('menu-desk')));
+    for (var i = 0; i < 6; i++) {
+      await t.pump(const Duration(milliseconds: 300));
+    }
+    await t.tap(find.text('Tuesday 14:00').last);
+    for (var i = 0; i < 3; i++) {
+      await t.pump(const Duration(milliseconds: 300));
+    }
+    await save(t, '8-chat-question-not-sent');
+  });
+
+  // the other places, to see that the palette holds there too
+  for (final (n, place) in const [(9, 'Chats'), (10, 'Box'), (11, 'Me')]) {
+    testWidgets('$n the place $place', skip: skip, (t) async {
+      await show(t, made(others: 3));
+      await t.tap(find.byKey(ValueKey('place-$place')));
+      for (var i = 0; i < 4; i++) {
+        await t.pump(const Duration(milliseconds: 300));
+      }
+      await save(t, '$n-place-${place.toLowerCase()}');
+    });
+  }
 }
