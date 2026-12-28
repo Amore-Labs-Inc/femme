@@ -60,6 +60,8 @@ pub struct Doc {
     redo: Vec<Kept>,
     /// When a letter was last typed, and where the caret was then.
     typed: Option<(Instant, usize)>,
+    /// The text that one edit put something else (or nothing) in place of, all of it.
+    over: Option<String>,
 }
 
 impl Doc {
@@ -220,7 +222,17 @@ impl Doc {
         }
     }
 
+    /// What was typed over whole since this was last asked, the first of it.
+    pub fn typed_over(&mut self) -> Option<String> {
+        self.over.take()
+    }
+
     fn put(&mut self, range: Range<usize>, new: &str) {
+        let rest = [&self.text[..range.start], &self.text[range.end..]];
+        let all = rest.iter().all(|t| t.trim().is_empty()) && !self.text.trim().is_empty();
+        if all && self.over.is_none() {
+            self.over = Some(self.text.clone());
+        }
         self.text.replace_range(range, new);
         self.changed();
     }

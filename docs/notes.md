@@ -101,7 +101,7 @@ A **note** is a head with `"body"` and `"deleted"` (null, or when).
 | `GET /api/notes?deleted=1` | the same for those deleted in the last 30 days, the last one first, each head with `deleted`; without those that say nothing |
 | `GET /api/notes/<id>` | `{"note"}`, a deleted one too |
 | `GET /api/notes/changes?since=<rev>` | `{"rev", "notes":[note], "more"}`: every note changed after `rev`, deleted ones too, oldest change first; `more`: ask again from this `rev` |
-| `POST /api/notes` | makes one: `{"id"?, "chat" or "scope", "body"}` → `{"note"}` |
+| `POST /api/notes` | makes one: `{"id"?, "chat" or "scope", "body", "deleted"?}` → `{"note"}`; with `"deleted": true` one that is deleted already |
 | `PATCH /api/notes/<id>` | `{"body", "base_rev", "base"?}` → `{"note", "merged"}` |
 | `DELETE /api/notes/<id>?base_rev=<rev>` | `{"note"}`, with `deleted` set |
 | `POST /api/notes/<id>/restore` | `{"note"}`, back where it was |
@@ -165,6 +165,14 @@ words it had are the longest of what stood here since the last save, what is on 
 Backspace held down the last text is one letter. A pause while it is cleared bit by bit saves what is left
 by then, and that is all it had. A new note the box never had goes without a trace when it never had more
 than two letters, the marks of a list aside.
+
+A text that was typed over whole (all of it selected, then a letter, or a paste) is not lost either. When one
+edit has put something else in place of the whole text, and none of its lines is in the note when that is
+left (or the app ends), the app makes a new note with the text it had before that edit, in the same place and
+with `"deleted": true`: it stands under the deleted ones at once and in no other list, on no device. At most
+one for each time a note is open, none for a text of at most two letters, and none when the note itself goes
+with that text. A daemon that does not know `deleted` here answers with a usual note: then the app deletes
+it, and keeps at that until it is.
 
 **A deleted note is not erased.** Deleting only marks it: its text stays in `femme.db` on the box, and
 `restore` brings it back. The 30 days of "recently deleted" are how long it is listed, not how long it is

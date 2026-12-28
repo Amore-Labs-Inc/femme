@@ -48,6 +48,13 @@ pub struct Draft {
     /// Binned: once the daemon has the text, so that it can be brought back, the note is deleted.
     #[serde(default)]
     bin: bool,
+    /// The text that was typed over whole in this note: it is put away as a deleted one of its own, once
+    /// that note is left.
+    #[serde(default)]
+    over: Option<String>,
+    /// Some of that text stands in the note again: then there is nothing to put away.
+    #[serde(default)]
+    back: bool,
     /// Not to be sent for now.
     #[serde(skip)]
     held: bool,
@@ -62,6 +69,24 @@ pub struct Draft {
 }
 
 impl Draft {
+    fn new(to: &To, local: bool, base: Option<Base>, text: String) -> Self {
+        Draft {
+            to: to.clone(),
+            local,
+            text,
+            base,
+            tried: Vec::new(),
+            full: None,
+            bin: false,
+            over: None,
+            back: false,
+            held: false,
+            unsure: false,
+            sending: None,
+            refused: false,
+        }
+    }
+
     /// Emptied, and still open.
     fn is_emptied(&self) -> bool {
         is_blank(&self.text) && self.full.is_some()
@@ -152,11 +177,20 @@ impl Outbox {
                 Err(_) => whole = false,
             }
         }
-        let out = Outbox {
+        let mut out = Outbox {
             file,
             drafts,
             passed: None,
         };
+        // Closing the window left the note, too.
+        let mut left = Vec::new();
+        for d in out.drafts.values_mut() {
+            d.held = d.over.is_some() && d.base.is_none() && d.tried.is_empty();
+            left.extend(d.over.clone());
+        }
+        for id in left {
+            out.left(&id);
+        }
         if !whole {
             if let Err(e) = out.set_aside() {
                 eprintln!("femme-desktop: a bad file of unsaved notes stays where it is: {e}");
@@ -193,19 +227,16 @@ impl Outbox {
 
     /// Note `id` reads `text` now.
     pub fn write(&mut self, id: &str, to: &To, local: bool, base: Option<&Base>, text: &str) {
+        if let Some(d) = self.away(id).and_then(|away| self.drafts.get_mut(&away)) {
+            d.back = shares_a_line(&d.text, text);
+        }
         let passed = self.passed.take().filter(|(of, _)| of == id);
-        let d = self.drafts.entry(id.to_owned()).or_insert_with(|| Draft {
-            to: to.clone(),
-            local,
-            text: base.map_or(String::new(), |b| b.text.clone()),
-            base: base.cloned(),
-            tried: Vec::new(),
-            full: passed.map(|(_, full)| full),
-            bin: false,
-            held: false,
-            unsure: false,
-            sending: None,
-            refused: false,
+        let d = self.drafts.entry(id.to_owned()).or_insert_with(|| {
+            let there = base.map_or(String::new(), |b| b.text.clone());
+            Draft {
+                full: passed.map(|(_, full)| full),
+                ..Draft::new(to, local, base.cloned(), there)
+            }
         });
         d.bin = false;
         let shorter = text.len() < d.text.len() || is_blank(text);
@@ -228,9 +259,60 @@ impl Outbox {
         }
     }
 
-    /// The note on show is left.
-    pub fn left(&mut self) {
+    /// What was typed over in note `id` since it was opened, by its own id.
+    fn away(&self, id: &str) -> Option<String> {
+        let mut all = self.drafts.iter();
+        all.find_map(|(away, d)| (d.held && d.over.as_deref() == Some(id)).then(|| away.clone()))
+    }
+
+    /// One edit of note `id` put `text` in place of all of `old`, which `new` will have. The first such
+    /// text counts, for as long as the note is open and has none of it again.
+    pub fn typed_over(
+        &mut self,
+        id: &str,
+        new: String,
+        (to, local): (&To, bool),
+        old: String,
+        text: &str,
+    ) {
+        let first = self.away(id);
+        if says_little(&old) || first.as_ref().is_some_and(|a| !self.drafts[a].back) {
+            return;
+        }
+        let d = Draft {
+            back: shares_a_line(&old, text),
+            bin: true,
+            over: Some(id.to_owned()),
+            held: true,
+            ..Draft::new(to, local, None, old)
+        };
+        self.drafts.insert(new, d);
+        if let Some(first) = first {
+            self.drafts.remove(&first);
+        }
+    }
+
+    /// Note `id` is left. Whether a text that was typed over in it is put away now.
+    pub fn left(&mut self, id: &str) -> bool {
         self.passed = None;
+        // Emptied, it goes with that text itself.
+        let gone = self.drafts.get(id).filter(|d| d.bin);
+        let gone = gone.map(|d| d.text.clone());
+        let mut some = false;
+        self.drafts.retain(|_, d| {
+            if d.over.as_deref() != Some(id) || !d.held {
+                return true;
+            }
+            d.held = false;
+            let goes = !d.back && gone.as_ref() != Some(&d.text);
+            some |= goes;
+            goes
+        });
+        some
+    }
+
+    pub fn is_put_away(&self, id: &str) -> bool {
+        self.drafts.get(id).is_some_and(|d| d.over.is_some())
     }
 
     /// Bins `id` with what waits for it. `false`: nothing does.
@@ -286,6 +368,7 @@ impl Outbox {
             return Some(model::read(id));
         }
         let req = match &d.base {
+            None if d.over.is_some() => model::put_away(id, &d.to, &d.text),
             None => model::make(id, &d.to, &d.text),
             Some(base) => model::save(id, &d.text, &base.text, base.rev),
         };
@@ -357,6 +440,14 @@ impl Outbox {
     /// The daemon has the text of `id`; `note` may have another device's words in it too.
     fn landed(&mut self, id: &str, note: Note) -> Came {
         let note = Box::new(note);
+        if let Some(d) = self.drafts.get_mut(id).filter(|d| d.over.is_some()) {
+            if note.head.deleted.is_none() {
+                // An older daemon: it waits here until it is deleted there.
+                d.base = Some(Base::of(&note));
+                d.tried.clear();
+                return Came::Bin(note, d.local);
+            }
+        }
         match self.drafts.remove(id) {
             Some(d) if d.bin && d.text == note.body => Came::Bin(note, d.local),
             Some(d) if d.bin => Came::Kept(note),
@@ -387,11 +478,21 @@ impl Outbox {
     }
 }
 
-/// At most two letters, marks aside.
-fn says_little(text: &str) -> bool {
+/// What the lines of `text` say, marks aside.
+fn said(text: &str) -> Vec<&str> {
     let lines = super::text::lines(text);
-    let words = |l: &super::text::Line| text[l.words..l.range.end].trim().chars().count();
-    lines.iter().map(words).sum::<usize>() <= 2
+    let words = lines.iter().map(|l| text[l.words..l.range.end].trim());
+    words.filter(|w| !w.is_empty()).collect()
+}
+
+/// At most two letters.
+fn says_little(text: &str) -> bool {
+    said(text).iter().map(|w| w.chars().count()).sum::<usize>() <= 2
+}
+
+fn shares_a_line(old: &str, new: &str) -> bool {
+    let new = said(new);
+    said(old).iter().any(|line| new.contains(line))
 }
 
 fn is_blank(text: &str) -> bool {

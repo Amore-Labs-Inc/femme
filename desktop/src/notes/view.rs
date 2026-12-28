@@ -466,7 +466,9 @@ impl Notes {
         let mut wrong: Vec<String> = trouble.into_iter().chain(self.notice.clone()).collect();
         wrong.extend(self.wrongs());
         if wrong.is_empty() {
-            return None;
+            self.put_away.as_ref()?;
+            let words = meta("the earlier text is under recently deleted");
+            return Some(line().child(words.min_w_0().truncate()));
         }
         let more = wrong.len().saturating_sub(WRONGS);
         wrong.truncate(WRONGS);

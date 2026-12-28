@@ -511,3 +511,97 @@ fn a_stray_letter_in_a_new_note_goes_without_a_trace() {
     out.write("m", &to(), false, Some(&base), "");
     assert_eq!(out.words("m"), Some("a"));
 }
+
+/// Note `n`, which says `now`, is typed over whole with `new`, as the panel tells it.
+fn over(out: &mut Outbox, away: &str, base: &Base, now: &str, new: &str) {
+    out.write("n", &to(), false, Some(base), new);
+    out.typed_over("n", away.into(), (&to(), false), now.into(), new);
+}
+
+fn put_away(out: &Outbox) -> Vec<&str> {
+    let away = out.drafts.values().filter(|d| d.over.is_some());
+    away.map(|d| d.text.as_str()).collect()
+}
+
+#[test]
+fn a_text_typed_over_whole_is_put_away_once_the_note_is_left() {
+    let base = Base {
+        text: "List\nmilk\nbread".into(),
+        rev: 1,
+    };
+    let write = |out: &mut Outbox, text: &str| out.write("n", &to(), false, Some(&base), text);
+    let mut out = Outbox::default();
+    over(&mut out, "a", &base, &base.text, "x");
+    assert_eq!(out.next("a"), None, "not while it is open");
+    // Undone and done again; then a second one, of which nothing is kept.
+    write(&mut out, &base.text);
+    write(&mut out, "x");
+    over(&mut out, "b", &base, "something else", "y");
+    assert!(out.left("n"));
+    assert_eq!(put_away(&out), [&base.text]);
+    let Some(Req::BoardApi { method, body, .. }) = out.next("a") else {
+        panic!("sent")
+    };
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((&*method, &v["deleted"]), ("POST", &true.into()));
+    // Written in again later: that is of no matter to it.
+    write(&mut out, &base.text);
+    assert!(!out.left("n"));
+    assert_eq!(put_away(&out).len(), 1);
+
+    // A line of it is back, under another mark; a text that says little; the note emptied.
+    for (old, last) in [
+        (&*base.text, "- [ ] milk\nnew"),
+        ("ab", "x"),
+        (&base.text, ""),
+    ] {
+        let mut out = Outbox::default();
+        over(&mut out, "a", &base, old, "x");
+        write(&mut out, last);
+        out.bin("n");
+        assert!(!out.left("n"), "{last}");
+        assert!(put_away(&out).is_empty());
+    }
+}
+
+#[test]
+fn a_text_typed_over_is_put_away_though_the_window_was_closed() {
+    let dir = Dir::new("over");
+    let base = Base {
+        text: "List\nmilk".into(),
+        rev: 1,
+    };
+    let mut out = Outbox::open(Some(dir.file()));
+    over(&mut out, "a", &base, &base.text, "x");
+    out.keep().unwrap();
+    let mut again = Outbox::open(Some(dir.file()));
+    assert!(again.next("a").is_some());
+    out.write("n", &to(), false, Some(&base), "x\nmilk");
+    out.keep().unwrap();
+    assert!(Outbox::open(Some(dir.file())).get("a").is_none());
+}
+
+#[test]
+fn an_older_box_that_makes_it_a_usual_note_is_told_until_it_is_deleted() {
+    let dir = Dir::new("over-old");
+    let base = Base {
+        text: "List\nmilk".into(),
+        rev: 1,
+    };
+    let (mut out, mut box_) = (Outbox::open(Some(dir.file())), Fake::default());
+    over(&mut out, "a", &base, &base.text, "x");
+    out.left("n");
+    let req = out.next("a").unwrap();
+    let came = out.answered("a", box_.answer(req));
+    assert!(matches!(came, Came::Bin(note, _) if note.head.rev == 1));
+    // The delete does not get through, and the app ends.
+    out.keep().unwrap();
+    let mut out = Outbox::open(Some(dir.file()));
+    assert!(out.is_put_away("a"));
+    let req = out.next("a").unwrap();
+    let came = out.answered("a", box_.answer(req));
+    assert!(matches!(came, Came::Bin(note, _) if note.head.rev == 1));
+    assert_eq!(out.binned().collect::<Vec<_>>(), ["a"], "in no list here");
+    out.forget("a");
+    assert_eq!(put_away(&out).len(), 0);
+}

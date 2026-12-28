@@ -23,6 +23,10 @@ struct Box_ {
     seat: Option<&'static str>,
     /// The longest text it takes.
     most: Option<usize>,
+    /// It does not know yet that a note can be made as a deleted one.
+    old: bool,
+    /// No delete gets through.
+    deaf: bool,
 }
 
 impl Box_ {
@@ -58,7 +62,7 @@ impl Box_ {
             panic!("a board call")
         };
         self.calls.push(format!("{method} {path}"));
-        if self.away {
+        if self.away || (self.deaf && method == "DELETE") {
             return Some(Err("away".into()));
         }
         let v: Value = serde_json::from_str(&body).unwrap_or_default();
@@ -112,6 +116,7 @@ impl Box_ {
                 };
                 if !self.notes.contains_key(id) {
                     self.put(id, &scope, v["body"].as_str().unwrap());
+                    self.notes.get_mut(id).unwrap().3 = v["deleted"] == true && !self.old;
                 }
                 json!({ "note": self.note(id) })
             }
@@ -1028,4 +1033,72 @@ fn an_answer_that_was_overtaken_is_not_taken(cx: &mut TestAppContext) {
         .update_in(s.cx, |n, window, cx| n.fetched("n1", Ok(old), window, cx));
     s.settle();
     assert_eq!(s.text().as_deref(), Some("T!"));
+}
+
+#[gpui::test]
+fn a_note_typed_over_whole_leaves_its_old_text_under_the_deleted_ones(cx: &mut TestAppContext) {
+    let sid = Sid::new();
+    let mut box_ = Box_::default();
+    box_.put("a", &chat(sid), "List\nmilk\nbread");
+    let mut s = Stage::new(cx, box_, sid);
+    s.open();
+    s.click("note-a");
+    s.keys("ctrl-a x");
+    s.wait(450);
+    assert_eq!(s.texts(), ["x"]);
+    assert_eq!(s.box_.borrow().notes.len(), 1, "not while it is open");
+    s.keys("escape");
+    s.wait(50);
+    let told = |s: &mut Stage| s.notes.read_with(s.cx, |n, _| n.put_away.is_some());
+    assert!(told(&mut s));
+    assert_eq!(s.texts(), ["x"]);
+    {
+        let box_ = s.box_.borrow();
+        let gone: Vec<_> = box_.notes.values().filter(|n| n.3).collect();
+        assert_eq!(gone.len(), 1);
+        assert_eq!(
+            (&*gone[0].0, &*gone[0].1),
+            (&*chat(sid), "List\nmilk\nbread")
+        );
+        assert!(!box_.calls.iter().any(|c| c.starts_with("DELETE")));
+    }
+    s.wait(8100);
+    assert!(!told(&mut s), "it goes by itself");
+
+    // Undone while it is open: nothing to put away.
+    s.click("note-a");
+    s.keys("end n e w");
+    s.wait(450);
+    s.keys("ctrl-a y");
+    s.wait(450);
+    s.keys("ctrl-z escape");
+    s.wait(450);
+    assert_eq!(s.box_.borrow().notes.len(), 2);
+    assert_eq!(s.texts(), ["xnew"]);
+}
+
+#[gpui::test]
+fn an_older_box_ends_with_the_old_text_deleted_too(cx: &mut TestAppContext) {
+    let sid = Sid::new();
+    let mut box_ = Box_::default();
+    box_.put("a", &chat(sid), "List\nmilk");
+    (box_.old, box_.deaf) = (true, true);
+    let mut s = Stage::new(cx, box_, sid);
+    s.open();
+    s.click("note-a");
+    s.keys("ctrl-a x escape");
+    s.wait(450);
+    assert_eq!(s.box_.borrow().notes.len(), 2);
+    let list = |s: &mut Stage| {
+        s.notes
+            .update(s.cx, |n, cx| n.shelf(cx).unwrap().notes.len())
+    };
+    assert_eq!(list(&mut s), 1, "it stands in no list here");
+    assert!(s.wrongs().is_empty());
+    s.box_.borrow_mut().deaf = false;
+    s.wait(4100);
+    assert_eq!(s.texts(), ["x"]);
+    s.wait(9000);
+    let calls = s.box_.borrow().calls.clone();
+    assert_eq!(calls.iter().filter(|c| c.starts_with("DELETE")).count(), 2);
 }

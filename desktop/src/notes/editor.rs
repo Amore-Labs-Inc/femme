@@ -188,6 +188,10 @@ impl NoteEditor {
         self.doc.text()
     }
 
+    pub fn typed_over(&mut self) -> Option<String> {
+        self.doc.typed_over()
+    }
+
     /// Another note: its text from the top, the caret at its end.
     pub fn open(&mut self, text: &str, cx: &mut Context<Self>) {
         let version = self.doc.version();

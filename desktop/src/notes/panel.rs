@@ -34,6 +34,9 @@ const AGAIN_MAX: Duration = Duration::from_secs(60);
 /// taken back, and a connection has 64: going through chats or typing a search must not leave one each.
 const REST: Duration = Duration::from_secs(1);
 /// How long a search waits for the next letter.
+/// How long the list says that a text was put away.
+const SAID: Duration = Duration::from_secs(8);
+
 const SEARCH: Duration = Duration::from_millis(150);
 
 const CHANGED: &str = "not deleted: it was changed on another device just now";
@@ -102,6 +105,8 @@ pub struct Notes {
     /// Why the file does not have what waits either.
     disk: Option<String>,
     pub(super) gone: Option<Gone>,
+    /// While the list says that a text typed over whole is under the deleted ones.
+    pub(super) put_away: Option<Task<()>>,
     /// This chat's list has been looked at: an empty one opened a new note, once.
     greeted: bool,
     pub(super) editor: Option<Entity<NoteEditor>>,
@@ -186,6 +191,7 @@ impl Notes {
             notice: None,
             disk: None,
             gone: None,
+            put_away: None,
             greeted: false,
             editor: None,
             search: None,
@@ -699,7 +705,7 @@ impl Notes {
     /// The note on show is left, whatever is in it.
     fn leave_as_is(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = self.note.take() else { return };
-        self.out.left();
+        self.left(&open.id, window, cx);
         if let Some(early) = &open.early {
             self.out.hold(early, false);
             if self.out.words(early).is_some() {
@@ -728,6 +734,7 @@ impl Notes {
         let (Some(open), Some(editor)) = (&mut self.note, &self.editor) else {
             return;
         };
+        let over = editor.update(cx, |e, _| e.typed_over());
         let text = editor.read(cx).text();
         if open.loading {
             let new = || ulid::Ulid::generate().to_string();
@@ -742,6 +749,11 @@ impl Notes {
         }
         self.out
             .write(&open.id, &open.to, open.local, open.base.as_ref(), text);
+        if let Some(old) = over {
+            let new = ulid::Ulid::generate().to_string();
+            let to = (&open.to, open.local);
+            self.out.typed_over(&open.id, new, to, old, text);
+        }
         // With something to save, the answer to that has the other words.
         if std::mem::take(&mut open.missed) && self.out.get(&open.id).is_none() {
             let (id, local) = (open.id.clone(), open.local);
@@ -833,7 +845,9 @@ impl Notes {
             }
             Came::Bin(note, local) => {
                 self.sent(&id);
-                self.delete(id, note.head.rev, local, window, cx);
+                if note.head.deleted.is_none() {
+                    self.delete(id, note.head.rev, local, window, cx);
+                }
             }
             Came::Kept(note) => {
                 self.sent(&id);
@@ -948,12 +962,26 @@ impl Notes {
             list.cut(&open.id);
         }
         let waits = self.out.bin(&open.id);
-        self.out.left();
+        self.left(&open.id, window, cx);
         if waits {
             self.give_up(&open.id, window, cx);
             self.flush(window, cx);
         } else if let Some(base) = open.base {
             self.delete(open.id, base.rev, open.local, window, cx);
+            self.flush(window, cx);
+        }
+    }
+
+    fn left(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.out.left(id) {
+            self.put_away = Some(cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(SAID).await;
+                this.update(cx, |t, cx| {
+                    t.put_away = None;
+                    cx.notify();
+                })
+                .ok();
+            }));
         }
     }
 
@@ -969,7 +997,14 @@ impl Notes {
         cx.spawn_in(window, async move |this, cx| {
             let answer = model::note_of(sent.await);
             this.update_in(cx, |t, window, cx| {
-                if let Err(why) = answer {
+                if t.out.is_put_away(&id) {
+                    match answer {
+                        Err(Trouble::Lost(_)) => t.try_again(window, cx),
+                        Err(Trouble::No(500.., _)) => t.try_again(window, cx),
+                        _ => t.out.forget(&id),
+                    }
+                    t.keep();
+                } else if let Err(why) = answer {
                     // It stays: changed on another device since, or no answer.
                     t.gone = None;
                     t.out.spare(&id);

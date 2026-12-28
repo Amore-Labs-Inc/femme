@@ -358,7 +358,9 @@ Keep it current: when your module's public API changes, edit your section in the
   - A note that is emptied is not saved so: as long as it is open, undo has its words, and once it is left
     it counts as deleted, with the words it had, also when Backspace was held down. Cleared bit by bit with
     pauses, those are only the few that were left. A new note with a stray letter or two, not sent yet, goes
-    without a trace. What was typed over them is a change like any other.
+    without a trace.
+  - A note that is selected whole and typed over keeps its old text too: once it is left with none of the old
+    lines in it, that text stands under `recently deleted`, and the list says so for a few seconds.
   - `delete` takes the note away and the list offers `bring it back`. `recently deleted`, at the foot of
     `all notes`, has those of the last 30 days, each with `bring back`. Older ones are not listed; their
     text stays in the box's database.

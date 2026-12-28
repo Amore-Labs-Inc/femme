@@ -212,6 +212,18 @@ pub fn make(id: &str, to: &To, body: &str) -> Req {
     call("POST", PATH.into(), Some(v))
 }
 
+/// Makes a note that is deleted already. An older daemon makes a usual one.
+pub fn put_away(id: &str, to: &To, body: &str) -> Req {
+    match make(id, to, body) {
+        Req::BoardApi { method, path, body } => {
+            let mut v: Value = serde_json::from_str(&body).unwrap_or_default();
+            v["deleted"] = json!(true);
+            call(&method, path, Some(v))
+        }
+        req => req,
+    }
+}
+
 pub fn save(id: &str, body: &str, base: &str, base_rev: u64) -> Req {
     let v = json!({ "body": body, "base": base, "base_rev": base_rev });
     call("PATCH", format!("{PATH}/{id}"), Some(v))
