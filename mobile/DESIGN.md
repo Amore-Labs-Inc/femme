@@ -316,15 +316,23 @@ two different apps"; the desktop's 0-radius, hard-shadow rule is the desktop's, 
 
 - **The Pink Panther palette** (the owner's pick, 2026-12-28: "full pink panther looks fun"; the
   colours of the desktop's `theme.rs`, all in `ui/theme.dart`). The **desk** is pink (`#F386A1`;
-  a clear plum `#3B1A34` when the phone is dark; the Appearance setting stays) and frames Home,
-  the menu, the header and the box of a chat, and the row of places at the foot. What is read
-  lies on **paper** on it (`#FEFEFE`; plum `#4A2640` in dark, one step lighter than the desk):
-  the card and the message box on Home, the search field of the menu, and in a chat one round
-  sheet that holds the talk and the lines that belong to it (state, goal, context bar). The
-  other places are grouped screens on a **wash** of the pink (`#FAEEF4`; the desk's plum in
-  dark) with paper sections; footers are footnote (13 pt, quiet); sheets are real sheets
-  (`showCupertinoSheet`: grabber, swipe-down, card stack) with Cancel / Done. No iOS system grey
-  that is opaque is drawn: on the plum it stood out as a black box.
+  a clear plum `#3B1A34` when the phone is dark; the Appearance setting stays) and is every
+  page's ground, its header and the row of places at the foot, so no place looks like another
+  app. What is read lies on **paper** on it (`#FEFEFE`; plum `#4A2640` in dark, one step lighter
+  than the desk): on Home the card and the message box; in a chat one round sheet that holds the
+  talk and the lines that belong to it (state, goal, context bar); in Chats, Box and Me one
+  round sheet that scrolls with the page under the large title; on a pushed page and in a sheet
+  the whole body (`ui/desk.dart`: `PaperPanel`, `DeskBody`, `SliverPaper`). The rows of a list
+  section, code and cards in the talk are blocks of a **wash** set into the paper (`#FAEEF4`;
+  the desk's plum in dark); footers are footnote (13 pt, quiet). Only what fills the screen by
+  nature keeps a ground of its own: a picture, a film, the camera, the terminal. Sheets are real
+  sheets (`showCupertinoSheet`: grabber, swipe-down, card stack) with Cancel / Done.
+- **No stock greys**: the system's rows, menus from the foot, dialogs and long-press menus carry
+  fixed greys that no theme reaches, near black on a dark phone. `ui/desk.dart` has the same
+  parts on paper (`ListRow`, `MenuSheet`, `AskDialog`, `HoldAction`); switches, segments, the
+  hint in a field, marked text and the cursor take the palette. `test/theme_test.dart` fails
+  when a screen takes a stock one. The small bar over marked text (Copy, Paste) and the
+  spinners stay the system's.
 - **Words and what they stand on**: ink `#1E1E1E` / `#ECECEC`; quiet words `#625A60` /
   `#CDBDC8`; quiet words and marks on the desk itself `#4A0E33` / `#D8C3D0` (the ordinary quiet
   colour is too faint on pink); links, the cursor and what runs `#B53094` / `#FF8FCF`; what
