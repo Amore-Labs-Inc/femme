@@ -16,7 +16,7 @@ A chat that is filed under a manager (`person_of` in `crates/femmed/src/org/`: i
 parent's) shows its own notes and, apart from them, its manager's. It is never the other way round:
 a manager's chat does not list its workers' notes. All Notes lists everything.
 
-Closing a chat leaves its notes where they are: All Notes still finds them.
+Closing or deleting a chat leaves its notes where they are: All Notes still finds them.
 
 ## What an agent sees
 
@@ -26,9 +26,9 @@ Nothing, unless the user speaks of their notes.
   notebook or a message.
 - `femmed notes` reads and never writes. It answers inside a FEMME chat only, with that chat's notes
   and its manager's. Notes of other chats are not found by it.
-- The one line agents are given (`server/rules/femme.md`) says to run it only when the user refers to
-  their notes.
-- A note's text is in no log and not in the `ops` table.
+- No instructions an agent gets speak of notes. An agent that is asked about them finds the command in
+  `femmed --help`, which says to run it only when the user refers to their notes.
+- A note's text is in no log, no push notification and not in the `ops` table.
 
 ```
 femmed notes                    this chat's notes, and its manager's
@@ -38,7 +38,10 @@ femmed notes search <words>     those with all the words
 
 `femmed org call` takes the org's paths only, so it is no way around this.
 
-This is a rule for agents, not a lock: they run as the user on the user's machine.
+**This is not a lock.** Agents run under the user's own Linux account, with a shell. One that set out to could
+read `femme.db`, or ask the daemon as an app does; nothing in the operating system stops it. What FEMME
+does is never show a note to an agent by itself. Do not keep a password in a note: `femmed keys` is
+for those.
 
 ## The text
 
@@ -158,6 +161,8 @@ No call under `/api/notes` is remembered by its op id: each is safe to send agai
 
 `notes` (`crates/femme-store/src/notes.rs`): `id`, `scope`, `title`, `body`, `rev`, `created`,
 `updated`, `deleted`. `rev` comes from the store's one counter, so `WHERE rev > ?` is every change.
+It is made when the daemon starts and finds none, without a new schema version: a daemon from before notes
+opens the same file, and leaves the table as it is.
 
 ## On the desktop
 
