@@ -11,6 +11,7 @@ import 'femme.dart';
 import 'me/pairing.dart';
 import 'theme.dart';
 import 'widgets.dart';
+import 'desk.dart';
 
 /// Settings, once: the paired box, pairing again, appearance, notifications, about.
 class MeTab extends StatefulWidget {
@@ -37,11 +38,11 @@ class _MeTabState extends State<MeTab> {
     return Navigator.of(context).push(
       CupertinoPageRoute<void>(
         builder: (c) => CupertinoPageScaffold(
-          backgroundColor: FemmeColors.washC,
+          backgroundColor: FemmeColors.deskC,
           navigationBar: const CupertinoNavigationBar(
             middle: Text('Pair with QR'),
           ),
-          child: SafeArea(
+          child: DeskBody(
             child: ListView(
               children: [PairForm(onPaired: () => Navigator.of(c).pop())],
             ),
@@ -96,16 +97,16 @@ class _MeTabState extends State<MeTab> {
           child: Column(
             children: [
               CupertinoListSection.insetGrouped(
-                backgroundColor: FemmeColors.washC,
+                backgroundColor: FemmeColors.paperC,
                 decoration: sectionBox(context),
                 header: const Text('Pairing'),
                 children: [
-                  CupertinoListTile(
+                  ListRow(
                     leading: const Icon(CupertinoIcons.cube_box),
                     title: Text(PairInfo.boxName ?? host ?? 'not paired'),
                     subtitle: host == null ? null : Text(host),
                   ),
-                  CupertinoListTile(
+                  ListRow(
                     title: const Text('This device'),
                     additionalInfo: Text(
                       paired == null
@@ -113,7 +114,7 @@ class _MeTabState extends State<MeTab> {
                           : pairedAgo(paired),
                     ),
                   ),
-                  CupertinoListTile(
+                  ListRow(
                     title: const Text('Connected'),
                     additionalInfo: Text(
                       link.online
@@ -121,13 +122,13 @@ class _MeTabState extends State<MeTab> {
                           : link.phase.name,
                     ),
                   ),
-                  CupertinoListTile(
+                  ListRow(
                     leading: const Icon(CupertinoIcons.qrcode_viewfinder),
                     title: const Text('Pair with QR'),
-                    trailing: const CupertinoListTileChevron(),
+                    trailing: const RowChevron(),
                     onTap: _pairAgain,
                   ),
-                  CupertinoListTile(
+                  ListRow(
                     leading: Icon(
                       CupertinoIcons.trash,
                       color: FemmeColors.badC.resolveFrom(context),
@@ -143,7 +144,7 @@ class _MeTabState extends State<MeTab> {
                 ],
               ),
               CupertinoListSection.insetGrouped(
-                backgroundColor: FemmeColors.washC,
+                backgroundColor: FemmeColors.paperC,
                 decoration: sectionBox(context),
                 header: const Text('Appearance'),
                 children: [
@@ -157,6 +158,7 @@ class _MeTabState extends State<MeTab> {
                     child: SizedBox(
                       width: double.infinity,
                       child: CupertinoSlidingSegmentedControl<ThemePref>(
+                        thumbColor: FemmeColors.panelC.resolveFrom(context),
                         key: const ValueKey('appearance'),
                         groupValue: f.prefs.theme,
                         onValueChanged: (t) {
@@ -178,20 +180,20 @@ class _MeTabState extends State<MeTab> {
               ),
               _PushSection(push: f.push, muted: muted),
               CupertinoListSection.insetGrouped(
-                backgroundColor: FemmeColors.washC,
+                backgroundColor: FemmeColors.paperC,
                 decoration: sectionBox(context),
                 header: const Text('About'),
                 children: [
-                  CupertinoListTile(
+                  ListRow(
                     title: const Text('FEMME for iPhone and Android'),
                     additionalInfo: Text(appVersionText(_info)),
                   ),
-                  CupertinoListTile(
+                  ListRow(
                     title: const Text('femmed'),
                     additionalInfo: Text(link.serverVersion ?? '—'),
                   ),
                   if (board != null)
-                    CupertinoListTile(
+                    ListRow(
                       title: const Text('Open the board'),
                       trailing: const Icon(CupertinoIcons.arrow_up_right),
                       onTap: () => _open(board.toString()),
@@ -226,7 +228,7 @@ class _PushSection extends StatelessWidget {
         ? 'Registered with the box.'
         : (p.on ? 'Registering…' : null);
     return CupertinoListSection.insetGrouped(
-      backgroundColor: FemmeColors.washC,
+      backgroundColor: FemmeColors.paperC,
       decoration: sectionBox(context),
       header: const Text('Notifications'),
       footer: sectionFooter(
@@ -239,9 +241,10 @@ class _PushSection extends StatelessWidget {
                   'needs you or is done. No account needed: the ntfy app and a topic.',
       ),
       children: [
-        CupertinoListTile(
+        ListRow(
           title: const Text('Push through ntfy'),
           trailing: CupertinoSwitch(
+            activeTrackColor: FemmeColors.deepC.resolveFrom(context),
             value: p.on,
             onChanged: (v) {
               tapHaptic();
@@ -251,7 +254,7 @@ class _PushSection extends StatelessWidget {
           ),
         ),
         if (p.on && topic != null) ...[
-          CupertinoListTile(
+          ListRow(
             title: const Text('Topic'),
             subtitle: Text(
               topic,
@@ -271,7 +274,7 @@ class _PushSection extends StatelessWidget {
               Clipboard.setData(ClipboardData(text: topic));
             },
           ),
-          CupertinoListTile(
+          ListRow(
             title: const Text('Subscribe in ntfy'),
             trailing: const Icon(CupertinoIcons.arrow_up_right),
             onTap: () {
@@ -282,9 +285,10 @@ class _PushSection extends StatelessWidget {
               );
             },
           ),
-          CupertinoListTile(
+          ListRow(
             title: const Text('When a session needs you'),
             trailing: CupertinoSwitch(
+              activeTrackColor: FemmeColors.deepC.resolveFrom(context),
               value: rules.blocked,
               onChanged: (v) {
                 markUsed(context, 'notify when needed: ${onOff(v)}');
@@ -292,9 +296,10 @@ class _PushSection extends StatelessWidget {
               },
             ),
           ),
-          CupertinoListTile(
+          ListRow(
             title: const Text('When a session finishes'),
             trailing: CupertinoSwitch(
+              activeTrackColor: FemmeColors.deepC.resolveFrom(context),
               value: rules.done,
               onChanged: (v) {
                 markUsed(context, 'notify when done: ${onOff(v)}');
@@ -302,12 +307,13 @@ class _PushSection extends StatelessWidget {
               },
             ),
           ),
-          CupertinoListTile(
+          ListRow(
             title: const Text('When Claude sends you a message'),
             subtitle: const Text(
               'its own pushes, when it has something to tell you',
             ),
             trailing: CupertinoSwitch(
+              activeTrackColor: FemmeColors.deepC.resolveFrom(context),
               value: rules.claude,
               onChanged: (v) {
                 markUsed(context, 'notify on claude message: ${onOff(v)}');
@@ -315,9 +321,10 @@ class _PushSection extends StatelessWidget {
               },
             ),
           ),
-          CupertinoListTile(
+          ListRow(
             title: const Text('Quiet from 23:00 to 07:00'),
             trailing: CupertinoSwitch(
+              activeTrackColor: FemmeColors.deepC.resolveFrom(context),
               value: rules.quiet != null,
               onChanged: (v) {
                 markUsed(context, 'quiet hours: ${onOff(v)}');
@@ -329,7 +336,7 @@ class _PushSection extends StatelessWidget {
               },
             ),
           ),
-          CupertinoListTile(
+          ListRow(
             title: const Text('New topic'),
             subtitle: const Text('the old one stops getting pushes'),
             onTap: () {
@@ -340,7 +347,7 @@ class _PushSection extends StatelessWidget {
           ),
         ],
         if (status != null)
-          CupertinoListTile(
+          ListRow(
             title: Text(
               status,
               style: TextStyle(

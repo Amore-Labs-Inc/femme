@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../state/files.dart';
+import '../desk.dart';
 
 /// The rectangle the share sheet points at on an iPad: the widget of [context].
 Rect? shareOrigin(BuildContext context) {
@@ -65,11 +66,11 @@ String mimeOf(String name) {
 Future<void> showNote(BuildContext context, String title, String body) =>
     showCupertinoDialog<void>(
       context: context,
-      builder: (c) => CupertinoAlertDialog(
+      builder: (c) => AskDialog(
         title: Text(title),
         content: Text(body),
         actions: [
-          CupertinoDialogAction(
+          AskAction(
             isDefaultAction: true,
             onPressed: () => Navigator.pop(c),
             child: const Text('OK'),
@@ -86,15 +87,15 @@ Future<bool> askBig(
 }) async {
   final yes = await showCupertinoDialog<bool>(
     context: context,
-    builder: (c) => CupertinoAlertDialog(
+    builder: (c) => AskDialog(
       title: Text('This file is ${humanSize(len)}.'),
       content: Text('$verb it?'),
       actions: [
-        CupertinoDialogAction(
+        AskAction(
           onPressed: () => Navigator.pop(c, false),
           child: const Text('Cancel'),
         ),
-        CupertinoDialogAction(
+        AskAction(
           isDefaultAction: true,
           onPressed: () => Navigator.pop(c, true),
           child: Text(verb),
