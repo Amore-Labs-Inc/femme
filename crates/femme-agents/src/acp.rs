@@ -110,7 +110,7 @@ use self::wire::{
     config, done, note, offers, perm_reply, split_marker, stop_reason, str_of, text_body,
     unanswered, usage,
 };
-use crate::common::{self, Offsets};
+use crate::common::{self, Offsets, Stop};
 use crate::items::{self, body};
 use crate::{
     AgentEvent, AgentStatus, Attach, Driver, DropReason, Error, HeldPrompt, Launch, Out, Spawn,
@@ -179,6 +179,10 @@ pub struct AcpDriver<F: Flavor> {
     /// `session/load` is answering: its updates are history.
     loading: bool,
     turn: Option<Turn>,
+    /// The agent showed something of the prompt written last: it works on it.
+    said: bool,
+    /// The user's stop, by the id of the prompt it is meant for.
+    stop: Stop<String>,
     compaction: compaction::Compaction,
     queue: VecDeque<HeldPrompt>,
     /// The text item being streamed.
@@ -348,6 +352,7 @@ impl<F: Flavor> AcpDriver<F> {
         let p =
             json!({"sessionId": self.sid_or_empty(), "prompt": [{"type": "text", "text": h.text}]});
         let text = h.text.clone();
+        self.said = false;
         let pid = self.send(out, "session/prompt", p, Req::Prompt(h));
         out.line(&json!({"jsonrpc": "2.0", "id": format!("{pid}:turn:{text}"), "method": MARK}));
     }
@@ -379,11 +384,30 @@ impl<F: Flavor> AcpDriver<F> {
         out.line(&json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.sid_or_empty()}}));
     }
 
+    /// Cancel the prompt that was written. ACP agents serve requests concurrently: a cancel before
+    /// the prompt's work has begun can hit nothing, so it is said once more when that shows.
+    fn stop_turn(&mut self, out: &mut Out) {
+        self.send_cancel(out);
+        let written = |(id, r): (&String, &Req)| matches!(r, Req::Prompt(_)).then(|| id.clone());
+        self.stop = match self.pending.iter().find_map(written) {
+            Some(pid) if !self.said => Stop::Early(pid),
+            _ => Stop::Told,
+        };
+    }
+
+    /// The agent is not ready for the first prompt of the queue.
+    fn starting(&self) -> bool {
+        !self.ready || (!self.busy() && self.switching())
+    }
+
     /// Send the next held prompt once the agent is idle.
     fn flush(&mut self, out: &mut Out) {
         if self.ready && !self.exited && !self.busy() && !self.switching() {
             if let Some(h) = self.queue.pop_front() {
                 self.send_prompt(h, out);
+                if self.stop == Stop::Front {
+                    self.stop_turn(out);
+                }
             }
         }
     }
@@ -417,6 +441,7 @@ impl<F: Flavor> AcpDriver<F> {
     /// Content arrived: it belongs to the prompt written last, whose turn opens here if its marker
     /// has not been answered yet.
     fn content(&mut self, offset: u64, ev: &mut Vec<AgentEvent>) {
+        self.said |= !self.loading;
         if self.turn.is_some() || self.loading {
             return;
         }
@@ -543,6 +568,7 @@ impl<F: Flavor> AcpDriver<F> {
         while self.done.len() > DONE_KEPT {
             self.done.pop_front();
         }
+        self.stop = Stop::None;
         self.flush(out);
     }
 
@@ -853,6 +879,9 @@ impl<F: Flavor> Driver for AcpDriver<F> {
         self.next_line = offset.saturating_add(line.len() as u64).saturating_add(1);
         let mut ev = std::mem::take(&mut self.later);
         self.line(offset, line, &mut ev, out);
+        if self.said && matches!(self.stop, Stop::Early(_)) {
+            self.stop_turn(out);
+        }
         // answers and cancels reported in front of this line may have changed the status
         self.update_status(&mut ev);
         ev
@@ -863,8 +892,8 @@ impl<F: Flavor> Driver for AcpDriver<F> {
             return Err(Error::State(F::EXITED));
         }
         let h = common::held(text, how);
-        if !self.ready || (!self.busy() && self.switching()) {
-            common::hold(&mut self.queue, h);
+        if self.starting() {
+            self.stop.hold(&mut self.queue, h, true);
             return Ok(());
         }
         if !self.busy() {
@@ -878,20 +907,23 @@ impl<F: Flavor> Driver for AcpDriver<F> {
             PromptHow::Steer | PromptHow::Queue => common::hold(&mut self.queue, h),
             PromptHow::InterruptThenSend => {
                 common::hold(&mut self.queue, h);
-                self.send_cancel(out);
+                self.stop_turn(out);
             }
         }
         Ok(())
     }
 
-    /// `session/cancel` (open permission requests answered `cancelled` first). Idle: `Ok`, nothing
-    /// written. Held prompts stay.
+    /// `session/cancel` (open permission requests answered `cancelled` first). Before the session is
+    /// ready the first held prompt is cancelled once it is written. Idle: `Ok`, nothing written.
+    /// Held prompts stay.
     fn interrupt(&mut self, out: &mut Out) -> Result<(), Error> {
         if self.exited {
             return Err(Error::State(F::EXITED));
         }
         if self.ready && self.busy() {
-            self.send_cancel(out);
+            self.stop_turn(out);
+        } else if self.starting() && !self.queue.is_empty() {
+            self.stop = Stop::Front;
         }
         Ok(())
     }
@@ -946,6 +978,10 @@ impl<F: Flavor> Driver for AcpDriver<F> {
         self.off.resume()
     }
 
+    fn stopping(&self) -> bool {
+        self.stop.holds()
+    }
+
     fn held_prompts(&self) -> Vec<HeldPrompt> {
         self.queue.iter().cloned().collect()
     }
@@ -974,6 +1010,7 @@ impl<F: Flavor> Driver for AcpDriver<F> {
     fn on_exit(&mut self, code: Option<i32>) -> Vec<AgentEvent> {
         let mut ev = std::mem::take(&mut self.later);
         self.exited = true;
+        self.stop = Stop::None;
         let ids: Vec<String> = self.questions.keys().cloned().collect();
         for id in ids {
             let why = format!("{} exited", F::NAME);
