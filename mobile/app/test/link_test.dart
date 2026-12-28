@@ -48,7 +48,10 @@ class FakeServer {
     });
   }
 
-  void send(WebSocket ws, Object frame) => ws.add(jsonEncode(frame));
+  void send(WebSocket ws, Object frame) {
+    // closed here while a request was on its way: a real server's answer is lost then too
+    if (ws.readyState == WebSocket.open) ws.add(jsonEncode(frame));
+  }
 
   void _onFrame(int conn, WebSocket ws, Map<String, dynamic> f) {
     final s = f['s'] as int;
