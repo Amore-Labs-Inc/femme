@@ -202,7 +202,9 @@ The user's own notes (`docs/notes.md`), the same as on the desktop. No agent see
   line, and `2/4` for its ticks.
 - **A note** is one text field that holds the note's Markdown. The marks of a list, a heading and the
   title are never shown; those around bold, italic, code and links only while the cursor is among them.
-  Ticks, dots and numbers stand in a column left of the words. A tick takes a tap with the keyboard up or
+  Ticks, dots and numbers stand in a column left of the words, no wider than a tick needs; it is there
+  without a list too, so that nothing jumps with the first tick. A new note says in the bar which chat it
+  is of, until there is a word in it. A tick takes a tap with the keyboard up or
   not; a link opens while the note is only read. Over the keyboard: checklist, bullets, heading, bold,
   undo, keyboard away. Enter goes on with a list and ends it on an empty line; Backspace at the start of
   a line takes its mark, or one step in, away.
@@ -218,7 +220,9 @@ The user's own notes (`docs/notes.md`), the same as on the desktop. No agent see
   it has them; one that says something new from another device stays, and the phone says so. An emptied
   note is not saved over its words: once it is left it goes with them.
 - **Offline**: the phone keeps a copy of all notes (`changes?since=`), so they open and are searched
-  without a connection. `Forget this box` takes the copy away; what was never sent stays, for that box only.
+  without a connection. It lies in the app's caches: in no backup, and iOS may clear it, for the box has it
+  all. `Forget this box` and a pairing with another box take it away; what was never sent stays, for its
+  own box only, and says so.
 
 ### 3. Terminal
 - Full-screen, landscape by default, the holder's screen (`Open{Mode::Pty}` rows), 16 px mono,
