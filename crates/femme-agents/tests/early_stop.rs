@@ -466,3 +466,25 @@ fn a_prompt_agy_says_back_is_no_message_and_no_beginning() {
         .collect();
     assert_eq!(rows, ["A", "B"]);
 }
+
+/// The first thing an ACP agent sends after a stop it did not hear is a permission request: the stop
+/// is said again at once, and the question is answered with it.
+#[test]
+fn a_permission_request_after_the_stop_is_a_sign_of_work() {
+    let mut r = Rig::new(Agy);
+    r.says("A", Queue);
+    r.stop();
+    r.line(
+        json!({"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{
+        "sessionId":"s","toolCall":{"toolCallId":"c","title":"echo hi"},
+        "options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]}}),
+    );
+    let cancelled = |r: &Rig| {
+        let all = r.written();
+        all.iter()
+            .any(|v| v["id"] == 7 && v["result"]["outcome"]["outcome"] == "cancelled")
+    };
+    assert_eq!(r.stops(), 2);
+    assert!(cancelled(&r));
+    assert!(!r.d.stop_unheard());
+}

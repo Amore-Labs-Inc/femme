@@ -70,6 +70,8 @@ impl<F: Flavor> AcpDriver<F> {
     }
 
     pub(super) fn on_permission(&mut self, offset: u64, v: &Value, ev: &mut Vec<AgentEvent>) {
+        // it works: a stop it may not have heard is said again now, and takes this question back
+        self.said |= !self.loading;
         let p = &v["params"];
         let tc = &p["toolCall"];
         let call = str_of(tc, "toolCallId");
