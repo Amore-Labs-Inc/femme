@@ -9,11 +9,14 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:femme_mobile/net/rpc.dart';
 import 'package:femme_mobile/state/chat.dart';
+import 'package:femme_mobile/state/files.dart';
 import 'package:femme_mobile/state/prefs.dart';
 import 'package:femme_mobile/ui/app.dart';
 import 'package:femme_mobile/ui/chat/transcript.dart';
 import 'package:femme_mobile/ui/femme.dart';
+import 'package:femme_mobile/ui/files/browser.dart';
 import 'package:femme_mobile/ui/theme.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/rendering.dart';
@@ -22,6 +25,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'demo_fake.dart';
+import 'files_fake.dart';
 
 final _dir = Platform.environment['STILLS'];
 
@@ -327,4 +331,70 @@ void main() {
     }
     await save(t, '13-chat-info');
   });
+
+  testWidgets('14 code, a link and a quote in a chat', skip: skip, (t) async {
+    await show(t, made(quiet: true, talk: true, say: codeAnswer));
+    await t.tap(find.byKey(const ValueKey('home-menu')));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    await t.tap(find.byKey(const ValueKey('menu-desk')));
+    for (var i = 0; i < 4; i++) {
+      await t.pump(const Duration(milliseconds: 300));
+    }
+    await save(t, '14-chat-code');
+  });
+
+  testWidgets('15 a question before something is gone', skip: skip, (t) async {
+    await show(t, made(quiet: true));
+    await t.tap(find.byKey(const ValueKey('place-Me')));
+    await t.pump(const Duration(milliseconds: 600));
+    await t.tap(find.text('Forget this box'));
+    for (var i = 0; i < 3; i++) {
+      await t.pump(const Duration(milliseconds: 300));
+    }
+    await save(t, '15-dialog');
+  });
+
+  // a pushed page of lists and one that is read
+  for (final (name, open) in const [
+    ('16-files', ''),
+    ('17-file', 'prices.py'),
+  ]) {
+    testWidgets('$name on paper', skip: skip, (t) async {
+      final box = FakeBox(
+        dirs: {
+          '': const [
+            FsEntry('posters', true, 0),
+            FsEntry('stalls', true, 0),
+            FsEntry('notes.md', false, 2140),
+            FsEntry('prices.py', false, 180),
+          ],
+        },
+        files: {'prices.py': utf8.encode(codeAnswer.split('```')[1])},
+      );
+      await show(t, made(quiet: true));
+      Navigator.of(t.element(find.byType(Shell)), rootNavigator: true).push(
+        CupertinoPageRoute<void>(
+          builder: (_) => FilesBrowser(
+            tree: FilesTree(requester: box, sid: 's1'),
+            cwd: '/srv/market',
+            rootName: 'market',
+          ),
+        ),
+      );
+      for (var i = 0; i < 5; i++) {
+        await t.pump(const Duration(milliseconds: 300));
+      }
+      if (open.isNotEmpty) {
+        await t.tap(find.text(open));
+        await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 200)),
+        );
+        for (var i = 0; i < 5; i++) {
+          await t.pump(const Duration(milliseconds: 300));
+        }
+      }
+      await save(t, name);
+    });
+  }
 }

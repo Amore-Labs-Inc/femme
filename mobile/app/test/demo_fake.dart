@@ -89,6 +89,25 @@ Three things for next year:
 The stall holders have their shares. Nothing is waiting on you here.
 ''';
 
+/// An answer with code, a link and a quoted line, to see what those look like.
+const codeAnswer = '''
+The price list is a small table now, so one line changes a price:
+
+```python
+PRICES = {
+    "poster": 4.0,
+    "card": 1.5,  # was 1.0
+}
+
+def total(basket):
+    return sum(PRICES[k] * n for k, n in basket.items())
+```
+
+`total({"card": 3})` gives 4.5. The rules are in [the stall handbook](https://example.org/stalls).
+
+> Cards go up on Monday, not before.
+''';
+
 const longQuestion =
     'The landlord sent two versions of the lease. Version A keeps the rent for '
     'three years and lets us sublet one room, but the notice period grows to '
@@ -162,7 +181,7 @@ typedef Made = ({Store store, OrgWatch org, QuietLink link});
 /// run a command, [long] makes the first question a very long one with four answers, [meant]
 /// gives its answers a description each (as an agent's own question has them), [others]
 /// adds chats that are nobody's, [quiet] makes every manager idle with nothing waiting, and
-/// [talk] puts a long answer with a table into the first manager's chat.
+/// [talk] puts a long answer with a table into the first manager's chat ([say] in its place).
 Made made({
   int managers = 7,
   int questions = 1,
@@ -172,6 +191,7 @@ Made made({
   int others = 0,
   bool quiet = false,
   bool talk = false,
+  String say = answer,
   bool online = true,
   DateTime? now,
 }) {
@@ -387,7 +407,7 @@ Made made({
         },
       },
       {
-        'Item': item('a1', 5, 'AssistantMessage', {'text': answer}),
+        'Item': item('a1', 5, 'AssistantMessage', {'text': say}),
       },
       // the turn is over, as it is when he reads it: its tool lines fold into one
       {

@@ -14,6 +14,7 @@ import 'package:femme_mobile/ui/chat/look.dart';
 import 'package:femme_mobile/ui/chat/strips.dart';
 import 'package:femme_mobile/ui/femme.dart';
 import 'package:femme_mobile/ui/theme.dart';
+import 'package:femme_mobile/ui/desk.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -203,7 +204,7 @@ void main() {
       // the chip opens the model picker, and the words typed so far stay
       await tester.tap(chip);
       await tester.pumpAndSettle();
-      expect(find.byType(CupertinoActionSheet), findsOneWidget);
+      expect(find.byType(MenuSheet), findsOneWidget);
       String draft() => tester
           .widget<CupertinoTextField>(find.byType(CupertinoTextField))
           .controller!
@@ -212,7 +213,7 @@ void main() {
 
       // and picking one (a model, then its effort when it asks) leaves them too
       for (var step = 0; step < 2; step++) {
-        final pick = find.byType(CupertinoActionSheetAction);
+        final pick = find.byType(MenuAction);
         if (pick.evaluate().isEmpty) break;
         await tester.tap(pick.first);
         await tester.pumpAndSettle();

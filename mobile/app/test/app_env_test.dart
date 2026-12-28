@@ -1,5 +1,6 @@
 import 'package:femme_mobile/ui/box/app_env.dart';
 import 'package:femme_mobile/ui/box/reveal.dart';
+import 'package:femme_mobile/ui/desk.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -120,7 +121,7 @@ void main() {
     await settle(t);
     expect(auth.asked, 1);
     expect(box.writes, isEmpty);
-    expect(find.byType(CupertinoAlertDialog), findsNothing);
+    expect(find.byType(AskDialog), findsNothing);
 
     // no passcode on the phone: said in words, still nothing asked
     auth.answer = 'Set a passcode on this phone first.';
@@ -160,7 +161,7 @@ void main() {
     await settle(t);
     expect(find.text('Not shown'), findsOneWidget);
     expect(find.text('only an enrolled device'), findsOneWidget);
-    await t.tap(find.widgetWithText(CupertinoDialogAction, 'OK'));
+    await t.tap(find.widgetWithText(AskAction, 'OK'));
     await settle(t);
 
     // a 200 that is not the shape: its text (the secret, say) is not quoted
@@ -265,7 +266,7 @@ void main() {
     await settle(t);
     expect(find.text('Remove PORT?'), findsOneWidget);
     expect(box.writes, isEmpty);
-    await t.tap(find.widgetWithText(CupertinoDialogAction, 'Remove'));
+    await t.tap(find.widgetWithText(AskAction, 'Remove'));
     await settle(t);
     expect(box.writes, ['DELETE /api/apps/shop/env/PORT']);
     await closeBox(t);
@@ -282,13 +283,13 @@ void main() {
     await settle(t);
     expect(find.text("Take Dokploy's values?"), findsOneWidget);
     expect(box.writes, isEmpty);
-    await t.tap(find.widgetWithText(CupertinoDialogAction, 'Take them'));
+    await t.tap(find.widgetWithText(AskAction, 'Take them'));
     await settle(t);
     expect(box.sent['POST /api/apps/shop/env/sync'], {'side': 'pull'});
 
     await t.tap(find.text("Write the vault's values"));
     await settle(t);
-    await t.tap(find.widgetWithText(CupertinoDialogAction, 'Write them'));
+    await t.tap(find.widgetWithText(AskAction, 'Write them'));
     await settle(t);
     expect(box.sent['POST /api/apps/shop/env/sync'], {'side': 'push'});
     await closeBox(t);

@@ -97,6 +97,26 @@ void main() {
     expect(found, isEmpty, reason: found.join('\n'));
   });
 
+  test('no screen takes a stock part whose greys no theme reaches', () {
+    // desk.dart has the same parts in the palette: ListRow, RowChevron, MenuSheet, MenuAction,
+    // AskDialog, AskAction, HoldAction, PaperPanel
+    final stock = RegExp(
+      r'\bCupertino(ListTile|ListTileChevron|ActionSheet|ActionSheetAction|AlertDialog|'
+      r'DialogAction|ContextMenuAction)\b',
+    );
+    final found = <String>[];
+    for (final f in Directory('lib').listSync(recursive: true)) {
+      if (f is! File || !f.path.endsWith('.dart')) continue;
+      if (f.path.replaceAll(r'\', '/') == 'lib/ui/desk.dart') continue;
+      for (final (i, line) in f.readAsLinesSync().indexed) {
+        if (stock.hasMatch(line)) {
+          found.add('${f.path}:${i + 1}: ${line.trim()}');
+        }
+      }
+    }
+    expect(found, isEmpty, reason: found.join('\n'));
+  });
+
   test('the red for what failed is no pink', () {
     // its hue stays within the reds, apart from the pinks (about 320 to 345 degrees)
     for (final b in Brightness.values) {

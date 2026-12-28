@@ -11,6 +11,7 @@ import 'package:femme_mobile/ui/chat.dart';
 import 'package:femme_mobile/ui/chat/composer.dart';
 import 'package:femme_mobile/ui/chats.dart';
 import 'package:femme_mobile/ui/femme.dart';
+import 'package:femme_mobile/ui/desk.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -141,7 +142,7 @@ void main() {
     await open(t, box, const ChatsTab());
     await t.tap(find.bySemanticsLabel('New chat'));
     await t.pumpAndSettle();
-    await t.tap(find.widgetWithText(CupertinoActionSheetAction, 'New chat'));
+    await t.tap(find.widgetWithText(MenuAction, 'New chat'));
     await t.pumpAndSettle();
     expect(box.created.single['model'], 'opus');
     await close(t, box);
