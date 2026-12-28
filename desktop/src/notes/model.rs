@@ -21,6 +21,7 @@ pub struct Head {
     pub snippet: String,
     pub done: usize,
     pub total: usize,
+    /// 0: the daemon does not have it yet.
     pub rev: u64,
     /// Unix ms.
     pub updated: i64,
@@ -129,6 +130,16 @@ pub enum To {
     Scope(String),
 }
 
+impl To {
+    /// The scope's key.
+    pub fn key(&self) -> String {
+        match self {
+            To::Chat(sid) => format!("chat:{sid}"),
+            To::Scope(scope) => scope.clone(),
+        }
+    }
+}
+
 impl Place {
     /// The list's request: with `since`, once it is newer than that.
     pub fn ask(&self, search: &str, since: Option<u64>) -> Req {
@@ -145,6 +156,11 @@ impl Place {
             path.push_str(&format!("&since={rev}&wait={HOLD}"));
         }
         call("GET", path, None)
+    }
+
+    /// The scope's key; empty for All Notes, as in [`List`].
+    pub fn key(&self) -> String {
+        self.to().map_or(String::new(), |to| to.key())
     }
 
     pub fn to(&self) -> Option<To> {

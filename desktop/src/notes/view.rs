@@ -129,13 +129,16 @@ impl Notes {
                 .child(format!("{}/{}", n.done, n.total))
         });
         // In All Notes each says whose it is.
-        let whose = (self.place() == Place::All).then(|| {
+        let sent = n.rev > 0;
+        let whose = (self.place() == Place::All && sent).then(|| list.name(&n.scope).to_owned());
+        let whose = whose.or_else(|| (!sent).then(|| "not sent yet".to_owned()));
+        let whose = whose.map(|words| {
             div()
                 .flex_none()
                 .max_w(px(150.))
                 .truncate()
                 .text_color(accent_text())
-                .child(list.name(&n.scope).to_owned())
+                .child(words)
         });
         div()
             .id(SharedString::from(format!("note-{}", n.id)))
@@ -173,11 +176,11 @@ impl Notes {
                     .gap(px(8.))
                     .text_size(px(13.))
                     .text_color(muted())
-                    .child(
+                    .children(sent.then(|| {
                         div()
                             .flex_none()
-                            .child(when(clock::now() - n.updated / 1000)),
-                    )
+                            .child(when(clock::now() - n.updated / 1000))
+                    }))
                     .children(whose)
                     .child(div().min_w_0().truncate().child(n.snippet.clone())),
             )
@@ -194,14 +197,13 @@ impl Notes {
             .overflow_y_scroll()
             .pb(px(10.));
         let quiet = |words: &'static str| div().px(px(10.)).py(px(10.)).child(meta(words));
-        let Some(list) = self.list.clone() else {
-            return match &self.trouble {
-                Some(_) => body,
-                None => body.child(quiet("loading…")),
-            };
+        let Some(list) = self.shelf(cx) else {
+            return body.child(quiet("loading…"));
         };
         let all = self.place() == Place::All;
         let body = match list.notes.is_empty() {
+            // The line at the foot says why.
+            true if self.list.is_none() => body,
             true if all => body.child(quiet("no notes")),
             true => body.child(quiet("no notes on this chat yet")),
             false => body.children(list.notes.iter().map(|n| self.row(&list, n, cx))),

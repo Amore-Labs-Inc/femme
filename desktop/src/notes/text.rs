@@ -107,9 +107,20 @@ pub fn lines(text: &str) -> Vec<Line> {
 
 /// The words of the first line with something in it.
 pub fn title(text: &str) -> String {
+    written(text, 0)
+}
+
+/// The words of the next one.
+pub fn snippet(text: &str) -> String {
+    written(text, 1)
+}
+
+/// The words of line `n` of those with something in them.
+fn written(text: &str, n: usize) -> String {
     let line = lines(text)
         .into_iter()
-        .find(|l| !text[l.words..l.range.end].trim().is_empty());
+        .filter(|l| !text[l.words..l.range.end].trim().is_empty())
+        .nth(n);
     line.map_or(String::new(), |l| {
         let words = l.words..l.range.end;
         let (runs, _) = runs(text, words.clone());

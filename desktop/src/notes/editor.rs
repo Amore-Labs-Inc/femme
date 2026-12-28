@@ -198,6 +198,14 @@ impl NoteEditor {
         cx.notify();
     }
 
+    /// Writes `text` at the end, as if typed.
+    pub fn add(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.change(cx, |d| {
+            let end = d.text().len();
+            d.replace(end..end, text)
+        });
+    }
+
     /// The same note as another device left it.
     pub fn take(&mut self, text: &str, cx: &mut Context<Self>) {
         self.doc.take(text);

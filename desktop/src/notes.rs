@@ -20,4 +20,4 @@ pub mod panel;
 pub mod text;
 mod view;
 
-pub use panel::{Notes, OpenChat, Wire};
+pub use panel::{Closed, Notes, OpenChat, Wire};

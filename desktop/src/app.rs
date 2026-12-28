@@ -53,7 +53,7 @@ use crate::menu::{FemmeMenu, MenuEvent};
 use crate::motion;
 use crate::net::{BoxId, ClientEvent, Net, Started};
 use crate::notes::model::Place;
-use crate::notes::{OpenChat, Wire};
+use crate::notes::{Closed as NotesClosed, OpenChat, Wire};
 use crate::projects::{self, Picker};
 use crate::prs::{self, PrsOverlay};
 use crate::session;
@@ -536,6 +536,9 @@ impl FemmeApp {
                 t.screen.update(cx, |s, cx| s.close(window, cx));
                 t.org_view.update(cx, |v, cx| v.close(cx));
                 t.open_session(ev.0, cx)
+            }),
+            cx.subscribe_in(&notes, window, |t, _, _: &NotesClosed, window, cx| {
+                t.land_focus(window, cx)
             }),
             cx.subscribe_in(&apps, window, |t, _, ev: &apps::OpenScreen, window, cx| {
                 t.open_screen(ev.0.clone(), window, cx)

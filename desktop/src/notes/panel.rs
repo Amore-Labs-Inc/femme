@@ -2,8 +2,8 @@
 //! [`super::view`] draws it.
 //!
 //! While the panel is open one request is held at the daemon, which answers it when any note changes, here
-//! or on the phone. A change made here goes into the [`Outbox`] with the letter that made it and is sent
-//! when the typing pauses.
+//! or on the phone. A change made here goes into the [`Outbox`] and its file with the letter that made it,
+//! and is sent when the typing pauses.
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -19,7 +19,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 
 use super::editor::{Changed, NoteEditor, Press};
-use super::model::{self, List, Note, Place, To, Trouble};
+use super::model::{self, Head, List, Note, Place, To, Trouble};
 use super::outbox::{Base, Came, Outbox};
 use crate::net::{BoxId, Net};
 
@@ -33,6 +33,10 @@ const SEARCH: Duration = Duration::from_millis(150);
 /// Go to this chat.
 #[derive(Clone, Copy, Debug)]
 pub struct OpenChat(pub Sid);
+
+/// The panel closed with the keyboard in it: somebody else has to take it.
+#[derive(Clone, Copy, Debug)]
+pub struct Closed;
 
 /// Who answers.
 pub enum Wire {
@@ -86,8 +90,6 @@ pub struct Notes {
     pub(super) editor: Option<Entity<NoteEditor>>,
     pub(super) search: Option<Entity<InputState>>,
     pub(super) focus: FocusHandle,
-    /// Who had the keyboard before.
-    restore: Option<FocusHandle>,
     pub(super) width: Pixels,
     pub(super) button: Rc<Cell<Bounds<Pixels>>>,
     watch: Option<Task<()>>,
@@ -98,6 +100,7 @@ pub struct Notes {
 }
 
 impl EventEmitter<OpenChat> for Notes {}
+impl EventEmitter<Closed> for Notes {}
 
 /// Where what waits is kept between runs.
 fn unsaved_file() -> Option<std::path::PathBuf> {
@@ -110,6 +113,16 @@ fn unsaved_file() -> Option<std::path::PathBuf> {
 
 impl Notes {
     pub fn new(wire: Wire, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::over(wire, unsaved_file(), window, cx)
+    }
+
+    /// [`Notes::new`] with what waits kept in `file`.
+    fn over(
+        wire: Wire,
+        file: Option<std::path::PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let this = cx.weak_entity();
         let subs = vec![
             cx.intercept_keystrokes(move |ev, window, cx| {
@@ -131,7 +144,7 @@ impl Notes {
         ];
         let mut notes = Notes {
             wire,
-            out: Outbox::open(unsaved_file()),
+            out: Outbox::open(file),
             shown: false,
             here: None,
             all: false,
@@ -145,7 +158,6 @@ impl Notes {
             editor: None,
             search: None,
             focus: cx.focus_handle(),
-            restore: None,
             width: px(430.),
             button: Rc::new(Cell::new(Bounds::default())),
             watch: None,
@@ -198,7 +210,6 @@ impl Notes {
         }
         crate::usage::used("notes panel", cx);
         self.shown = true;
-        self.restore = window.focused(cx);
         self.ensure_fields(window, cx);
         self.focus_in(window, cx);
         self.watch(window, cx);
@@ -215,14 +226,14 @@ impl Notes {
         self.watch = None;
         self.gone = None;
         self.greeted = false;
-        if let Some(handle) = self.restore.take().filter(|_| had) {
-            window.focus(&handle, cx);
+        if had {
+            cx.emit(Closed);
         }
         cx.notify();
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let alone = self.list.as_ref().is_none_or(|l| {
+        let alone = self.shelf(cx).is_none_or(|l| {
             let theirs = l.manager.as_ref().map_or(0, |m| m.notes.len());
             l.notes.is_empty() && theirs == 0
         });
@@ -356,13 +367,44 @@ impl Notes {
         };
         self.trouble = None;
         let first = !std::mem::replace(&mut self.greeted, true);
-        let empty = list.notes.is_empty();
         self.follow(&list, window, cx);
         self.list = Some(list);
+        let empty = self.shelf(cx).is_none_or(|l| l.notes.is_empty());
         // A chat without a note opens on a new one: it is made with its first letter.
         if first && empty && !self.all && self.note.is_none() {
             self.start(None, window, cx);
         }
+    }
+
+    /// The list on show, with the notes that were made here and are not at the daemon yet. Without an
+    /// answer from it, those alone.
+    pub(super) fn shelf(&self, cx: &Context<Self>) -> Option<List> {
+        let mut list = match &self.list {
+            Some(list) => list.clone(),
+            None => {
+                self.trouble.as_ref()?;
+                List {
+                    scope: self.place().key(),
+                    ..List::default()
+                }
+            }
+        };
+        // What a search finds, the daemon says.
+        if !self.searched(cx).is_empty() {
+            return Some(list);
+        }
+        for (id, d) in self.out.unmade() {
+            if !self.doomed.contains(id) && list.head(id).is_none() {
+                list.put(Head {
+                    id: id.clone(),
+                    scope: d.to.key(),
+                    title: super::text::title(&d.text),
+                    snippet: super::text::snippet(&d.text),
+                    ..Head::default()
+                });
+            }
+        }
+        Some(list)
     }
 
     /// Whether the note on show is another one by now.
@@ -434,9 +476,16 @@ impl Notes {
         }
         open.base = Some(Base::of(&note));
         if let Some(editor) = &self.editor {
-            editor.update(cx, |e, cx| match first {
-                true => e.open(&note.body, cx),
-                false => e.take(&note.body, cx),
+            editor.update(cx, |e, cx| {
+                if !first {
+                    return e.take(&note.body, cx);
+                }
+                // Typed while the text was on its way: the caret stands at its end, so there it goes.
+                let early = e.text().to_owned();
+                e.open(&note.body, cx);
+                if !early.is_empty() {
+                    e.add(&early, cx);
+                }
             });
         }
         if first {
@@ -540,6 +589,9 @@ impl Notes {
         let text = editor.read(cx).text();
         self.out
             .write(&open.id, &open.to, open.local, open.base.as_ref(), text);
+        // At once, not with the pause: a window that is closed takes the panel with it before anything
+        // is asked to save.
+        self.keep();
         self.pause = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(PAUSE).await;
             this.update_in(cx, |t, window, cx| t.flush(window, cx)).ok();

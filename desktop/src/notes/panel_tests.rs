@@ -16,6 +16,8 @@ struct Box_ {
     calls: Vec<String>,
     /// Nothing gets through.
     away: bool,
+    /// A note's text is asked for and does not come.
+    slow: bool,
     manager: Option<&'static str>,
 }
 
@@ -76,6 +78,7 @@ impl Box_ {
                         "manager": theirs.map(|m| json!({"scope": m, "notes": self.shelf(|s| s == m)}))})
                 }
             }
+            "GET" if self.slow => return None,
             "GET" => json!({ "note": self.note(&id) }),
             "POST" if at.ends_with("/restore") => {
                 self.notes.get_mut(&id).unwrap().3 = false;
@@ -145,6 +148,16 @@ impl gpui::Render for Shell {
 
 impl<'a> Stage<'a> {
     fn new(cx: &'a mut TestAppContext, box_: Box_, sid: Sid) -> Self {
+        Self::over(cx, box_, sid, None)
+    }
+
+    /// With what waits kept in `file`.
+    fn over(
+        cx: &'a mut TestAppContext,
+        box_: Box_,
+        sid: Sid,
+        file: Option<std::path::PathBuf>,
+    ) -> Self {
         let box_ = Rc::new(RefCell::new(box_));
         cx.update(|cx| {
             gpui_component::init(cx);
@@ -155,7 +168,7 @@ impl<'a> Stage<'a> {
         let fake: Rc<dyn Fn(Req) -> Option<Result<Resp, String>>> =
             Rc::new(move |req| answers.borrow_mut().answer(req));
         let (shell, cx) = cx.add_window_view(|window, cx| {
-            Shell(cx.new(|cx| Notes::new(Wire::Fake(fake), window, cx)))
+            Shell(cx.new(|cx| Notes::over(Wire::Fake(fake), file, window, cx)))
         });
         cx.simulate_resize(size(px(1000.), px(700.)));
         let notes = shell.read_with(cx, |s, _| s.0.clone());
@@ -447,4 +460,94 @@ fn another_chat_on_show_brings_its_notes_and_keeps_what_was_typed(cx: &mut TestA
     s.go(None);
     let list = s.notes.read_with(s.cx, |n, _| n.list.clone().unwrap());
     assert_eq!(list.notes.len(), 2, "with no chat on show: all of them");
+}
+
+#[gpui::test]
+fn a_window_closed_at_the_last_letter_loses_none(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("femme-notes-closed-{}", std::process::id()));
+    let file = dir.join("unsaved.json");
+    let mut s = Stage::over(cx, Box_::default(), Sid::new(), Some(file.clone()));
+    s.open();
+    s.keys("a b c");
+    // No pause, and nothing asks the panel to save.
+    s.cx.update(|window, _| window.remove_window());
+    s.cx.run_until_parked();
+    assert!(s.texts().is_empty(), "nothing was sent");
+    let back = Outbox::open(Some(file));
+    let texts: Vec<_> = back.unmade().map(|(_, d)| d.text.as_str()).collect();
+    assert_eq!(texts, ["abc"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn the_keyboard_is_given_back_only_if_the_panel_has_it(cx: &mut TestAppContext) {
+    let mut s = Stage::new(cx, Box_::default(), Sid::new());
+    let given = Rc::new(Cell::new(0));
+    let count = given.clone();
+    let _sub = s
+        .cx
+        .update(|_, cx| cx.subscribe(&s.notes, move |_, _: &Closed, _| count.set(count.get() + 1)));
+    s.open();
+    // Another chat came on show in between: who had the keyboard before does not matter.
+    s.go(Some(Place::Chat(Sid::new())));
+    s.keys("escape");
+    assert!(!s.notes.read_with(s.cx, |n, _| n.is_shown()));
+    assert_eq!(given.get(), 1);
+    s.open();
+    s.cx.update(|window, cx| window.blur(cx));
+    s.notes.update_in(s.cx, |n, window, cx| n.close(window, cx));
+    s.settle();
+    assert_eq!(given.get(), 1, "somebody else has it");
+}
+
+#[gpui::test]
+fn letters_typed_before_the_text_is_there_follow_it(cx: &mut TestAppContext) {
+    let sid = Sid::new();
+    let mut box_ = Box_ {
+        slow: true,
+        ..Box_::default()
+    };
+    box_.put("n1", &chat(sid), "T\nmilk");
+    let mut s = Stage::new(cx, box_, sid);
+    s.open();
+    s.click("note-n1");
+    s.keys("! !");
+    let v = s.box_.borrow().note("n1");
+    let note: Note = serde_json::from_value(v).unwrap();
+    s.notes
+        .update_in(s.cx, |n, window, cx| n.fetched("n1", Ok(note), window, cx));
+    s.settle();
+    assert_eq!(s.text().as_deref(), Some("T\nmilk!!"));
+    s.wait(450);
+    assert_eq!(s.texts(), ["T\nmilk!!"]);
+}
+
+#[gpui::test]
+fn a_note_the_box_does_not_have_yet_is_in_the_list(cx: &mut TestAppContext) {
+    let mut s = Stage::new(cx, Box_::default(), Sid::new());
+    s.open();
+    s.box_.borrow_mut().away = true;
+    s.keys("L i s t enter m i l k");
+    s.click("note-back");
+    let id = s.notes.read_with(s.cx, |n, _| n.out.ids().remove(0));
+    let shelf = |s: &mut Stage| -> Vec<Head> {
+        let list = s.notes.update(s.cx, |n, cx| n.shelf(cx));
+        list.unwrap().notes
+    };
+    let heads = shelf(&mut s);
+    assert_eq!(heads.len(), 1);
+    let head = (&*heads[0].id, &*heads[0].title, &*heads[0].snippet);
+    assert_eq!(head, (&*id, "List", "milk"));
+    // Without any answer at all it is there too, on its own chat only, and opens.
+    s.go(Some(Place::Chat(Sid::new())));
+    assert!(shelf(&mut s).is_empty());
+    s.go(Some(Place::Chat(s.sid)));
+    assert!(s.notes.read_with(s.cx, |n, _| n.list.is_none()));
+    s.click(Box::leak(format!("note-{id}").into_boxed_str()));
+    assert_eq!(s.text().as_deref(), Some("List\nmilk"));
+    s.click("note-back");
+    s.box_.borrow_mut().away = false;
+    s.wait(8100);
+    assert_eq!(s.texts(), ["List\nmilk"]);
+    assert_eq!(shelf(&mut s).len(), 1, "and once only");
 }

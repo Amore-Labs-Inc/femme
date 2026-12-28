@@ -346,8 +346,10 @@ Keep it current: when your module's public API changes, edit your section in the
     links show only while the caret is in them. A click on a link opens it; an address pasted over words
     links them. Undo is mod+z, redo mod+shift+z.
   - Every change is saved as the typing pauses, and what the phone or another desktop writes comes in while
-    the note is open. With the box away the note says `kept here, not sent yet`; what was typed is
-    kept in `~/.local/state/femme/notes-unsaved.json`, over a restart too, and is sent when the box is back.
+    the note is open. Until the box has it, what was typed is kept in
+    `~/.local/state/femme/notes-unsaved.json`, written with every letter, over a restart too. With the box
+    away the note says `kept here, not sent yet`, and one the box does not have yet stands in the list with
+    `not sent yet`. A file that does not read is put aside as `notes-unsaved.bad-<time>.json`.
   - `delete` takes the note away and the list offers `bring it back`.
 - **Team board**: the `▤` button under diffs' opens the team's task board (`app/tasks.rs`, its
   rules in `app/tasks/model.rs`) in a panel of the same kind, 430 px wide and the height of the
