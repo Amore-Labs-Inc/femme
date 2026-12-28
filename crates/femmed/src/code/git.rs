@@ -2,6 +2,8 @@
 //! own configuration names is started: the panel opens repositories an agent only unpacked. Its lists are read NUL-separated: a name may hold anything else.
 
 use std::collections::HashSet;
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -67,15 +69,20 @@ pub(super) async fn run(root: &Path, args: &[&str], input: &[u8]) -> Said<Out> {
 /// The settings that switch off every filter a repository's own configuration sets, from
 /// `config -z --show-scope --name-only`. The user's own filters stay: without git-lfs every file it
 /// keeps would look changed.
-fn without_filters(out: &[u8]) -> Vec<(String, &'static str)> {
-    let words: Vec<_> = out
-        .split(|b| *b == 0)
-        .map(String::from_utf8_lossy)
-        .collect();
-    let mut names: Vec<&str> = words
+///
+/// The names stay the bytes they are: git takes any, and one that came back changed would switch off
+/// another filter than the one that runs.
+fn without_filters(out: &[u8]) -> Vec<(OsString, &'static str)> {
+    let words: Vec<&[u8]> = out.split(|b| *b == 0).collect();
+    let name = |key: &'_ [u8]| {
+        let rest = key.strip_prefix(b"filter.")?;
+        let end = rest.iter().rposition(|b| *b == b'.')?;
+        Some(rest[..end].to_vec())
+    };
+    let mut names: Vec<Vec<u8>> = words
         .chunks_exact(2)
-        .filter(|w| matches!(&*w[0], "local" | "worktree"))
-        .filter_map(|w| Some(w[1].strip_prefix("filter.")?.rsplit_once('.')?.0))
+        .filter(|w| matches!(w[0], b"local" | b"worktree"))
+        .filter_map(|w| name(w[1]))
         .collect();
     names.sort_unstable();
     names.dedup();
@@ -85,8 +92,13 @@ fn without_filters(out: &[u8]) -> Vec<(String, &'static str)> {
         ("process", ""),
         ("required", "false"),
     ];
-    let off = |n: &&str| OFF.map(|(key, v)| (format!("filter.{n}.{key}"), v));
-    names.iter().flat_map(off).collect()
+    let off = |name: Vec<u8>| {
+        OFF.map(|(key, value)| {
+            let key = [b"filter.", &name[..], b".", key.as_bytes()].concat();
+            (OsString::from_vec(key), value)
+        })
+    };
+    names.into_iter().flat_map(off).collect()
 }
 
 /// Ends git and whatever it started, unless it ended by itself.
@@ -101,7 +113,7 @@ impl Drop for Group {
 }
 
 /// `set`: settings that go before all others. By the environment: a name may hold a `=`.
-async fn start(root: &Path, args: &[&str], input: &[u8], set: &[(String, &str)]) -> Said<Out> {
+async fn start(root: &Path, args: &[&str], input: &[u8], set: &[(OsString, &str)]) -> Said<Out> {
     let mut cmd = Command::new("git");
     cmd.args(PLAIN);
     // that one takes names only, and refuses to be told so

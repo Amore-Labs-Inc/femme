@@ -435,11 +435,9 @@ async fn a_repositorys_own_filters_are_not_run() {
     let b = Box::new();
     let r = b.repo("r");
     let ran = b.home.join("ran");
-    r.write(
-        ".gitattributes",
-        "*.txt filter=evil\n*.md filter=a=b.c\n*.rs filter=long\n",
-    );
-    for path in ["a.txt", "b.md", "c.rs"] {
+    let attributes = b"*.txt filter=evil\n*.md filter=a=b.c\n*.rs filter=long\n*.go filter=\xff\n";
+    std::fs::write(r.at(".gitattributes"), attributes).unwrap();
+    for path in ["a.txt", "b.md", "c.rs", "d.go"] {
         r.write(path, "one\n");
     }
     let head = r.commit("first");
@@ -454,7 +452,12 @@ async fn a_repositorys_own_filters_are_not_run() {
     ] {
         r.git(&["config", key, v]);
     }
-    for path in ["a.txt", "b.md", "c.rs"] {
+    // a name that is no text: git runs it all the same, so it must not come back as another one
+    let name = b"\n[filter \"\xff\"]\n\tclean = \"";
+    let mut config = std::fs::read(r.at(".git/config")).unwrap();
+    config.extend([name, evil.as_bytes(), b"\"\n"].concat());
+    std::fs::write(r.at(".git/config"), config).unwrap();
+    for path in ["a.txt", "b.md", "c.rs", "d.go"] {
         r.write(path, "two\n");
     }
     let sid = b.chat("reader", &r.0, None).to_string();
@@ -464,7 +467,10 @@ async fn a_repositorys_own_filters_are_not_run() {
         b.good("changes", &[root, ("range", range)]).await;
     }
     let v = b.good("changes", &[root, ("range", "uncommitted")]).await;
-    assert_eq!(told(&v), ["M a.txt 1 1", "M b.md 1 1", "M c.rs 1 1"]);
+    assert_eq!(
+        told(&v),
+        ["M a.txt 1 1", "M b.md 1 1", "M c.rs 1 1", "M d.go 1 1"]
+    );
     let file = [root, ("path", "a.txt"), ("from", &head), ("to", "work")];
     b.good("file", &file).await;
     b.good("log", &[root, ("path", "a.txt")]).await;
