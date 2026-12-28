@@ -19,7 +19,11 @@ pub(super) fn is_secret(path: &str) -> bool {
     let env = name.strip_prefix(".env");
     let env = env.filter(|rest| !rest.starts_with(|c: char| c.is_alphanumeric()));
     if SAMPLES.contains(&ext)
-        || env.is_some_and(|rest| SAMPLES.contains(&&rest[rest.len().min(1)..]))
+        || env.is_some_and(|rest| {
+            let mut rest = rest.chars();
+            rest.next();
+            SAMPLES.contains(&rest.as_str())
+        })
     {
         return false;
     }

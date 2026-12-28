@@ -59,6 +59,8 @@ fn secrets_go_by_their_names() {
         ".npmrc",
         ".env-prod",
         ".env_live",
+        // a sign of three bytes after it
+        ".env→x",
         "auth.json",
         "prod-secrets.yaml",
         "app/application_default_credentials.json",
