@@ -260,7 +260,10 @@ impl Notes {
         self.watch = None;
         self.gone = None;
         self.notice = None;
-        self.old = false;
+        // The deleted ones must not stand as All Notes when it opens again.
+        if std::mem::take(&mut self.old) {
+            self.list = None;
+        }
         self.greeted = false;
         if had {
             cx.emit(Closed);
@@ -546,6 +549,11 @@ impl Notes {
                 return;
             }
         };
+        let base = open.base.as_ref().map_or(0, |b| b.rev);
+        if note.head.rev < base {
+            // An answer that was overtaken by a save.
+            return;
+        }
         if note.head.deleted.is_some() && !typed {
             self.gone = Some(Gone {
                 id: id.to_owned(),

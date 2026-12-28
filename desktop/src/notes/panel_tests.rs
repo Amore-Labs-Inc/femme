@@ -967,4 +967,30 @@ fn what_was_deleted_lately_is_in_all_notes_and_comes_back(cx: &mut TestAppContex
     let mut all = ids(&mut s);
     all.sort();
     assert_eq!(all, ["a", "b"]);
+
+    // Closed while they are on show, and opened with the box away: they are not All Notes.
+    s.box_.borrow_mut().notes.get_mut("b").unwrap().3 = true;
+    s.click("notes-old");
+    assert_eq!(ids(&mut s), ["b"]);
+    s.click("notes-button");
+    s.box_.borrow_mut().away = true;
+    s.open();
+    assert!(ids(&mut s).is_empty());
+}
+
+#[gpui::test]
+fn an_answer_that_was_overtaken_is_not_taken(cx: &mut TestAppContext) {
+    let sid = Sid::new();
+    let mut box_ = Box_::default();
+    box_.put("n1", &chat(sid), "T");
+    let mut s = Stage::new(cx, box_, sid);
+    s.open();
+    s.click("note-n1");
+    let old: Note = serde_json::from_value(s.box_.borrow().note("n1")).unwrap();
+    s.keys("!");
+    s.wait(450);
+    s.notes
+        .update_in(s.cx, |n, window, cx| n.fetched("n1", Ok(old), window, cx));
+    s.settle();
+    assert_eq!(s.text().as_deref(), Some("T!"));
 }
