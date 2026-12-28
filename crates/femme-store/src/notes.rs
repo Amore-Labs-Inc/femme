@@ -64,6 +64,13 @@ pub fn list_notes(conn: &Connection, scope: Option<&str>) -> Result<Vec<Note>> {
     all(conn, &sql, [scope], from_row)
 }
 
+/// The notes deleted at `since` (unix ms) or later, the last one first.
+pub fn deleted_notes(conn: &Connection, since: i64) -> Result<Vec<Note>> {
+    let sql =
+        format!("SELECT {COLS} FROM notes WHERE deleted >= ?1 ORDER BY deleted DESC, rev DESC");
+    all(conn, &sql, [since], from_row)
+}
+
 /// The notes changed after `since`, deleted ones too, oldest change first, and whether there are
 /// more: a page ends once it has `limit` bytes of text, and holds at least one.
 pub fn notes_since(conn: &Connection, since: u64, limit: usize) -> Result<(Vec<Note>, bool)> {

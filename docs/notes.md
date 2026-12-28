@@ -98,6 +98,7 @@ A **note** is a head with `"body"` and `"deleted"` (null, or when).
 | `GET /api/notes?chat=<sid>` | `{"v":1, "rev", "scope", "notes":[head], "manager": {"scope", "notes":[head]} or null, "scopes"}` |
 | `GET /api/notes?scope=<scope>` | the same for a scope by its key (a manager's page, with no one chat on show) |
 | `GET /api/notes?all=1` | `{"v":1, "rev", "notes":[head], "scopes"}`: every note |
+| `GET /api/notes?deleted=1` | the same for those deleted in the last 30 days, the last one first, each head with `deleted`; without those that say nothing |
 | `GET /api/notes/<id>` | `{"note"}`, a deleted one too |
 | `GET /api/notes/changes?since=<rev>` | `{"rev", "notes":[note], "more"}`: every note changed after `rev`, deleted ones too, oldest change first; `more`: ask again from this `rev` |
 | `POST /api/notes` | makes one: `{"id"?, "chat" or "scope", "body"}` → `{"note"}` |
@@ -105,15 +106,16 @@ A **note** is a head with `"body"` and `"deleted"` (null, or when).
 | `DELETE /api/notes/<id>?base_rev=<rev>` | `{"note"}`, with `deleted` set |
 | `POST /api/notes/<id>/restore` | `{"note"}`, back where it was |
 
-A list asks for one of `chat`, `scope` and `all`. An unknown chat, manager or note is a 404, a call
+A list asks for one of `chat`, `scope`, `all` and `deleted`. An unknown chat, manager or note is a 404, a call
 that makes no sense a 400. A chat's list names its own scope in `scope` (`org:<person>` for a
 manager's seat), whatever scope the older notes of a resumed conversation have.
 
-Lists are newest change first. `q=<words>` (percent-encoded) on any of the three lists keeps the
+Lists are newest change first. `q=<words>` (percent-encoded) on any of the lists keeps the
 notes with all the words, in any case, and with or without the Turkish dots and accents
 (`degisiklik` finds `Değişiklik`).
 
-A note's text is at most 256 KiB (413). Merging two long ones may go over that; nothing is cut.
+A note's text is at most 256 KiB (413). Merging two long ones may go over that; nothing is cut. Its lines
+end in `\n`: the daemon makes that of `\r\n` and `\r`, in `body` and in `base`.
 
 ### Staying the same everywhere
 
@@ -156,8 +158,8 @@ A save to a deleted note with something new in it brings it back: somebody was s
 is a 409 with the note, which stays: it says something the user has not seen. Without `base_rev` it
 is deleted as it is. Deleting one that is deleted answers with it.
 
-Deleting only marks: the text stays in `femme.db`, and `restore` brings it back. Retention does not
-touch notes.
+Deleting only marks: the text stays in `femme.db`, and `restore` brings it back. After 30 days a deleted
+note is no longer listed, and still there. Retention does not touch notes.
 
 No call under `/api/notes` is remembered by its op id: each is safe to send again.
 

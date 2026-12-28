@@ -35,6 +35,8 @@ const PREFIX: &str = "/api/notes";
 const TEXT_MAX: usize = 256 << 10;
 /// How much text one page of `changes` has.
 const PAGE_MAX: usize = 512 << 10;
+/// How long a deleted note is listed. Its text stays after that too.
+const DELETED_FOR_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const CHAT: &str = "chat:";
 const ORG: &str = "org:";
 
@@ -265,14 +267,16 @@ fn of_scope(d: &Daemon, key: &str) -> Result<Whose, (u16, Value)> {
     })
 }
 
-/// The three lists.
+/// The lists.
 fn lists(d: &Daemon, query: &Query) -> Said {
+    let deleted = query.get("deleted").is_some();
     let words = Words::of(query.get("q").unwrap_or_default());
     let whose = match (query.get("chat"), query.get("scope"), query.get("all")) {
         (Some(sid), None, None) => Some(of_chat(d, sid_of(sid)?)?),
         (None, Some(key), None) => Some(of_scope(d, key)?),
-        (None, None, Some(_)) => None,
-        _ => return no(400, "one of chat, scope and all"),
+        (None, None, Some(_)) if !deleted => None,
+        (None, None, None) if deleted => None,
+        _ => return no(400, "one of chat, scope, all and deleted"),
     };
     let managers = d.org.read(|st| {
         let title = |p: &crate::org::Person| (format!("{ORG}{}", p.id), p.title.clone());
@@ -291,6 +295,17 @@ fn lists(d: &Daemon, query: &Query) -> Said {
         };
         let mut out = json!({ "v": 1, "rev": rows::newest_rev(c)? });
         match &whose {
+            None if deleted => {
+                let since = femme_store::now_ms() - DELETED_FOR_MS;
+                let mut gone = rows::deleted_notes(c, since)?;
+                // one that was emptied has nothing to bring back
+                gone.retain(|n| !n.body.trim().is_empty() && words.are_in(n));
+                let mut shown = heads(&gone);
+                for (head, note) in shown.iter_mut().zip(&gone) {
+                    head["deleted"] = json!(note.deleted);
+                }
+                out["notes"] = shown.into();
+            }
             None => out["notes"] = heads(&of(None)?).into(),
             Some(w) => {
                 let mut own = of(Some(&w.scope))?;
@@ -337,12 +352,13 @@ fn one(d: &Daemon, id: &str) -> Said {
     }
 }
 
-/// `name` of a body, a text of `max` bytes at most.
-fn text<'a>(v: &'a Value, name: &str, max: usize) -> Result<&'a str, (u16, Value)> {
+/// `name` of a body, a text of `max` bytes at most, its lines ending in `\n` alone: were a `\r` kept, an
+/// app that drops it would change every line with its first letter, and a merge would double them.
+fn text(v: &Value, name: &str, max: usize) -> Result<String, (u16, Value)> {
     match v[name].as_str() {
         None => no(400, &format!("{name} is missing")),
         Some(s) if s.len() > max => no(413, "a note has at most 256 KiB of text"),
-        Some(s) => Ok(s),
+        Some(s) => Ok(s.replace("\r\n", "\n").replace('\r', "\n")),
     }
 }
 
@@ -372,7 +388,7 @@ fn create(d: &Daemon, v: &Value) -> Said {
     };
     changed(d, |tx| match rows::get_note(tx, &id)? {
         Some(note) => Ok(note),
-        None => tx.note_create(&id, &whose.scope, body),
+        None => tx.note_create(&id, &whose.scope, &body),
     })
     .map(|note| json!({ "note": list::whole(&note) }))
 }
@@ -411,15 +427,15 @@ fn save(d: &Daemon, id: &str, v: &Value) -> Said {
             return Ok(now);
         }
         if now.rev == base_rev {
-            return tx.note_save(id, body);
+            return tx.note_save(id, &body);
         }
-        let Some(base) = base else {
+        let Some(base) = &base else {
             refused = true;
             return Ok(now);
         };
-        let merged = merge::merge(base, body, &now.body);
+        let merged = merge::merge(base, &body, &now.body);
         // nothing of it is new to a note that is there
-        if merged == now.body && (now.deleted.is_none() || body == base) {
+        if merged == now.body && (now.deleted.is_none() || body == *base) {
             return Ok(now);
         }
         tx.note_save(id, &merged)

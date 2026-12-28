@@ -485,3 +485,60 @@ fn only_its_own_paths_are_the_notes_and_a_save_is_no_use() {
     assert_eq!(feature("GET", "/api/notes"), None);
     assert_eq!(decoded("a%20b+c%C5%9f%2"), "a b cş%2");
 }
+
+#[tokio::test]
+async fn a_line_ends_one_way_whoever_wrote_it() {
+    let b = Box::new();
+    let made = b.make(A, ("scope", "org:desk"), "T\r\none\rtwo\r\n").await;
+    assert_eq!(made["body"], "T\none\ntwo\n");
+    // the base too: what was not typed is no change, and a merge doubles nothing
+    let (_, v) = b.save(A, "T\none\ntwo\nmore", &made, None).await;
+    let theirs = "T\r\none!\r\ntwo\r\n";
+    let (_, v) = match v["note"]["rev"] != made["rev"] {
+        true => b.save(A, theirs, &made, Some("T\r\none\r\ntwo\r\n")).await,
+        false => panic!("{v}"),
+    };
+    assert_eq!(v["note"]["body"], "T\none!\ntwo\nmore");
+}
+
+#[tokio::test]
+async fn what_was_deleted_lately_is_listed_and_older_ones_are_only_kept() {
+    let b = Box::new();
+    let old = "01KD0000000000000000000003";
+    let empty = "01KD0000000000000000000004";
+    b.make(A, ("scope", "org:desk"), "Launch\nask Dora").await;
+    b.make(B, ("scope", "org:femme"), "Packing").await;
+    b.make(old, ("scope", "org:desk"), "Old").await;
+    b.make(empty, ("scope", "org:desk"), " \n").await;
+    assert_eq!(b.get("?deleted=1").await["notes"], json!([]));
+    for id in [B, A, old, empty] {
+        b.ask("DELETE", &format!("/{id}"), Value::Null).await;
+    }
+    let at = femme_store::now_ms() - DELETED_FOR_MS;
+    b.d.store
+        .write(|tx| {
+            let sql = "UPDATE notes SET deleted = ?2 WHERE id = ?1";
+            tx.execute(sql, rusqlite::params![old, at - 60_000])?;
+            Ok(tx.execute(sql, rusqlite::params![B, at + 60_000])?)
+        })
+        .unwrap();
+    let v = b.get("?deleted=1").await;
+    assert_eq!(titles(&v["notes"]), ["Launch", "Packing"]);
+    assert!(v["notes"][0]["deleted"].is_i64() && v["rev"].is_u64());
+    assert_eq!(v["scopes"]["org:femme"]["title"], "FEMME");
+    assert_eq!(
+        titles(&b.get("?deleted=1&q=dora").await["notes"]),
+        ["Launch"]
+    );
+    assert_eq!(
+        b.get(&format!("/{old}")).await["note"]["body"],
+        "Old",
+        "kept"
+    );
+
+    b.ask("POST", &format!("/{A}/restore"), Value::Null).await;
+    assert_eq!(titles(&b.get("?deleted=1").await["notes"]), ["Packing"]);
+    assert_eq!(titles(&b.get("?all=1").await["notes"]), ["Launch"]);
+    let (status, _) = b.ask("GET", "?all=1&deleted=1", Value::Null).await;
+    assert_eq!(status, 400);
+}
