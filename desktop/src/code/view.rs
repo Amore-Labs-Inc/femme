@@ -127,14 +127,16 @@ impl Panel {
                     .child(words),
             );
         }
-        if self.repos.len() > 1 {
+        // Also when the one on show is none of them: the way back to those.
+        let other = |r: &Repo| self.repo.as_ref().is_some_and(|now| now.root != r.root);
+        if self.repos.iter().any(other) {
             let n = self.repos.len();
             head = head.child(
                 self.dropdown(
                     tip(
                         tab(
                             "code-repos",
-                            format!("{n} repos"),
+                            format!("{n} repo{}", if n == 1 { "" } else { "s" }),
                             self.menu == Some(Menu::Repos),
                         )
                         .child(icon(Glyph::Down)),

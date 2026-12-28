@@ -334,11 +334,14 @@ impl Panel {
                     Err(why) => return p.fail(why),
                 }
                 p.error = None;
-                let kept = p.repo.as_ref().map(|r| r.root.clone());
-                let same = p.repos.iter().find(|r| Some(&r.root) == kept.as_ref());
-                if let Some(repo) = same.or(p.repos.first()).cloned() {
-                    p.repo = Some(repo);
-                }
+                // The one on show stays, also when the list does not have it (a link named it):
+                // another one's file by the same name would pass for it.
+                let kept = p.repo.as_ref();
+                let same = p
+                    .repos
+                    .iter()
+                    .find(|r| kept.is_some_and(|k| k.root == r.root));
+                p.repo = same.or(kept).or(p.repos.first()).cloned();
                 // A link opened something meanwhile: that is what the user wants to see.
                 if p.led {
                     return;

@@ -28,6 +28,8 @@ struct Disk {
     watches: usize,
     restores: Vec<Value>,
     refuse: Option<(u16, &'static str)>,
+    /// What `find` finds instead of `a.rs`.
+    finds: Option<Value>,
 }
 
 impl Disk {
@@ -77,6 +79,7 @@ impl Disk {
             }
             "file" => json!({ "old": side(q["from"]), "new": side(q["to"]) }),
             "log" => json!({ "commits": [commit] }),
+            "find" if self.finds.is_some() => self.finds.clone().unwrap(),
             "find" => json!({ "kind": "file", "root": "/w/shop", "path": "a.rs", "line": 30 }),
             "restore" => {
                 if let Some((status, why)) = self.refuse {
@@ -438,4 +441,18 @@ fn a_clicked_word_opens_its_file_at_the_line(cx: &mut TestAppContext) {
         p.rows.iter().any(is)
     });
     assert!(there);
+}
+
+#[gpui::test]
+fn a_repository_the_list_does_not_have_stays_on_show(cx: &mut TestAppContext) {
+    let mut s = stage(cx, &text(&changed(80, 40)));
+    s.on(true);
+    s.disk.borrow_mut().finds =
+        Some(json!({ "kind": "file", "root": "/w/other", "path": "a.rs", "line": null }));
+    s.panel.update(s.cx, |p, cx| p.find("a.rs", cx));
+    s.cx.run_until_parked();
+    s.on(false);
+    s.on(true);
+    let on_show = s.see(|p| (p.repo.clone().unwrap().root, p.path.clone().unwrap()));
+    assert_eq!(on_show, ("/w/other".into(), "a.rs".into()));
 }
