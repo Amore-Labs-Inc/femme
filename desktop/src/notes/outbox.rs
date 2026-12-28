@@ -41,6 +41,10 @@ pub struct Draft {
     /// What was sent since `base`: the daemon may have any of it.
     #[serde(default)]
     tried: Vec<String>,
+    /// While `text` says nothing: what it said last. An emptied note is not saved over its words: it waits
+    /// until it is left, and then goes with them.
+    #[serde(default)]
+    words: Option<String>,
     /// Binned: once the daemon has the text, so that it can be brought back, the note is deleted.
     #[serde(default)]
     bin: bool,
@@ -58,6 +62,19 @@ pub struct Draft {
 }
 
 impl Draft {
+    /// Emptied, and still open.
+    fn is_emptied(&self) -> bool {
+        self.words.is_some()
+    }
+
+    fn bin(&mut self) {
+        if let Some(words) = self.words.take() {
+            self.text = words;
+            self.refused = false;
+        }
+        self.bin = true;
+    }
+
     fn is_given_up(&self) -> bool {
         self.bin && self.refused
     }
@@ -114,6 +131,10 @@ impl Outbox {
                 Ok(mut d) => {
                     // A call may have been on its way when the app ended: look before saving over it.
                     d.unsure |= !d.tried.is_empty();
+                    // Whoever closes the window over an emptied note has left it.
+                    if d.is_emptied() {
+                        d.bin();
+                    }
                     drafts.insert(id, d);
                 }
                 Err(_) => whole = false,
@@ -159,9 +180,10 @@ impl Outbox {
         let d = self.drafts.entry(id.to_owned()).or_insert_with(|| Draft {
             to: to.clone(),
             local,
-            text: String::new(),
+            text: base.map_or(String::new(), |b| b.text.clone()),
             base: base.cloned(),
             tried: Vec::new(),
+            words: None,
             bin: false,
             held: false,
             unsure: false,
@@ -169,6 +191,11 @@ impl Outbox {
             refused: false,
         });
         d.bin = false;
+        if !is_blank(text) {
+            d.words = None;
+        } else if !is_blank(&d.text) {
+            d.words = Some(std::mem::take(&mut d.text));
+        }
         d.text = text.to_owned();
         d.refused = false;
         // With a base the caller has not heard of there is one more call to make: its answer says it.
@@ -176,7 +203,7 @@ impl Outbox {
         let nothing_new = match &d.base {
             Some(base) => base.text == text,
             // A note nobody wrote anything in is none.
-            None => text.trim().is_empty(),
+            None => is_blank(text) && !d.is_emptied(),
         };
         if settled && nothing_new {
             self.drafts.remove(id);
@@ -185,8 +212,12 @@ impl Outbox {
 
     /// Bins `id` with what waits for it. `false`: nothing does.
     pub fn bin(&mut self, id: &str) -> bool {
-        let d = self.drafts.get_mut(id);
-        d.map(|d| d.bin = true).is_some()
+        self.drafts.get_mut(id).map(Draft::bin).is_some()
+    }
+
+    /// What `id` said before it was emptied.
+    pub fn words(&self, id: &str) -> Option<&str> {
+        self.drafts.get(id)?.words.as_deref()
     }
 
     /// A binned note whose words the daemon refuses: there is nothing to wait for. Its rev there, if it has
@@ -223,7 +254,7 @@ impl Outbox {
     /// The next call for `id`, unless one is on its way.
     pub fn next(&mut self, id: &str) -> Option<Req> {
         let d = self.drafts.get_mut(id)?;
-        if d.sending.is_some() || d.refused || d.held {
+        if d.sending.is_some() || d.refused || d.held || d.is_emptied() {
             return None;
         }
         if d.unsure && d.base.is_some() {
@@ -332,6 +363,10 @@ impl Outbox {
         write_private(&tmp, &serde_json::to_vec(&drafts)?)?;
         std::fs::rename(tmp, file)
     }
+}
+
+fn is_blank(text: &str) -> bool {
+    text.trim().is_empty()
 }
 
 /// A file only the user reads.

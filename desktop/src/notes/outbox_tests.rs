@@ -143,6 +143,11 @@ fn a_bad_line_neither_loses_nor_doubles_a_word() {
         let mut base: Option<Base> = None;
         for step in 0..60 {
             let calm = step >= 45;
+            // an emptied note is not sent: that is another test's
+            if step == 45 && text.is_empty() {
+                text.push('z');
+                out.write("n", &to(), false, base.as_ref(), &text);
+            }
             if !calm && roll(2) == 0 {
                 if roll(4) == 0 {
                     text.pop();
@@ -280,6 +285,53 @@ fn a_binned_note_goes_once_its_words_are_there_and_only_if_they_are_all() {
         }
         assert_eq!(out.binned().count(), 0);
     }
+}
+
+#[test]
+fn an_emptied_note_waits_and_goes_with_its_last_words() {
+    let dir = Dir::new("emptied");
+    let base = |text: &str, rev| Base {
+        text: text.into(),
+        rev,
+    };
+    let mut box_ = Fake::default();
+    box_.store("T\nall of it");
+    let mut out = Outbox::open(Some(dir.file()));
+    out.write("n", &to(), false, Some(&base("T\nall of it", 1)), " \n");
+    assert_eq!(out.words("n"), Some("T\nall of it"));
+    assert_eq!(out.next("n"), None, "not saved over its words");
+    // Undone: nothing was.
+    out.write(
+        "n",
+        &to(),
+        false,
+        Some(&base("T\nall of it", 1)),
+        "T\nall of it",
+    );
+    assert!(out.ids().is_empty());
+
+    // More typed, not sent yet, then emptied, and the app is gone: left is left.
+    out.write(
+        "n",
+        &to(),
+        false,
+        Some(&base("T\nall of it", 1)),
+        "T\nall of it and more",
+    );
+    out.write("n", &to(), false, Some(&base("T\nall of it", 1)), "");
+    out.keep().unwrap();
+    let mut out = Outbox::open(Some(dir.file()));
+    assert_eq!(out.binned().count(), 1);
+    let req = out.next("n").unwrap();
+    let came = out.answered("n", box_.answer(req));
+    assert!(matches!(came, Came::Bin(note, _) if note.body == "T\nall of it and more"));
+
+    // One the daemon never had, written with the box away.
+    out.write("m", &to(), false, None, "a whole page");
+    out.write("m", &to(), false, None, "");
+    assert_eq!(out.next("m"), None);
+    assert!(out.bin("m"));
+    assert_eq!(out.get("m").unwrap().text, "a whole page");
 }
 
 /// The app ended with a save on its way, and the line was typed over since.

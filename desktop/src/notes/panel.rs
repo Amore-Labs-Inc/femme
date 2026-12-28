@@ -665,7 +665,17 @@ impl Notes {
         let known = |o: &Open| o.base.is_some() || self.out.get(&o.id).is_some();
         let empty = self.note.as_ref().is_some_and(|o| known(o) && !o.loading) && self.is_blank(cx);
         match self.note.take_if(|_| empty) {
-            Some(open) => self.drop_note(open, window, cx),
+            Some(open) => {
+                if let Some(words) = self.out.words(&open.id) {
+                    self.gone = Some(Gone {
+                        id: open.id.clone(),
+                        title: super::text::title(words),
+                        local: open.local,
+                        elsewhere: false,
+                    });
+                }
+                self.drop_note(open, window, cx)
+            }
             None => self.leave_as_is(window, cx),
         }
     }
@@ -691,6 +701,9 @@ impl Notes {
         let Some(open) = self.note.take() else { return };
         if let Some(early) = &open.early {
             self.out.hold(early, false);
+            if self.out.words(early).is_some() {
+                self.out.bin(early);
+            }
         }
         self.flush(window, cx);
     }
@@ -901,7 +914,8 @@ impl Notes {
         self.finish(window, cx);
         let Some(open) = self.note.take() else { return };
         let text = self.editor.as_ref().map(|e| e.read(cx).text().to_owned());
-        let title = super::text::title(&text.unwrap_or_default());
+        let words = self.out.words(&open.id).map(str::to_owned).or(text);
+        let title = super::text::title(&words.unwrap_or_default());
         if open.base.is_some() || self.out.get(&open.id).is_some() {
             self.gone = Some(Gone {
                 id: open.id.clone(),
@@ -1034,9 +1048,9 @@ impl Notes {
         cx.notify();
     }
 
-    /// Whether something typed is not at the daemon.
+    /// Whether something typed is on its way to the daemon.
     pub(super) fn waits(&self, id: &str) -> bool {
-        self.out.get(id).is_some()
+        self.out.get(id).is_some() && self.out.words(id).is_none()
     }
 
     /// To the chat the note on show belongs to.

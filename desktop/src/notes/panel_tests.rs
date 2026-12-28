@@ -447,9 +447,44 @@ fn a_deleted_note_goes_with_its_last_letters_and_comes_back(cx: &mut TestAppCont
     );
     // Emptied and left, it goes by itself.
     s.keys("ctrl-a backspace");
+    s.wait(5000);
+    assert_eq!(s.texts(), ["abc"], "while it is open its words are kept");
+    s.keys("ctrl-z");
+    assert_eq!(s.text().as_deref(), Some("abc"));
+    s.keys("ctrl-a backspace");
     s.click("note-back");
     s.wait(450);
     assert!(s.texts().is_empty());
+    // It says so, and the last words are there to come back, from the line as from the list.
+    s.click("notes-undo");
+    assert_eq!(s.text().as_deref(), Some("abc"));
+    s.keys("ctrl-a backspace");
+    s.click("note-back");
+    s.wait(450);
+    s.click("notes-tab-true");
+    s.click("notes-old");
+    let id = s.box_.borrow().notes.keys().next().unwrap().clone();
+    s.click(Box::leak(format!("restore-{id}").into_boxed_str()));
+    assert_eq!(s.text().as_deref(), Some("abc"));
+    assert_eq!(s.texts(), ["abc"]);
+}
+
+/// Everything selected and deleted with the box away, in a note it never had.
+#[gpui::test]
+fn a_note_emptied_with_the_box_away_is_not_lost(cx: &mut TestAppContext) {
+    let mut s = Stage::new(cx, Box_::default(), Sid::new());
+    s.open();
+    s.box_.borrow_mut().away = true;
+    s.keys("p a g e");
+    s.wait(450);
+    s.keys("ctrl-a backspace");
+    s.click("notes-button");
+    s.box_.borrow_mut().away = false;
+    s.wait(8100);
+    assert!(s.texts().is_empty());
+    let box_ = s.box_.borrow();
+    let all: Vec<_> = box_.notes.values().map(|n| (n.1.as_str(), n.3)).collect();
+    assert_eq!(all, [("page", true)]);
 }
 
 #[gpui::test]
