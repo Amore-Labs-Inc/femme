@@ -33,10 +33,9 @@ const AGAIN_MAX: Duration = Duration::from_secs(60);
 /// How long a list stands before the daemon is asked to hold the next one. A request it holds cannot be
 /// taken back, and a connection has 64: going through chats or typing a search must not leave one each.
 const REST: Duration = Duration::from_secs(1);
-/// How long a search waits for the next letter.
 /// How long the list says that a text was put away.
 const SAID: Duration = Duration::from_secs(8);
-
+/// How long a search waits for the next letter.
 const SEARCH: Duration = Duration::from_millis(150);
 
 const CHANGED: &str = "not deleted: it was changed on another device just now";
@@ -1068,6 +1067,11 @@ impl Notes {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.out.is_put_away(id) {
+            // The box has it, though the answer was lost: asked again it would be deleted again.
+            self.out.forget(id);
+            self.keep();
+        }
         let sent = self.send(model::restore(id), local, cx);
         cx.spawn_in(window, async move |this, cx| {
             let answer = model::note_of(sent.await);

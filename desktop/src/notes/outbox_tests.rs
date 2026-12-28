@@ -549,9 +549,20 @@ fn a_text_typed_over_whole_is_put_away_once_the_note_is_left() {
     assert!(!out.left("n"));
     assert_eq!(put_away(&out).len(), 1);
 
-    // A line of it is back, under another mark; a text that says little; the note emptied.
+    // A new text under the same title: the old one is not back with that.
+    for (old, new) in [
+        (&*base.text, "List\neggs\nflour"),
+        ("List\nmilk", "List\neggs"),
+    ] {
+        let mut out = Outbox::default();
+        over(&mut out, "a", &base, old, new);
+        assert!(out.left("n"));
+        assert_eq!(put_away(&out), [old]);
+    }
+
+    // Most of it is back, under another mark; a text that says little; the note emptied.
     for (old, last) in [
-        (&*base.text, "- [ ] milk\nnew"),
+        (&*base.text, "- [ ] milk\nbread\nnew"),
         ("ab", "x"),
         (&base.text, ""),
     ] {
@@ -576,7 +587,7 @@ fn a_text_typed_over_is_put_away_though_the_window_was_closed() {
     out.keep().unwrap();
     let mut again = Outbox::open(Some(dir.file()));
     assert!(again.next("a").is_some());
-    out.write("n", &to(), false, Some(&base), "x\nmilk");
+    out.write("n", &to(), false, Some(&base), "x\nList\nmilk");
     out.keep().unwrap();
     assert!(Outbox::open(Some(dir.file())).get("a").is_none());
 }

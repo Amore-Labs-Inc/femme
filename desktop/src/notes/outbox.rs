@@ -4,7 +4,7 @@
 //! Every change goes in here first and leaves when the daemon has it. The file keeps it over a crash, a quit
 //! and a box that is away, so nothing typed depends on a connection.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use femme_proto::rpc::Req;
@@ -52,7 +52,7 @@ pub struct Draft {
     /// that note is left.
     #[serde(default)]
     over: Option<String>,
-    /// Some of that text stands in the note again: then there is nothing to put away.
+    /// Most of that text stands in the note again: then there is nothing to put away.
     #[serde(default)]
     back: bool,
     /// Not to be sent for now.
@@ -229,7 +229,7 @@ impl Outbox {
     /// Note `id` reads `text` now.
     pub fn write(&mut self, id: &str, to: &To, local: bool, base: Option<&Base>, text: &str) {
         if let Some(d) = self.away(id).and_then(|away| self.drafts.get_mut(&away)) {
-            d.back = shares_a_line(&d.text, text);
+            d.back = has_most(text, &d.text);
         }
         let passed = self.passed.take();
         let passed = passed.filter(|(of, over, _)| of == id && Some(over) == base);
@@ -269,7 +269,7 @@ impl Outbox {
     }
 
     /// One edit of note `id` put `text` in place of all of `old`, which `new` will have. The first such
-    /// text counts, for as long as the note is open and has none of it again.
+    /// text counts, for as long as the note is open and does not have most of it again.
     pub fn typed_over(
         &mut self,
         id: &str,
@@ -283,7 +283,7 @@ impl Outbox {
             return;
         }
         let d = Draft {
-            back: shares_a_line(&old, text),
+            back: has_most(text, &old),
             bin: true,
             over: Some(id.to_owned()),
             held: true,
@@ -493,9 +493,10 @@ fn says_little(text: &str) -> bool {
     said(text).iter().map(|w| w.chars().count()).sum::<usize>() <= 2
 }
 
-fn shares_a_line(old: &str, new: &str) -> bool {
-    let new = said(new);
-    said(old).iter().any(|line| new.contains(line))
+/// Whether most of the lines of `old` stand in `new`. One alone may be the title both have.
+fn has_most(new: &str, old: &str) -> bool {
+    let (new, old): (HashSet<_>, _) = (said(new).into_iter().collect(), said(old));
+    2 * old.iter().filter(|line| new.contains(*line)).count() > old.len()
 }
 
 fn is_blank(text: &str) -> bool {

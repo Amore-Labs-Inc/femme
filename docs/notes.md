@@ -167,8 +167,8 @@ by then, and that is all it had. A new note the box never had goes without a tra
 than two letters, the marks of a list aside.
 
 A text that was typed over whole (all of it selected, then a letter, or a paste) is not lost either. When one
-edit has put something else in place of the whole text, and none of its lines is in the note when that is
-left (or the app ends), the app makes a new note with the text it had before that edit, in the same place and
+edit has put something else in place of the whole text, and not most of its lines are in the note when that
+is left (one alone may be the title both have; or when the app ends), the app makes a new note with the text it had before that edit, in the same place and
 with `"deleted": true`: it stands under the deleted ones at once and in no other list, on no device. At most
 one for each time a note is open, none for a text of at most two letters, and none when the note itself goes
 with that text. A daemon that does not know `deleted` here answers with a usual note: then the app deletes
