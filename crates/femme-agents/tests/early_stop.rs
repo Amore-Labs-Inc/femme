@@ -565,3 +565,35 @@ fn a_stop_while_the_next_message_waits_a_moment_is_for_that_message() {
     assert_eq!(r.sent(), ["A", "B", "C"]);
     assert_eq!(r.stops(), stops, "C is stopped");
 }
+
+/// The same words twice on purpose are two messages, whatever agy says back.
+#[test]
+fn the_same_message_sent_twice_is_two_messages() {
+    let mut r = Rig::new(Agy);
+    let update = |kind: &str| {
+        json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s",
+        "update":{"sessionUpdate":kind,"content":{"type":"text","text":"go on"}}}})
+    };
+    let mut ev = Vec::new();
+    r.says("go on", Queue);
+    r.says("go on", Queue);
+    for _ in 0..2 {
+        let marker = r.id_of("_femme/mark");
+        ev.extend(r.line(json!({"jsonrpc":"2.0","id":marker,
+            "error":{"code":-32601,"message":"Method not found"}})));
+        ev.extend(r.line(update("user_message_chunk")));
+        ev.extend(r.line(update("agent_message_chunk")));
+        r.ends();
+    }
+    assert_eq!(r.sent(), ["go on", "go on"]);
+    let rows = ev.iter().filter(|e| {
+        matches!(
+            e,
+            AgentEvent::ItemCompleted {
+                kind: ItemKind::UserMessage,
+                ..
+            }
+        )
+    });
+    assert_eq!(rows.count(), 2, "{ev:#?}");
+}

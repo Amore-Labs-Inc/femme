@@ -1244,6 +1244,20 @@ async fn a_stop_agy_did_not_hear_is_said_again() {
     assert_eq!(texts_of(&v, ItemKind::UserMessage), ["hi", "deaf", "hello"]);
     let answers = texts_of(&v, ItemKind::AssistantMessage);
     assert_eq!(answers, ["echo: hi", "echo: hello"]);
+
+    // the repeat is over with the stopped turn: a long message after it runs on
+    d.prompt(&pane, "deaf").await.unwrap();
+    d.interrupt(sid).await.unwrap();
+    d.prompt(&pane, "slow").await.unwrap();
+    let runs = |v: &[Item]| {
+        v.iter()
+            .any(|i| i.kind == ItemKind::ToolCall && i.status == ItemStatus::InProgress)
+    };
+    wait_items(&d, sid, "the long message", runs).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let v = wait_items(&d, sid, "its rows", |_| true).await;
+    assert!(runs(&v), "it was stopped: {v:#?}");
+    d.interrupt(sid).await.unwrap();
     d.close_session(sid).await.unwrap();
 }
 
