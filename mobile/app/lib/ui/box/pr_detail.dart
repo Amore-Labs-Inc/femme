@@ -198,6 +198,7 @@ class _PrDetailScreenState extends State<PrDetailScreen> with Polling {
     final line = merge == null ? null : mergeLine(merge, _merges!.poll);
     final following = merge is MergeQueued || merge is MergeDeploying;
     return CupertinoPageScaffold(
+      backgroundColor: FemmeColors.washC,
       navigationBar: CupertinoNavigationBar(
         middle: Text('#${pr.number}'),
         trailing: _busy ? const CupertinoActivityIndicator() : null,
@@ -255,7 +256,9 @@ class _PrDetailScreenState extends State<PrDetailScreen> with Polling {
                         line.$1,
                         style: TextStyle(
                           fontWeight: FontWeight.w600,
-                          color: line.$2 ? null : FemmeColors.bad,
+                          color: line.$2
+                              ? null
+                              : FemmeColors.badC.resolveFrom(context),
                         ),
                       ),
                     ),
@@ -263,6 +266,8 @@ class _PrDetailScreenState extends State<PrDetailScreen> with Polling {
                 ),
               ),
             CupertinoListSection.insetGrouped(
+              backgroundColor: FemmeColors.washC,
+              decoration: sectionBox(context),
               children: [
                 if (Uri.tryParse(pr.url)?.hasScheme ?? false)
                   CupertinoListTile(
@@ -306,13 +311,15 @@ class _PrDetailScreenState extends State<PrDetailScreen> with Polling {
                     onTap: _busy ? null : _fix,
                   ),
                 CupertinoListTile(
-                  leading: const Icon(
+                  leading: Icon(
                     CupertinoIcons.xmark_circle,
-                    color: CupertinoColors.destructiveRed,
+                    color: FemmeColors.badC.resolveFrom(context),
                   ),
-                  title: const Text(
+                  title: Text(
                     'Close PR',
-                    style: TextStyle(color: CupertinoColors.destructiveRed),
+                    style: TextStyle(
+                      color: FemmeColors.badC.resolveFrom(context),
+                    ),
                   ),
                   onTap: _busy ? null : _close,
                 ),

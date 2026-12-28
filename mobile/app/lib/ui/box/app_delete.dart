@@ -74,7 +74,7 @@ class _AppDeleteSheetState extends State<AppDeleteSheet> {
     final muted = FemmeColors.mutedC.resolveFrom(context);
     final ready = deleteTyped(_typed.text, _how.sentence) && !_busy;
     return CupertinoPageScaffold(
-      backgroundColor: CupertinoColors.systemGroupedBackground,
+      backgroundColor: FemmeColors.washC,
       navigationBar: CupertinoNavigationBar(
         automaticallyImplyLeading: false,
         middle: Text('Delete ${widget.app.id}'),
@@ -88,6 +88,8 @@ class _AppDeleteSheetState extends State<AppDeleteSheet> {
         child: ListView(
           children: [
             CupertinoListSection.insetGrouped(
+              backgroundColor: FemmeColors.washC,
+              decoration: sectionBox(context),
               header: const Text('This deletes, for good'),
               children: [
                 for (final w in _how.what)
@@ -110,6 +112,8 @@ class _AppDeleteSheetState extends State<AppDeleteSheet> {
             ),
             if (_how.volumes)
               CupertinoListSection.insetGrouped(
+                backgroundColor: FemmeColors.washC,
+                decoration: sectionBox(context),
                 footer: sectionFooter(
                   context,
                   'Off: its data (volumes) stays on the host.',
@@ -145,6 +149,7 @@ class _AppDeleteSheetState extends State<AppDeleteSheet> {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
               child: CupertinoTextField(
+                decoration: fieldBox(context),
                 key: const ValueKey('delete-sentence'),
                 controller: _typed,
                 enabled: !_busy,
@@ -164,9 +169,9 @@ class _AppDeleteSheetState extends State<AppDeleteSheet> {
                 padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
                 child: Text(
                   _error!,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 13,
-                    color: CupertinoColors.systemRed,
+                    color: FemmeColors.badC.resolveFrom(context),
                   ),
                 ),
               ),
@@ -174,7 +179,7 @@ class _AppDeleteSheetState extends State<AppDeleteSheet> {
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
               child: CupertinoButton.filled(
                 key: const ValueKey('delete-go'),
-                color: CupertinoColors.destructiveRed,
+                color: FemmeColors.badC.resolveFrom(context),
                 onPressed: ready ? _delete : null,
                 child: _busy
                     ? const CupertinoActivityIndicator()

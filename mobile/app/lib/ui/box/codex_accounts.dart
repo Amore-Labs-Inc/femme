@@ -217,6 +217,8 @@ class _CodexAccountsSectionState extends State<CodexAccountsSection>
     final login = codex?.login;
     final signingIn = login != null && login.state == CodexLoginState.waiting;
     return CupertinoListSection.insetGrouped(
+      backgroundColor: FemmeColors.washC,
+      decoration: sectionBox(context),
       header: const Text('Codex accounts'),
       footer: codex == null
           ? null
@@ -343,8 +345,8 @@ class _CodexRow extends StatelessWidget {
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
                     color: note.$2 == Level.bad
-                        ? FemmeColors.bad
-                        : FemmeColors.pause,
+                        ? FemmeColors.badC.resolveFrom(context)
+                        : FemmeColors.warnTextC.resolveFrom(context),
                   ),
                 ),
               ),
@@ -384,7 +386,7 @@ class _CodexRow extends StatelessWidget {
                 _SmallAction(
                   'Remove',
                   onSwitch: busy ? null : onRemove,
-                  color: FemmeColors.bad,
+                  color: FemmeColors.badC.resolveFrom(context),
                 ),
               ],
             ),
@@ -430,7 +432,10 @@ class _CodexLoginView extends StatelessWidget {
       return CupertinoListTile(
         title: Text(
           login.message.isEmpty ? 'sign-in failed' : login.message,
-          style: const TextStyle(color: FemmeColors.bad, fontSize: 13),
+          style: TextStyle(
+            color: FemmeColors.badC.resolveFrom(context),
+            fontSize: 13,
+          ),
         ),
       );
     }
@@ -512,9 +517,9 @@ class _CodexLoginView extends StatelessWidget {
           ),
         ),
         CupertinoListTile(
-          title: const Text(
+          title: Text(
             'Cancel sign-in',
-            style: TextStyle(color: FemmeColors.bad),
+            style: TextStyle(color: FemmeColors.badC.resolveFrom(context)),
           ),
           onTap: onCancel,
         ),

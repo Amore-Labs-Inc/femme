@@ -78,7 +78,7 @@ class _GithubSheetState extends State<GithubSheet> {
     final out = f.polling || f.phase == GithubPhase.starting;
     final d = f.device;
     return CupertinoPageScaffold(
-      backgroundColor: CupertinoColors.systemGroupedBackground,
+      backgroundColor: FemmeColors.washC,
       navigationBar: CupertinoNavigationBar(
         automaticallyImplyLeading: false,
         middle: Text('GitHub for ${f.name}'),
@@ -92,6 +92,8 @@ class _GithubSheetState extends State<GithubSheet> {
         child: ListView(
           children: [
             CupertinoListSection.insetGrouped(
+              backgroundColor: FemmeColors.washC,
+              decoration: sectionBox(context),
               footer: f.phase == GithubPhase.code
                   ? sectionFooter(
                       context,
@@ -119,9 +121,9 @@ class _GithubSheetState extends State<GithubSheet> {
                     subtitle: Text('pushes as ${f.account ?? 'its account'}'),
                   ),
                   GithubPhase.failed => CupertinoListTile(
-                    leading: const Icon(
+                    leading: Icon(
                       CupertinoIcons.exclamationmark_circle,
-                      color: FemmeColors.bad,
+                      color: FemmeColors.badC.resolveFrom(context),
                     ),
                     title: Text(f.error ?? 'GitHub sign-in failed'),
                   ),

@@ -36,9 +36,12 @@ Widget _muted(BuildContext context, String text) => Padding(
   ),
 );
 
-Widget _failed(String text) => Padding(
+Widget _failed(BuildContext context, String text) => Padding(
   padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
-  child: Text(text, style: const TextStyle(color: CupertinoColors.systemRed)),
+  child: Text(
+    text,
+    style: TextStyle(color: FemmeColors.badC.resolveFrom(context)),
+  ),
 );
 
 /// An app's domains: each one selectable text, with a button that opens it.
@@ -55,6 +58,8 @@ class AppDomainsScreen extends StatelessWidget {
           _muted(context, 'no domains')
         else
           CupertinoListSection.insetGrouped(
+            backgroundColor: FemmeColors.washC,
+            decoration: sectionBox(context),
             header: Text(app.id),
             children: [
               for (final d in app.domains)
@@ -174,6 +179,7 @@ class _NotesSheetState extends State<_NotesSheet> {
       padding: const EdgeInsets.all(16),
       children: [
         CupertinoTextField(
+          decoration: fieldBox(context),
           key: const ValueKey('notes-field'),
           controller: _text,
           autofocus: true,
@@ -244,7 +250,9 @@ class _AppEventsScreenState extends State<AppEventsScreen> with Polling {
                   eventWord(e.kind),
                   style: TextStyle(
                     fontWeight: FontWeight.w600,
-                    color: level == AppLevel.bad ? FemmeColors.bad : null,
+                    color: level == AppLevel.bad
+                        ? FemmeColors.badC.resolveFrom(context)
+                        : null,
                   ),
                 ),
                 if (e.detail.isNotEmpty)
@@ -280,11 +288,13 @@ class _AppEventsScreenState extends State<AppEventsScreen> with Polling {
               padding: EdgeInsets.all(32),
               child: CupertinoActivityIndicator(),
             ),
-          if (_error != null) _failed(_error!),
+          if (_error != null) _failed(context, _error!),
           if (events != null && events.isEmpty)
             _muted(context, 'nothing has happened to ${widget.appId} yet'),
           if (events != null && events.isNotEmpty)
             CupertinoListSection.insetGrouped(
+              backgroundColor: FemmeColors.washC,
+              decoration: sectionBox(context),
               header: Text(widget.appId),
               children: [for (final e in events) _row(context, e)],
             ),
@@ -359,7 +369,7 @@ class _AppLogsScreenState extends State<AppLogsScreen> {
       child: ListView(
         padding: const EdgeInsets.fromLTRB(12, 12, 12, 32),
         children: [
-          if (_error != null) _failed(_error!),
+          if (_error != null) _failed(context, _error!),
           if (lines != null && lines.trim().isEmpty)
             _muted(context, 'no log lines'),
           if (lines != null && lines.trim().isNotEmpty)

@@ -147,7 +147,7 @@ class _ProvidersSectionState extends State<ProvidersSection> with Polling {
                 text: status,
                 style: p.signedIn
                     ? null
-                    : const TextStyle(color: CupertinoColors.systemRed),
+                    : TextStyle(color: FemmeColors.badC.resolveFrom(context)),
               ),
               if (p.usage?.plan case final plan?)
                 TextSpan(text: ' · $plan plan'),
@@ -174,6 +174,7 @@ class _ProvidersSectionState extends State<ProvidersSection> with Polling {
             children: [
               Expanded(
                 child: CupertinoTextField(
+                  decoration: fieldBox(context),
                   key: ValueKey('provider-key-${p.id}'),
                   controller: _key,
                   autofocus: true,
@@ -205,7 +206,7 @@ class _ProvidersSectionState extends State<ProvidersSection> with Polling {
           l.message.isEmpty ? l.state : l.message,
           style: TextStyle(
             fontSize: 13,
-            color: l.failed ? CupertinoColors.systemRed : muted,
+            color: l.failed ? FemmeColors.badC.resolveFrom(context) : muted,
           ),
         ),
       );
@@ -258,6 +259,7 @@ class _ProvidersSectionState extends State<ProvidersSection> with Polling {
               children: [
                 Expanded(
                   child: CupertinoTextField(
+                    decoration: fieldBox(context),
                     key: ValueKey('provider-code-${p.id}'),
                     controller: _code,
                     autocorrect: false,
@@ -284,13 +286,15 @@ class _ProvidersSectionState extends State<ProvidersSection> with Polling {
     final list = _list;
     final note = _note;
     return CupertinoListSection.insetGrouped(
+      backgroundColor: FemmeColors.washC,
+      decoration: sectionBox(context),
       header: const Text('Model providers'),
       footer: note != null && note.$2
           ? Text(
               note.$1,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 13,
-                color: CupertinoColors.systemRed,
+                color: FemmeColors.badC.resolveFrom(context),
               ),
             )
           : sectionFooter(
@@ -304,7 +308,7 @@ class _ProvidersSectionState extends State<ProvidersSection> with Polling {
           CupertinoListTile(
             title: Text(
               _error!,
-              style: const TextStyle(color: CupertinoColors.systemRed),
+              style: TextStyle(color: FemmeColors.badC.resolveFrom(context)),
               maxLines: 3,
             ),
           ),

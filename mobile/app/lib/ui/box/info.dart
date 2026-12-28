@@ -60,6 +60,8 @@ class _BoxInfoSectionState extends State<BoxInfoSection> with Polling {
     final info = _info;
     final host = f.prefs.host ?? '—';
     return CupertinoListSection.insetGrouped(
+      backgroundColor: FemmeColors.washC,
+      decoration: sectionBox(context),
       header: const Text('Box'),
       footer: _checkedAt == null
           ? null

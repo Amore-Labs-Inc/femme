@@ -170,6 +170,8 @@ class _AccountsSectionState extends State<AccountsSection> with Polling {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         CupertinoListSection.insetGrouped(
+          backgroundColor: FemmeColors.washC,
+          decoration: sectionBox(context),
           header: const Text('Accounts'),
           footer: _meta == null && !_capsKnown
               ? null
@@ -330,8 +332,8 @@ class _AccountTile extends StatelessWidget {
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
                   color: sign.$2 == Level.bad
-                      ? FemmeColors.bad
-                      : FemmeColors.pause,
+                      ? FemmeColors.badC.resolveFrom(context)
+                      : FemmeColors.warnTextC.resolveFrom(context),
                 ),
               ),
             ),
@@ -498,7 +500,7 @@ class _CapStepperState extends State<CapStepper> {
     final enabled = _next(dir) != null;
     final color = enabled
         ? CupertinoTheme.of(context).primaryColor
-        : CupertinoColors.tertiaryLabel.resolveFrom(context);
+        : FemmeColors.mutedC.resolveFrom(context);
     return Semantics(
       button: true,
       enabled: enabled,

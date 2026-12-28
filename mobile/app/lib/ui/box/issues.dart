@@ -107,6 +107,8 @@ class IssuesSection extends StatelessWidget {
     final muted = FemmeColors.mutedC.resolveFrom(context);
     final issues = sortedIssues(f.store.issues.values);
     return CupertinoListSection.insetGrouped(
+      backgroundColor: FemmeColors.washC,
+      decoration: sectionBox(context),
       header: Text('Issues · ${issues.length}'),
       children: [
         for (final i in issues)
@@ -175,6 +177,7 @@ class _NewIssueSheetState extends State<_NewIssueSheet> {
         Padding(
           padding: const EdgeInsets.all(10),
           child: CupertinoTextField(
+            decoration: fieldBox(context),
             controller: c,
             placeholder: hint,
             minLines: lines,
@@ -193,6 +196,8 @@ class _NewIssueSheetState extends State<_NewIssueSheet> {
       child: ListView(
         children: [
           CupertinoListSection.insetGrouped(
+            backgroundColor: FemmeColors.washC,
+            decoration: sectionBox(context),
             children: [
               field(_repo, 'owner/repo'),
               if (widget.repos.length > 1)
