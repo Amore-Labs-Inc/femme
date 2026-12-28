@@ -141,18 +141,19 @@ impl Diff {
         let mut found = None;
         for op in &self.ops {
             let (was, is) = (op.old_range(), op.new_range());
-            for line in was.start.max(from)..was.end.min(to + 1) {
+            let (first, end) = (was.start.max(from), was.end.min(to + 1));
+            for (line, text) in old.iter().enumerate().take(end).skip(first) {
                 let across = is.start + (line - was.start);
                 let at = match op {
                     DiffOp::Equal { .. } => Some(across),
                     // the line it stands against first, then any that came with it
                     DiffOp::Replace { .. } => std::iter::once(across)
                         .chain(is.clone())
-                        .find(|at| is.contains(at) && akin(old[line], new[*at])),
+                        .find(|at| is.contains(at) && akin(text, new[*at])),
                     _ => None,
                 };
                 if let Some(at) = at {
-                    told |= says(&old[line]);
+                    told |= says(text);
                     found = Some(found.map_or((at, at), |(first, last): (usize, usize)| {
                         (first.min(at), last.max(at))
                     }));

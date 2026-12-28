@@ -103,8 +103,7 @@ fn text_is_selected_and_copied_as_it_is_in_the_file(cx: &mut TestAppContext) {
     assert!(w.panel.read_with(w.cx, |p, _| p.pick.is_none()));
     // Esc lets the text go and leaves the panel open
     w.cx.simulate_keystrokes("escape");
-    let left =
-        w.cx.update(|window, cx| crate::transcript::select::clear(window, cx));
+    let left = w.cx.update(crate::transcript::select::clear);
     assert!(!left);
 }
 

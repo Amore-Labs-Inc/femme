@@ -401,11 +401,11 @@ impl Panel {
         if self.draft.as_ref().is_some_and(|d| d.editing.is_some()) {
             self.put_away(cx);
         }
-        let (changed, new) = std::mem::take(&mut self.kept)
+        let (changed, new): (Vec<Draft>, _) = std::mem::take(&mut self.kept)
             .into_iter()
             .partition(|d| d.editing.is_some());
         self.kept = new;
-        for d in Vec::<Draft>::from(changed) {
+        for d in changed {
             let text = d.text(cx);
             self.keep(d, text);
         }
