@@ -91,7 +91,6 @@ void main() {
       final path = f.path.replaceAll(r'\', '/');
       if (own.contains(path)) continue;
       for (final (i, line) in f.readAsLinesSync().indexed) {
-        if (line.contains('planPurple = ')) continue;
         final rest = line.replaceAll(shade, '');
         if (loose.hasMatch(rest) || grey.hasMatch(rest)) {
           found.add('$path:${i + 1}: ${line.trim()}');

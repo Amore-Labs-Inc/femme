@@ -35,6 +35,10 @@ abstract final class FemmeColors {
   static const bad = Color(0xFFE5484D);
   static const pr = Color(0xFF09AEA1);
 
+  /// The mark of plan mode: the desktop's purple (`permission.rs`), lighter by a step so that it
+  /// stands out from the dark paper too.
+  static const plan = Color(0xFF9468DC);
+
   static const inkC = CupertinoDynamicColor.withBrightness(
     color: ink,
     darkColor: darkInk,
@@ -75,7 +79,8 @@ abstract final class FemmeColors {
     darkColor: Color(0xFFD8C3D0),
   );
 
-  /// The place one is at, in the row at the foot: a lit shape on the desk, [inkC] on it.
+  /// A lit shape on the desk, [inkC] on it: the place one is at, in the row at the foot, and a
+  /// file over a chat's message box.
   static const placeC = CupertinoDynamicColor.withBrightness(
     color: paper,
     darkColor: darkPanel,
@@ -131,6 +136,9 @@ abstract final class FemmeColors {
     ('words on a block set into the paper', inkC, washC),
     ('the greeting and a title on the desk', inkC, deskC),
     ('the place one is at', inkC, placeC),
+    ('quiet words on a file over the message box', mutedC, placeC),
+    ('what failed, on a file over the message box', badC, placeC),
+    ('"Close" behind a swiped row', onDeepC, badC),
     ('quiet words on paper', mutedC, paperC),
     ('quiet words on a chip', mutedC, panelC),
     ('quiet words on a block', mutedC, washC),
@@ -151,6 +159,7 @@ abstract final class FemmeColors {
   static const marks = <(String, Color, CupertinoDynamicColor)>[
     ('what runs or is chosen', accent, paperC),
     ('what failed', bad, paperC),
+    ('plan mode', plan, paperC),
     ('the send button on its box', deepC, paperC),
   ];
 }

@@ -620,13 +620,13 @@ class SessionActions extends StatelessWidget {
       direction: swipe ? DismissDirection.endToStart : DismissDirection.none,
       confirmDismiss: (_) => closeSession(context, s),
       background: Container(
-        color: CupertinoColors.destructiveRed,
+        color: FemmeColors.badC.resolveFrom(context),
         alignment: Alignment.centerRight,
         padding: const EdgeInsets.symmetric(horizontal: 20),
-        child: const Text(
+        child: Text(
           'Close',
           style: TextStyle(
-            color: CupertinoColors.white,
+            color: FemmeColors.onDeepC.resolveFrom(context),
             fontWeight: FontWeight.w600,
           ),
         ),

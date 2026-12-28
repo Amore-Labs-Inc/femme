@@ -422,7 +422,7 @@ class _FileChip extends StatelessWidget {
         clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
           // a ground of its own: over a chat's message box it lies on the desk
-          color: wash(context),
+          color: FemmeColors.placeC.resolveFrom(context),
           borderRadius: BorderRadius.circular(codeRadius),
           border: failed ? Border.all(color: FemmeColors.bad, width: 1) : null,
         ),

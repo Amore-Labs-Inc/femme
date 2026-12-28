@@ -10,15 +10,12 @@ import '../../net/rpc.dart';
 import '../../state/chat.dart';
 import '../theme.dart';
 
-/// Plan mode's purple: the desktop's `permission.rs` colour, the one hue the shared tokens lack.
-const planPurple = Color(0xFF8A5CD6);
-
 /// The permission mode's colour (PARITY §6): manual green, acceptEdits yellow, plan purple,
 /// auto neon, bypassPermissions red, anything else grey.
 Color permissionColor(String? p) => switch (p) {
   null || '' || 'default' => FemmeColors.work,
   'acceptEdits' => FemmeColors.pause,
-  'plan' => planPurple,
+  'plan' => FemmeColors.plan,
   'auto' => FemmeColors.accent,
   'bypassPermissions' => FemmeColors.bad,
   _ => FemmeColors.done,
