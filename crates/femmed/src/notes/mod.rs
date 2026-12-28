@@ -352,13 +352,18 @@ fn one(d: &Daemon, id: &str) -> Said {
     }
 }
 
-/// `name` of a body, a text of `max` bytes at most, its lines ending in `\n` alone: were a `\r` kept, an
-/// app that drops it would change every line with its first letter, and a merge would double them.
+/// `s` with its lines ending in `\n` alone: were a `\r` kept, an app that drops it would change every line
+/// with its first letter, and a merge would double them.
+fn one_way(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// `name` of a body, a text of `max` bytes at most, [`one_way`].
 fn text(v: &Value, name: &str, max: usize) -> Result<String, (u16, Value)> {
     match v[name].as_str() {
         None => no(400, &format!("{name} is missing")),
         Some(s) if s.len() > max => no(413, "a note has at most 256 KiB of text"),
-        Some(s) => Ok(s.replace("\r\n", "\n").replace('\r', "\n")),
+        Some(s) => Ok(one_way(s)),
     }
 }
 
@@ -433,9 +438,11 @@ fn save(d: &Daemon, id: &str, v: &Value) -> Said {
             refused = true;
             return Ok(now);
         };
-        let merged = merge::merge(base, &body, &now.body);
+        // one stored before they were made one way
+        let there = one_way(&now.body);
+        let merged = merge::merge(base, &body, &there);
         // nothing of it is new to a note that is there
-        if merged == now.body && (now.deleted.is_none() || body == *base) {
+        if merged == there && (now.deleted.is_none() || body == *base) {
             return Ok(now);
         }
         tx.note_save(id, &merged)

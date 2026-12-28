@@ -499,6 +499,15 @@ async fn a_line_ends_one_way_whoever_wrote_it() {
         false => panic!("{v}"),
     };
     assert_eq!(v["note"]["body"], "T\none!\ntwo\nmore");
+
+    // one that is stored with them, from before: no line of it stands twice
+    let old =
+        b.d.store
+            .write(|tx| tx.note_create(B, "org:desk", "T\r\none\r\ntwo"))
+            .unwrap();
+    let over = json!({ "rev": old.rev - 1 });
+    let (_, v) = b.save(B, "T\none\ntwo!", &over, Some("T\none\ntwo")).await;
+    assert_eq!(v["note"]["body"], "T\none\ntwo!");
 }
 
 #[tokio::test]
