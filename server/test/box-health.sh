@@ -69,6 +69,12 @@ check "the public issue has its title" "$(has "$(cat "$T/issues")" 'box: nightly
 check "the public issue has not the reason" "$(has "$(cat "$T/issues")" SECRET-REASON)" no
 check "nor has the state file" "$(has "$(cat "$T/state/box-health.json")" SECRET-REASON)" no
 policy ENABLED '30 days ago'; run
+n=$(sent)
+echo ' 86%' >"$T/pct"; run; check "disk over 85 %: told" "$(sent) $(has "$(last)" 'disk is at 86 %')" "$((n + 1)) yes"
+echo ' 97%' >"$T/pct"; run; check "disk: told once" "$(sent)" $((n + 1))
+echo ' 83%' >"$T/pct"; run; echo ' 87%' >"$T/pct"; run; check "disk back and forth around 85 %: silent" "$(sent)" $((n + 1))
+echo ' 80%' >"$T/pct"; run; check "disk at 80 %: over, told" "$(sent) $(has "$(last)" 'fine again')" "$((n + 2)) yes"
+run; check "disk is over: once" "$(sent)" $((n + 2))
 echo 'desk (Desk): x' >"$T/org"; snap '40 hours ago'; n=$(sent); run
 check "nobody on the seat: not told, the check goes on" "$(sent) $(has "$(cat "$T/state/box-health.json")" 'backup: ')" "$n yes"
 exit $failed

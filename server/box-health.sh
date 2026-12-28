@@ -2,7 +2,8 @@
 # The box's hourly check-up (femme-box-health.timer). Housekeeping first: old cargo build output,
 # stale Claude scratch dirs in /tmp, Docker build cache and dangling images, the journal. Then the
 # checks: disk, load, swap, orphaned femme-desktop/Xvfb processes (a recording whose parent died),
-# which it kills, and the nightly copies of the disk (backup-check.sh; tell-desk.sh tells Desk). Every problem goes to the journal as a warning, to ~/.local/state/femme/box-health.json
+# which it kills, and the nightly copies of the disk (backup-check.sh). Disk and copies are told to Desk once
+# (tell-desk.sh). Every problem goes to the journal as a warning, to ~/.local/state/femme/box-health.json
 # ({ok, at, problems}) and, once per kind while it is open, to a GitHub issue "box: <problem>" labelled
 # box-health on this checkout's repo. Those issues are safe: the femmed scheduler only works the
 # board's own issues (femme.db), never GitHub's. Exits 1 when there was a problem, so the unit shows failed.
@@ -37,7 +38,13 @@ echo "disk after:$(used)"
 
 # Checks.
 pct=$(df --output=pcent / | tail -n1 | tr -dc 0-9)
-[ "$pct" -le 85 ] || problem "disk / at $pct % (over 85 %)"
+# Told once too; over only at 80 %, so a disk that goes back and forth around 85 % is not told each time.
+if [ "$pct" -gt 85 ]; then
+  problem "disk / at $pct % (over 85 %)"
+  ./server/tell-desk.sh disk fault "For the owner: the box's disk is at $pct % (over 85 %), after the hourly cleaning. When it is full, FEMME and every chat on the box stop. Free some space or make the disk bigger." || true
+elif [ "$pct" -le 80 ]; then
+  ./server/tell-desk.sh disk ok "The box's disk is fine again: $pct %." || true
+fi
 cores=$(nproc)
 load=$(cut -d' ' -f1 /proc/loadavg)
 awk -v l="$load" -v c="$cores" 'BEGIN { exit !(l > 2 * c) }' && problem "load $load on $cores cores (over $((2 * cores)))"
