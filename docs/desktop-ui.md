@@ -198,7 +198,10 @@ Keep it current: when your module's public API changes, edit your section in the
   the laptop. A laptop that is asleep, away or without FEMME is an error at once (exit code 1), and
   the chat is never started on the server instead. `femmed wait`, `read`, `send`, `stop` and `close`
   take the ids and handles of these chats too (a label means a chat of the server first), and `femmed chats` lists them with `(local: on the laptop)`: only
-  those that a chat of the server started, never the ones you opened on the laptop yourself. When
+  those that a chat of the server started, never the ones you opened on the laptop yourself. The
+  laptop is asked only while such a chat may be open (a note in the server's state folder,
+  `laptop-chats`), for 3 seconds at most; when it does not answer, the server's own chats are listed
+  at once and one line says that the laptop's are not shown. When
   the link drops, a message is sent again under the same number, which the laptop runs once; if the
   link stays away the command says that it is not known whether it arrived. A chat there reports
   back with `femmed send`, over the ssh name the desktop app has for the server (`FEMME_SSH` in

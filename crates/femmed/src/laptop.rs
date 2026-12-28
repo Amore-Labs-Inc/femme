@@ -10,6 +10,8 @@
 //! Only chats that were started from this machine are seen ([`Server::ours`]): the ones the user
 //! opened on the laptop are not this machine's to read or write.
 //!
+//! It is only asked when there is something to ask for: [`mark`].
+//!
 //! A chat there reports back with `femmed send`: [`back`].
 //!
 //! A laptop that cannot be reached is an error. Nothing here ever falls back to this machine: who
@@ -29,9 +31,12 @@ use tokio::process::Command;
 use crate::mcp::{follow, Server};
 
 pub(crate) mod back;
+pub(crate) mod mark;
 
 /// The laptop's name in `~/.ssh/config`: the one `pc` uses.
 const HOST: &str = "pc";
+/// How long `femmed chats` waits for the laptop's part of the list: it is asked for all day.
+pub(crate) const SHORT: Duration = Duration::from_secs(3);
 /// Names another socket there than the app's daemon has.
 const OTHER: &str = "FEMME_LAPTOP_SOCK";
 /// How long the laptop may take to say whether it can start a chat.
@@ -197,10 +202,11 @@ pub(crate) async fn connect(name: &str, here: HashMap<Sid, String>) -> anyhow::R
     Ok(srv)
 }
 
-/// [`ready`] and [`connect`], for a chat that runs there already.
+/// [`connect`], for a chat that runs there already. [`ready`] is asked beside it and not before, for
+/// the time it takes: when the laptop is away or closed, it says so while the other still tries.
 pub(crate) async fn reach(name: &str, here: HashMap<Sid, String>) -> anyhow::Result<Server> {
-    ready("/").await?;
-    connect(name, here).await
+    let (_, srv) = tokio::try_join!(ready("/"), connect(name, here))?;
+    Ok(srv)
 }
 
 /// Why the chats there are not answering now, once their link has been away for a while; `None` when

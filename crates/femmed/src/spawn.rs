@@ -104,6 +104,7 @@ pub async fn spawn(
     if local {
         cwd = laptop::ready(&cwd).await?;
         srv = laptop::connect("femmed spawn", srv.all().await).await?;
+        laptop::mark::started()?;
     }
     let (mut out, mut failed) = (Vec::new(), false);
     for spec in specs {
@@ -184,8 +185,13 @@ pub async fn chat(tool: &str, mut args: Value) -> anyhow::Result<String> {
     let srv = srv.map_err(|e| if closed { laptop::back::closed() } else { e })?;
     let mut parent = None;
     if tool == "list_chats" {
-        let (here, there) = tokio::join!(srv.call(tool, &args), on_the_laptop(&srv));
-        return Ok(format!("{}{there}", here?));
+        let here = srv.call(tool, &args).await?;
+        let Some(note) = laptop::mark::open() else {
+            return Ok(here);
+        };
+        // its own are there at once, however long the laptop takes
+        println!("{here}");
+        return Ok(on_the_laptop(&srv, &note).await);
     }
     if tool == "send_message" {
         let from = match own_sid(&srv.client).await {
@@ -205,35 +211,36 @@ pub async fn chat(tool: &str, mut args: Value) -> anyhow::Result<String> {
             return laptop::back::send(parent, chat, &args).await;
         }
     }
-    if here || !laptop::linked().await {
+    if here || !laptop::mark::any() {
         return srv.call(tool, &args).await;
     }
     let there = laptop::reach("femmed chat", srv.all().await)
         .await
         .map_err(|e| anyhow::anyhow!("no chat {chat:?} on this machine, and {e}"))?;
-    there.call(tool, &args).await.map_err(laptop::unknown)
+    let said = there.call(tool, &args).await.map_err(laptop::unknown)?;
+    if tool == "send_message" && laptop::mark::open().is_none() {
+        // the user opened it again; it is sent, whatever comes of the note
+        let _ = laptop::mark::started();
+    }
+    Ok(said)
 }
 
-/// The open chats this machine started on the laptop, a line each, to go under its own; when the
-/// laptop does not answer, a line that says so. Nothing on a machine that has no laptop.
-async fn on_the_laptop(srv: &Server) -> String {
-    if !laptop::linked().await {
-        return String::new();
-    }
+/// The open chats this machine started on the laptop, a line each, or one line that says why they are
+/// not shown. `note`: what [`laptop::mark`] says of them.
+async fn on_the_laptop(srv: &Server, note: &str) -> String {
     let list = async {
-        let there = laptop::reach("femmed chat", srv.all().await).await?;
+        let there = laptop::reach("femmed chats", srv.all().await).await?;
         if there.open().await.is_empty() {
-            return Ok(String::new());
+            laptop::mark::none_open(note);
+            return Ok("(no chat started from here is open on the laptop)".to_owned());
         }
-        there.call("list_chats", &Value::Null).await
+        let chats = there.call("list_chats", &Value::Null).await?;
+        let lines = chats.lines().map(|l| format!("{l} (local: on the laptop)"));
+        anyhow::Ok(lines.collect::<Vec<_>>().join("\n"))
     };
-    match list.await {
-        Ok(chats) => chats
-            .lines()
-            .map(|l| format!("\n{l} (local: on the laptop)"))
-            .collect(),
-        Err(e) => format!("\n(chats on the laptop are not listed: {e})"),
-    }
+    let list = tokio::time::timeout(laptop::SHORT, list).await;
+    let list = list.unwrap_or_else(|_| Err(anyhow::anyhow!("the laptop does not answer")));
+    list.unwrap_or_else(|e| format!("(chats on the laptop are not shown: {e})"))
 }
 
 /// `text` as chat `handle` (called `label`) sends it to another chat.
@@ -341,7 +348,7 @@ pub async fn wait(ids: Vec<String>, limit: Duration) -> anyhow::Result<String> {
     }
     let mut boxes = vec![(&srv, here)];
     let far;
-    if !there.is_empty() && laptop::linked().await {
+    if !there.is_empty() && laptop::mark::any() {
         far = laptop::reach("femmed wait", srv.all().await)
             .await
             .map_err(|e| anyhow::anyhow!("{} is not on this machine, and {e}", there[0]))?;

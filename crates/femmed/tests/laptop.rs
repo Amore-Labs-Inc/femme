@@ -15,10 +15,12 @@ const WAIT: Duration = Duration::from_secs(20);
 
 /// The link, both ways: `pc` is the laptop, `srv` is what the laptop calls the box, which does not
 /// answer while there is a `$D/no-server`. `$D/unlinked`: the ssh config knows no laptop. `$D/away`: it does not answer.
+/// `$D/hangs`: nor does it say so, as one that has just gone to sleep.
 /// `$D/cut`: the connection that carries a long text ([`long`]) ends as soon as the laptop has it and
 /// before the laptop's answer is back, once.
 const SSH: &str = r#"#!/bin/sh
 D=__DIR__
+printf '%s\n' "$*" >> $D/ssh.log
 if [ "$1" = -G ]; then
   echo "hostname pc"; [ -e $D/unlinked ] || [ $HOME = $D/laptop ] || echo "proxycommand nc -U /x"; exit 0
 fi
@@ -26,7 +28,7 @@ to=laptop; case " $* " in *" -- srv "*) to=box;; esac
 [ $to = laptop ] && [ -e $D/away ] && exit 255
 [ $to = box ] && [ -e $D/no-server ] && exit 255
 for last; do :; done
-printf '%s\n' "$*" >> $D/ssh.log
+[ $to = laptop ] && [ -e $D/hangs ] && exec sleep 30
 run="env -i HOME=$D/$to PATH=/usr/bin:/bin sh -c"
 [ -e $D/cut ] && exec /usr/bin/python3 -I $D/bin/cut.py $D/cut $run "$last"
 exec $run "$last"
@@ -410,16 +412,13 @@ fn a_laptop_that_cannot_be_reached_is_an_error_and_nothing_starts_here() {
         list.contains(&two.manager.0),
         "its own chats are listed all the same: {list}"
     );
-    assert!(
-        list.contains("chats on the laptop are not listed"),
-        "{list}"
-    );
+    assert!(list.contains("chats on the laptop are not shown"), "{list}");
     std::fs::remove_file(two.flag("away")).unwrap();
 
     std::fs::write(two.flag("unlinked"), "").unwrap();
     refuses(&two, "no laptop is linked to this machine", &spawn);
     refuses(&two, "no chat", &["read", "nobody"]);
-    assert!(!two.ok("box", &["chats"]).contains("laptop"));
+    assert!(two.ok("box", &["chats"]).contains("no laptop is linked"));
     std::fs::remove_file(two.flag("unlinked")).unwrap();
 
     let laptop = &mut two.daemons[1];
@@ -431,6 +430,61 @@ fn a_laptop_that_cannot_be_reached_is_an_error_and_nothing_starts_here() {
 
     assert_eq!(two.count("box"), before);
     assert!(!has(&two.home("box").join("claude.ran"), "task"));
+}
+
+#[test]
+fn the_laptop_is_asked_only_when_a_chat_was_started_there_and_never_for_long() {
+    let two = Two::start();
+    let asked = || std::fs::read_to_string(two.flag("ssh.log")).map_or(0, |l| l.lines().count());
+    // nothing was started there: as if there were no laptop
+    std::fs::write(two.flag("hangs"), "").unwrap();
+    let nobody = femme_proto::Id::new().to_string();
+    assert!(!two.ok("box", &["chats"]).contains("laptop"));
+    for args in [
+        &["read", "nobody"][..],
+        &["send", "nobody", "x"],
+        &["stop", "nobody"],
+        &["close", "nobody"],
+    ] {
+        let no = two.no(args);
+        assert!(no.contains("no chat") && !no.contains("laptop"), "{no}");
+    }
+    two.ok("box", &["wait", "--timeout", "1", &nobody]);
+    assert_eq!(asked(), 0);
+    std::fs::remove_file(two.flag("hangs")).unwrap();
+
+    let id = two.local("work");
+    assert!(two.ok("box", &["chats"]).contains(&id));
+    // away: at once; asleep a moment ago: its own chats at once and the rest after the limit
+    for (how, limit) in [("away", 2), ("hangs", 5)] {
+        std::fs::write(two.flag(how), "").unwrap();
+        let started = Instant::now();
+        let list = two.ok("box", &["chats"]);
+        assert!(
+            started.elapsed() < Duration::from_secs(limit),
+            "{how}: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            list.starts_with(&two.manager.0) && list.contains("are not shown"),
+            "{list}"
+        );
+        std::fs::remove_file(two.flag(how)).unwrap();
+    }
+    assert!(two.ok("box", &["chats"]).contains(&id), "it is shown again");
+
+    // the last one is closed: said once, then the laptop is left alone
+    two.ok("box", &["close", &id]);
+    assert!(two
+        .ok("box", &["chats"])
+        .contains("no chat started from here is open"));
+    let before = asked();
+    assert!(!two.ok("box", &["chats"]).contains("laptop"));
+    assert_eq!(asked(), before);
+    // what it said can still be read, and the next one is seen
+    assert!(two.ok("box", &["read", &id]).contains("echo: work"));
+    let id = two.local("more");
+    assert!(two.ok("box", &["chats"]).contains(&id));
 }
 
 #[test]
