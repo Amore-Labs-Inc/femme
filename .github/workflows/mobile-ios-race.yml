@@ -18,7 +18,9 @@ permissions:
 
 env:
   FLUTTER_VERSION: 3.47.7
-  APP_REF: ${{ inputs.app_ref || '30f5a68d1c500ed84bca597b17aa8d86774f11c9' }}
+  APP_REF: ${{ inputs.app_ref || '58223b62eec71223c925d67eb3ca52c506390e6c' }}
+  # '1': the simulator app only, no device build
+  SIM_ONLY: '1'
 
 jobs:
   ios:
@@ -39,14 +41,17 @@ jobs:
           cache: true
       - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version
       - name: device build, unsigned
+        if: env.SIM_ONLY != '1'
         working-directory: mobile/app
         run: flutter build ios --release --no-codesign --dart-define=FEMME_SHA=$(git rev-parse HEAD)
       - name: package the unsigned app
+        if: env.SIM_ONLY != '1'
         run: |
           cd mobile/app/build/ios/iphoneos
           mkdir Payload && cp -r Runner.app Payload/
           zip -qr femme-ios-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
+        if: env.SIM_ONLY != '1'
         with:
           name: femme-ios-unsigned-${{ matrix.runner }}
           path: mobile/app/build/ios/iphoneos/femme-ios-unsigned.ipa
