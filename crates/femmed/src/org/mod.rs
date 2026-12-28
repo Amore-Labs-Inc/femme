@@ -754,12 +754,16 @@ pub(crate) fn is_back(d: &Daemon, sid: Sid) {
     }
 }
 
-/// The daemon has started: the managers' folders say what this FEMME says, what was still to be sent
-/// is sent, and what co-leads said while there was
+/// The managers' folders say what this FEMME says. Before the running chats are taken back, which may
+/// take a minute: until then a manager works under what the old one wrote.
+pub(crate) fn furnish(d: &Daemon) {
+    people::furnish_seated(d);
+}
+
+/// The daemon has started: what was still to be sent is sent, and what co-leads said while there was
 /// none is taken in. The second look is
 /// for chats that take a while to come back.
 pub(crate) fn started(d: &Daemon) {
-    people::furnish_seated(d);
     outbox::resume(d);
     let me = d.me.clone();
     tokio::spawn(async move {

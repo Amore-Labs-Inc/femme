@@ -628,6 +628,7 @@ async fn serve_daemon() -> anyhow::Result<()> {
         let report = daemon.import_board()?;
         tracing::info!(?report, "old board files");
     }
+    crate::org::furnish(&daemon);
     daemon.reconcile().await;
     crate::org::started(&daemon);
     daemon.notifier.send_late();
@@ -700,6 +701,7 @@ async fn serve_local(state: Option<std::path::PathBuf>) -> anyhow::Result<()> {
     let hooks = hook_listener(&cfg.state_path("hook-port")).await?;
     cfg.http_bind = hooks.local_addr()?.to_string();
     let daemon = crate::daemon::Daemon::open(cfg)?;
+    crate::org::furnish(&daemon);
     daemon.reconcile().await;
     crate::org::started(&daemon);
     daemon.notifier.send_late();

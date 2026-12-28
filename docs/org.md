@@ -29,7 +29,9 @@ an ordinary chat on one model) and a notebook of what the user wants. Every othe
   other harnesses its instructions say so. The shell stays open on all of them. On Antigravity it
   is a list of what a manager keeps; any other tool is refused with the reason.
 - These files are written when a manager is opened, and when FEMME starts for every manager who has a
-  chat: what a new version says there holds from its start.
+  chat: what a new version says there is in the folder from its start. A running chat takes new
+  hooks (Antigravity) at its next tool call; its instructions it reads only when its own process
+  starts, so a manager who runs on over an update still has the old ones.
 - `femmed spawn` in a manager's own folder needs `--cwd`: a worker started there would read that it
   is a manager.
 - Qwen asks the user before it runs a command. A manager on Qwen may run the ones its job is made of

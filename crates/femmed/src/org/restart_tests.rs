@@ -25,7 +25,7 @@ async fn the_folders_of_those_who_have_a_chat_are_written_at_the_start() {
     let p = Pair::new();
     let root = p.d.org.root.clone();
     let hooks = |seat: &str| root.join(WHO).join(seat).join(".agents/hooks.json");
-    started(&p.d);
+    furnish(&p.d);
     assert!(hooks("opus").exists() && hooks("astra").exists());
     // nobody else has a chat, so nobody else has a folder, and none was started
     let there: Vec<_> = std::fs::read_dir(&root).unwrap().collect();
@@ -46,7 +46,7 @@ async fn the_folders_of_those_who_have_a_chat_are_written_at_the_start() {
     let (was, old) = (stamp(), std::fs::read(hooks("astra")).unwrap());
     std::fs::write(hooks("astra"), "{").unwrap();
     std::thread::sleep(Duration::from_millis(20));
-    started(&p.d);
+    furnish(&p.d);
     assert_eq!(stamp(), was);
     assert_eq!(std::fs::read(hooks("astra")).unwrap(), old);
     let left = std::fs::read_dir(hooks("astra").parent().unwrap()).unwrap();
@@ -60,7 +60,7 @@ async fn the_folders_of_those_who_have_a_chat_are_written_at_the_start() {
             }
         }
     });
-    started(&p.d);
+    furnish(&p.d);
     let seats = p.d.org.root.join(WHO);
     assert!(seats.join("opus").exists() && !seats.join("astra").exists());
 }
