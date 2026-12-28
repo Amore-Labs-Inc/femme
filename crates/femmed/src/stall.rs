@@ -32,7 +32,8 @@ const PACE: Pace = Pace {
     still: Duration::from_secs(20),
 };
 
-/// Threads reported: the daemon has about ten, and blocking calls add some.
+/// Threads reported, the oldest first: the daemon has about ten, one more for each core, and
+/// blocking calls add some. How many more there are is said.
 const THREADS: usize = 64;
 
 /// Starts the beat on the current runtime, and the thread that listens to it.
@@ -115,6 +116,8 @@ struct Watch {
     out: File,
     /// The threads at the last look that found all well.
     known: Vec<(u32, Stat)>,
+    /// How many there were beyond [`THREADS`].
+    more: usize,
     line: Vec<u8>,
     read: Box<[u8; 1024]>,
 }
@@ -124,6 +127,7 @@ impl Watch {
         let mut w = Watch {
             out,
             known: Vec::with_capacity(THREADS),
+            more: 0,
             line: Vec::with_capacity(512),
             read: Box::new([0; 1024]),
         };
@@ -137,14 +141,15 @@ impl Watch {
         let Ok(all) = std::fs::read_dir("/proc/self/task") else {
             return;
         };
-        let tids = all
+        let mut tids = all
             .flatten()
             .filter_map(|t| t.file_name().to_str()?.parse().ok());
-        for tid in tids.take(THREADS) {
+        for tid in tids.by_ref().take(THREADS) {
             let mut path = Path::new();
             let at = file(path.of(tid, "stat"), &mut self.read[..]).and_then(stat);
             self.known.push((tid, at.unwrap_or_default()));
         }
+        self.more = tids.count();
     }
 
     fn report(&mut self, still: Duration, late: Duration) {
@@ -182,6 +187,10 @@ impl Watch {
                 now.cpu.saturating_sub(was.cpu) * 10,
                 now.majflt.saturating_sub(was.majflt),
             ));
+        }
+        let more = self.more;
+        if more > 0 {
+            self.say(format_args!("stall: {more} more threads"));
         }
     }
 
@@ -275,10 +284,38 @@ mod tests {
             let said = read();
             assert_eq!(said.matches("have not run for").count(), 1, "{said}");
             assert!(said.contains("stall: memory: "), "{said}");
-            assert!(said.contains(" femmed-stall: "), "{said}");
+            // the newest thread: behind the end of the list when the other tests have many
+            let there = said.contains(" femmed-stall: ") || said.contains(" more threads");
+            assert!(there, "{said}");
             tokio::time::sleep(ms(300)).await;
         });
         let said = read();
         assert_eq!(said.matches("stall: over").count(), 1, "{said}");
+    }
+
+    /// With more threads than the report has room for, it says how many it leaves out.
+    #[test]
+    fn threads_beyond_the_list_are_counted() {
+        let (stop, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Arc::new(std::sync::Mutex::new(wait));
+        let all: Vec<_> = (0..THREADS + 5)
+            .map(|_| {
+                let wait = wait.clone();
+                std::thread::spawn(move || drop(wait.lock().map(|w| w.recv())))
+            })
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out");
+        let mut w = Watch::new(File::create(&path).unwrap());
+        assert_eq!(w.known.len(), THREADS);
+        assert!(w.more >= 5, "{}", w.more);
+        w.report(Duration::from_secs(20), Duration::ZERO);
+        drop(stop);
+        for t in all {
+            t.join().unwrap();
+        }
+        let said = std::fs::read_to_string(&path).unwrap();
+        let line = format!("stall: {} more threads\n", w.more);
+        assert!(said.ends_with(&line), "{said}");
     }
 }
