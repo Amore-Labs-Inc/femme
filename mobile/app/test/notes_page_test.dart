@@ -105,7 +105,7 @@ void main() {
     final b = box?.call() ?? NotesBox();
     final dir = Directory.systemTemp.createTempSync('femme-notes');
     addTearDown(() => dir.deleteSync(recursive: true));
-    final notes = Notes(b, dir: dir, linkState: b.line);
+    final notes = Notes(b, dir: dir, epoch: () => b.epoch, linkState: b.line);
     final m = made(quiet: true);
     await t.pumpWidget(
       Femme(
@@ -377,6 +377,34 @@ void main() {
     expect(find.byType(NotePage, skipOffstage: false), findsNothing);
     expect(find.byType(NotesPage), findsOneWidget);
   }, box: () => one('Lisbon'));
+
+  run('the box has another database while a note is open: merged once', (
+    s,
+  ) async {
+    s.box
+      ..put('n1', chat, 'T.')
+      ..put('n1', chat, 'T');
+    await s.tap('note-n1');
+    await s.t.tap(find.byType(NoteField));
+    await s.wait();
+    s.box
+      ..isOnline = false
+      ..notes.clear()
+      ..rev = 0
+      ..epoch = 8
+      ..put('n1', chat, 'T')
+      ..isOnline = true;
+    await s.wait();
+    await s.select(1);
+    await s.type('x');
+    await s.wait();
+    expect((s.box.merges, s.text), (1, s.box.texts.single));
+    await s.type('y');
+    await s.wait();
+    await s.type('z');
+    await s.wait();
+    expect((s.box.merges, s.text), (1, s.box.texts.single));
+  }, box: () => one('T'));
 
   run('a last word of the keyboard does not bring a deleted note back', (
     s,

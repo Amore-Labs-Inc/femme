@@ -33,6 +33,9 @@ class NotesBox implements Requester {
   bool get isOnline => line.value;
   set isOnline(bool v) => line.value = v;
 
+  /// Which database it has.
+  int epoch = 7;
+
   /// The box is from before notes.
   bool old = false;
 
