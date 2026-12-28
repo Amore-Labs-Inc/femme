@@ -1518,8 +1518,8 @@ mod tests {
     }
 }
 
-/// How far a compaction of `tokens` is after `elapsed_ms`, 0 to 1. Claude Code says nothing while
-/// it compacts, so this is the clock against how long such a compaction took before: Haiku at
+/// How far a compaction of `tokens` is after `elapsed_ms`, 0 to 1. No agent says how far it
+/// is, so this is the clock against how long such a compaction took before: Haiku at
 /// xhigh wrote 508k tokens' summary in 41 s and 194k in 32 s; Fable took 80 to 120 s for 500k.
 /// It runs to 95% in that time and creeps towards 99% after it, so it never claims to be done.
 fn compaction_progress(elapsed_ms: i64, tokens: u64, haiku: bool) -> f32 {

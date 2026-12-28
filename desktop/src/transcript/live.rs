@@ -842,7 +842,7 @@ impl Transcript {
     }
 
     /// Since when the session on show is compacting: the model's mark (a typed `/compact`) until a
-    /// "Conversation compacted" row says it ended, else the driver's own rows.
+    /// "Conversation compacted" or "Compaction failed" row says it ended, else the driver's own rows.
     fn compacting_now(&self, cx: &App) -> Option<i64> {
         let sid = self.items.sid()?;
         if let Some(since) = working::compacting(&self.items, self.view.as_deref()) {
@@ -853,13 +853,11 @@ impl Transcript {
             .as_ref()
             .and_then(|n| n.read(cx).model.compacting.get(&sid).copied())?;
         let ended = self.items.view(self.view.as_deref()).any(|e| {
+            let text = &self.items.shown(e).text;
             e.item.kind == ItemKind::Event
                 && e.item.ts >= marked
-                && self
-                    .items
-                    .shown(e)
-                    .text
-                    .starts_with("Conversation compacted")
+                && (text.starts_with("Conversation compacted")
+                    || text.starts_with("Compaction failed"))
         });
         (!ended).then_some(marked)
     }
