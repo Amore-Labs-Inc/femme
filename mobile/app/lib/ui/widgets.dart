@@ -232,9 +232,26 @@ class LinkLine extends StatelessWidget {
   }
 }
 
-/// The page colour of a tab: the system grouped grey (white cards sit on it).
+/// The page colour of a tab: a wash of the desk's pink (paper rows lie on it).
 Color groupedBackground(BuildContext context) =>
-    CupertinoColors.systemGroupedBackground.resolveFrom(context);
+    FemmeColors.washC.resolveFrom(context);
+
+/// The rows of a list section: paper, in place of the system's grey. Pass it as the section's
+/// `decoration`, with `backgroundColor: FemmeColors.washC` beside it; [inset] is for
+/// `CupertinoListSection.insetGrouped`, whose rows have round corners.
+BoxDecoration sectionBox(BuildContext context, {bool inset = true}) =>
+    BoxDecoration(
+      color: FemmeColors.paperC.resolveFrom(context),
+      borderRadius: inset ? const BorderRadius.all(Radius.circular(10)) : null,
+    );
+
+/// The box of a text field that stands by itself: paper with a hair line, in place of the
+/// system's white or black one.
+BoxDecoration fieldBox(BuildContext context) => BoxDecoration(
+  color: FemmeColors.paperC.resolveFrom(context),
+  border: Border.all(color: FemmeColors.lineC.resolveFrom(context)),
+  borderRadius: const BorderRadius.all(Radius.circular(8)),
+);
 
 /// A section footer as iOS sets it: footnote (13 pt), secondary label colour. Pass it as an
 /// inset grouped section's `footer`, which already gives it the side margins.
@@ -243,7 +260,7 @@ Widget sectionFooter(BuildContext context, String text) => Text(
   style: TextStyle(
     fontSize: 13,
     height: 1.25,
-    color: CupertinoColors.secondaryLabel.resolveFrom(context),
+    color: FemmeColors.mutedC.resolveFrom(context),
   ),
 );
 
@@ -390,7 +407,7 @@ class SheetPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => CupertinoPageScaffold(
-    backgroundColor: CupertinoColors.systemGroupedBackground,
+    backgroundColor: FemmeColors.washC,
     navigationBar: CupertinoNavigationBar(
       automaticallyImplyLeading: false,
       middle: Text(title),
@@ -657,11 +674,7 @@ class SessionActions extends StatelessWidget {
         child: SizedBox(
           width: width.isFinite ? width : null,
           child: ColoredBox(
-            color:
-                color ??
-                CupertinoColors.secondarySystemGroupedBackground.resolveFrom(
-                  context,
-                ),
+            color: color ?? FemmeColors.paperC.resolveFrom(context),
             child: child,
           ),
         ),
