@@ -1,25 +1,23 @@
 """FEMME dictation: Duyu-small (Turkish and English, on the CPU) behind one local HTTP endpoint.
 
 POST /transcribe with a 16 kHz mono wav as the body answers {"text": "..."}; GET /health answers
-{"ok": true} once the model is loaded. Started by install.py, with the Python it set up.
+{"ok": true} once the model is loaded. Started by install.py with the Python it set up, as one
+program: engine.py, then this.
 
-  python server.py <model dir> <port> <int8|q4|fp32> <tr|en|mix|auto>
+  python -c <engine.py + server.py> <model dir> <port> <int8|q4|fp32> <tr|en|mix|auto>
 """
-import json
+import json  # noqa: E402 (engine.py is above)
 import os
 import struct
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-RATE = 16000
-
 model_dir, port, quant, lang = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
 
 
 def samples(wav: bytes):
-    """The sound of a wav as pw-record writes it, float32 from -1 to 1. Read here and not with the
-    engine's `load_audio`, which hands whatever it does not know to ffmpeg."""
+    """The sound of a wav as pw-record writes it, float32 from -1 to 1."""
     if wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
         raise ValueError("not a wav file")
     at, kind = 12, None
@@ -32,7 +30,7 @@ def samples(wav: bytes):
                 tag = struct.unpack_from("<H", wav, at + 24)[0]
             kind = (tag, channels, rate, bits)
         elif name == b"data":
-            if kind != (1, 1, RATE, 16):
+            if kind != (1, 1, SAMPLE_RATE, 16):
                 raise ValueError(f"the recording is not 16 kHz mono 16-bit: {kind}")
             # a recorder that was cut off leaves the length at 0 or too long: take what is there
             data = wav[at : at + size] if size else wav[at:]
@@ -70,31 +68,27 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-# The port is taken before the slow part and listened on after it: a port in use is said soon, and
+# The port is taken before the model is loaded and listened on after it: a port in use is said soon, and
 # nothing answers /health before the model can. A FEMME that is just closing gets 5 s to let go.
 http = HTTPServer(("127.0.0.1", port), Handler, bind_and_activate=False)
 for left in range(10, -1, -1):
     try:
         http.server_bind()
         break
-    except OSError as e:
+    except OSError:
         if not left:
-            print(f"femme: port {port} is in use ({e.strerror})", flush=True)
+            print(f"femme: port {port} is taken by another program, maybe a second FEMME", flush=True)
             sys.exit(1)
         time.sleep(0.5)
 
-import numpy as np  # noqa: E402
-
-sys.path.insert(0, model_dir)
-from duyu_small import DuyuSmall  # noqa: E402
-
+print("now: loading the speech model", flush=True)
 model = DuyuSmall(
     model_dir,
     quant=quant,
     threads=min(4, os.cpu_count() or 1),
     lang=None if lang == "auto" else lang,
 )
-model.transcribe(np.zeros(RATE, np.float32))  # the first run is the slowest: not the user's
+model.transcribe(np.zeros(SAMPLE_RATE, np.float32))  # the first run is the slowest: not the user's
 http.server_activate()
 print("ready", flush=True)
 http.serve_forever()

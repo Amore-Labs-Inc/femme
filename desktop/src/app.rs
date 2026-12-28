@@ -587,7 +587,8 @@ impl FemmeApp {
                     on: d.read(cx).is_on(),
                     trouble: d.read(cx).trouble().map(str::to_owned),
                 };
-                menu.update(cx, |m, cx| m.set_dictation(row, cx));
+                let now = d.read(cx).now().map(str::to_owned);
+                menu.update(cx, |m, cx| m.set_dictation(row, now, cx));
             }
         };
         dictation_row(&dictation, cx);

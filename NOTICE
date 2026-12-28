@@ -3,14 +3,18 @@ Copyright 2026 The FEMME contributors
 
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 
-FEMME does not include third-party source code. Its scripts download and run
-these tools, each under its own license:
+desktop/src/dictation/engine.py is adapted from the duyu_small package of Duyu-small
+(https://huggingface.co/KaanAydinli/Duyu-small) by Kaan Aydinli, Apache-2.0; the
+file says what was changed. FEMME includes no other third-party source code. Its
+scripts download and run these tools, each under its own license:
 
 - herdr (https://herdr.dev), Apache-2.0: the terminal and agent server FEMME is built around
 - Mutagen (https://mutagen.io): two-way folder sync
 - Caddy (https://caddyserver.com), Apache-2.0: HTTPS for the optional public board
 - ntfy (https://ntfy.sh), Apache-2.0 / GPL-2.0: phone notifications
 - mise (https://mise.jdx.dev), MIT: toolchains
+- Duyu-small's model files, Apache-2.0: dictation, with numpy (BSD-3-Clause),
+  onnxruntime (MIT) and sentencepiece (Apache-2.0)
 - claude-swap (https://github.com/realiti4/claude-swap), MIT: Claude account switching
 - xterm.js (https://xtermjs.org), MIT: the board's browser terminal, loaded from a CDN
 

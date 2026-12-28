@@ -17,8 +17,12 @@ use gpui::{AppContext as _, Context, Task};
 
 /// Installs the model when it is missing, then becomes [`SERVER`] in the same process.
 const INSTALL: &str = include_str!("dictation/install.py");
-/// The transcription server, run with the model's own Python.
-const SERVER: &str = include_str!("dictation/server.py");
+/// The transcription server, run with the model's own Python: the engine, then the endpoint.
+const SERVER: &str = concat!(
+    include_str!("dictation/engine.py"),
+    "\n\n",
+    include_str!("dictation/server.py")
+);
 /// Where the server listens, on this computer only.
 const PORT: u16 = 8177;
 /// How long the model may go without a new line in its log before the switch says it is in
@@ -43,7 +47,7 @@ pub enum State {
     Off,
     /// The model is loading.
     Loading,
-    /// Ctrl+Alt records.
+    /// Ctrl+Alt records, or says why it cannot ([`Dictation::trouble`]).
     Ready,
     /// The microphone is being recorded.
     Recording,
@@ -55,6 +59,8 @@ pub struct Dictation {
     server: Option<Proc>,
     ready: bool,
     trouble: Option<String>,
+    /// What the scripts are doing until the model is ready.
+    now: Option<String>,
     /// The recorder and the file it writes.
     rec: Option<(Proc, PathBuf)>,
     loading: Option<Task<()>>,
@@ -74,6 +80,7 @@ impl Dictation {
             server: None,
             ready: false,
             trouble: None,
+            now: None,
             rec: None,
             loading: None,
         };
@@ -93,11 +100,17 @@ impl Dictation {
         self.trouble.as_deref()
     }
 
+    /// What is being downloaded or loaded, until the model is ready.
+    pub fn now(&self) -> Option<&str> {
+        self.now.as_deref()
+    }
+
     /// What Ctrl+Alt would do now.
     pub fn state(&self) -> State {
         match (self.on, self.ready, self.rec.is_some()) {
             (false, _, _) => State::Off,
-            (true, false, _) => State::Loading,
+            (true, false, _) if self.trouble.is_none() => State::Loading,
+            (true, false, _) => State::Ready,
             (true, true, true) => State::Recording,
             (true, true, false) => State::Ready,
         }
@@ -126,6 +139,7 @@ impl Dictation {
         self.rec = None;
         self.server = None;
         self.ready = false;
+        self.now = None;
     }
 
     /// Asks the server until it answers or its process ends. A log that stands still for
@@ -139,9 +153,13 @@ impl Dictation {
                 let up = cx
                     .background_spawn(async { curl(&["-f", "/health"]).is_ok() })
                     .await;
-                let now = std::fs::metadata(log_path()).map_or(0, |m| m.len());
-                quiet = if now == written { quiet + step } else { step };
-                written = now;
+                let log = std::fs::read_to_string(log_path()).unwrap_or_default();
+                quiet = if log.len() == written {
+                    quiet + step
+                } else {
+                    step
+                };
+                written = log.len();
                 let over = this.update(cx, |t, cx| {
                     // the process first: when it is gone, whatever answered is another program
                     let exited = t
@@ -150,12 +168,20 @@ impl Dictation {
                         .is_none_or(|p| !matches!(p.0.try_wait(), Ok(None)));
                     if exited {
                         t.server = None;
-                        t.trouble = Some(why_not());
+                        t.now = None;
+                        t.trouble = Some(why_not(&log));
                     } else if up {
                         t.ready = true;
+                        t.now = None;
                         t.trouble = None;
                     } else if quiet >= QUIET_FOR && t.trouble.is_none() {
-                        t.trouble = Some("The speech model is taking too long to load.".into());
+                        t.trouble = Some(
+                            "The speech model has not moved for two minutes. It goes on trying; \
+                             switch Dictation off and on to start again."
+                                .into(),
+                        );
+                    } else if t.now.as_deref() != last(&log, "now: ") {
+                        t.now = last(&log, "now: ").map(str::to_owned);
                     } else {
                         return false;
                     }
@@ -171,6 +197,9 @@ impl Dictation {
 
     /// Starts recording the microphone.
     pub fn record(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        if let (false, Some(why)) = (self.ready, &self.trouble) {
+            return Err(why.clone());
+        }
         if self.state() != State::Ready {
             return Err("dictation is not ready".into());
         }
@@ -278,20 +307,22 @@ fn model_dir() -> Option<PathBuf> {
     Some(data.join("femme/duyu-small"))
 }
 
-/// Why the server's process ended, for the switch's tooltip.
-fn why_not() -> String {
-    let path = log_path();
-    let log = std::fs::read_to_string(&path).unwrap_or_default();
-    let why = reason(&log).map_or(String::new(), |r| format!(": {r}"));
-    format!(
-        "The speech model did not start{why}. The log is {}",
-        path.display()
-    )
+/// Why the server's process ended, in the words of its log when it said so.
+fn why_not(log: &str) -> String {
+    match last(log, "femme: ") {
+        Some(why) => format!(
+            "The speech model did not start: {why}. Switch Dictation off and on to try again."
+        ),
+        None => format!(
+            "The speech model did not start. Switch Dictation off and on to try again; the log is {}",
+            log_path().display()
+        ),
+    }
 }
 
-/// The line the scripts write for the user as they give up.
-fn reason(log: &str) -> Option<&str> {
-    log.lines().rev().find_map(|l| l.strip_prefix("femme: "))
+/// The last line the scripts wrote for the user after `mark`.
+fn last<'a>(log: &'a str, mark: &str) -> Option<&'a str> {
+    log.lines().rev().find_map(|l| l.strip_prefix(mark))
 }
 
 fn log_path() -> PathBuf {
@@ -339,9 +370,34 @@ mod tests {
     }
 
     #[test]
-    fn the_scripts_last_word_is_the_reason() {
-        let log = "installing\nfemme: an old one\nspm.model: done\nfemme: no network\n";
-        assert_eq!(reason(log), Some("no network"));
-        assert_eq!(reason("Traceback\nImportError: femme: no\n"), None);
+    fn the_scripts_last_word_reaches_the_user() {
+        let log = "now: downloading, 2 of 56 MB\nnow: downloading, 4 of 56 MB\nUsing CPython\n";
+        assert_eq!(last(log, "now: "), Some("downloading, 4 of 56 MB"));
+        assert_eq!(last(log, "femme: "), None);
+        assert!(why_not(log).contains("the log is"));
+        let why = why_not("now: loading\nfemme: the disk is full\n");
+        assert!(
+            why.contains("did not start: the disk is full. Switch"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_failed_start_is_said_and_not_called_loading() {
+        let mut d = Dictation {
+            on: true,
+            server: None,
+            ready: false,
+            trouble: None,
+            now: None,
+            rec: None,
+            loading: None,
+        };
+        assert_eq!(d.state(), State::Loading);
+        // the composer then asks `record`, which answers with the trouble
+        d.trouble = Some("no internet".into());
+        assert_eq!(d.state(), State::Ready);
+        d.on = false;
+        assert_eq!(d.state(), State::Off);
     }
 }

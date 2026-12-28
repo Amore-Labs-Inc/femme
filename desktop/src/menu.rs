@@ -405,6 +405,8 @@ pub struct FemmeMenu {
     eyecare: (Toggle, Toggle),
     /// The "Dictation" row.
     dictation: Toggle,
+    /// What dictation is downloading or loading, until it is ready.
+    dictation_now: Option<String>,
     /// The "Local models" row.
     local_models: Toggle,
     /// The "Send meetings to OpenAI" row.
@@ -439,6 +441,7 @@ impl FemmeMenu {
             accounts_alert: false,
             eyecare: Default::default(),
             dictation: Toggle::default(),
+            dictation_now: None,
             local_models: Toggle::default(),
             meetings: Toggle::default(),
             _keys: keys,
@@ -454,9 +457,16 @@ impl FemmeMenu {
     }
 
     /// What the "Dictation" row shows.
-    pub fn set_dictation(&mut self, dictation: Toggle, cx: &mut Context<Self>) {
-        if self.dictation != dictation {
+    /// `now` is what is being downloaded or loaded, for the tooltip.
+    pub fn set_dictation(
+        &mut self,
+        dictation: Toggle,
+        now: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dictation != dictation || self.dictation_now != now {
             self.dictation = dictation;
+            self.dictation_now = now;
             cx.notify();
         }
     }
@@ -795,7 +805,15 @@ impl FemmeMenu {
             // only the rows `row` sends here
             other => unreachable!("{other:?} is not a switch row"),
         };
-        let tip: SharedString = toggle.trouble.clone().map_or(tip.into(), Into::into);
+        let now = match (item, &self.dictation_now) {
+            (Item::Dictation, Some(now)) => Some(format!("Not ready yet: {now}.")),
+            _ => None,
+        };
+        let tip: SharedString = toggle
+            .trouble
+            .clone()
+            .or(now)
+            .map_or(tip.into(), Into::into);
         let label = div()
             .flex()
             .items_center()

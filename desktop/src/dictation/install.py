@@ -1,37 +1,44 @@
 """Puts Duyu-small on this computer when it is not there yet, then becomes its server.
 
-  python3 -c install.py <dir> <int8|q4|fp32> <tr|en|mix|auto> <port> <source of server.py>
+  python3 -c install.py <dir> <int8|q4|fp32> <tr|en|mix|auto> <port> <the server's source>
 
 Run by the desktop's Dictation switch, with any Python 3 and nothing but its standard library.
 <dir> gets two folders, both built beside their final name and renamed when complete, so an
-interrupted download never looks installed: `model-*`, the few files of the Hugging Face repository
-the chosen precision needs (57 MB for int8), at a pinned revision and checked by SHA-256, and
-`venv-*`, a Python with PACKAGES. A last line starting with "femme: " is why it failed, for the user.
+interrupted download never looks installed: `model-*`, the few data files of the Hugging Face
+repository the chosen precision needs (no code: that is engine.py), at a pinned revision and checked
+by SHA-256, and `venv-*`, a Python with PACKAGES. For the user, a line starting with "now: " is what
+goes on, and one starting with "femme: " is why it failed.
 """
 import ctypes
+import errno
 import fcntl
 import hashlib
+import http.client
 import os
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 from pathlib import Path
 
 REPO = "https://huggingface.co/KaanAydinli/Duyu-small/resolve/"
 REVISION = "a9aa79751ea6e99c1e035fcb056318d5c1b67f13"
 # numpy and onnxruntime both have wheels for Python 3.12 to 3.14 (onnxruntime has none for 3.15)
-PACKAGES = ["numpy==2.5.5", "onnxruntime==1.32.0", "sentencepiece==0.2.3"]
+# (installed with --no-deps: this is all of them)
+PACKAGES = [
+    "numpy==2.5.5",
+    "onnxruntime==1.32.0",
+    "sentencepiece==0.2.3",
+    "flatbuffers==26.12.11",
+    "packaging==26.4",
+    "protobuf==7.37.1",
+]
 PYTHONS = ["3.14", "3.13", "3.12"]
 FILES = {
     "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-    "duyu_small/__init__.py": "c754f9118e6a68568ae3c00adece21140aa467aadfb9647f4c3bc8f47d6b9bf8",
-    "duyu_small/audio.py": "3257b5507af4b055d29dcb4e1004d87c3c48965221299d970ae7a16437188b8e",
-    "duyu_small/decode.py": "3c35bccbdf97b29f0d0a66184f18a48a46eebc5cc1c71499b769b624ab2437d2",
-    "duyu_small/features.py": "52c4df89b25d36e35fb123a2d853396995db539ebdd8e8eda7328147f51b7a01",
-    "duyu_small/model.py": "12d39ca6bcc0aeb722f10d1716357bc32eb0a3b99f2246099f23db3b66b39027",
     "engine.json": "66a661f4234fadac70d6e7910fd700be6307f2c2691563ff75553bb3c357b7dc",
     "fbank.npz": "6d4f916ae5e170a56f73fc95f8f63b02e1d73c81b62cfd823609da9603bc7ad6",
     "passes.npz": "feacbb3296889a175d274d0e7e5f7fcb019811d51e083ce8f6209e03af0115a2",
@@ -57,6 +64,7 @@ GRAPHS = {
         "encoder_pre": "d7ae7afa00951c6701ed49f4baa00696552f53fc0292dbaa6a3e44778cb5d318",
     },
 }
+MB = {"int8": 56, "q4": 34, "fp32": 202}
 
 
 def say(line: str) -> None:
@@ -78,7 +86,7 @@ def run(*args: object) -> None:
     )
 
 
-def fetch(name: str, sha256: str, to: Path) -> None:
+def fetch(name: str, sha256: str, to: Path, before: int, total: int) -> int:
     to.parent.mkdir(parents=True, exist_ok=True)
     seen, got, told = hashlib.sha256(), 0, 0
     with urllib.request.urlopen(f"{REPO}{REVISION}/{name}", timeout=30) as r, to.open("wb") as f:
@@ -86,18 +94,20 @@ def fetch(name: str, sha256: str, to: Path) -> None:
             f.write(part)
             seen.update(part)
             got += len(part)
-            if got - told >= 5_000_000:  # a slow download is seen to move
+            if got - told >= 2_000_000:
                 told = got
-                say(f"{name}: {got // 1_000_000} MB")
+                say(f"now: downloading the speech model, {(before + got) // 1_000_000} of {total} MB")
     if seen.hexdigest() != sha256:
-        stop(f"the download of {name} is damaged; switch Dictation off and on to try again")
-    say(f"{name}: done")
+        stop("a file of the speech model arrived damaged")
+    return before + got
 
 
 def get_model(part: Path, quant: str) -> None:
+    say(f"now: downloading the speech model, {MB[quant]} MB")
     graphs = {f"{quant}/{name}.onnx": sha for name, sha in GRAPHS[quant].items()}
+    got = 0
     for name, sha256 in {**FILES, **graphs}.items():
-        fetch(name, sha256, part / name)
+        got = fetch(name, sha256, part / name, got, MB[quant])
 
 
 def program(*names: str) -> "str | None":
@@ -109,18 +119,20 @@ def program(*names: str) -> "str | None":
 
 
 def get_venv(part: Path) -> None:
+    say("now: downloading the parts the speech model runs on, about 50 MB")
     python = part / "bin/python"
     if uv := program("uv"):
         # uv brings a Python of its own when the computer has none of these
         wanted = f">={PYTHONS[-1]},<3.{int(PYTHONS[0][2:]) + 1}"
         run(uv, "--no-config", "venv", "--python", wanted, part)
-        run(uv, "--no-config", "pip", "install", "--only-binary", ":all:", "--python", python, *PACKAGES)
+        wheels = ["--no-deps", "--only-binary", ":all:", "--python", python]
+        run(uv, "--no-config", "pip", "install", *wheels, *PACKAGES)
         return
     base = program(*(f"python{v}" for v in PYTHONS))
     if not base:
-        stop(f"dictation needs uv, or one of Python {', '.join(PYTHONS)}")
+        stop(f"it needs uv, or Python {', '.join(PYTHONS)}, on this computer")
     run(base, "-I", "-m", "venv", part)
-    run(python, "-I", "-m", "pip", "install", "--only-binary", ":all:", *PACKAGES)
+    run(python, "-I", "-m", "pip", "install", "--no-deps", "--only-binary", ":all:", *PACKAGES)
 
 
 def works(venv: Path) -> bool:
@@ -148,6 +160,16 @@ def install(root: Path, model: Path, venv: Path, quant: str) -> None:
             part.parent.rmdir()
 
 
+def why(e: OSError) -> str:
+    if isinstance(e, urllib.error.HTTPError):
+        return f"huggingface.co refused the download ({e.code})"
+    if e.errno == errno.ENOSPC:
+        return "the disk is full"
+    if isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError)):
+        return "the download from huggingface.co broke off (is there internet?)"
+    return f"the speech model could not be installed ({e})"
+
+
 def main() -> None:
     root, quant, lang, port, server = Path(sys.argv[1]).absolute(), *sys.argv[2:6]
     if quant not in GRAPHS:
@@ -155,13 +177,14 @@ def main() -> None:
     model = root / f"model-{REVISION[:8]}-{quant}"
     venv = root / f"venv-{hashlib.sha256(' '.join(PACKAGES).encode()).hexdigest()[:8]}"
     if not (model.is_dir() and works(venv)):
-        say(f"installing the speech model in {root}")
         try:
             install(root, model, venv, quant)
-        except subprocess.CalledProcessError as e:
-            stop(f"the speech model's Python could not be set up ({Path(e.cmd[0]).name} failed)")
-        except OSError as e:  # no network, a stalled download, a full disk
-            stop(f"the speech model could not be installed: {getattr(e, 'reason', None) or e}")
+        except subprocess.CalledProcessError:
+            stop("the parts it runs on could not be downloaded or set up (is there internet?)")
+        except http.client.IncompleteRead:
+            stop("the download from huggingface.co broke off (is there internet?)")
+        except OSError as e:
+            stop(why(e))
     python = str(venv / "bin/python")
     os.execv(python, [python, "-I", "-c", server, str(model), port, quant, lang])
 
