@@ -81,7 +81,7 @@ impl Panel {
     }
 
     /// The version whose column the selection is in, when the two are side by side.
-    fn column(&self) -> Option<Which> {
+    pub(in crate::code) fn column(&self) -> Option<Which> {
         let split = self.layout() == Layout::Split;
         self.marking.filter(|_| split).map(|m| m.from.which)
     }

@@ -343,7 +343,11 @@ impl Panel {
             .flex()
             .items_center()
             .justify_center()
-            .bg(panel())
+            // selected text goes on through it: its lines are copied too
+            .bg(match self.marked(ix, self.column().unwrap_or(Which::New)) {
+                Some(_) => select::selection(),
+                None => panel(),
+            })
             .text_size(META_SIZE)
             .text_color(muted())
             .cursor_pointer()
