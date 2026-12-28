@@ -116,6 +116,8 @@ pub struct Composer {
     /// The session being dictated into, since when, and whether the recording has ended and its
     /// text is being written: the strip over the input ([`dictation_strip`]).
     dictating: Option<(Sid, Instant, bool)>,
+    /// Done when the take before the next one is written: they keep the order they were spoken in.
+    take_before: Option<tokio::sync::oneshot::Receiver<()>>,
     /// Ctrl+Alt were held, with nothing else, at the last change of the modifiers.
     chord: bool,
     /// The daemon's slash commands (`Req::Commands`), names without the `/`; empty until it answers.
@@ -316,6 +318,7 @@ impl Composer {
             say: None,
             dictation: None,
             dictating: None,
+            take_before: None,
             chord: false,
             commands: Vec::new(),
             asked: None,
@@ -700,12 +703,11 @@ impl Composer {
         if held == std::mem::replace(&mut self.chord, held) {
             return;
         }
-        let (Some(d), Some(sid)) = (self.dictation.clone(), self.session) else {
-            return;
-        };
-        let state = d.read(cx).state();
-        if held {
-            match state {
+        if !held {
+            return self.let_go(window, cx);
+        }
+        if let (Some(d), Some(sid)) = (self.dictation.clone(), self.session) {
+            match d.read(cx).state() {
                 State::Off | State::Recording => {}
                 State::Loading => {
                     let line = d.read(cx).not_yet();
@@ -715,15 +717,54 @@ impl Composer {
                     Ok(()) => {
                         self.dictating = Some((sid, Instant::now(), false));
                         self.drafts.entry(sid).notice = None;
+                        self.watch_hold(d, window, cx);
                         cx.notify();
                     }
                     Err(why) => self.notice(sid, format!("dictation: {why}"), cx),
                 },
             }
-            return;
         }
-        // let go: write it, in the session the recording began in
-        let Some((sid, since, false)) = self.dictating else {
+    }
+
+    /// Ends the recording when Ctrl+Alt are up, or the window is left, and nobody said so: the
+    /// change of the modifiers goes to what has the focus, and to no one in another window. The
+    /// microphone must not stay on.
+    fn watch_hold(
+        &mut self,
+        d: Entity<crate::dictation::Dictation>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (take, active) = (self.dictating, window.is_window_active());
+        cx.spawn_in(window, async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
+            let on = this.update_in(cx, |t, window, cx| {
+                if t.dictating != take {
+                    return false;
+                }
+                let m = window.modifiers();
+                if m.control && m.alt && window.is_window_active() == active {
+                    return true;
+                }
+                t.chord = false;
+                t.let_go(window, cx);
+                false
+            });
+            match on {
+                Ok(true) => {}
+                Ok(false) => return,
+                // the message box itself is gone
+                Err(_) => return d.update(cx, |d, cx| d.cancel(cx)),
+            }
+        })
+        .detach();
+    }
+
+    /// Ctrl+Alt are let go: what was said is written, in the session the recording began in.
+    fn let_go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(d), Some((sid, since, false))) = (self.dictation.clone(), self.dictating) else {
             return;
         };
         if since.elapsed() < TAP {
@@ -733,12 +774,25 @@ impl Composer {
             return;
         }
         let said = d.update(cx, |d, cx| d.finish(cx));
-        self.dictating = Some((sid, Instant::now(), true));
+        let take = Some((sid, Instant::now(), true));
+        self.dictating = take;
+        let (written, next) = tokio::sync::oneshot::channel::<()>();
+        let before = self.take_before.replace(next);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let said = said.await;
-            this.update_in(cx, |this, window, cx| this.heard(sid, said, window, cx))
-                .ok();
+            if let Some(before) = before {
+                before.await.ok();
+            }
+            this.update_in(cx, |this, window, cx| {
+                // only this take is over: the next may be recorded or written by now
+                if this.dictating == take {
+                    this.dictating = None;
+                }
+                this.heard(sid, said, window, cx)
+            })
+            .ok();
+            drop(written);
         })
         .detach();
     }
@@ -752,7 +806,6 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.dictating = None;
         let text = match said {
             Ok(text) => text,
             Err(why) => return self.notice(sid, format!("dictation: {why}"), cx),
