@@ -19,6 +19,8 @@ struct Box_ {
     /// A note's text is asked for and does not come.
     slow: bool,
     manager: Option<&'static str>,
+    /// Every chat is this manager's own: its notes are the manager's.
+    seat: Option<&'static str>,
 }
 
 impl Box_ {
@@ -26,6 +28,10 @@ impl Box_ {
         self.rev += 1;
         let note = (scope.to_owned(), text.to_owned(), self.rev, false);
         self.notes.insert(id.to_owned(), note);
+    }
+
+    fn scope_of(&self, sid: &str) -> String {
+        self.seat.map_or(format!("chat:{sid}"), str::to_owned)
     }
 
     fn note(&self, id: &str) -> Value {
@@ -70,7 +76,7 @@ impl Box_ {
                     json!({"rev": self.rev, "notes": self.shelf(|_| true)})
                 } else {
                     let scope = match q("chat") {
-                        Some(sid) => format!("chat:{sid}"),
+                        Some(sid) => self.scope_of(sid),
                         None => q("scope").unwrap().replace("%3A", ":"),
                     };
                     let theirs = self.manager.filter(|m| *m != scope);
@@ -88,7 +94,7 @@ impl Box_ {
             "POST" => {
                 let id = v["id"].as_str().unwrap();
                 let scope = match v["chat"].as_str() {
-                    Some(sid) => format!("chat:{sid}"),
+                    Some(sid) => self.scope_of(sid),
                     None => v["scope"].as_str().unwrap().to_owned(),
                 };
                 if !self.notes.contains_key(id) {
@@ -689,4 +695,28 @@ fn what_fails_is_tried_ever_later_and_at_once_when_the_link_is_back(cx: &mut Tes
         .update_in(s.cx, |n, window, cx| n.linked(window, cx));
     s.settle();
     assert_eq!((calls(&s), s.texts()), (n + 1, vec!["a".into()]));
+}
+
+#[gpui::test]
+fn a_note_not_sent_yet_is_in_the_list_of_a_managers_chat_too(cx: &mut TestAppContext) {
+    let mut box_ = Box_ {
+        seat: Some("org:femme"),
+        ..Box_::default()
+    };
+    box_.put("m1", "org:femme", "Plan");
+    let mut s = Stage::new(cx, box_, Sid::new());
+    s.open();
+    s.box_.borrow_mut().away = true;
+    s.click("notes-new");
+    s.keys("n e w");
+    s.click("note-back");
+    let titles = |s: &mut Stage| -> Vec<String> {
+        let list = s.notes.update(s.cx, |n, cx| n.shelf(cx)).unwrap();
+        list.notes.into_iter().map(|h| h.title).collect()
+    };
+    assert_eq!(titles(&mut s), ["new", "Plan"]);
+    s.box_.borrow_mut().away = false;
+    s.wait(8100);
+    assert_eq!(titles(&mut s), ["new", "Plan"], "once, when it is there");
+    assert!(s.box_.borrow().notes.values().all(|n| n.0 == "org:femme"));
 }

@@ -427,11 +427,17 @@ impl Notes {
         if !self.searched(cx).is_empty() {
             return Some(list);
         }
+        let here = self.place().key();
         for (id, d) in self.out.unmade() {
             if list.head(id).is_none() {
+                // A manager's chat has the manager's notes: the daemon says so, the draft names the chat.
+                let scope = match d.to.key() {
+                    key if key == here => list.scope.clone(),
+                    key => key,
+                };
                 list.put(Head {
                     id: id.clone(),
-                    scope: d.to.key(),
+                    scope,
                     title: super::text::title(&d.text),
                     snippet: super::text::snippet(&d.text),
                     ..Head::default()
