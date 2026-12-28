@@ -334,10 +334,30 @@ void main() {
     expect(find.textContaining('not sent yet'), findsNothing);
   });
 
+  run('a new note says whose it is until there is a word in it', (s) async {
+    await s.tap('notes-new');
+    final where = find.byKey(const ValueKey('note-where'));
+    expect(where, findsOneWidget);
+    final at = s.t.getTopLeft(find.byType(EditableText));
+    await s.type('ş');
+    expect(where, findsNothing);
+    expect(s.t.getTopLeft(find.byType(EditableText)), at);
+    // the cursor in the lines after it has their size, not the title's
+    final style = s.t.widget<EditableText>(find.byType(EditableText)).style;
+    expect(style.fontSize, 17);
+  });
+
   run(
     'a worker shows its manager’s notes apart, all are searched',
     (s) async {
       expect(find.text('Manager notes · Desk'), findsOneWidget);
+      expect(
+        [
+          for (final l in ['this chat', 'the manager’s notes'])
+            find.bySemanticsLabel('New note in $l').evaluate().length,
+        ],
+        [1, 1],
+      );
       expect(find.text('Plan'), findsOneWidget);
       expect(find.text('Elsewhere'), findsNothing);
       await s.t.tap(find.text('All notes'));

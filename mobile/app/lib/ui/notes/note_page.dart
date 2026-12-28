@@ -223,6 +223,7 @@ class _NotePageState extends State<NotePage> {
     navigationBar: CupertinoNavigationBar(
       border: null,
       backgroundColor: FemmeColors.deskC,
+      middle: widget.isNew ? _where(context) : null,
       trailing: _text == null
           ? null
           : CupertinoButton(
@@ -244,6 +245,36 @@ class _NotePageState extends State<NotePage> {
       ),
     ),
   );
+
+  /// Which chat a new note is of, till there is a word in it. In the bar: a line over the words
+  /// would push them up as it goes. Null where [_whose] says it.
+  Widget? _where(BuildContext context) {
+    final c = _text;
+    final scope = _notes.scopeOf(widget.scope);
+    if (c == null ||
+        !(widget.from != null && _notes.isOwn(widget.from!, scope))) {
+      return null;
+    }
+    final s = _notes.scope(scope);
+    return ListenableBuilder(
+      listenable: Listenable.merge([c, _notes]),
+      builder: (context, _) => c.text.trim().isNotEmpty
+          ? const SizedBox.shrink()
+          : Text(
+              s.sid == null && !s.manager
+                  ? 'New note in this chat'
+                  : 'New note in ${s.title}',
+              key: const ValueKey('note-where'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w400,
+                color: FemmeColors.onDeskC.resolveFrom(context),
+              ),
+            ),
+    );
+  }
 
   Widget _body(BuildContext context) {
     final c = _text;

@@ -12,6 +12,13 @@ import '../theme.dart';
 const noteSize = 17.0;
 const noteLine = 1.36;
 
+/// The first line's words, and the field while it is empty: the first letter is a title's.
+const noteTitle = TextStyle(
+  fontSize: 25,
+  fontWeight: FontWeight.w700,
+  height: 1.3,
+);
+
 /// How much a list line takes at least: its tick is pressed with a thumb.
 const noteRow = 34.0;
 
@@ -172,6 +179,7 @@ class NoteController extends TextEditingController {
       color: ink,
     );
     final t = text;
+    if (t.isEmpty) return TextSpan(style: base.merge(noteTitle));
     final sel = selection;
     final composing = withComposing && value.isComposingRangeValid
         ? value.composing
@@ -196,11 +204,7 @@ class NoteController extends TextEditingController {
     for (final (i, l) in lines.indexed) {
       if (i > 0) put(l.start - 1, l.start, base);
       final words = switch (l.kind) {
-        LineKind.title => const TextStyle(
-          fontSize: 25,
-          fontWeight: FontWeight.w700,
-          height: 1.3,
-        ),
+        LineKind.title => noteTitle,
         LineKind.heading => TextStyle(
           fontSize: const [21.0, 19.0, 17.0][l.level - 1],
           fontWeight: FontWeight.w700,

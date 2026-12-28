@@ -15,11 +15,15 @@ import '../theme.dart';
 import '../widgets.dart';
 import 'controller.dart';
 
-/// The column left of the words, where the ticks stand, and a tick's size in it.
+/// Between the paper's edge, a tick and the words.
+const _edge = 10.0, _gap = 7.0;
+
+/// The column left of the words, where the ticks stand, and a tick's size in it. It is there in a
+/// note without a list too, or the words would jump with the first tick: so no wider than it must.
 ({double tick, double column}) gutterOf(BuildContext context) {
   final scale = MediaQuery.textScalerOf(context).scale(noteSize) / noteSize;
   final tick = 21 * scale.clamp(1.0, 1.5);
-  return (tick: tick, column: 16 + tick + 10);
+  return (tick: tick, column: _edge + tick + _gap);
 }
 
 /// The field, with the ticks beside it. A tap on a tick changes it, with the keyboard up or not;
@@ -46,6 +50,33 @@ class NoteField extends StatefulWidget {
 
 class _NoteFieldState extends State<NoteField> {
   final _field = GlobalKey();
+  late bool _empty = widget.controller.text.isEmpty;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_changed);
+  }
+
+  @override
+  void didUpdateWidget(NoteField old) {
+    super.didUpdateWidget(old);
+    if (old.controller == widget.controller) return;
+    old.controller.removeListener(_changed);
+    widget.controller.addListener(_changed);
+    _empty = widget.controller.text.isEmpty;
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_changed);
+    super.dispose();
+  }
+
+  void _changed() {
+    final empty = widget.controller.text.isEmpty;
+    if (empty != _empty) setState(() => _empty = empty);
+  }
 
   void _tick(int line) {
     tapHaptic();
@@ -98,16 +129,14 @@ class _NoteFieldState extends State<NoteField> {
           textCapitalization: TextCapitalization.sentences,
           scrollPhysics: const NeverScrollableScrollPhysics(),
           padding: EdgeInsets.fromLTRB(g.column, 10, 18, 24),
-          style: const TextStyle(fontSize: noteSize, height: noteLine),
+          // the first letter is a title's: the cursor waits for it at that size
+          style: _empty
+              ? noteTitle
+              : const TextStyle(fontSize: noteSize, height: noteLine),
           // each line is as high as what stands in it: a title, a tick
           strutStyle: StrutStyle.disabled,
           placeholder: widget.hint,
-          placeholderStyle: TextStyle(
-            fontSize: 25,
-            height: 1.3,
-            fontWeight: FontWeight.w700,
-            color: muted,
-          ),
+          placeholderStyle: noteTitle.copyWith(color: muted),
         ),
         Positioned.fill(
           child: GestureDetector(
@@ -180,7 +209,7 @@ class _Ticks extends CustomPainter {
     for (final (i, l) in controller.lines.indexed) {
       if (!l.isList) continue;
       final caret = e.getLocalRectForCaret(TextPosition(offset: l.words));
-      final right = column - 10 + l.depth * step;
+      final right = column - _gap + l.depth * step;
       final y = origin.dy + caret.center.dy;
       yield (i, l, Rect.fromLTWH(right - tick, y - tick / 2, tick, tick));
     }

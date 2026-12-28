@@ -115,7 +115,7 @@ class _NotesPageState extends State<NotesPage> {
         onPressed: _new,
         child: const Icon(
           CupertinoIcons.square_pencil,
-          semanticLabel: 'New note',
+          semanticLabel: 'New note in this chat',
         ),
       ),
     ),
@@ -185,6 +185,7 @@ class _NotesPageState extends State<NotesPage> {
           child: NoteSection(
             head: 'Manager notes · ${_notes.scope(manager).title}',
             onNew: () => _new(manager),
+            newLabel: 'New note in the manager’s notes',
             rows: [
               for (final h in shelf.theirs) _row(h),
               if (shelf.theirs.isEmpty)

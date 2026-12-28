@@ -69,11 +69,20 @@ class NoteRow extends StatelessWidget {
 
 /// A block of notes under a [head].
 class NoteSection extends StatelessWidget {
-  const NoteSection({super.key, this.head, this.onNew, required this.rows});
+  const NoteSection({
+    super.key,
+    this.head,
+    this.onNew,
+    this.newLabel = 'New note',
+    required this.rows,
+  });
   final String? head;
 
   /// A new note in this block.
   final VoidCallback? onNew;
+
+  /// What a screen reader calls it: which block it writes into.
+  final String newLabel;
   final List<Widget> rows;
 
   @override
@@ -84,7 +93,7 @@ class NoteSection extends StatelessWidget {
         ? null
         : Row(
             children: [
-              Expanded(child: Text(head!, overflow: TextOverflow.ellipsis)),
+              Expanded(child: Text(head!)),
               if (onNew != null)
                 CupertinoButton(
                   padding: EdgeInsets.zero,
@@ -92,7 +101,7 @@ class NoteSection extends StatelessWidget {
                   onPressed: onNew,
                   child: Icon(
                     CupertinoIcons.add_circled,
-                    semanticLabel: 'New note in $head',
+                    semanticLabel: newLabel,
                   ),
                 ),
             ],
