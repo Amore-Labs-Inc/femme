@@ -12,10 +12,12 @@
 pub(crate) mod comments;
 pub(crate) mod diff;
 pub(crate) mod model;
+pub(crate) mod panel;
 pub(crate) mod text;
 pub(crate) mod versions;
 pub(crate) mod wire;
 pub(crate) mod words;
 
+pub(crate) use panel::{Panel, ToApp};
 pub(crate) use wire::Wire;
 pub(crate) use words::{link_of_address, link_of_code, wanted};
