@@ -651,10 +651,6 @@ const LEAD_STOPPED: &str = "this lead stopped and did not start again, so it did
 const NOT_BACK: &str = "FEMME has just restarted and this chat is not back yet, so it did not get \
     this message. Send it again in a moment.";
 
-/// After this long a stop is said again to an agent that may not have heard it
-/// ([`femme_agents::Driver::stop_unheard`]).
-const STOP_AGAIN: Duration = Duration::from_millis(500);
-
 /// The answer to a stop while the chat changes engines and a message waits for the new one.
 const MOVING: &str = "not stopped, the chat is still moving to the other engine: stop it again \
                       when the answer begins";
@@ -775,8 +771,6 @@ struct Actor {
     recompact: Option<Recompact>,
     /// The user stopped the turn that runs: a compaction does not take it up again.
     stopped: bool,
-    /// When a stop the agent may not have heard is said once more.
-    stop_again_at: Option<Instant>,
     /// The agent is on Haiku and nobody asked for it ([`Actor::takes_model`]).
     astray: bool,
     /// A turn runs: not only a message on its way, which makes the driver's status Working too.
@@ -954,7 +948,6 @@ impl Actor {
             moving: None,
             recompact,
             stopped: false,
-            stop_again_at: None,
             astray: false,
             turn: false,
             unasked: false,
@@ -1006,11 +999,8 @@ impl Actor {
             self.begin(&d).await;
         }
         while !self.stop {
-            let unheard = self.driver.stop_unheard();
-            let again = || Instant::now() + STOP_AGAIN;
-            self.stop_again_at = unheard.then(|| self.stop_again_at.unwrap_or_else(again));
             let wake = [
-                self.stop_again_at,
+                self.driver.wake_at().map(Instant::from_std),
                 self.account_late,
                 self.account_look,
                 self.restart_at,
@@ -1924,10 +1914,15 @@ impl Actor {
             self.doze_at = doze_every(&d.cfg).map(|t| now + t);
             self.doze_check(d).await;
         }
-        if self.stop_again_at.is_some_and(|t| t <= now) {
-            self.stop_again_at = None;
-            self.driver.stop_again(&mut self.out);
+        if self
+            .driver
+            .wake_at()
+            .is_some_and(|t| Instant::from_std(t) <= now)
+        {
+            self.driver.wake(&mut self.out);
             self.flush().await;
+            // a held message that went out is not saved as held any more
+            self.commit(d, Vec::new()).await;
         }
         if self.dozing.is_some_and(|t| t <= now) {
             // an engine that does not end when its stdin closes

@@ -100,6 +100,8 @@ pub mod qwen;
 
 pub use common::uuid_v4;
 
+use std::time::Instant;
+
 use femme_proto::rpc::{Answer, PromptHow};
 use femme_proto::state::{Agent, BgTask, Goal, ItemKind, ItemStatus, McpServer, Question, Usage};
 use serde::{Deserialize, Serialize};
@@ -703,14 +705,14 @@ pub trait Driver: Send {
         false
     }
 
-    /// The agent was told to stop, and nothing shows whether it had begun the turn by then: the
-    /// stop may have hit nothing. True for agents that do not say when a turn begins.
-    fn stop_unheard(&self) -> bool {
-        false
+    /// When [`Driver::wake`] is due, though the agent may say nothing until then.
+    fn wake_at(&self) -> Option<Instant> {
+        None
     }
 
-    /// Says the stop once more, while [`Driver::stop_unheard`].
-    fn stop_again(&mut self, out: &mut Out) {
+    /// Does what was due at [`Driver::wake_at`]: a stop the agent may not have heard is said again,
+    /// or a held message goes out that had to wait for a moment.
+    fn wake(&mut self, out: &mut Out) {
         let _ = out;
     }
 

@@ -182,13 +182,22 @@ impl Rig {
                 );
             }
             Agy => {
-                let id = self.id_of("session/prompt");
-                self.line(json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}}));
+                self.agy_ends("end_turn");
+                // the pause after a stop that may be left over is up
+                if self.d.wake_at().is_some() {
+                    self.d.wake(&mut self.out);
+                }
             }
             Pi => {
                 self.line(json!({"type":"agent_settled"}));
             }
         }
+    }
+
+    /// agy answers the prompt written last.
+    fn agy_ends(&mut self, reason: &str) {
+        let id = self.id_of("session/prompt");
+        self.line(json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":reason}}));
     }
 
     /// The agent does not take the message it was given last.
@@ -414,15 +423,15 @@ fn a_stop_that_may_not_have_been_heard_can_be_said_again() {
         r.says("A", Queue);
         r.stop();
         r.says("B", Queue);
-        assert_eq!(r.d.stop_unheard(), engine == Agy, "{engine:?}");
+        assert_eq!(r.d.wake_at().is_some(), engine == Agy, "{engine:?}");
         let before = r.stops();
-        r.d.stop_again(&mut r.out);
+        r.d.wake(&mut r.out);
         assert_eq!(r.stops() - before, usize::from(engine == Agy), "{engine:?}");
         assert!(r.is_stopped(), "{engine:?}");
         r.ends();
         let before = r.stops();
-        assert!(!r.d.stop_unheard(), "{engine:?}");
-        r.d.stop_again(&mut r.out);
+        assert!(r.d.wake_at().is_none(), "{engine:?}");
+        r.d.wake(&mut r.out);
         assert_eq!(r.stops(), before, "{engine:?}: B is stopped");
     }
 }
@@ -448,7 +457,7 @@ fn a_prompt_agy_says_back_is_no_message_and_no_beginning() {
     r.ends();
     r.stop();
     ev.extend(r.line(update("user_message_chunk", "A")));
-    assert!(r.d.stop_unheard(), "B has shown nothing yet");
+    assert!(r.d.wake_at().is_some(), "B has shown nothing yet");
     let marker = r.id_of("_femme/mark");
     ev.extend(r.line(no_marker(marker)));
     ev.extend(r.line(update("user_message_chunk", "B")));
@@ -486,5 +495,73 @@ fn a_permission_request_after_the_stop_is_a_sign_of_work() {
     };
     assert_eq!(r.stops(), 2);
     assert!(cancelled(&r));
-    assert!(!r.d.stop_unheard());
+    assert!(r.d.wake_at().is_none(), "it was heard");
+}
+
+/// agy takes a cancel that comes just before a prompt for that prompt now and then. When more went
+/// out than the stopped turn used up, the next message waits a moment, and then runs once.
+#[test]
+fn a_stop_that_is_left_over_cannot_hit_the_next_message() {
+    // (stops, how the turn ended, the next message waits)
+    for (stops, reason, waits) in [
+        (1, "cancelled", false),
+        (2, "cancelled", true),
+        (1, "end_turn", true),
+        (0, "end_turn", false),
+    ] {
+        let what = format!("{stops} stops, {reason}");
+        let mut r = Rig::new(Agy);
+        r.says("A", Queue);
+        r.begins();
+        for _ in 0..stops {
+            r.stop();
+        }
+        r.says("B", Queue);
+        r.agy_ends(reason);
+        assert_eq!(r.d.wake_at().is_some(), waits, "{what}");
+        if !waits {
+            assert_eq!(r.sent(), ["A", "B"], "{what}");
+            continue;
+        }
+        r.says("C", Queue);
+        assert_eq!(r.sent(), ["A"], "{what}: neither may go out yet");
+        assert_eq!(r.d.held_prompts().len(), 2, "{what}");
+        r.d.wake(&mut r.out);
+        assert_eq!(r.sent(), ["A", "B"], "{what}");
+        assert_eq!(r.stops(), stops, "{what}: B is stopped");
+        assert!(r.d.wake_at().is_none(), "{what}");
+        r.d.wake(&mut r.out);
+        r.begins();
+        r.ends();
+        assert_eq!(r.sent(), ["A", "B", "C"], "{what}");
+        assert_eq!(r.stops(), stops, "{what}");
+    }
+}
+
+/// A stop in that moment is for the message that waits, and only for that one.
+#[test]
+fn a_stop_while_the_next_message_waits_a_moment_is_for_that_message() {
+    let mut r = Rig::new(Agy);
+    r.says("A", Queue);
+    r.begins();
+    r.stop();
+    r.stop();
+    r.says("B", Queue);
+    r.agy_ends("cancelled");
+    r.stop();
+    assert_eq!(r.stops(), 2, "nothing runs that it could stop");
+    r.says("C", Queue);
+    r.d.wake(&mut r.out);
+    assert_eq!(
+        (r.sent().len(), r.stops()),
+        (2, 3),
+        "B goes out and is stopped"
+    );
+    r.begins();
+    r.agy_ends("cancelled");
+    r.d.wake(&mut r.out);
+    let stops = r.stops();
+    r.begins();
+    assert_eq!(r.sent(), ["A", "B", "C"]);
+    assert_eq!(r.stops(), stops, "C is stopped");
 }

@@ -505,6 +505,10 @@ the flag (FEMME's chats run without permission prompts) and still maps a request
 - `session/cancel` right behind `session/prompt` is lost (nothing answers it, the prompt runs on);
   20 ms later and at any time after that it hit, 11 of 11. The driver says it again until something
   shows or the prompt ends.
+- The other way round, a second cancel written 15 ms after the first hit the NEXT prompt when that
+  one was written at the answer to the first (13 of 106; one cancel alone: 0 of 24). When more
+  cancels went out than the answer used up, the driver writes the next prompt 250 ms after the last
+  one (0 of 104).
 - Takeover: `agy --conversation <id>` (TUI).
 
 ### Mapping decisions

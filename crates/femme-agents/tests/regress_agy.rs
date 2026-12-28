@@ -351,6 +351,9 @@ fn prompt_modes_while_a_turn_runs() {
             ..
         }
     )));
+    // agy may take a cancel that is left over for the prompt that comes right behind it
+    assert!(r.wrote().is_empty(), "two of the three may be left over");
+    r.d.wake(&mut r.out);
     let w = r.wrote();
     assert_eq!(w[0]["params"]["prompt"][0]["text"], "i1");
     // idle: steer is a plain prompt, interrupt writes nothing

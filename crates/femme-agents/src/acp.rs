@@ -96,6 +96,7 @@
 //! [`Attach::answers`] keep a replayed question from being asked again.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::time::{Duration, Instant};
 
 use femme_proto::rpc::{Answer, PromptHow};
 use femme_proto::state::{Agent, ItemKind, ItemStatus, Question, Usage};
@@ -149,6 +150,14 @@ pub trait Flavor: std::fmt::Debug + Default + Send + 'static {
 /// prompt's answer does not open a turn.
 const DONE_KEPT: usize = 16;
 
+/// After this long a stop is said again to an agent that has shown nothing since.
+const STOP_AGAIN: Duration = Duration::from_millis(500);
+
+/// So long after a cancel that may be left over the next prompt is written: agy 1.6.4 now and then
+/// takes one that comes just before a prompt for that prompt (two cancels 15 ms apart, the next
+/// prompt at the answer to the first: 13 of 106 cancelled; 250 ms after the last cancel: 0 of 104).
+const SETTLE: Duration = Duration::from_millis(250);
+
 /// Driver for an ACP agent of flavor `F` (see the module docs).
 #[derive(Debug, Default)]
 pub struct AcpDriver<F: Flavor> {
@@ -181,6 +190,12 @@ pub struct AcpDriver<F: Flavor> {
     turn: Option<Turn>,
     /// The agent showed something of the prompt written last: it works on it.
     said: bool,
+    /// How many cancels went out since that prompt, and when the last one did.
+    cancels: u32,
+    cancelled_at: Option<Instant>,
+    /// More cancels went out than the prompt's end used up: the next prompt waits for
+    /// [`Driver::wake`], due [`SETTLE`] after the last one.
+    settling: bool,
     /// The user's stop, by the id of the prompt it is meant for.
     stop: Stop<String>,
     compaction: compaction::Compaction,
@@ -293,11 +308,14 @@ impl<F: Flavor> AcpDriver<F> {
     }
 
     /// A model, mode or effort switch is unanswered. ACP agents serve requests concurrently,
-    /// so a prompt written behind one can start before the switch: it waits.
+    /// so a prompt written behind one can start before the switch: it waits. So it does while a
+    /// cancel that is left over could hit it ([`Self::settling`]).
     fn switching(&self) -> bool {
-        self.pending
-            .values()
-            .any(|r| matches!(r, Req::Model(_) | Req::Mode(_) | Req::Effort(_)))
+        self.settling
+            || self
+                .pending
+                .values()
+                .any(|r| matches!(r, Req::Model(_) | Req::Mode(_) | Req::Effort(_)))
     }
 
     /// Write a request with the next id (`f<n>`, `f<epoch>-<n>` after a re-attach).
@@ -353,6 +371,7 @@ impl<F: Flavor> AcpDriver<F> {
             json!({"sessionId": self.sid_or_empty(), "prompt": [{"type": "text", "text": h.text}]});
         let text = h.text.clone();
         self.said = false;
+        self.cancels = 0;
         let pid = self.send(out, "session/prompt", p, Req::Prompt(h));
         out.line(&json!({"jsonrpc": "2.0", "id": format!("{pid}:turn:{text}"), "method": MARK}));
     }
@@ -382,12 +401,14 @@ impl<F: Flavor> AcpDriver<F> {
             }
         }
         out.line(&json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.sid_or_empty()}}));
+        self.cancels += 1;
+        self.cancelled_at = Some(Instant::now());
     }
 
     /// Cancel the prompt that was written. ACP agents serve requests concurrently: a cancel before
     /// the prompt's work has begun can hit nothing (agy 1.6.4: right behind the prompt it is lost,
     /// 20 ms later it hits), and they do not say when it has. So it is said again when the work
-    /// shows, and until then now and then by the daemon ([`Driver::stop_again`]).
+    /// shows, and until then every [`STOP_AGAIN`] ([`Driver::wake`]).
     fn stop_turn(&mut self, out: &mut Out) {
         self.send_cancel(out);
         let written = |(id, r): (&String, &Req)| matches!(r, Req::Prompt(_)).then(|| id.clone());
@@ -533,6 +554,9 @@ impl<F: Flavor> AcpDriver<F> {
             "" => e.to_string(),
             m => m.to_owned(),
         });
+        // the answer uses up one cancel at most: another one may still be on its way
+        let used = str_of(&v["result"], "stopReason") == "cancelled";
+        self.settling = self.cancels > u32::from(used);
         let open = self.turn.as_ref().is_some_and(|t| t.pid == pid);
         match (open, err, held) {
             (false, Some(e), held) => {
@@ -980,12 +1004,19 @@ impl<F: Flavor> Driver for AcpDriver<F> {
         self.off.resume()
     }
 
-    fn stop_unheard(&self) -> bool {
-        matches!(self.stop, Stop::Early(_))
+    fn wake_at(&self) -> Option<Instant> {
+        let after = match self.stop {
+            _ if self.settling => SETTLE,
+            Stop::Early(_) => STOP_AGAIN,
+            _ => return None,
+        };
+        self.cancelled_at.map(|t| t + after)
     }
 
-    fn stop_again(&mut self, out: &mut Out) {
-        if self.stop_unheard() {
+    fn wake(&mut self, out: &mut Out) {
+        if std::mem::take(&mut self.settling) {
+            self.flush(out);
+        } else if matches!(self.stop, Stop::Early(_)) {
             self.send_cancel(out);
         }
     }
@@ -1023,6 +1054,7 @@ impl<F: Flavor> Driver for AcpDriver<F> {
         let mut ev = std::mem::take(&mut self.later);
         self.exited = true;
         self.stop = Stop::None;
+        self.settling = false;
         let ids: Vec<String> = self.questions.keys().cloned().collect();
         for id in ids {
             let why = format!("{} exited", F::NAME);
