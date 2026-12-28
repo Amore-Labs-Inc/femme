@@ -457,7 +457,7 @@ impl<F: Flavor> AcpDriver<F> {
     fn update_status(&mut self, ev: &mut Vec<AgentEvent>) {
         let new = if !self.questions.is_empty() {
             AgentStatus::Blocked
-        } else if self.turn.is_some() {
+        } else if self.turn.is_some() || (self.settling && !self.queue.is_empty()) {
             AgentStatus::Working
         } else {
             AgentStatus::Idle
@@ -1033,12 +1033,18 @@ impl<F: Flavor> Driver for AcpDriver<F> {
         self.cancelled_at.map(|t| t + after)
     }
 
-    fn wake(&mut self, out: &mut Out) {
+    fn wake(&mut self, out: &mut Out) -> Vec<AgentEvent> {
+        let mut ev = Vec::new();
         if std::mem::take(&mut self.settling) {
             self.flush(out);
+            // the message that waited may be gone
+            if !self.busy() {
+                self.update_status(&mut ev);
+            }
         } else if matches!(self.stop, Stop::Early(_)) {
             self.send_cancel(out);
         }
+        ev
     }
 
     fn stopping(&self) -> bool {

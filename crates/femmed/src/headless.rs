@@ -1919,10 +1919,10 @@ impl Actor {
             .wake_at()
             .is_some_and(|t| Instant::from_std(t) <= now)
         {
-            self.driver.wake(&mut self.out);
+            let events = self.driver.wake(&mut self.out);
             self.flush().await;
-            // a held message that went out is not saved as held any more
-            self.commit(d, Vec::new()).await;
+            // also with no event: a held message that went out is not saved as held any more
+            self.apply(d, Src::Line(self.recv_end), events).await;
         }
         if self.dozing.is_some_and(|t| t <= now) {
             // an engine that does not end when its stdin closes

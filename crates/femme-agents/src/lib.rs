@@ -712,8 +712,9 @@ pub trait Driver: Send {
 
     /// Does what was due at [`Driver::wake_at`]: a stop the agent may not have heard is said again,
     /// or a held message goes out that had to wait for a moment.
-    fn wake(&mut self, out: &mut Out) {
+    fn wake(&mut self, out: &mut Out) -> Vec<AgentEvent> {
         let _ = out;
+        Vec::new()
     }
 
     /// Prompts [`Driver::prompt`] accepted that are not written to the agent yet, in the order

@@ -3,8 +3,8 @@
 //! twice.
 
 use femme_agents::{
-    agy::AgyDriver, claude::ClaudeDriver, codex::CodexDriver, pi::PiDriver, AgentEvent, Attach,
-    Driver, Launch, Out,
+    agy::AgyDriver, claude::ClaudeDriver, codex::CodexDriver, pi::PiDriver, AgentEvent,
+    AgentStatus, Attach, Driver, Launch, Out,
 };
 use femme_proto::rpc::PromptHow::{self, InterruptThenSend, Queue, Steer};
 use femme_proto::state::ItemKind;
@@ -687,4 +687,28 @@ fn a_prompt_said_back_is_one_message_after_a_restart_too() {
         )
     };
     assert_eq!(ev.iter().filter(mine).count(), 1, "{ev:#?}");
+}
+
+/// While a message waits for the moment after a stop, the chat works on: it is not done.
+#[test]
+fn a_chat_with_a_message_that_waits_a_moment_is_not_idle() {
+    for (waits, now) in [(true, AgentStatus::Working), (false, AgentStatus::Idle)] {
+        let mut r = Rig::new(Agy);
+        r.says("A", Queue);
+        r.begins();
+        r.stop();
+        r.stop();
+        if waits {
+            r.says("B", Queue);
+        }
+        r.agy_ends("cancelled");
+        assert_eq!(r.d.status(), now);
+        r.d.wake(&mut r.out);
+        assert_eq!(r.d.status(), now);
+        if waits {
+            r.begins();
+            r.ends();
+            assert_eq!(r.d.status(), AgentStatus::Idle);
+        }
+    }
 }
