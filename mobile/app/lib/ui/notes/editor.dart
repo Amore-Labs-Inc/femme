@@ -1,0 +1,283 @@
+/// A note as it is written in: one text field that holds the note's own Markdown, drawn as what
+/// it says. The marks of a list, a heading and the title are never shown; the ticks, dots and
+/// numbers stand in a column left of the words. The marks around bold, italic, code and links
+/// show only while the cursor is among them.
+library;
+
+import 'dart:math' as math;
+
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/rendering.dart';
+
+import '../../state/notes/edit.dart';
+import '../../state/notes/text.dart';
+import '../theme.dart';
+import '../widgets.dart';
+import 'controller.dart';
+
+/// The column left of the words, where the ticks stand, and a tick's size in it.
+({double tick, double column}) gutterOf(BuildContext context) {
+  final scale = MediaQuery.textScalerOf(context).scale(noteSize) / noteSize;
+  final tick = 21 * scale.clamp(1.0, 1.5);
+  return (tick: tick, column: 16 + tick + 10);
+}
+
+/// The field, with the ticks beside it. A tap on a tick changes it, with the keyboard up or not;
+/// a tap on a link opens it while the note is only read ([onLink]), and is the cursor's place
+/// while it is written in.
+class NoteField extends StatefulWidget {
+  const NoteField({
+    super.key,
+    required this.controller,
+    required this.focus,
+    this.autofocus = false,
+    this.hint = 'New note',
+    required this.onLink,
+  });
+  final NoteController controller;
+  final FocusNode focus;
+  final bool autofocus;
+  final String hint;
+  final void Function(String url) onLink;
+
+  @override
+  State<NoteField> createState() => _NoteFieldState();
+}
+
+class _NoteFieldState extends State<NoteField> {
+  final _field = GlobalKey();
+
+  void _tick(int line) {
+    tapHaptic();
+    widget.controller.press((v) => ticked(v, line));
+  }
+
+  RenderEditable? _editable() {
+    RenderEditable? found;
+    void look(Element e) {
+      if (found != null) return;
+      if (e is StatefulElement && e.state is EditableTextState) {
+        found = (e.state as EditableTextState).renderEditable;
+        return;
+      }
+      e.visitChildren(look);
+    }
+
+    (_field.currentContext as Element?)?.visitChildren(look);
+    return found;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final g = gutterOf(context);
+    final muted = FemmeColors.mutedC.resolveFrom(context);
+    final ticks = _Ticks(
+      controller: widget.controller,
+      editable: _editable,
+      tick: g.tick,
+      column: g.column,
+      scaler: MediaQuery.textScalerOf(context),
+      line: muted,
+      fill: FemmeColors.deepC.resolveFrom(context),
+      onFill: FemmeColors.onDeepC.resolveFrom(context),
+      ink: FemmeColors.inkC.resolveFrom(context),
+      onTick: _tick,
+      reads: () => !widget.focus.hasFocus,
+    );
+    return Stack(
+      children: [
+        CupertinoTextField(
+          key: _field,
+          controller: widget.controller,
+          focusNode: widget.focus,
+          autofocus: widget.autofocus,
+          inputFormatters: [widget.controller.formatter],
+          decoration: null,
+          maxLines: null,
+          keyboardType: TextInputType.multiline,
+          textCapitalization: TextCapitalization.sentences,
+          scrollPhysics: const NeverScrollableScrollPhysics(),
+          padding: EdgeInsets.fromLTRB(g.column, 10, 18, 24),
+          style: const TextStyle(fontSize: noteSize, height: noteLine),
+          // each line is as high as what stands in it: a title, a tick
+          strutStyle: StrutStyle.disabled,
+          placeholder: widget.hint,
+          placeholderStyle: TextStyle(
+            fontSize: 25,
+            height: 1.3,
+            fontWeight: FontWeight.w700,
+            color: muted,
+          ),
+        ),
+        Positioned.fill(
+          child: GestureDetector(
+            // only the ticks take a finger: the rest is the field's
+            onTapUp: (d) {
+              final i = ticks.lineOf(d.localPosition);
+              if (i != null) return _tick(i);
+              final url = ticks.linkAt(d.localPosition);
+              if (url != null) widget.onLink(url);
+            },
+            child: CustomPaint(painter: ticks),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// The ticks, dots and numbers of the lists, each beside its line's first row.
+class _Ticks extends CustomPainter {
+  _Ticks({
+    required this.controller,
+    required this.editable,
+    required this.tick,
+    required this.column,
+    required this.scaler,
+    required this.line,
+    required this.fill,
+    required this.onFill,
+    required this.ink,
+    required this.onTick,
+    required this.reads,
+  }) : super(repaint: controller);
+  final NoteController controller;
+  final RenderEditable? Function() editable;
+  final double tick, column;
+  final TextScaler scaler;
+  final Color line, fill, onFill, ink;
+  final void Function(int) onTick;
+
+  /// Whether the note is only read just now.
+  final bool Function() reads;
+
+  /// The address of the link at [p].
+  String? linkAt(Offset p) {
+    final e = editable();
+    if (e == null || !e.hasSize || !reads()) return null;
+    final local = p - e.localToGlobal(Offset.zero, ancestor: _stackOf(e));
+    final at = e.getPositionForPoint(e.localToGlobal(local)).offset;
+    final l = controller.lines[lineAt(controller.lines, at)];
+    for (final link in runsOf(controller.text, l.words, l.end).$2) {
+      if (at < link.start || at > link.end) continue;
+      final boxes = e.getBoxesForSelection(
+        TextSelection(baseOffset: link.start, extentOffset: link.end),
+      );
+      if (boxes.any((b) => b.toRect().inflate(4).contains(local))) {
+        return link.url;
+      }
+    }
+    return null;
+  }
+
+  /// The list lines, each with where its mark is drawn.
+  Iterable<(int, NoteLine, Rect)> _marks() sync* {
+    final e = editable();
+    if (e == null || !e.hasSize) return;
+    // the field's text starts at its padding
+    final origin = e.localToGlobal(Offset.zero, ancestor: _stackOf(e));
+    final step = scaler.scale(noteSize) / noteSize * noteStep;
+    for (final (i, l) in controller.lines.indexed) {
+      if (!l.isList) continue;
+      final caret = e.getLocalRectForCaret(TextPosition(offset: l.words));
+      final right = column - 10 + l.depth * step;
+      final y = origin.dy + caret.center.dy;
+      yield (i, l, Rect.fromLTWH(right - tick, y - tick / 2, tick, tick));
+    }
+  }
+
+  static RenderObject? _stackOf(RenderObject e) {
+    RenderObject? up = e.parent;
+    while (up != null && up is! RenderStack) {
+      up = up.parent;
+    }
+    return up;
+  }
+
+  /// The ticked or open line whose tick is at [p].
+  int? lineOf(Offset p) {
+    for (final (i, l, r) in _marks()) {
+      if (l.kind != LineKind.check) continue;
+      final high = math.max(noteRow, tick) / 2;
+      if ((p.dy - r.center.dy).abs() <= high && p.dx <= r.right + 8) return i;
+    }
+    return null;
+  }
+
+  @override
+  bool? hitTest(Offset position) =>
+      lineOf(position) != null || linkAt(position) != null;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    for (final (_, l, r) in _marks()) {
+      switch (l.kind) {
+        case LineKind.check when l.done:
+          canvas.drawCircle(r.center, tick / 2, Paint()..color = fill);
+          final w = tick;
+          canvas.drawPath(
+            Path()
+              ..moveTo(r.left + w * .28, r.top + w * .52)
+              ..lineTo(r.left + w * .44, r.top + w * .68)
+              ..lineTo(r.left + w * .73, r.top + w * .35),
+            Paint()
+              ..color = onFill
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = w * .1
+              ..strokeCap = StrokeCap.round
+              ..strokeJoin = StrokeJoin.round,
+          );
+        case LineKind.check:
+          canvas.drawCircle(
+            r.center,
+            tick / 2 - .75,
+            Paint()
+              ..color = line
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 1.5,
+          );
+        case LineKind.bullet:
+          canvas.drawCircle(r.center, tick * .13, Paint()..color = ink);
+        default:
+          final p = TextPainter(
+            text: TextSpan(
+              text: '${l.level}.',
+              style: TextStyle(
+                fontFamily: 'CupertinoSystemText',
+                fontSize: noteSize,
+                color: ink,
+              ),
+            ),
+            textScaler: scaler,
+            textDirection: TextDirection.ltr,
+          )..layout();
+          p.paint(
+            canvas,
+            Offset(r.right - p.width, r.center.dy - p.height / 2),
+          );
+          p.dispose();
+      }
+    }
+  }
+
+  @override
+  SemanticsBuilderCallback get semanticsBuilder =>
+      (_) => [
+        for (final (i, l, r) in _marks())
+          if (l.kind == LineKind.check)
+            CustomPainterSemantics(
+              rect: r.inflate(6),
+              properties: SemanticsProperties(
+                checked: l.done,
+                label: plainWords(controller.text, l),
+                textDirection: TextDirection.ltr,
+                onTap: () => onTick(i),
+              ),
+            ),
+      ];
+
+  @override
+  bool shouldRepaint(_Ticks old) => true;
+  @override
+  bool shouldRebuildSemantics(_Ticks old) => true;
+}
