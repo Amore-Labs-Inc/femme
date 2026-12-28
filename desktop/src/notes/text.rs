@@ -105,6 +105,18 @@ pub fn lines(text: &str) -> Vec<Line> {
         .collect()
 }
 
+/// The words of the first line with something in it.
+pub fn title(text: &str) -> String {
+    let line = lines(text)
+        .into_iter()
+        .find(|l| !text[l.words..l.range.end].trim().is_empty());
+    line.map_or(String::new(), |l| {
+        let words = l.words..l.range.end;
+        let (runs, _) = runs(text, words.clone());
+        Shown::new(text, words, &runs, None).text.trim().to_owned()
+    })
+}
+
 /// The index of the line `at` is in.
 pub fn line_at(lines: &[Line], at: usize) -> usize {
     lines

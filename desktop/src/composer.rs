@@ -9,7 +9,7 @@
 #[cfg(test)]
 mod again_tests;
 mod chips;
-mod disk;
+pub(crate) mod disk;
 mod draft;
 mod esc;
 mod files;

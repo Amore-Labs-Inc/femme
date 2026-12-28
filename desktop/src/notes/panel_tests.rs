@@ -1,0 +1,448 @@
+//! The panel in a window, over a daemon made of a map.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+use gpui::{point, size, Modifiers, TestAppContext, VisualTestContext};
+use serde_json::{json, Value};
+
+use super::*;
+
+/// The daemon: its notes by id (scope, text, rev, deleted), and the calls it had.
+#[derive(Default)]
+struct Box_ {
+    notes: BTreeMap<String, (String, String, u64, bool)>,
+    rev: u64,
+    calls: Vec<String>,
+    /// Nothing gets through.
+    away: bool,
+    manager: Option<&'static str>,
+}
+
+impl Box_ {
+    fn put(&mut self, id: &str, scope: &str, text: &str) {
+        self.rev += 1;
+        let note = (scope.to_owned(), text.to_owned(), self.rev, false);
+        self.notes.insert(id.to_owned(), note);
+    }
+
+    fn note(&self, id: &str) -> Value {
+        let (scope, text, rev, deleted) = &self.notes[id];
+        let mut lines = text.lines();
+        json!({"id": id, "scope": scope, "title": lines.next().unwrap_or(""), "snippet": lines.next().unwrap_or(""), "rev": rev,
+            "body": text, "deleted": deleted.then_some(1)})
+    }
+
+    fn shelf(&self, of: impl Fn(&str) -> bool) -> Vec<Value> {
+        let mut all: Vec<_> = self
+            .notes
+            .iter()
+            .filter(|(_, n)| of(&n.0) && !n.3)
+            .collect();
+        all.sort_by_key(|(_, n)| std::cmp::Reverse(n.2));
+        all.iter().map(|(id, _)| self.note(id)).collect()
+    }
+
+    fn answer(&mut self, req: Req) -> Option<Result<Resp, String>> {
+        let Req::BoardApi { method, path, body } = req else {
+            panic!("a board call")
+        };
+        self.calls.push(format!("{method} {path}"));
+        if self.away {
+            return Some(Err("away".into()));
+        }
+        let v: Value = serde_json::from_str(&body).unwrap_or_default();
+        let (at, query) = path.split_once('?').unwrap_or((&path, ""));
+        let q = |name: &str| {
+            let mut parts = query.split('&');
+            parts.find_map(|p| p.strip_prefix(name)?.strip_prefix('='))
+        };
+        let id = at.strip_prefix("/api/notes/").unwrap_or_default();
+        let id = id.trim_end_matches("/restore").to_owned();
+        let said = match &*method {
+            "GET" if id.is_empty() => {
+                if q("since") == Some(&*self.rev.to_string()) {
+                    return None; // held
+                }
+                if q("all").is_some() {
+                    json!({"rev": self.rev, "notes": self.shelf(|_| true)})
+                } else {
+                    let scope = match q("chat") {
+                        Some(sid) => format!("chat:{sid}"),
+                        None => q("scope").unwrap().replace("%3A", ":"),
+                    };
+                    let theirs = self.manager.filter(|m| *m != scope);
+                    json!({"rev": self.rev, "scope": scope, "notes": self.shelf(|s| s == scope),
+                        "manager": theirs.map(|m| json!({"scope": m, "notes": self.shelf(|s| s == m)}))})
+                }
+            }
+            "GET" => json!({ "note": self.note(&id) }),
+            "POST" if at.ends_with("/restore") => {
+                self.notes.get_mut(&id).unwrap().3 = false;
+                self.rev += 1;
+                json!({ "note": self.note(&id) })
+            }
+            "POST" => {
+                let id = v["id"].as_str().unwrap();
+                let scope = match v["chat"].as_str() {
+                    Some(sid) => format!("chat:{sid}"),
+                    None => v["scope"].as_str().unwrap().to_owned(),
+                };
+                if !self.notes.contains_key(id) {
+                    self.put(id, &scope, v["body"].as_str().unwrap());
+                }
+                json!({ "note": self.note(id) })
+            }
+            "PATCH" => {
+                let (scope, now, rev, _) = self.notes[&id].clone();
+                let body = v["body"].as_str().unwrap();
+                match v["base_rev"] == rev {
+                    true => self.put(&id, &scope, body),
+                    false => self.put(&id, &scope, &format!("{now}\n{body}")),
+                }
+                json!({ "note": self.note(&id) })
+            }
+            "DELETE" => {
+                self.rev += 1;
+                self.notes.get_mut(&id).unwrap().3 = true;
+                json!({ "note": self.note(&id) })
+            }
+            _ => panic!("{method} {path}"),
+        };
+        Some(Ok(Resp::BoardApi {
+            status: 200,
+            body: said.to_string(),
+        }))
+    }
+
+    /// The texts there are.
+    fn texts(&self) -> Vec<&str> {
+        let live = self.notes.values().filter(|n| !n.3);
+        live.map(|n| n.1.as_str()).collect()
+    }
+}
+
+struct Stage<'a> {
+    notes: Entity<Notes>,
+    box_: Rc<RefCell<Box_>>,
+    sid: Sid,
+    cx: &'a mut VisualTestContext,
+}
+
+/// The panel's place in the window: at its right edge, as the strip has it.
+struct Shell(Entity<Notes>);
+
+impl gpui::Render for Shell {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+        use gpui::{ParentElement as _, Styled as _};
+        gpui::div()
+            .size_full()
+            .flex()
+            .justify_end()
+            .child(self.0.clone())
+    }
+}
+
+impl<'a> Stage<'a> {
+    fn new(cx: &'a mut TestAppContext, box_: Box_, sid: Sid) -> Self {
+        let box_ = Rc::new(RefCell::new(box_));
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::theme::apply(cx);
+            super::super::editor::bind_keys(cx);
+        });
+        let answers = box_.clone();
+        let fake: Rc<dyn Fn(Req) -> Option<Result<Resp, String>>> =
+            Rc::new(move |req| answers.borrow_mut().answer(req));
+        let (shell, cx) = cx.add_window_view(|window, cx| {
+            Shell(cx.new(|cx| Notes::new(Wire::Fake(fake), window, cx)))
+        });
+        cx.simulate_resize(size(px(1000.), px(700.)));
+        let notes = shell.read_with(cx, |s, _| s.0.clone());
+        let mut stage = Stage {
+            notes,
+            box_,
+            sid,
+            cx,
+        };
+        stage.go(Some(Place::Chat(sid)));
+        stage
+    }
+
+    fn go(&mut self, here: Option<Place>) {
+        self.notes
+            .update_in(self.cx, |n, window, cx| n.on_show(here, window, cx));
+        self.settle();
+    }
+
+    fn settle(&mut self) {
+        self.cx.run_until_parked();
+    }
+
+    fn wait(&mut self, ms: u64) {
+        self.cx.executor().advance_clock(Duration::from_millis(ms));
+        self.settle();
+    }
+
+    fn click(&mut self, what: &'static str) {
+        // the panel slides in
+        self.wait(300);
+        let b = self.cx.debug_bounds(what);
+        let at = b.unwrap_or_else(|| panic!("{what} is on show")).center();
+        self.cx.simulate_click(at, Modifiers::default());
+        self.settle();
+    }
+
+    fn open(&mut self) {
+        self.click("notes-button");
+        self.wait(300);
+    }
+
+    fn keys(&mut self, keys: &str) {
+        self.cx.simulate_keystrokes(keys);
+        self.settle();
+    }
+
+    fn text(&mut self) -> Option<String> {
+        self.notes.read_with(self.cx, |n, cx| {
+            n.note.as_ref()?;
+            Some(n.editor.as_ref()?.read(cx).text().to_owned())
+        })
+    }
+
+    fn texts(&self) -> Vec<String> {
+        let box_ = self.box_.borrow();
+        box_.texts().into_iter().map(str::to_owned).collect()
+    }
+}
+
+fn chat(sid: Sid) -> String {
+    format!("chat:{sid}")
+}
+
+#[gpui::test]
+fn a_chat_without_notes_opens_on_one_that_is_made_with_its_first_letter(cx: &mut TestAppContext) {
+    let mut s = Stage::new(cx, Box_::default(), Sid::new());
+    s.open();
+    assert_eq!(s.text().as_deref(), Some(""));
+    s.wait(5000);
+    assert!(s.texts().is_empty(), "looking makes no note");
+    s.keys("L a u n c h enter [ ] space m i l k enter e g g s");
+    assert!(s.texts().is_empty(), "not a call for each letter");
+    s.wait(450);
+    assert_eq!(s.texts(), ["Launch\n- [ ] milk\n- [ ] eggs"]);
+    s.keys("!");
+    s.wait(450);
+    assert_eq!(s.texts(), ["Launch\n- [ ] milk\n- [ ] eggs!"]);
+    let made = s
+        .box_
+        .borrow()
+        .calls
+        .iter()
+        .filter(|c| c.starts_with("POST"))
+        .count();
+    assert_eq!(made, 1);
+    // Back to the list, which has it; once there is one, opening shows the list.
+    s.click("note-back");
+    assert_eq!(s.text(), None);
+    assert_eq!(
+        s.notes
+            .read_with(s.cx, |n, _| n.list.clone().unwrap().notes.len()),
+        1
+    );
+    s.click("notes-button");
+    s.open();
+    assert_eq!(s.text(), None);
+}
+
+#[gpui::test]
+fn a_press_on_the_tick_changes_it_and_nothing_else(cx: &mut TestAppContext) {
+    let sid = Sid::new();
+    let mut box_ = Box_::default();
+    box_.put("n1", &chat(sid), "T\n- [ ] milk\n- [ ] eggs");
+    let mut s = Stage::new(cx, box_, sid);
+    s.open();
+    s.click("note-n1");
+    let page = s.cx.debug_bounds("note-editor").unwrap();
+    // The second line: under the title's 30 px, over its own 22.
+    let tick = page.origin + point(px(16. + 8.), px(12. + 30. + 2. + 11.));
+    s.cx.simulate_click(tick, Modifiers::default());
+    s.wait(450);
+    assert_eq!(s.texts(), ["T\n- [x] milk\n- [ ] eggs"]);
+    s.cx.simulate_click(tick, Modifiers::default());
+    s.wait(450);
+    assert_eq!(s.texts(), ["T\n- [ ] milk\n- [ ] eggs"]);
+}
+
+#[gpui::test]
+fn what_another_device_writes_comes_in_under_the_hands(cx: &mut TestAppContext) {
+    let sid = Sid::new();
+    let mut box_ = Box_::default();
+    box_.put("n1", &chat(sid), "T\nmilk");
+    let mut s = Stage::new(cx, box_, sid);
+    s.open();
+    s.click("note-n1");
+    s.box_.borrow_mut().put("n1", &chat(sid), "T\nbread\nmilk");
+    // The fake does not wake a held call: another list is asked for.
+    s.notes.update_in(s.cx, |n, window, cx| n.watch(window, cx));
+    s.settle();
+    assert_eq!(s.text().as_deref(), Some("T\nbread\nmilk"));
+    s.keys("!");
+    s.wait(450);
+    assert_eq!(s.texts(), ["T\nbread\nmilk!"]);
+
+    // Both at once: the daemon's merge comes back into the note.
+    s.box_.borrow_mut().put("n1", &chat(sid), "phone");
+    s.keys("?");
+    s.wait(450);
+    assert_eq!(s.text().as_deref(), Some("phone\nT\nbread\nmilk!?"));
+
+    // Deleted over there: it goes here too, and can come back.
+    s.box_.borrow_mut().notes.get_mut("n1").unwrap().3 = true;
+    s.box_.borrow_mut().rev += 1;
+    s.notes.update_in(s.cx, |n, window, cx| n.watch(window, cx));
+    s.settle();
+    assert_eq!(s.text(), None);
+    s.click("notes-undo");
+    assert_eq!(s.text().as_deref(), Some("phone\nT\nbread\nmilk!?"));
+}
+
+#[gpui::test]
+fn a_box_that_is_away_gets_it_when_it_is_back(cx: &mut TestAppContext) {
+    let mut s = Stage::new(cx, Box_::default(), Sid::new());
+    s.open();
+    s.box_.borrow_mut().away = true;
+    s.keys("a b");
+    s.wait(450);
+    s.keys("c");
+    s.wait(9000);
+    assert!(s.notes.read_with(s.cx, |n, _| n.unsaved.is_some()));
+    // The panel may close, and another chat be on show.
+    s.click("notes-button");
+    s.go(Some(Place::Chat(Sid::new())));
+    s.box_.borrow_mut().away = false;
+    s.wait(4100);
+    assert_eq!(s.texts(), ["abc"]);
+    assert!(s.notes.read_with(s.cx, |n, _| n.unsaved.is_none()));
+    let id = chat(s.sid);
+    assert!(
+        s.box_.borrow().notes.values().all(|n| n.0 == id),
+        "on its own chat"
+    );
+}
+
+#[gpui::test]
+fn a_worker_shows_its_own_notes_and_its_managers_apart(cx: &mut TestAppContext) {
+    let sid = Sid::new();
+    let mut box_ = Box_::default();
+    box_.manager = Some("org:femme");
+    box_.put("m1", "org:femme", "Plan\nship it");
+    let mut s = Stage::new(cx, box_, sid);
+    s.open();
+    // It has none of its own: a new one, with the manager's a press away.
+    assert_eq!(s.text().as_deref(), Some(""));
+    s.click("note-manager");
+    assert!(s.cx.debug_bounds("manager-notes").is_some());
+    s.click("note-m1");
+    assert_eq!(s.text().as_deref(), Some("Plan\nship it"));
+    s.keys("!");
+    s.wait(450);
+    let scopes = |s: &Stage| -> Vec<String> {
+        s.box_
+            .borrow()
+            .notes
+            .values()
+            .map(|n| n.0.clone())
+            .collect()
+    };
+    assert_eq!(scopes(&s), ["org:femme"], "it stays the manager's");
+    s.click("note-back");
+    s.click("notes-new");
+    s.keys("o w n");
+    s.wait(450);
+    let mut all = scopes(&s);
+    all.sort();
+    assert_eq!(all, [chat(sid), "org:femme".into()]);
+
+    // The manager's own page has only the manager's.
+    s.go(Some(Place::Scope("org:femme".into())));
+    let list = s.notes.read_with(s.cx, |n, _| n.list.clone().unwrap());
+    assert_eq!((list.notes.len(), list.manager), (1, None));
+}
+
+#[gpui::test]
+fn a_deleted_note_goes_with_its_last_letters_and_comes_back(cx: &mut TestAppContext) {
+    let mut s = Stage::new(cx, Box_::default(), Sid::new());
+    s.open();
+    s.keys("a b c");
+    s.click("note-delete");
+    s.wait(450);
+    assert!(s.texts().is_empty());
+    assert_eq!(
+        s.box_.borrow().notes.len(),
+        1,
+        "it was there, to be brought back"
+    );
+    s.click("notes-undo");
+    assert_eq!(
+        (s.texts(), s.text().as_deref()),
+        (vec!["abc".into()], Some("abc"))
+    );
+    // Emptied and left, it goes by itself.
+    s.keys("ctrl-a backspace");
+    s.click("note-back");
+    s.wait(450);
+    assert!(s.texts().is_empty());
+}
+
+#[gpui::test]
+fn all_notes_has_every_chats_and_stays_while_one_goes_to_a_chat(cx: &mut TestAppContext) {
+    let sid = Sid::new();
+    let mut box_ = Box_::default();
+    box_.put("a", &chat(sid), "here");
+    box_.put("b", &chat(Sid::new()), "there");
+    let mut s = Stage::new(cx, box_, sid);
+    s.open();
+    let count = |s: &mut Stage| {
+        s.notes
+            .read_with(s.cx, |n, _| n.list.clone().unwrap().notes.len())
+    };
+    assert_eq!(count(&mut s), 1);
+    s.click("notes-tab-true");
+    assert_eq!(count(&mut s), 2);
+    s.keys("s ü t");
+    s.wait(200);
+    let last = s
+        .box_
+        .borrow()
+        .calls
+        .iter()
+        .rfind(|c| c.contains("all=1"))
+        .cloned();
+    assert!(last.unwrap().contains("&q=s%C3%BCt"));
+    s.click("note-b");
+    s.go(Some(Place::Chat(Sid::new())));
+    assert_eq!(s.text().as_deref(), Some("there"));
+    s.keys("escape");
+    assert_eq!(s.text(), None);
+    s.keys("escape");
+    assert!(!s.notes.read_with(s.cx, |n, _| n.is_shown()));
+}
+
+#[gpui::test]
+fn another_chat_on_show_brings_its_notes_and_keeps_what_was_typed(cx: &mut TestAppContext) {
+    let (one, two) = (Sid::new(), Sid::new());
+    let mut box_ = Box_::default();
+    box_.put("b", &chat(two), "two");
+    let mut s = Stage::new(cx, box_, one);
+    s.open();
+    s.keys("o n e");
+    s.go(Some(Place::Chat(two)));
+    assert_eq!(s.text(), None);
+    let mut texts = s.texts();
+    texts.sort();
+    assert_eq!(texts, ["one", "two"], "sent as it is left");
+    s.go(None);
+    let list = s.notes.read_with(s.cx, |n, _| n.list.clone().unwrap());
+    assert_eq!(list.notes.len(), 2, "with no chat on show: all of them");
+}

@@ -85,6 +85,24 @@ impl List {
         self.notes.iter().chain(theirs).find(|n| n.id == id)
     }
 
+    /// `head` as it is now, where it belongs: newest first.
+    pub fn put(&mut self, head: Head) {
+        self.cut(&head.id);
+        let shelf = match &mut self.manager {
+            _ if self.scope.is_empty() || self.scope == head.scope => &mut self.notes,
+            Some(theirs) if theirs.scope == head.scope => &mut theirs.notes,
+            _ => return,
+        };
+        shelf.insert(0, head);
+    }
+
+    pub fn cut(&mut self, id: &str) {
+        self.notes.retain(|n| n.id != id);
+        if let Some(theirs) = &mut self.manager {
+            theirs.notes.retain(|n| n.id != id);
+        }
+    }
+
     /// What `scope` is called.
     pub fn name(&self, scope: &str) -> &str {
         match self.scopes.get(scope).map(|s| s.title.as_str()) {

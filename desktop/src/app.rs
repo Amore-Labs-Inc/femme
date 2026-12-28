@@ -52,6 +52,8 @@ use crate::frame::{
 use crate::menu::{FemmeMenu, MenuEvent};
 use crate::motion;
 use crate::net::{BoxId, ClientEvent, Net, Started};
+use crate::notes::model::Place;
+use crate::notes::{OpenChat, Wire};
 use crate::projects::{self, Picker};
 use crate::prs::{self, PrsOverlay};
 use crate::session;
@@ -126,6 +128,7 @@ pub fn bind_keys(cx: &mut App) {
     // The terminal panel's own chords (ctrl-tab, ctrl-shift-tab), in the keymap before the panel exists.
     crate::terminal::panel::bind_keys(cx);
     crate::org::view::scene::bind_keys(cx);
+    crate::notes::editor::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new(modkey!("b"), BackgroundAll, Some("Femme")),
         KeyBinding::new(modkey!("shift-b"), ToggleSidebar, Some("Femme")),
@@ -369,7 +372,9 @@ pub struct FemmeApp {
     btw: Entity<btw::Btw>,
     /// The diffs button and its card, under btw's: the session's latest file changes.
     diffs: Entity<diffs::Diffs>,
-    /// The team board button and its panel, under diffs': the team's tasks.
+    /// The notes button and its panel, under diffs': the user's own notes on the chat on show.
+    notes: Entity<crate::notes::Notes>,
+    /// The team board button and its panel, under the notes': the team's tasks.
     tasks: Entity<tasks::Tasks>,
     /// The mail button and its panel, under the team board's: the user's Gmail inboxes.
     mail: Entity<mail::Mail>,
@@ -458,6 +463,8 @@ impl FemmeApp {
         let btw = cx.new(|cx| btw::Btw::new(net.clone(), transcript.clone(), cx));
         composer.update(cx, |c, cx| c.set_btw(btw.clone(), cx));
         let diffs = cx.new(|cx| diffs::Diffs::new(transcript.clone(), cx));
+        let wire = net.clone().map_or(Wire::Nobody, Wire::Net);
+        let notes = cx.new(|cx| crate::notes::Notes::new(wire, window, cx));
         let tasks = cx.new(|cx| tasks::Tasks::new(net.clone(), cx));
         let google = crate::google::Source::pick(net.clone());
         let mail = cx.new(|cx| mail::Mail::new(google.clone(), cx));
@@ -524,6 +531,11 @@ impl FemmeApp {
             }),
             cx.subscribe_in(&board, window, |t, _, ev: &BoardEvent, window, cx| {
                 t.on_board(ev, window, cx)
+            }),
+            cx.subscribe_in(&notes, window, |t, _, ev: &OpenChat, window, cx| {
+                t.screen.update(cx, |s, cx| s.close(window, cx));
+                t.org_view.update(cx, |v, cx| v.close(cx));
+                t.open_session(ev.0, cx)
             }),
             cx.subscribe_in(&apps, window, |t, _, ev: &apps::OpenScreen, window, cx| {
                 t.open_screen(ev.0.clone(), window, cx)
@@ -637,6 +649,7 @@ impl FemmeApp {
             picker,
             btw,
             diffs,
+            notes,
             tasks,
             mail,
             calendar,
@@ -807,6 +820,15 @@ impl FemmeApp {
         if !self.focus.contains_focused(window, cx) {
             self.land_focus(window, cx);
         }
+    }
+
+    /// The notes panel shows the notes of what the centre does: a chat, or a pair as a whole.
+    fn notes_follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let here = match self.org_view.read(cx).pair() {
+            Some(person) => Some(Place::Scope(format!("org:{person}"))),
+            None => self.shown.sid.map(Place::Chat),
+        };
+        self.notes.update(cx, |n, cx| n.on_show(here, window, cx));
     }
 
     /// The sidebar's click: show that session.
@@ -1190,6 +1212,7 @@ impl Render for FemmeApp {
         self.org_tick(cx);
         self.org_away(window, cx);
         self.say_what_shows(cx);
+        self.notes_follow(window, cx);
         let viewport = f32::from(window.viewport_size().width);
         self.right.fit(viewport);
         self.lay_out_dock(viewport, window, cx);

@@ -208,6 +208,7 @@ impl FemmeApp {
             .child(self.board_button(cx))
             .child(self.btw.clone())
             .child(self.diffs.clone())
+            .child(self.notes.clone())
             .child(self.tasks.clone())
             .child(self.mail.clone())
             .child(self.calendar.clone())

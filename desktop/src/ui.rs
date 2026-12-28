@@ -421,7 +421,9 @@ pub enum Glyph {
     Btw,
     /// `±` the diffs button under btw: the session's latest file edits.
     Diff,
-    /// `▤` the team board button under diffs: a box of ruled lines, a task list.
+    /// `¶` the notes button under diffs: the user's own notes on the chat.
+    Notes,
+    /// `▤` the team board button under notes: a box of ruled lines, a task list.
     Tasks,
     /// `@` the mail button under the team board's.
     Mail,
@@ -437,7 +439,7 @@ pub enum Glyph {
 
 impl Glyph {
     /// Every glyph, in the order the style sheet shows them.
-    pub const ALL: [Glyph; 19] = [
+    pub const ALL: [Glyph; 20] = [
         Glyph::Right,
         Glyph::Down,
         Glyph::Back,
@@ -451,6 +453,7 @@ impl Glyph {
         Glyph::Board,
         Glyph::Btw,
         Glyph::Diff,
+        Glyph::Notes,
         Glyph::Tasks,
         Glyph::Mail,
         Glyph::Calendar,
@@ -475,6 +478,7 @@ impl Glyph {
             Glyph::Board => "board",
             Glyph::Btw => "btw",
             Glyph::Diff => "diffs",
+            Glyph::Notes => "notes",
             Glyph::Tasks => "tasks",
             Glyph::Mail => "mail",
             Glyph::Calendar => "calendar",
@@ -501,6 +505,7 @@ impl Glyph {
             Glyph::Board => ("◈", FONT_MONO, true, 20., 0.),
             Glyph::Btw => ("?", FONT_MONO, true, 20., -0.5),
             Glyph::Diff => ("±", FONT_MONO, true, 20., -0.5),
+            Glyph::Notes => ("¶", FONT_MONO, true, 20., -0.5),
             Glyph::Tasks => ("▤", FONT_MONO, true, 18., -0.5),
             Glyph::Mail => ("@", FONT_PIXEL, false, 24., -1.),
             Glyph::Calendar => ("⊞", FONT_MONO, true, 18., -0.5),
