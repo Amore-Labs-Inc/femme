@@ -163,23 +163,20 @@ fn look(d: &Daemon, sid: Sid) -> Said<Vec<Found>> {
 
     let mut tops = Tops::new(&d.cfg.home, &d.org.root);
     let mut found: Vec<Found> = Vec::new();
-    let read = d.store.read(|c| {
-        add(c, &mut tops, &mut found, &asked, true)?;
-        let own = found.len();
-        work(c, &mut tops, &mut found, under)?;
-        // a manager whose workers are all done still has something to show
-        if is_seat && found.len() == own {
-            let mut done = sessions::list_sessions(c, true)?;
-            let parents = done.iter().map(|s| (s.id, s.parent)).collect();
-            done.retain(|s| s.closed.is_some());
-            let mut done = self::under(d, sid, done, &parents);
-            done.sort_by_key(|s| std::cmp::Reverse(s.closed));
-            done.truncate(IN_ALL);
-            work(c, &mut tops, &mut found, done)?;
-        }
-        Ok(())
-    });
-    read.or_else(failed)?;
+    add(d, &mut tops, &mut found, &asked, true)?;
+    let own = found.len();
+    work(d, &mut tops, &mut found, under)?;
+    // a manager whose workers are all done still has something to show
+    if is_seat && found.len() == own {
+        let done = d.store.read(|c| sessions::list_sessions(c, true));
+        let mut done = done.or_else(failed)?;
+        let parents = done.iter().map(|s| (s.id, s.parent)).collect();
+        done.retain(|s| s.closed.is_some());
+        let mut done = self::under(d, sid, done, &parents);
+        done.sort_by_key(|s| std::cmp::Reverse(s.closed));
+        done.truncate(IN_ALL);
+        work(d, &mut tops, &mut found, done)?;
+    }
     Ok(found)
 }
 
@@ -208,22 +205,21 @@ fn under(
 }
 
 /// Adds the repositories of `chats`, the last at work first, until there are enough.
-fn work(
-    c: &Connection,
-    tops: &mut Tops,
-    found: &mut Vec<Found>,
-    chats: Vec<Session>,
-) -> femme_store::Result<()> {
-    let mut by_time = Vec::with_capacity(chats.len());
-    for s in chats {
-        by_time.push((at(&s, &items::page_items(c, s.id, None, 1)?), s));
-    }
+fn work(d: &Daemon, tops: &mut Tops, found: &mut Vec<Found>, chats: Vec<Session>) -> Said<()> {
+    let by_time = d.store.read(|c| {
+        let mut by_time = Vec::with_capacity(chats.len());
+        for s in chats {
+            by_time.push((at(&s, &items::page_items(c, s.id, None, 1)?), s));
+        }
+        Ok(by_time)
+    });
+    let mut by_time = by_time.or_else(failed)?;
     by_time.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     for (_, s) in by_time {
         if found.len() >= IN_ALL {
             break;
         }
-        add(c, tops, found, &s, false)?;
+        add(d, tops, found, &s, false)?;
     }
     Ok(())
 }
@@ -239,36 +235,55 @@ pub(super) fn name(s: &Session) -> &str {
     label.or(s.name.as_deref()).unwrap_or(&s.handle)
 }
 
-/// The repositories a chat works in, the one it names most first, and when it was last at work.
-pub(super) fn named(
-    c: &Connection,
-    tops: &mut Tops,
-    s: &Session,
-) -> femme_store::Result<(Vec<PathBuf>, i64)> {
+/// What the store has of where a chat works: its folder and its newest calls.
+pub(super) struct Calls {
+    cwd: String,
+    /// The bodies of the calls, the newest first, with the place of each among them.
+    bodies: Vec<(usize, String)>,
+    /// When it was last at work.
+    at: i64,
+}
+
+/// Reads them, and nothing but them: the store has few readers, and the disk may be slow.
+pub(super) fn calls(c: &Connection, s: &Session) -> femme_store::Result<Calls> {
     let items = items::page_items(c, s.id, None, ITEMS)?;
+    let at = at(s, &items);
+    let mut bodies = Vec::new();
+    let mut long = 0;
+    let calls = items.into_iter().filter(|i| i.kind == ItemKind::ToolCall);
+    for (n, call) in calls.enumerate() {
+        let body = match (call.body, &call.blob_hash) {
+            (Some(body), _) => Some(body),
+            (None, Some(hash)) if long < LONG_MAX => {
+                long += 1;
+                let bytes = items::get_blob(c, hash)?;
+                bytes.and_then(|b| String::from_utf8(b).ok())
+            }
+            _ => None,
+        };
+        bodies.extend(body.map(|b| (n, b)));
+    }
+    Ok(Calls {
+        cwd: s.cwd.clone(),
+        bodies,
+        at,
+    })
+}
+
+/// The repositories a chat works in, the one it names most first.
+pub(super) fn named(tops: &mut Tops, calls: &Calls) -> Vec<PathBuf> {
     // how much each repository counts, in the order they were met
     let mut named: Vec<(PathBuf, usize)> = Vec::new();
     let mut count = |top: PathBuf, n: usize| match named.iter_mut().find(|(t, _)| *t == top) {
         Some((_, sum)) => *sum += n,
         None => named.push((top, n)),
     };
-    if let Some(top) = tops.around(Path::new(&s.cwd)) {
+    if let Some(top) = tops.around(Path::new(&calls.cwd)) {
         count(top, ITEMS);
     }
-    let mut long = 0;
-    let calls = items.iter().filter(|i| i.kind == ItemKind::ToolCall);
-    for (n, call) in calls.enumerate() {
-        let body = match (&call.body, &call.blob_hash) {
-            (Some(body), _) => serde_json::from_str::<Value>(body).ok(),
-            (None, Some(hash)) if long < LONG_MAX => {
-                long += 1;
-                let bytes = items::get_blob(c, hash)?;
-                bytes.and_then(|b| serde_json::from_slice(&b).ok())
-            }
-            _ => None,
-        };
+    for (n, body) in &calls.bodies {
         let mut paths = Vec::new();
-        if let Some(body) = &body {
+        if let Ok(body) = serde_json::from_str::<Value>(body) {
             tops.paths_in(&body["input"], &mut paths);
         }
         let here: HashSet<PathBuf> = paths.iter().filter_map(|p| tops.around(p)).collect();
@@ -277,21 +292,13 @@ pub(super) fn named(
         }
     }
     named.sort_by(|(a, m), (b, n)| n.cmp(m).then_with(|| a.cmp(b)));
-    Ok((
-        named.into_iter().map(|(top, _)| top).collect(),
-        at(s, &items),
-    ))
+    named.into_iter().map(|(top, _)| top).collect()
 }
 
-fn add(
-    c: &Connection,
-    tops: &mut Tops,
-    found: &mut Vec<Found>,
-    s: &Session,
-    own: bool,
-) -> femme_store::Result<()> {
-    let (named, at) = named(c, tops, s)?;
-    for top in named.into_iter().take(PER_CHAT) {
+fn add(d: &Daemon, tops: &mut Tops, found: &mut Vec<Found>, s: &Session, own: bool) -> Said<()> {
+    let calls = d.store.read(|c| calls(c, s)).or_else(failed)?;
+    let at = calls.at;
+    for top in named(tops, &calls).into_iter().take(PER_CHAT) {
         if found.len() < IN_ALL && !found.iter().any(|f| f.top == top) {
             found.push(Found {
                 top,
