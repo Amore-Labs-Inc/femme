@@ -87,7 +87,8 @@ repository (`git lfs install --local`) its files therefore look changed here.
     out, with the line ends and the encoding it has on the disk; 409 when `text` is not that version. A
     file git keeps through a filter (LFS) is refused: the commit only has a pointer to it.
   - *A chat at work.* While any chat that works in the repository is in the middle of a turn, or has an
-    agent or a shell going in the background, it is refused (409, with the chat's name). Which repository
+    agent or a shell going in the background, it is refused (409, with the chat's name and what is
+    running: a dev server left on holds it back until it is ended). Which repository
     a chat works in is seen by its folder and by the whole paths in its newest 150 items. So a chat is
     **not** seen that only uses relative paths after a `cd`, that named the repository longer ago than
     that, or whose folder is elsewhere while it names none; nor is an editor or a shell outside FEMME.

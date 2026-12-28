@@ -15,6 +15,8 @@ use crate::daemon::Daemon;
 
 /// The closed chats whose calls are read, the last closed first. A chat's folder counts always.
 const CLOSED_MAX: usize = 100;
+/// The most letters of a background task's description that a refusal quotes.
+const DESCRIBED: usize = 60;
 /// The repositories a chat was seen in since the daemon started. One stays: the tile that shows it
 /// is not cut off when the chat goes on to another.
 static MET: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
@@ -83,21 +85,37 @@ fn is_known(d: &Daemon, top: &Path) -> bool {
     })
 }
 
-/// Whether a chat may be writing now: in the middle of a turn, or its turn is over and agents or
-/// shells of it go on in the background. A monitor only watches.
-fn is_busy(s: &Session) -> bool {
-    let turn = matches!(
+/// Why a chat may be writing now: it is in the middle of a turn, or its turn is over and agents or
+/// shells of it go on in the background. A monitor only watches. `None` when it is not.
+fn busy_with(s: &Session) -> Option<String> {
+    if matches!(
         s.status,
         SessionStatus::Working | SessionStatus::Starting | SessionStatus::Blocked
-    );
-    turn || s
-        .bg_tasks
-        .iter()
-        .any(|t| !t.task_type.starts_with("monitor"))
+    ) {
+        return Some(" is at work in this repository: stop it or let its turn end first".into());
+    }
+    let task = s.bg_tasks.iter();
+    let task = task
+        .filter(|t| !t.task_type.starts_with("monitor"))
+        .next()?;
+    let kind = match task.task_type.as_str() {
+        "local_bash" => "a shell",
+        "local_agent" => "an agent",
+        _ => "a task",
+    };
+    let mut what: String = task.description.trim().chars().take(DESCRIBED).collect();
+    if what.len() < task.description.trim().len() {
+        what.push('…');
+    }
+    // Its turn is over, so waiting for that does not help: a dev server never ends by itself.
+    Some(format!(
+        ", which works in this repository, still has {kind} running in the background ({what}): end \
+         that first"
+    ))
 }
 
-/// The names of the chats that are at work now and named `top` in their newest calls, however many
-/// other repositories they name too.
+/// What to say of each chat that is at work now and named `top` in its newest calls, however many other
+/// repositories it names too.
 pub(super) async fn at_work(d: &Daemon, top: &Path) -> Said<Vec<String>> {
     let (d, top) = (up(d)?, top.to_owned());
     blocking(move || {
@@ -105,13 +123,14 @@ pub(super) async fn at_work(d: &Daemon, top: &Path) -> Said<Vec<String>> {
         // what was read of all of them at one moment; not knowing is no reason to write
         let read = d.store.read(|c| {
             let chats = sessions::list_sessions(c, false)?.into_iter();
-            let busy = chats.filter(is_busy);
-            busy.map(|s| Ok((repos::calls(c, &s)?, s))).collect()
+            let busy = chats.filter_map(|s| Some((busy_with(&s)?, s)));
+            busy.map(|(why, s)| Ok((repos::calls(c, &s)?, format!("{}{why}", repos::name(&s)))))
+                .collect()
         });
-        let read: Vec<(repos::Calls, Session)> = read.or_else(repos::failed)?;
-        let here = |(calls, s): (repos::Calls, Session)| {
+        let read: Vec<(repos::Calls, String)> = read.or_else(repos::failed)?;
+        let here = |(calls, said): (repos::Calls, String)| {
             let named = repos::named(&mut tops, &calls);
-            named.contains(&top).then(|| repos::name(&s).to_owned())
+            named.contains(&top).then_some(said)
         };
         Ok(read.into_iter().filter_map(here).collect())
     })

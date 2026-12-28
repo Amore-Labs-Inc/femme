@@ -177,17 +177,24 @@ async fn work_in_the_background_and_in_a_fourth_repository_counts_too() {
     }
     b.calls(sid, 90, json!({ "file_path": r.at("a.txt") }));
     let task = |kind: &str| {
-        let task = json!({ "task_id": "t", "task_type": kind, "description": "d" });
+        let task = json!({ "task_id": "t", "task_type": kind, "description": "npm run dev" });
         vec![serde_json::from_value(task).unwrap()]
     };
     let now = sha("now\n");
     b.d.update(sid, |s| s.status = SessionStatus::Working)
         .unwrap();
-    assert_eq!(put(&b, &r, "a.txt", "old\n", &now).await.0, 409);
+    let (status, v) = put(&b, &r, "a.txt", "old\n", &now).await;
+    let why = v["error"].as_str().unwrap();
+    assert!(status == 409 && why.contains("let its turn end"), "{why}");
     b.d.update(sid, |s| s.status = SessionStatus::Idle).unwrap();
-    for kind in ["local_agent", "local_bash"] {
+    // its turn is over: the words name what goes on
+    for (kind, what) in [("local_agent", "an agent"), ("local_bash", "a shell")] {
         b.d.update(sid, |s| s.bg_tasks = task(kind)).unwrap();
-        assert_eq!(put(&b, &r, "a.txt", "old\n", &now).await.0, 409, "{kind}");
+        let (status, v) = put(&b, &r, "a.txt", "old\n", &now).await;
+        let why = v["error"].as_str().unwrap();
+        assert_eq!(status, 409, "{kind}");
+        assert!(why.contains(what) && why.contains("(npm run dev)"), "{why}");
+        assert!(why.starts_with("builder") && !why.contains("turn"), "{why}");
     }
     assert_eq!(r.read("a.txt"), "now\n");
     b.d.update(sid, |s| s.bg_tasks = task("monitor_mcp"))

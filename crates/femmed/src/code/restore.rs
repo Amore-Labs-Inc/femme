@@ -59,14 +59,12 @@ pub(super) async fn put(d: &Daemon, v: &Value) -> Said<Value> {
     let _one = ONE.lock().await;
     let busy = known::at_work(d, &root).await?;
     if let Some(first) = busy.first() {
-        let who = match busy.len() {
-            1 => format!("{first} is"),
-            n => format!("{first} and {} more are", n - 1),
+        let more = match busy.len() - 1 {
+            0 => String::new(),
+            1 => " (and one more chat is at work there)".to_owned(),
+            n => format!(" (and {n} more chats are at work there)"),
         };
-        return no(
-            409,
-            format!("{who} at work in this repository: stop it or let its turn end first"),
-        );
+        return no(409, format!("{first}{more}"));
     }
     let (r, p, e) = (root.clone(), path.clone(), expect.clone());
     let (at, old) = blocking(move || {
