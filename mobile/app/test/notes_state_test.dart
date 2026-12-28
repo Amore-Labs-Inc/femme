@@ -375,6 +375,104 @@ void main() {
     );
   });
 
+  /// One key held down till nothing is left: every step is a change.
+  void hold(Notes n, int i, String from, {NoteBase? base}) {
+    for (var l = from.length - 1; l >= 0; l--) {
+      n.typed(id(i), to: 'chat:a', base: base, text: from.substring(0, l));
+    }
+  }
+
+  run('emptied letter by letter without a connection it keeps all its words', (
+    t,
+  ) async {
+    final b = NotesBox()..put(id(1), 'chat:a', 'Old');
+    final n = start(b);
+    await wait(t);
+    final base = NoteBase.of(n[id(1)]!);
+    b.isOnline = false;
+    // one the box never had, and more words in one it has
+    n.typed(id(2), to: 'chat:a', text: 'Süt al');
+    hold(n, 2, 'Süt al');
+    n.typed(id(1), to: 'chat:a', base: base, text: 'New\nand Old');
+    hold(n, 1, 'New\nand Old', base: base);
+    n
+      ..bin(id(2))
+      ..bin(id(1), base: base);
+    b.isOnline = true;
+    await wait(t);
+    expect(
+      [b.texts, b.text(id(2)), b.text(id(1))],
+      [<String>[], 'Süt al', 'New\nand Old'],
+    );
+    expect(titles(n.deleted), unorderedEquals(['Süt al', 'New']));
+  });
+
+  run('emptied, what was there before the last letters counts, not a slip', (
+    t,
+  ) async {
+    final b = NotesBox()..isOnline = false;
+    final n = start(b);
+    n
+      ..typed(id(1), to: 'chat:a', text: 'a long wrong text, pasted')
+      ..typed(id(1), to: 'chat:a', text: 'M')
+      ..typed(id(1), to: 'chat:a', text: 'Milk');
+    hold(n, 1, 'Milk');
+    n.bin(id(1));
+    b.isOnline = true;
+    await wait(t);
+    expect(b.text(id(1)), 'Milk');
+  });
+
+  run('a new note of two letters goes without a trace when it is emptied', (
+    t,
+  ) async {
+    final b = NotesBox()..isOnline = false;
+    final n = start(b);
+    n.typed(id(1), to: 'chat:a', text: 'ığ');
+    hold(n, 1, 'ığ');
+    n.bin(id(1));
+    expect([n.gone, n.unsent, n.all()], [null, 0, isEmpty]);
+    // the same where the app was ended over it
+    n.typed(id(2), to: 'chat:a', text: '😀a');
+    n.typed(id(2), to: 'chat:a', text: '');
+    // and one letter more is something
+    n.typed(id(3), to: 'chat:a', text: 'çay');
+    hold(n, 3, 'çay');
+    end(n);
+    b.isOnline = true;
+    final back = start(b);
+    await wait(t);
+    expect(
+      [b.notes.keys, b.text(id(3))],
+      [
+        [id(3)],
+        'çay',
+      ],
+    );
+    expect(titles(back.deleted), ['çay']);
+    final left = Directory('${dir.path}/unsent').listSync();
+    expect(left, isEmpty);
+  });
+
+  run('one the box has goes to the deleted ones, short as it is', (t) async {
+    final b = NotesBox();
+    final n = start(b);
+    n.typed(id(1), to: 'chat:a', text: 'a');
+    await wait(t);
+    expect(b.texts, ['a']);
+    n
+      ..typed(id(1), to: 'chat:a', base: NoteBase.of(n[id(1)]!), text: '')
+      ..bin(id(1));
+    await wait(t);
+    expect(
+      [b.texts, titles(n.deleted)],
+      [
+        <String>[],
+        ['a'],
+      ],
+    );
+  });
+
   run('the app ended over an emptied note: it goes with its words', (t) async {
     final b = NotesBox()..put(id(1), 'chat:a', 'T');
     final n = start(b);

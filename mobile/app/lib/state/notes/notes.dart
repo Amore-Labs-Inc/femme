@@ -408,7 +408,10 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
     // one that was emptied goes with the words it had
     final said = saidOf(_out[id]?.words ?? textOf(id) ?? '');
     notice = null;
-    if (_out.bin(id)) {
+    if (_out.drop(id)) {
+      gone = null;
+      _keep(id);
+    } else if (_out.bin(id)) {
       gone = (id: id, title: said.title, elsewhere: false);
       _keep(id);
       if (!_giveUp(id)) flush();

@@ -218,7 +218,9 @@ The user's own notes (`docs/notes.md`), the same as on the desktop. No agent see
   before it heard of the change is put into the new text. Undo does not go back over other words.
 - **Deleting** asks nothing and offers `Bring back`. A note with words the box does not have yet goes once
   it has them; one that says something new from another device stays, and the phone says so. An emptied
-  note is not saved over its words: once it is left it goes with them.
+  note is not saved over its words: once it is left it goes with them, with all that stood there before the
+  last letters were taken away, or with what the box has if that is more. A new one that never had more than
+  two letters, and that the box never had, goes without a trace.
 - **Offline**: the phone keeps a copy of all notes (`changes?since=`), so they open and are searched
   without a connection. It lies in the app's caches: in no backup, and iOS may clear it, for the box has it
   all. `Forget this box` and a pairing with another box take it away; what was never sent stays, for its

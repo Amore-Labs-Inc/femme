@@ -7,6 +7,7 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
@@ -42,12 +43,14 @@ class NoteBox {
 
 /// One note's text that is still to be saved.
 class NoteDraft {
-  NoteDraft({required this.to, required this.box, this.base});
+  NoteDraft({required this.to, required this.box, this.base})
+    : text = base?.text ?? '',
+      _full = base?.text ?? '';
 
   /// Where a new one goes: `chat:<sid>` or `org:<person>`.
   final String to;
   NoteBox box;
-  String text = '';
+  String text;
 
   /// Null: the box has no such note yet.
   NoteBase? base;
@@ -58,6 +61,12 @@ class NoteDraft {
   /// While [text] says nothing: what the note said. An emptied note is not saved over its words:
   /// it waits until it is left, and then goes with them.
   String? words;
+
+  /// What it said before letters were last taken away from it, one after the other or at once.
+  String _full;
+
+  /// The most letters it has had here.
+  int _most = 0;
 
   /// Deleted here: once the box has the text, so that it can be brought back, the note goes.
   bool bin = false;
@@ -77,6 +86,10 @@ class NoteDraft {
   bool get _givenUp => bin && refused != null;
   bool get _emptied => words != null;
 
+  /// Emptied, unknown to the box, and never more than a slip of the finger: nothing to keep.
+  bool get _isNothing =>
+      _emptied && base == null && tried.isEmpty && !isSending && _most <= 2;
+
   void _bin() {
     final last = words;
     if (last != null) {
@@ -87,15 +100,17 @@ class NoteDraft {
     bin = true;
   }
 
-  /// What it says now. Emptied with one key held down, the text shrank with every step: the box
-  /// still has the whole of it, so the longer one is kept.
+  /// What it says now. Emptied with one key held down, the text shrinks with every step: what is
+  /// kept is not the last letter but what stood there before, or what the box has if that is more.
   void _say(String now) {
     if (!_blank(now)) {
       words = null;
+      if (now.length >= text.length) _full = now;
     } else if (!_blank(text)) {
       final had = base?.text ?? '';
-      words = had.length > text.length ? had : text;
+      words = had.length > _full.length ? had : _full;
     }
+    _most = math.max(_most, now.trim().runes.length);
     text = now;
   }
 
@@ -107,6 +122,8 @@ class NoteDraft {
     'base': base == null ? null : {'text': base!.text, 'rev': base!.rev},
     'tried': tried,
     'words': words,
+    'full': _full,
+    'most': _most,
     'bin': bin,
     'unsure': unsure,
     'at': at,
@@ -130,9 +147,9 @@ class NoteDraft {
           // a call may have been on its way when the app ended: look before saving over it
           ..unsure = j['unsure'] == true || (j['tried'] as List).isNotEmpty
           ..words = j['words'] as String?
+          .._full = j['full'] as String
+          .._most = j['most'] as int
           ..at = j['at'] as int? ?? 0;
-    // the app was ended over an emptied note: it was left
-    if (d._emptied) d._bin();
     return d;
   }
 }
@@ -209,6 +226,9 @@ class NoteOutbox {
   void _take(File f, String name) {
     try {
       final d = NoteDraft.fromJson(jsonDecode(f.readAsStringSync()));
+      // the app was ended over an emptied note: it was left
+      if (d._isNothing) return f.deleteSync();
+      if (d._emptied) d._bin();
       _drafts[name.substring(0, name.length - 5)] = d;
     } catch (e) {
       bad++;
@@ -238,7 +258,7 @@ class NoteOutbox {
   }) {
     final d = _drafts.putIfAbsent(
       id,
-      () => NoteDraft(to: to, box: box, base: base)..text = base?.text ?? '',
+      () => NoteDraft(to: to, box: box, base: base),
     );
     d
       ..bin = false
@@ -252,6 +272,13 @@ class NoteOutbox {
         ? _blank(text)
         : d.base!.text == text;
     if (settled && same && !d._emptied) _drafts.remove(id);
+  }
+
+  /// Drops [id] if it was emptied and there is nothing in it to keep.
+  bool drop(String id) {
+    if (!(_drafts[id]?._isNothing ?? false)) return false;
+    _drafts.remove(id);
+    return true;
   }
 
   /// Deletes [id] with what waits for it. False: nothing does.
