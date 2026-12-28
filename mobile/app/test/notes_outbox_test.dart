@@ -3,8 +3,10 @@
 import 'dart:io';
 import 'dart:math';
 
+import 'package:femme_mobile/net/rpc.dart';
 import 'package:femme_mobile/state/notes/api.dart';
 import 'package:femme_mobile/state/notes/outbox.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const box = NoteBox(host: 'box.example', epoch: 7);
@@ -158,6 +160,31 @@ void main() {
       expect((b.note?.$1 ?? '', b.merges), (text, 0), reason: '$round');
       expect(dir.listSync(), isEmpty);
     }
+  });
+
+  test('only a box that lets no such path through is from before notes', () {
+    for (final (code, msg, old) in [
+      ('Bad', 'path must be under /api/accounts, /api/keys', true),
+      ('Bad', 'method must be GET, POST or DELETE', true),
+      ('Unsupported', '', true),
+      ('Bad', 'body is too long', false),
+      ('Internal', 'path must be under', false),
+    ]) {
+      expect(isOlderBox(FemmeError(code, msg)), old, reason: '$code: $msg');
+    }
+  });
+
+  test('no word of a note gets into the log', () {
+    final said = <String?>[];
+    final print = debugPrint;
+    debugPrint = (m, {wrapWidth}) => said.add(m);
+    try {
+      File('${dir.path}/torn.json').writeAsStringSync('{"text": "secret');
+      expect(NoteOutbox(dir).bad, 1);
+    } finally {
+      debugPrint = print;
+    }
+    expect(said.single, isNot(contains('secret')));
   });
 
   test('what does not read is put aside and the others go on', () {

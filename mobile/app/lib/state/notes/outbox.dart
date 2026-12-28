@@ -212,7 +212,8 @@ class NoteOutbox {
       _drafts[name.substring(0, name.length - 5)] = d;
     } catch (e) {
       bad++;
-      debugPrint('femme notes: a draft that does not read is put aside: $e');
+      // not the error's words: they may quote the note
+      debugPrint('femme notes: a draft is put aside: ${e.runtimeType}');
       try {
         final at = DateTime.now().millisecondsSinceEpoch;
         f.renameSync('${f.path}.bad-$at');

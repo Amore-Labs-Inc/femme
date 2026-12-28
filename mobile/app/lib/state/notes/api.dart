@@ -195,9 +195,13 @@ Future<Map<String, dynamic>> askNotes(Requester link, NoteCall call) async {
   throw NoteRefused(said.status, why.isEmpty ? 'HTTP ${said.status}' : why);
 }
 
-/// Whether the refusal of a call is a box from before notes: it knows no such path.
+/// Whether the refusal of a call is a box from before notes: it lets no such path or method
+/// through. Any other refusal says nothing about that, and must not hide the notes.
 bool isOlderBox(FemmeError e) =>
-    e.code == 'Unsupported' || e.code == 'Bad' || e.code == 'NotFound';
+    e.code == 'Unsupported' ||
+    (e.code == 'Bad' &&
+        (e.msg.startsWith('path must be under') ||
+            e.msg.startsWith('method must be')));
 
 /// The note a call about one note answers with.
 Future<Note> askNote(Requester link, NoteCall call) async {

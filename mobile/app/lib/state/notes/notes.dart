@@ -733,7 +733,8 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
       _known = true;
     } catch (e) {
       // it is only a copy: the box is asked for all of it again
-      debugPrint('femme notes: the copy does not read: $e');
+      // and what the error says may quote a note
+      debugPrint('femme notes: the copy does not read: ${e.runtimeType}');
       _forgetCopy();
     }
   }
