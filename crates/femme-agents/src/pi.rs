@@ -1114,6 +1114,8 @@ impl Driver for PiDriver {
                         body(&items::UserMessage { text }),
                     ));
                 }
+                // pi refuses a prompt until the end; said here too, for a driver that did not ask for it
+                self.compacting = true;
                 ev.push(AgentEvent::Compacting {
                     id: format!("o{offset}-compacting"),
                 });
@@ -1137,6 +1139,8 @@ impl Driver for PiDriver {
                     }
                 });
                 self.compact_told = true;
+                self.compacting = false;
+                self.flush(out);
             }
             "agent_end"
             | "turn_start"
