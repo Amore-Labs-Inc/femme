@@ -116,7 +116,8 @@ pub enum Command {
         cwd: Option<String>,
         /// Start the chats on the user's laptop: its files, its programs, its own sign-ins. Use it
         /// when the work may or can only run there. It needs FEMME open on the laptop; when the
-        /// laptop cannot be reached it fails and starts nothing, here neither.
+        /// laptop cannot be reached it fails and starts nothing, here neither. Name such a chat by its
+        /// id afterwards: a label that a chat here has too means the one here.
         #[arg(long)]
         local: bool,
         /// What each chat is asked: its first message.

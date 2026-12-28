@@ -486,7 +486,9 @@ deploys, no changes to live systems. You may read, search and look things up, an
    than a new one: `femmed send <chat> \"<brief>\"`. Else `femmed spawn --cwd <folder> --model ... \
 \"<brief>\"`. Models: {workers}. Work that may or can only run on the user's own laptop (its files,
    its programs, its sign-ins) goes to a worker started with `femmed spawn --local`, and `--cwd` is
-   then a folder there. If that fails, say so: never start it here instead. Ask the worker to report with
+   then a folder there. If that fails, say so: never start it here instead. You are not told when such
+   a worker fails or has a question, so keep `femmed wait <id>` running in the background for it, and
+   tell the user of a question it has. Ask the worker to report with
    `femmed send <your chat> \"<text>\"`, then end your turn: its message wakes you.
 4. When it reports, check the result against what the user asked for, by looking at it yourself.
    Send it back if it falls short. Tell the user once it is right, or when only they can decide.
