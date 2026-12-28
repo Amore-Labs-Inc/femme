@@ -7,6 +7,7 @@
 /// nothing is changed under it.
 library;
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
@@ -499,17 +500,14 @@ TextEditingValue taken(TextEditingValue v, String body) => TextEditingValue(
 /// on, words came from another device) a moment later, and what it says till then is still about
 /// the text before. Each time it says all of the text, so a press is what differs from what it
 /// said last, not from the text before the change: else a word it types meanwhile is put in
-/// again with every letter.
+/// again with every letter. No clock tells when it has heard: the app or the phone may stand still
+/// in between. The phone's own answer does, and till it comes any of the texts may be meant.
 class KeyboardText {
-  KeyboardText({DateTime Function()? now}) : _now = now ?? DateTime.now;
-  final DateTime Function() _now;
+  KeyboardText(this._answer);
 
-  /// When it was last sent a text, or last said something about an older one. It has heard of all
-  /// when nothing came for a while: soon where he changed the text himself (a button, a step
-  /// back), for then he types on what he sees.
-  DateTime _at = DateTime(0);
-  static const _ownPause = Duration(milliseconds: 500),
-      _pause = Duration(milliseconds: 1500);
+  /// Done once the phone has taken every text it was sent so far. What the keyboard said before
+  /// that has come by then.
+  final Future<void> Function() _answer;
 
   /// Another device's words are among the changes.
   bool _hasTheirs = false;
@@ -517,11 +515,12 @@ class KeyboardText {
   /// From what it said last to what the field has now, one change at each step.
   final _way = <TextEditingValue>[];
 
-  /// Each text of the field it was sent since, the one it has now last: it may have heard of any.
-  final _sent = <TextEditingValue>[];
+  /// Each text of the field since, the one it has now last: the keyboard may have heard of any.
+  final _sent = <_Sent>[];
+  int _count = 0;
+  bool _isAsking = false;
 
-  /// The last of [_sent] is what the keyboard said itself.
-  bool _isOwn = false;
+  static const _patience = Duration(seconds: 5), _breath = Duration(seconds: 1);
 
   /// The most steps that are kept, and the most text in them.
   static const _most = 64, _mostText = 4 << 20;
@@ -534,24 +533,48 @@ class KeyboardText {
 
   /// The field had [was] and has [now], and the keyboard is told. [theirs]: another device's words.
   void told(TextEditingValue was, TextEditingValue now, {bool theirs = false}) {
-    _dropOld();
-    _at = _now();
     _hasTheirs |= theirs;
     if (_way.isEmpty) _way.add(was);
     _way.add(now);
-    _sent.add(now);
-    _isOwn = false;
+    _send(now);
     // several steps in one are less exact, but the first and the last must stay
     while (_way.length > 2 && _isMuch(_way)) {
       _way.removeAt(1);
     }
-    while (_sent.length > 1 && _isMuch(_sent)) {
+    while (_sent.length > 1 && _isMuch([for (final s in _sent) s.value])) {
       _sent.removeAt(0);
     }
   }
 
-  void _dropOld() {
-    if (_now().difference(_at) > (_hasTheirs ? _pause : _ownPause)) _clear();
+  void _send(TextEditingValue v) {
+    _sent.add(_Sent(v, ++_count));
+    if (_isAsking) return;
+    _isAsking = true;
+    // once the field has sent it: the phone answers in the order it was asked
+    scheduleMicrotask(() async {
+      _isAsking = false;
+      final count = _count;
+      try {
+        await _answer().timeout(_patience);
+      } catch (_) {
+        // It never answers? Then it has them by now. But an app that stood still first hears what
+        // was said meanwhile.
+        await Future<void>.delayed(_breath);
+      }
+      _took(count);
+    });
+  }
+
+  /// The phone has the first [count] texts: from here on the keyboard speaks of the last of them,
+  /// or of a later one.
+  void _took(int count) {
+    final at = _sent.lastIndexWhere((s) => !s.isOwn && s.count <= count);
+    if (at < 0) return;
+    _way
+      ..clear()
+      ..addAll([for (final s in _sent.skip(at)) s.value]);
+    _sent.removeRange(0, at + 1);
+    if (_sent.isEmpty) _clear();
   }
 
   static bool _isMuch(List<TextEditingValue> l) =>
@@ -560,35 +583,34 @@ class KeyboardText {
   /// It says [now]. Null: that is about what the [field] has. Else what the field is to have:
   /// the same press made there. The keyboard is to be told of that, and this counts on it.
   TextEditingValue? heard(TextEditingValue field, TextEditingValue now) {
-    _dropOld();
     if (_sent.isEmpty) return null;
-    if (_sent.last.text != field.text) told(_sent.last, field);
+    if (_sent.last.value.text != field.text) told(_sent.last.value, field);
     final best = _nearest(field, now);
-    final from = best < 0 ? _way.first : _sent[best];
-    final steps = best < 0 ? _way.toList() : _sent.sublist(best);
+    final steps = best < 0
+        ? _way.toList()
+        : [for (final s in _sent.skip(best)) s.value];
     if (best >= 0) _sent.removeRange(0, best + 1);
     _way
       ..clear()
       ..add(now);
-    if (from.text == field.text) {
-      if (_sent.isEmpty) {
-        _clear();
-      } else {
-        _at = _now();
-        // the same text as now, but from before others that it may still hear of
-        if (_isOwn) _sent.removeLast();
-        _sent.add(now);
-        _isOwn = true;
-      }
+    if (steps.first.text == field.text) {
+      _said(now);
       return null;
     }
     for (var i = 1; i < steps.length; i++) {
       _way.add(_carried(steps[i - 1], steps[i], _way.last));
     }
-    _at = _now();
-    _sent.add(_way.last);
-    _isOwn = _way.last == now;
-    return _way.last;
+    final then = _way.last;
+    then == now ? _said(now) : _send(then);
+    return then;
+  }
+
+  /// The field takes what the keyboard said as it is, so that is not sent. But texts from before
+  /// may still reach the keyboard, and then it speaks of those.
+  void _said(TextEditingValue now) {
+    if (_sent.isNotEmpty && _sent.last.isOwn) _sent.removeLast();
+    if (_sent.isEmpty) return _clear();
+    _sent.add(_Sent(now, ++_count, isOwn: true));
   }
 
   /// Which text [now] is about: a place in [_sent], or -1 for what it said last. A press changes
@@ -602,7 +624,7 @@ class KeyboardText {
         _hasTheirs &&
         changeOf(field.text, now.text, caret: caret).removed.isNotEmpty;
     double far(int i) {
-      final from = i < 0 ? _way.first : _sent[i];
+      final from = i < 0 ? _way.first : _sent[i].value;
       final c = changeOf(from.text, now.text, caret: caret);
       final n = c.removed.length + c.added.length;
       // but a letter taken away again is a press, too
@@ -612,7 +634,7 @@ class KeyboardText {
       return n.toDouble();
     }
 
-    String text(int i) => (i < 0 ? _way.first : _sent[i]).text;
+    String text(int i) => (i < 0 ? _way.first : _sent[i].value).text;
     var best = _sent.length - 1;
     var least = far(best);
     for (final i in [-1, for (var i = best - 1; i >= 0; i--) i]) {
@@ -623,6 +645,14 @@ class KeyboardText {
     }
     return best;
   }
+}
+
+/// The [count]th text of the field. [isOwn]: the keyboard said it itself.
+class _Sent {
+  const _Sent(this.value, this.count, {this.isOwn = false});
+  final TextEditingValue value;
+  final int count;
+  final bool isOwn;
 }
 
 /// What changed from [before] to [now], made to [after].

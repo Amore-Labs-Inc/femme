@@ -43,10 +43,19 @@ const _hidden = TextStyle(
 
 /// The note's text, drawn as what it says.
 class NoteController extends TextEditingController {
-  NoteController({super.text, DateTime Function()? now})
-    : _now = now ?? DateTime.now;
+  NoteController({
+    super.text,
+    DateTime Function()? now,
+    Future<void> Function()? phone,
+  }) : _now = now ?? DateTime.now,
+       _keyboard = KeyboardText(phone ?? _ofPhone);
 
   final DateTime Function() _now;
+
+  /// The phone does nothing for a name it does not know, but answers it, and in its turn: after
+  /// the texts the field sent it on the same channel.
+  static Future<void> _ofPhone() =>
+      SystemChannels.textInput.invokeMethod<void>('TextInput.femmeTook');
 
   // ---- changes ----
 
@@ -55,7 +64,7 @@ class NoteController extends TextEditingController {
   /// When a letter was last typed, and where the cursor was then.
   (DateTime, int)? _typedAt;
 
-  late final _keyboard = KeyboardText(now: _now);
+  final KeyboardText _keyboard;
 
   bool get canUndo => _undo.isNotEmpty;
 

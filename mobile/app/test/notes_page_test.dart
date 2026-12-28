@@ -16,7 +16,8 @@ import 'package:flutter/cupertino.dart';
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/rendering.dart' show RenderParagraph;
-import 'package:flutter/services.dart' show UndoDirection, UndoManager;
+import 'package:flutter/services.dart'
+    show SystemChannels, UndoDirection, UndoManager;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -59,6 +60,22 @@ class Stage {
 
   Map<String, dynamic>? _told;
   TextEditingValue _keyboard = TextEditingValue.empty;
+
+  /// The phone does not say from now on what texts it has, till [Completer.complete].
+  Completer<void> holdAnswers() {
+    final held = Completer<void>();
+    final phone = t.binding.defaultBinaryMessenger;
+    phone.allMessagesHandler = (channel, handler, message) async {
+      final about = SystemChannels.textInput;
+      if (channel == about.name &&
+          about.codec.decodeMethodCall(message).method.endsWith('femmeTook')) {
+        await held.future;
+      }
+      return handler?.call(message);
+    };
+    addTearDown(() => phone.allMessagesHandler = null);
+    return held;
+  }
 
   /// The keyboard puts [words] where it believes the cursor is.
   Future<void> key(String words, {TextEditingValue? over}) async {
@@ -220,12 +237,14 @@ void main() {
     await s.wait();
     await s.select(s.text.length);
     final was = s.value;
+    final phone = s.holdAnswers();
     s.box.put('n1', chat, 'T\nbread\nmilk');
     await s.wait();
     expect(s.text, 'T\nbread\nmilk');
     // the keyboard had not heard of the bread yet
     await s.key('s', over: was);
     expect(s.text, 'T\nbread\nmilks');
+    phone.complete();
     await s.wait();
     expect(s.box.texts, ['T\nbread\nmilks']);
   }, box: () => one('T\nmilk'));
