@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -76,7 +78,7 @@ pub(super) async fn names_there(d: &Daemon, sid: Sid, words: Vec<String>) -> Sai
         let asked: Vec<&str> = left.iter().map(|(_, p)| p.as_str()).collect();
         // one repository that does not read does not hide the next
         let commits = git::which_commits(&root, &asked).await.unwrap_or_default();
-        let listing = Listing::read(&root).await.unwrap_or_default();
+        let listing = Listing::lately(&root).await.unwrap_or_default();
         let (hits, rest) = blocking(move || {
             let is_there = |(_, p): &(String, String)| {
                 commits.contains(p)
@@ -189,7 +191,42 @@ fn is_file(root: &Path, path: &str) -> bool {
 #[derive(Default)]
 struct Listing([Vec<u8>; 2]);
 
+/// The listings `names` read lately. Every screenful has a word that is in no repository, and that one
+/// goes through all of them.
+static LATELY: Mutex<Vec<(PathBuf, Instant, Arc<Listing>)>> = Mutex::new(Vec::new());
+/// How long one of them is good, and how many are kept.
+const LATELY_FOR: Duration = Duration::from_secs(30);
+const LATELY_MAX: usize = 24;
+
 impl Listing {
+    /// One that may be some seconds old. A click (`find`) reads anew.
+    async fn lately(root: &Path) -> Said<Arc<Listing>> {
+        let good = |at: &Instant| at.elapsed() < LATELY_FOR;
+        let kept = {
+            let kept = LATELY.lock().unwrap();
+            let kept = kept.iter().find(|(r, at, _)| r == root && good(at));
+            kept.map(|(_, _, listing)| listing.clone())
+        };
+        if let Some(listing) = kept {
+            return Ok(listing);
+        }
+        let listing = Arc::new(Listing::read(root).await?);
+        let mut kept = LATELY.lock().unwrap();
+        kept.retain(|(r, at, _)| r != root && good(at));
+        if kept.len() >= LATELY_MAX {
+            kept.remove(0);
+        }
+        kept.push((root.to_owned(), Instant::now(), listing.clone()));
+        drop(kept);
+        // a big repository's names are not held for longer than they are of use
+        tokio::spawn(async {
+            tokio::time::sleep(LATELY_FOR).await;
+            let mut kept = LATELY.lock().unwrap();
+            kept.retain(|(_, at, _)| at.elapsed() < LATELY_FOR);
+        });
+        Ok(listing)
+    }
+
     async fn read(root: &Path) -> Said<Listing> {
         let tracked = git(root, &["ls-files", "-z", "--cached"]).await?;
         let new = git(root, &["ls-files", "-z", "--others", "--exclude-standard"]).await?;

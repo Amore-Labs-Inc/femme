@@ -270,6 +270,15 @@ async fn a_word_of_a_message_is_a_file_or_a_commit() {
     found.sort_unstable();
     there.sort_unstable();
     assert_eq!((status, found), (200, there));
+
+    // One screenful after the other does not read every repository again. By its whole path a new file
+    // is there at once, and a click finds it either way.
+    r.write("src/later.go", "x\n");
+    let body = json!({ "sid": sid, "names": ["later.go", "src/later.go"] }).to_string();
+    let (_, v) = b.ask("POST", "names", &body).await;
+    assert_eq!(v["there"], json!(["src/later.go"]));
+    let (status, v) = find("later.go".into()).await;
+    assert_eq!((status, &v["path"]), (200, &json!("src/later.go")));
 }
 
 #[test]
