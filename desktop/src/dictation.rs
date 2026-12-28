@@ -1,24 +1,30 @@
 //! Dictation: speak into the message box. The "Dictation" switch of the menu loads a speech model
-//! on this computer ([`SERVER`], Odesa-1 Mini, English only) and unloads it again; while it is
-//! loaded, holding Ctrl+Alt in a composer records the microphone (`pw-record`) and letting go
-//! writes what was said at the caret. Nothing leaves the computer.
+//! on this computer ([`SERVER`], Duyu-small: Turkish, English or both in one sentence, on the CPU)
+//! and unloads it again; while it is loaded, holding Ctrl+Alt in a composer records the microphone
+//! (`pw-record`) and letting go writes what was said at the caret. What is said never leaves the
+//! computer.
 //!
-//! The model is not part of FEMME: it is expected in `~/odesa` (`FEMME_DICTATION_DIR`), a Python
-//! venv at `.venv` and the weights at `model`. `FEMME_DICTATION_BITS=8` loads it in 8 bits:
-//! 2.3 GB of graphics memory instead of 3.9, and four times slower (measured on an RTX 4050).
+//! The model is not part of FEMME: the first switch-on downloads it with [`INSTALL`] to
+//! `$XDG_DATA_HOME/femme/duyu-small` (`FEMME_DICTATION_DIR`). `FEMME_DICTATION_QUANT` picks its
+//! precision (`int8`, `q4`, `fp32`) and `FEMME_DICTATION_LANG` the language (`mix`, `tr`, `en`,
+//! `auto`).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use gpui::{AppContext as _, Context, Task};
 
+/// Installs the model when it is missing, then becomes [`SERVER`] in the same process.
+const INSTALL: &str = include_str!("dictation/install.py");
 /// The transcription server, run with the model's own Python.
 const SERVER: &str = include_str!("dictation/server.py");
 /// Where the server listens, on this computer only.
 const PORT: u16 = 8177;
-/// How long the model may take to load before the switch says it is in trouble.
-const LOAD_FOR: Duration = Duration::from_secs(180);
+/// How long the model may go without a new line in its log before the switch says it is in
+/// trouble. Loading takes about a second; it is a download that may be slow, and that one prints
+/// as it goes.
+const QUIET_FOR: Duration = Duration::from_secs(120);
 
 /// A child process, killed when dropped.
 struct Proc(Child);
@@ -57,7 +63,7 @@ pub struct Dictation {
 impl Dictation {
     /// The switch, on when it was on at the last quit: then the model loads at once.
     pub fn new(cx: &mut Context<Self>) -> Self {
-        // the model must not keep the graphics memory after FEMME is closed
+        // the model must not keep its memory after FEMME is closed
         cx.on_app_quit(|t: &mut Dictation, _| {
             t.release();
             async {}
@@ -122,43 +128,44 @@ impl Dictation {
         self.ready = false;
     }
 
-    /// Asks the server until it answers, the process ends, or [`LOAD_FOR`] is over.
+    /// Asks the server until it answers or its process ends. A log that stands still for
+    /// [`QUIET_FOR`] is said, and the asking goes on: a slow line may still get there.
     fn wait_ready(&self, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             let step = Duration::from_secs(1);
-            for _ in 0..LOAD_FOR.as_secs() {
+            let (mut quiet, mut written) = (Duration::ZERO, 0);
+            loop {
                 cx.background_executor().timer(step).await;
                 let up = cx
-                    .background_spawn(async { curl(&["/health"]).is_ok() })
+                    .background_spawn(async { curl(&["-f", "/health"]).is_ok() })
                     .await;
-                let gone = this.update(cx, |t, cx| {
+                let now = std::fs::metadata(log_path()).map_or(0, |m| m.len());
+                quiet = if now == written { quiet + step } else { step };
+                written = now;
+                let over = this.update(cx, |t, cx| {
+                    // the process first: when it is gone, whatever answered is another program
                     let exited = t
                         .server
                         .as_mut()
                         .is_none_or(|p| !matches!(p.0.try_wait(), Ok(None)));
-                    if up {
-                        t.ready = true;
-                    } else if exited {
+                    if exited {
                         t.server = None;
-                        t.trouble = Some(format!(
-                            "The speech model did not start: see {}",
-                            log_path().display()
-                        ));
+                        t.trouble = Some(why_not());
+                    } else if up {
+                        t.ready = true;
+                        t.trouble = None;
+                    } else if quiet >= QUIET_FOR && t.trouble.is_none() {
+                        t.trouble = Some("The speech model is taking too long to load.".into());
+                    } else {
+                        return false;
                     }
-                    if up || exited {
-                        cx.notify();
-                    }
-                    up || exited
+                    cx.notify();
+                    exited || up
                 });
-                if gone.unwrap_or(true) {
+                if over.unwrap_or(true) {
                     return;
                 }
             }
-            this.update(cx, |t, cx| {
-                t.trouble = Some("The speech model is taking too long to load.".into());
-                cx.notify();
-            })
-            .ok();
         })
     }
 
@@ -169,7 +176,7 @@ impl Dictation {
         }
         let wav = std::env::temp_dir().join(format!("femme-dictation-{}.wav", std::process::id()));
         let child = Command::new("pw-record")
-            .args(["--rate", "16000", "--channels", "1"])
+            .args(["--rate", "16000", "--channels", "1", "--format", "s16"])
             .arg(&wav)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -212,7 +219,7 @@ impl Dictation {
 fn curl(args: &[&str]) -> Result<String, String> {
     let (path, rest) = args.split_last().ok_or("no path")?;
     let out = Command::new("curl")
-        .args(["-s", "-f", "-m", "60"])
+        .args(["-s", "-m", "60"])
         .args(rest)
         .arg(format!("http://127.0.0.1:{PORT}{path}"))
         .output()
@@ -233,31 +240,58 @@ fn text_of(body: &str) -> Result<String, String> {
     }
 }
 
-/// Starts the server, its output in [`log_path`].
+/// Starts the server, installing the model first when it is missing; its output in [`log_path`].
+/// `setpriv` ends it with FEMME however FEMME ends: one left behind would keep the port.
 fn serve() -> Result<Child, String> {
-    let home = std::env::var("HOME").map_err(|_| "no home directory")?;
-    let dir = std::env::var("FEMME_DICTATION_DIR")
-        .map_or_else(|_| Path::new(&home).join("odesa"), PathBuf::from);
-    let (python, model) = (dir.join(".venv/bin/python"), dir.join("model"));
-    if !python.is_file() || !model.is_dir() {
-        return Err(format!(
-            "The speech model is not installed in {}",
-            dir.display()
-        ));
-    }
-    let bits = std::env::var("FEMME_DICTATION_BITS").unwrap_or_else(|_| "16".into());
     let log = std::fs::File::create(log_path()).map_err(|e| e.to_string())?;
     let err = log.try_clone().map_err(|e| e.to_string())?;
-    Command::new(python)
-        .args(["-c", SERVER])
-        .arg(model)
+    Command::new("setpriv")
+        .args(["--pdeathsig", "KILL", "python3", "-I", "-c", INSTALL])
+        .arg(model_dir().ok_or("no home directory")?)
+        .arg(env_or("FEMME_DICTATION_QUANT", "int8"))
+        .arg(env_or("FEMME_DICTATION_LANG", "mix"))
         .arg(PORT.to_string())
-        .arg(bits)
+        .arg(SERVER)
         .stdin(Stdio::null())
         .stdout(log)
         .stderr(err)
         .spawn()
-        .map_err(|e| format!("The speech model did not start: {e}"))
+        .map_err(|e| format!("The speech model did not start (setpriv): {e}"))
+}
+
+fn env_or(name: &str, default: &str) -> String {
+    std::env::var(name)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| default.into())
+}
+
+/// Where the model is installed: `$FEMME_DICTATION_DIR`, else `$XDG_DATA_HOME/femme/duyu-small`.
+fn model_dir() -> Option<PathBuf> {
+    let set = |name| std::env::var_os(name).filter(|v| !v.is_empty());
+    if let Some(dir) = set("FEMME_DICTATION_DIR") {
+        return Some(dir.into());
+    }
+    let data = set("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(set("HOME")?).join(".local/share")))?;
+    Some(data.join("femme/duyu-small"))
+}
+
+/// Why the server's process ended, for the switch's tooltip.
+fn why_not() -> String {
+    let path = log_path();
+    let log = std::fs::read_to_string(&path).unwrap_or_default();
+    let why = reason(&log).map_or(String::new(), |r| format!(": {r}"));
+    format!(
+        "The speech model did not start{why}. The log is {}",
+        path.display()
+    )
+}
+
+/// The line the scripts write for the user as they give up.
+fn reason(log: &str) -> Option<&str> {
+    log.lines().rev().find_map(|l| l.strip_prefix("femme: "))
 }
 
 fn log_path() -> PathBuf {
@@ -302,5 +336,12 @@ mod tests {
         assert_eq!(text_of(r#"{"error": "bad wav"}"#).unwrap_err(), "bad wav");
         assert!(text_of("{}").is_err());
         assert!(text_of("not json").is_err());
+    }
+
+    #[test]
+    fn the_scripts_last_word_is_the_reason() {
+        let log = "installing\nfemme: an old one\nspm.model: done\nfemme: no network\n";
+        assert_eq!(reason(log), Some("no network"));
+        assert_eq!(reason("Traceback\nImportError: femme: no\n"), None);
     }
 }

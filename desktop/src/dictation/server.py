@@ -1,43 +1,50 @@
-"""FEMME dictation: Odesa-1 Mini behind one local HTTP endpoint.
+"""FEMME dictation: Duyu-small (Turkish and English, on the CPU) behind one local HTTP endpoint.
 
-POST /transcribe with a wav file as the body answers {"text": "..."}; GET /health answers
-{"ok": true} once the model is loaded. Started and stopped by the desktop's Dictation switch.
+POST /transcribe with a 16 kHz mono wav as the body answers {"text": "..."}; GET /health answers
+{"ok": true} once the model is loaded. Started by install.py, with the Python it set up.
 
-  python server.py <model dir> [port] [16|8]
-
-16 (default) is the published weights: about 3.9 GB of VRAM and 0.7 s for a 6 s clip on an
-RTX 4050. 8 is bitsandbytes 8-bit: 2.3 GB, but 2.8 s for the same clip.
+  python server.py <model dir> <port> <int8|q4|fp32> <tr|en|mix|auto>
 """
 import json
+import os
+import struct
 import sys
-import tempfile
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-import torch
-from transformers import AutoModelForMultimodalLM, AutoProcessor, BitsAndBytesConfig
+RATE = 16000
 
-model_dir = sys.argv[1]
-port = int(sys.argv[2]) if len(sys.argv) > 2 else 8177
-bits = sys.argv[3] if len(sys.argv) > 3 else "16"
+model_dir, port, quant, lang = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
 
-how = (
-    {"quantization_config": BitsAndBytesConfig(load_in_8bit=True)}
-    if bits == "8"
-    else {"dtype": torch.bfloat16}
-)
-processor = AutoProcessor.from_pretrained(model_dir)
-model = AutoModelForMultimodalLM.from_pretrained(model_dir, device_map="cuda", **how).eval()
+
+def samples(wav: bytes):
+    """The sound of a wav as pw-record writes it, float32 from -1 to 1. Read here and not with the
+    engine's `load_audio`, which hands whatever it does not know to ffmpeg."""
+    if wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
+        raise ValueError("not a wav file")
+    at, kind = 12, None
+    while at + 8 <= len(wav):
+        name, size = struct.unpack_from("<4sI", wav, at)
+        at += 8
+        if name == b"fmt " and at + 16 <= len(wav):
+            tag, channels, rate, _, _, bits = struct.unpack_from("<HHIIHH", wav, at)
+            if tag == 0xFFFE and size >= 26 and at + 26 <= len(wav):  # extensible: the real tag is inside
+                tag = struct.unpack_from("<H", wav, at + 24)[0]
+            kind = (tag, channels, rate, bits)
+        elif name == b"data":
+            if kind != (1, 1, RATE, 16):
+                raise ValueError(f"the recording is not 16 kHz mono 16-bit: {kind}")
+            # a recorder that was cut off leaves the length at 0 or too long: take what is there
+            data = wav[at : at + size] if size else wav[at:]
+            data = data[: len(data) // 2 * 2]
+            return np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768.0
+        at += size + size % 2
+    raise ValueError("the wav has no sound in it")
 
 
 def transcribe(wav: bytes) -> str:
-    with tempfile.NamedTemporaryFile(suffix=".wav") as f:
-        f.write(wav)
-        f.flush()
-        inputs = processor.apply_transcription_request(audio=f.name).to(model.device, model.dtype)
-    with torch.inference_mode():
-        out = model.generate(**inputs, max_new_tokens=512, do_sample=False)
-    new = out[:, inputs["input_ids"].shape[1] :]
-    return processor.decode(new, return_format="transcription_only")[0].strip()
+    sound = samples(wav)
+    return model.transcribe(sound).strip() if sound.any() else ""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -63,5 +70,31 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+# The port is taken before the slow part and listened on after it: a port in use is said soon, and
+# nothing answers /health before the model can. A FEMME that is just closing gets 5 s to let go.
+http = HTTPServer(("127.0.0.1", port), Handler, bind_and_activate=False)
+for left in range(10, -1, -1):
+    try:
+        http.server_bind()
+        break
+    except OSError as e:
+        if not left:
+            print(f"femme: port {port} is in use ({e.strerror})", flush=True)
+            sys.exit(1)
+        time.sleep(0.5)
+
+import numpy as np  # noqa: E402
+
+sys.path.insert(0, model_dir)
+from duyu_small import DuyuSmall  # noqa: E402
+
+model = DuyuSmall(
+    model_dir,
+    quant=quant,
+    threads=min(4, os.cpu_count() or 1),
+    lang=None if lang == "auto" else lang,
+)
+model.transcribe(np.zeros(RATE, np.float32))  # the first run is the slowest: not the user's
+http.server_activate()
 print("ready", flush=True)
-HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+http.serve_forever()
