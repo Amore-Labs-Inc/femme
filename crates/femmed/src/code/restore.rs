@@ -158,7 +158,12 @@ impl Drop for Temp {
     }
 }
 
-/// Writes beside the file and renames over it: whoever reads it finds the old one or the new one.
+fn swap(a: &Path, b: &Path) -> std::io::Result<()> {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+    Ok(renameat_with(CWD, a, CWD, b, RenameFlags::EXCHANGE)?)
+}
+
+/// Writes beside the file and swaps the two: whoever reads it finds the old one or the new one.
 fn replace(at: &Path, text: &[u8], expect: &Is, runs: bool) -> Said<()> {
     let name = format!(".femme-{}", ulid::Ulid::generate());
     let temp = Temp(at.with_file_name(name));
@@ -181,6 +186,87 @@ fn replace(at: &Path, text: &[u8], expect: &Is, runs: bool) -> Said<()> {
             Err(e) if e.kind() == ErrorKind::AlreadyExists => changed(),
             done => done.or_else(failed),
         },
-        Is::Hash(_) => std::fs::rename(&temp.0, at).or_else(failed),
+        Is::Hash(_) => exchange(at, temp, text, expect),
+    }
+}
+
+/// Puts `temp`, which holds `text`, in the place of the file, and looks at what came out. When that is
+/// not `expect` an agent wrote in the moment since it was last read: the two are swapped back. Only
+/// our own text is ever removed.
+fn exchange(at: &Path, temp: Temp, text: &[u8], expect: &Is) -> Said<()> {
+    match swap(&temp.0, at) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return changed(),
+        Err(e) => return failed(e),
+        Ok(()) => {}
+    }
+    let came_out = there(&temp.0).and_then(|b| same(b.as_deref(), expect));
+    if came_out.is_ok() {
+        return Ok(());
+    }
+    let ours = |t: &Temp| matches!(there(&t.0), Ok(Some(b)) if b == text);
+    let back = swap(&temp.0, at);
+    if back.is_ok() && ours(&temp) {
+        return changed();
+    }
+    // Deleted, or written once more, in that moment too. The newest stays where it is, and the one
+    // before it beside it.
+    if back.is_ok() {
+        let _ = swap(&temp.0, at);
+    }
+    let left = temp.0.clone();
+    std::mem::forget(temp);
+    tracing::warn!(path = %at.display(), left = %left.display(), "coding mode: written twice meanwhile");
+    let name = left.file_name().unwrap_or_default().to_string_lossy();
+    no(
+        409,
+        format!("the file changed meanwhile: what it was a moment ago is beside it as {name}"),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `now` is on the disk when the swap comes, and the user saw `saw`.
+    fn swapped(now: &[u8], saw: &[u8]) -> (Said<()>, Vec<u8>, usize) {
+        let dir = tempfile::tempdir().unwrap();
+        let (at, temp) = (dir.path().join("a"), dir.path().join(".femme-x"));
+        std::fs::write(&at, now).unwrap();
+        std::fs::write(&temp, b"old version").unwrap();
+        let expect = Is::Hash(format!("{:x}", Sha256::digest(saw)));
+        let said = exchange(&at, Temp(temp), b"old version", &expect);
+        let left = std::fs::read_dir(dir.path()).unwrap().count();
+        (said, std::fs::read(&at).unwrap(), left)
+    }
+
+    #[test]
+    fn what_was_written_in_the_last_moment_stays() {
+        assert_eq!(
+            swapped(b"seen", b"seen"),
+            (Ok(()), b"old version".to_vec(), 1)
+        );
+        // no git blob has this one: it was written after the last look
+        let (said, is, left) = swapped(b"just written", b"seen");
+        assert_eq!(said.unwrap_err().0, 409);
+        assert_eq!((is, left), (b"just written".to_vec(), 1));
+    }
+
+    #[test]
+    fn a_file_that_became_a_link_or_went_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (at, temp) = (dir.path().join("a"), dir.path().join(".femme-x"));
+        let expect = Is::Hash("0".repeat(64));
+        std::fs::write(&temp, b"t").unwrap();
+        assert_eq!(
+            exchange(&at, Temp(temp.clone()), b"t", &expect)
+                .unwrap_err()
+                .0,
+            409
+        );
+        assert!(!at.exists() && !temp.exists());
+        std::fs::write(&temp, b"t").unwrap();
+        std::os::unix::fs::symlink("elsewhere", &at).unwrap();
+        assert!(exchange(&at, Temp(temp), b"t", &expect).is_err());
+        assert_eq!(std::fs::read_link(&at).unwrap().to_str(), Some("elsewhere"));
     }
 }
