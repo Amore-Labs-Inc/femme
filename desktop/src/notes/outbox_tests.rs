@@ -605,3 +605,17 @@ fn an_older_box_that_makes_it_a_usual_note_is_told_until_it_is_deleted() {
     out.forget("a");
     assert_eq!(put_away(&out).len(), 0);
 }
+
+#[test]
+fn words_taken_back_do_not_stand_over_what_another_device_wrote_since() {
+    let base = |text: &str, rev| Base {
+        text: text.into(),
+        rev,
+    };
+    let (old, now) = (base("T\none", 1), base("T\none\nphone", 2));
+    let mut out = Outbox::default();
+    out.write("n", &to(), false, Some(&old), "T\none and a lot more of it");
+    out.write("n", &to(), false, Some(&old), "T\none");
+    out.write("n", &to(), false, Some(&now), "");
+    assert_eq!(out.words("n"), Some("T\none\nphone"));
+}

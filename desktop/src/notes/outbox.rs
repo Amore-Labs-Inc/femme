@@ -141,8 +141,9 @@ pub struct Outbox {
     file: Option<PathBuf>,
     drafts: BTreeMap<String, Draft>,
     /// The fullest text of the note on show, while it reads just what the daemon has and so has no draft:
-    /// on the way to an empty one it may pass there.
-    passed: Option<(String, String)>,
+    /// on the way to an empty one it may pass there. With the base it was typed over: over another one it
+    /// would lack what came with that.
+    passed: Option<(String, Base, String)>,
 }
 
 impl Outbox {
@@ -230,11 +231,12 @@ impl Outbox {
         if let Some(d) = self.away(id).and_then(|away| self.drafts.get_mut(&away)) {
             d.back = shares_a_line(&d.text, text);
         }
-        let passed = self.passed.take().filter(|(of, _)| of == id);
+        let passed = self.passed.take();
+        let passed = passed.filter(|(of, over, _)| of == id && Some(over) == base);
         let d = self.drafts.entry(id.to_owned()).or_insert_with(|| {
             let there = base.map_or(String::new(), |b| b.text.clone());
             Draft {
-                full: passed.map(|(_, full)| full),
+                full: passed.map(|(.., full)| full),
                 ..Draft::new(to, local, base.cloned(), there)
             }
         });
@@ -255,7 +257,8 @@ impl Outbox {
         };
         if settled && nothing_new {
             let full = self.drafts.remove(id).and_then(|d| d.full);
-            self.passed = full.map(|full| (id.to_owned(), full));
+            let passed = base.cloned().zip(full);
+            self.passed = passed.map(|(base, full)| (id.to_owned(), base, full));
         }
     }
 
