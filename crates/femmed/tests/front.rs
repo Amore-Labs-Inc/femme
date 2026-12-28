@@ -3610,8 +3610,17 @@ async fn an_antigravity_chat_talks_acp_stops_a_turn_and_resumes_a_conversation()
         .await
     };
     idle("agy to start").await;
-    let row = rig.d.store.read(|c| sessions::get_session(c, sid)).unwrap();
-    let conversation = row.unwrap().agent_sid.expect("agy's session id");
+    // it runs; its id comes with the answer to `session/new` (a message waits for that)
+    let conversation = within("agy's session id", async {
+        loop {
+            let row = rig.d.store.read(|c| sessions::get_session(c, sid));
+            if let Some(id) = row.unwrap().unwrap().agent_sid {
+                break id;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
     assert_eq!(conversation.len(), 36, "{conversation}");
 
     let say = |text: &str| Req::Prompt {
