@@ -6,10 +6,10 @@
 //! and is sent when the typing pauses.
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::Duration;
 
+use femme_client::Event;
 use femme_proto::rpc::{Req, Resp};
 use femme_proto::Sid;
 use gpui::{
@@ -21,14 +21,18 @@ use gpui_component::input::{InputEvent, InputState};
 use super::editor::{Changed, NoteEditor, Press};
 use super::model::{self, Head, List, Note, Place, To, Trouble};
 use super::outbox::{Base, Came, Outbox};
-use crate::net::{BoxId, Net};
+use crate::net::{BoxId, ClientEvent, Net};
 
 /// How long after the last letter a note is sent.
 const PAUSE: Duration = Duration::from_millis(400);
-/// How long until what failed is tried again.
+/// How long until what failed is tried again: twice as long each time, up to the second. A daemon from
+/// before notes fails every time, and a link that comes back says so itself.
 const AGAIN: Duration = Duration::from_secs(4);
+const AGAIN_MAX: Duration = Duration::from_secs(60);
 /// How long a search waits for the next letter.
 const SEARCH: Duration = Duration::from_millis(150);
+
+const CHANGED: &str = "not deleted: it was changed on another device just now";
 
 /// Go to this chat.
 #[derive(Clone, Copy, Debug)]
@@ -57,6 +61,9 @@ pub(super) struct Open {
     pub loading: bool,
     /// The scope it is in, once the daemon has said it.
     pub scope: String,
+    /// The note that has what was typed before the text of this one came: if that never does, the words
+    /// stand on their own.
+    early: Option<String>,
 }
 
 /// A note that was just deleted.
@@ -83,8 +90,6 @@ pub struct Notes {
     /// Why what was typed is not at the daemon yet.
     pub(super) unsaved: Option<String>,
     pub(super) gone: Option<Gone>,
-    /// Notes to delete once what is on its way for them has arrived.
-    doomed: BTreeSet<String>,
     /// This chat's list has been looked at: an empty one opened a new note, once.
     greeted: bool,
     pub(super) editor: Option<Entity<NoteEditor>>,
@@ -95,6 +100,8 @@ pub struct Notes {
     watch: Option<Task<()>>,
     pause: Option<Task<()>>,
     retry: Option<Task<()>>,
+    /// How long the next retry waits.
+    again: Duration,
     looking: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -124,7 +131,7 @@ impl Notes {
         cx: &mut Context<Self>,
     ) -> Self {
         let this = cx.weak_entity();
-        let subs = vec![
+        let mut subs = vec![
             cx.intercept_keystrokes(move |ev, window, cx| {
                 if ev.keystroke.key != "escape" || ev.keystroke.modifiers.modified() {
                     return;
@@ -141,7 +148,18 @@ impl Notes {
                 t.keep();
                 async {}
             }),
+            // The same when the panel goes with its window: should the last write have failed, once more.
+            cx.on_release(|t: &mut Notes, _| t.keep()),
         ];
+        if let Wire::Net(net) = &wire {
+            subs.push(
+                cx.subscribe_in(net, window, |t, _, ev: &ClientEvent, window, cx| {
+                    if matches!(ev.0, Event::Connected { .. }) {
+                        t.linked(window, cx);
+                    }
+                }),
+            );
+        }
         let mut notes = Notes {
             wire,
             out: Outbox::open(file),
@@ -153,7 +171,6 @@ impl Notes {
             note: None,
             unsaved: None,
             gone: None,
-            doomed: BTreeSet::new(),
             greeted: false,
             editor: None,
             search: None,
@@ -163,6 +180,7 @@ impl Notes {
             watch: None,
             pause: None,
             retry: None,
+            again: AGAIN,
             looking: None,
             _subs: subs,
         };
@@ -329,6 +347,15 @@ impl Notes {
         }
     }
 
+    /// The link to a daemon is back.
+    fn linked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.again = AGAIN;
+        if !self.out.ids().is_empty() {
+            self.flush(window, cx);
+        }
+        self.watch(window, cx);
+    }
+
     /// Asks for the list on show, and again each time it is news.
     pub(super) fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.shown {
@@ -338,6 +365,7 @@ impl Notes {
         let local = self.is_local(&place, cx);
         self.watch = Some(cx.spawn_in(window, async move |this, cx| {
             let mut since = None;
+            let mut again = AGAIN;
             loop {
                 let sent = this.update(cx, |t, cx| t.send(place.ask(&search, since), local, cx));
                 let Ok(sent) = sent else { return };
@@ -350,7 +378,10 @@ impl Notes {
                     return;
                 }
                 if since.is_none() {
-                    cx.background_executor().timer(AGAIN).await;
+                    cx.background_executor().timer(again).await;
+                    again = (again * 2).min(AGAIN_MAX);
+                } else {
+                    again = AGAIN;
                 }
             }
         }));
@@ -389,12 +420,15 @@ impl Notes {
                 }
             }
         };
+        for id in self.out.binned() {
+            list.cut(id);
+        }
         // What a search finds, the daemon says.
         if !self.searched(cx).is_empty() {
             return Some(list);
         }
         for (id, d) in self.out.unmade() {
-            if !self.doomed.contains(id) && list.head(id).is_none() {
+            if list.head(id).is_none() {
                 list.put(Head {
                     id: id.clone(),
                     scope: d.to.key(),
@@ -452,7 +486,7 @@ impl Notes {
             Ok(note) => note,
             Err(why) => {
                 if open.loading {
-                    self.note = None;
+                    self.leave(window, cx);
                     self.trouble = Some(why);
                     self.keep_focus(window, cx);
                 }
@@ -466,7 +500,7 @@ impl Notes {
                 local: open.local,
                 elsewhere: true,
             });
-            self.note = None;
+            self.leave_as_is(window, cx);
             return self.keep_focus(window, cx);
         }
         let first = std::mem::take(&mut open.loading);
@@ -475,6 +509,9 @@ impl Notes {
             return;
         }
         open.base = Some(Base::of(&note));
+        if let Some(early) = open.early.take() {
+            self.out.forget(&early);
+        }
         if let Some(editor) = &self.editor {
             editor.update(cx, |e, cx| {
                 if !first {
@@ -509,6 +546,7 @@ impl Notes {
             base: None,
             loading: false,
             scope: String::new(),
+            early: None,
         });
         if let Some(editor) = &self.editor {
             editor.update(cx, |e, cx| e.open("", cx));
@@ -527,6 +565,7 @@ impl Notes {
     ) {
         self.leave(window, cx);
         self.gone = None;
+        self.out.spare(id);
         let local = !self.all && self.is_local(&self.place(), cx);
         let waiting = self.out.get(id).cloned();
         self.note = Some(Open {
@@ -536,6 +575,7 @@ impl Notes {
             base: waiting.as_ref().and_then(|d| d.base.clone()),
             loading: waiting.is_none(),
             scope: scope.to_owned(),
+            early: None,
         });
         if let Some(editor) = &self.editor {
             let text = waiting.as_ref().map_or("", |d| &d.text);
@@ -555,13 +595,21 @@ impl Notes {
 
     /// The note on show is left: what was typed is sent, and one with nothing in it goes.
     fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = self.note.take() else { return };
-        let known = open.base.is_some() || self.out.get(&open.id).is_some();
-        if known && !open.loading && self.is_blank(cx) {
-            self.drop_note(open, window, cx);
-        } else {
-            self.flush(window, cx);
+        let known = |o: &Open| o.base.is_some() || self.out.get(&o.id).is_some();
+        let empty = self.note.as_ref().is_some_and(|o| known(o) && !o.loading) && self.is_blank(cx);
+        match self.note.take_if(|_| empty) {
+            Some(open) => self.drop_note(open, window, cx),
+            None => self.leave_as_is(window, cx),
         }
+    }
+
+    /// The note on show is left, whatever is in it.
+    fn leave_as_is(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.note.take() else { return };
+        if let Some(early) = &open.early {
+            self.out.hold(early, false);
+        }
+        self.flush(window, cx);
     }
 
     /// From a note to the list.
@@ -580,13 +628,17 @@ impl Notes {
 
     /// The note on show was changed here.
     fn typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(open), Some(editor)) = (&self.note, &self.editor) else {
+        let (Some(open), Some(editor)) = (&mut self.note, &self.editor) else {
             return;
         };
-        if open.loading {
-            return;
-        }
         let text = editor.read(cx).text();
+        if open.loading {
+            let new = || ulid::Ulid::generate().to_string();
+            let early = open.early.get_or_insert_with(new);
+            self.out.write(early, &open.to, open.local, None, text);
+            self.out.hold(early, true);
+            return self.keep();
+        }
         self.out
             .write(&open.id, &open.to, open.local, open.base.as_ref(), text);
         // At once, not with the pause: a window that is closed takes the panel with it before anything
@@ -641,11 +693,22 @@ impl Notes {
         cx.notify();
         match self.out.answered(&id, answer) {
             Came::Saved(note) => {
-                self.unsaved = None;
-                self.settle(*note, window, cx);
+                self.sent();
+                self.settle(*note, cx);
+            }
+            Came::Bin(note, local) => {
+                self.sent();
+                self.delete(id, note.head.rev, local, window, cx);
+            }
+            Came::Kept(note) => {
+                self.gone = None;
+                self.unsaved = Some(CHANGED.into());
+                if let Some(list) = &mut self.list {
+                    list.put(note.head);
+                }
             }
             Came::More => {
-                self.unsaved = None;
+                self.sent();
                 self.post(id, window, cx);
             }
             Came::Not(why, may_pass) => {
@@ -658,20 +721,27 @@ impl Notes {
         self.keep();
     }
 
+    /// A call got through.
+    fn sent(&mut self) {
+        self.unsaved = None;
+        self.again = AGAIN;
+    }
+
     fn try_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wait = self.again;
         self.retry = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(AGAIN).await;
-            this.update_in(cx, |t, window, cx| t.flush(window, cx)).ok();
+            cx.background_executor().timer(wait).await;
+            this.update_in(cx, |t, window, cx| {
+                t.again = (wait * 2).min(AGAIN_MAX);
+                t.flush(window, cx)
+            })
+            .ok();
         }));
     }
 
     /// The daemon has all that was typed into `note`.
-    fn settle(&mut self, note: Note, window: &mut Window, cx: &mut Context<Self>) {
+    fn settle(&mut self, note: Note, cx: &mut Context<Self>) {
         let id = note.head.id.clone();
-        if self.doomed.remove(&id) {
-            let local = self.gone.as_ref().is_some_and(|g| g.id == id && g.local);
-            return self.delete(id, note.head.rev, local, window, cx);
-        }
         if let Some(open) = self.note.as_mut().filter(|o| o.id == id) {
             open.base = Some(Base::of(&note));
             open.scope = note.head.scope.clone();
@@ -690,6 +760,10 @@ impl Notes {
 
     /// The bin over the note on show.
     pub(super) fn bin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.note.as_ref().is_some_and(|o| o.loading) {
+            // Nobody has seen yet what it says.
+            return self.back(window, cx);
+        }
         let Some(open) = self.note.take() else { return };
         let text = self.editor.as_ref().map(|e| e.read(cx).text().to_owned());
         let title = super::text::title(&text.unwrap_or_default());
@@ -711,8 +785,7 @@ impl Notes {
         if let Some(list) = &mut self.list {
             list.cut(&open.id);
         }
-        if self.out.get(&open.id).is_some() {
-            self.doomed.insert(open.id);
+        if self.out.bin(&open.id) {
             self.flush(window, cx);
         } else if let Some(base) = open.base {
             self.delete(open.id, base.rev, open.local, window, cx);
@@ -735,9 +808,7 @@ impl Notes {
                     // It stays: changed on another device since, or no answer.
                     t.gone = None;
                     t.unsaved = Some(match why {
-                        Trouble::No(409, _) => {
-                            "not deleted: it was changed on another device just now".into()
-                        }
+                        Trouble::No(409, _) => CHANGED.into(),
                         why => format!("not deleted: {}", why.words()),
                     });
                     t.watch(window, cx);
@@ -753,7 +824,9 @@ impl Notes {
     pub(super) fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(gone) = self.gone.take() else { return };
         // Not gone yet: then it need not go at all.
-        self.doomed.remove(&gone.id);
+        if let Some(scope) = self.out.get(&gone.id).map(|d| d.to.key()) {
+            return self.show(&gone.id, &scope, window, cx);
+        }
         let sent = self.send(model::restore(&gone.id), gone.local, cx);
         cx.spawn_in(window, async move |this, cx| {
             let answer = model::note_of(sent.await);

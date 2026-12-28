@@ -334,7 +334,7 @@ fn a_box_that_is_away_gets_it_when_it_is_back(cx: &mut TestAppContext) {
     s.click("notes-button");
     s.go(Some(Place::Chat(Sid::new())));
     s.box_.borrow_mut().away = false;
-    s.wait(4100);
+    s.wait(8100);
     assert_eq!(s.texts(), ["abc"]);
     assert!(s.notes.read_with(s.cx, |n, _| n.unsaved.is_none()));
     let id = chat(s.sid);
@@ -520,6 +520,33 @@ fn letters_typed_before_the_text_is_there_follow_it(cx: &mut TestAppContext) {
     assert_eq!(s.text().as_deref(), Some("T\nmilk!!"));
     s.wait(450);
     assert_eq!(s.texts(), ["T\nmilk!!"]);
+    assert_eq!(
+        s.box_.borrow().notes.len(),
+        1,
+        "the letters were no note of their own"
+    );
+
+    // Left before it came, or it never comes: then they are one, and nothing is gone.
+    s.click("note-back");
+    s.click("note-n1");
+    s.keys("l e f t");
+    s.wait(5000);
+    assert_eq!(
+        s.texts(),
+        ["T\nmilk!!"],
+        "not sent while the text may still come"
+    );
+    s.click("note-back");
+    s.wait(450);
+    s.click("note-n1");
+    s.keys("l o s t");
+    s.notes.update_in(s.cx, |n, window, cx| {
+        n.fetched("n1", Err(Trouble::Lost("away".into())), window, cx)
+    });
+    s.wait(450);
+    let mut texts = s.texts();
+    texts.sort();
+    assert_eq!(texts, ["T\nmilk!!", "left", "lost"]);
 }
 
 #[gpui::test]
@@ -550,4 +577,116 @@ fn a_note_the_box_does_not_have_yet_is_in_the_list(cx: &mut TestAppContext) {
     s.wait(8100);
     assert_eq!(s.texts(), ["List\nmilk"]);
     assert_eq!(shelf(&mut s).len(), 1, "and once only");
+}
+
+/// Another device writes in a note that is binned here with a letter still to be sent.
+#[gpui::test]
+fn a_note_with_words_nobody_here_has_seen_is_not_deleted(cx: &mut TestAppContext) {
+    let sid = Sid::new();
+    let mut box_ = Box_::default();
+    box_.put("n1", &chat(sid), "T");
+    let mut s = Stage::new(cx, box_, sid);
+    s.open();
+    s.click("note-n1");
+    s.box_.borrow_mut().put("n1", &chat(sid), "phone");
+    s.keys("!");
+    s.notes.update_in(s.cx, |n, window, cx| n.bin(window, cx));
+    s.wait(450);
+    assert_eq!(s.texts(), ["phone\nT!"]);
+    s.notes.read_with(s.cx, |n, _| {
+        assert_eq!(n.unsaved.as_deref(), Some(CHANGED));
+        assert!(n.gone.is_none() && n.list.as_ref().unwrap().head("n1").is_some());
+    });
+}
+
+#[gpui::test]
+fn a_binned_note_that_is_opened_again_stays(cx: &mut TestAppContext) {
+    let mut s = Stage::new(cx, Box_::default(), Sid::new());
+    s.open();
+    s.box_.borrow_mut().away = true;
+    s.keys("a b c");
+    s.click("note-delete");
+    let left = s.notes.update(s.cx, |n, cx| n.shelf(cx)).unwrap();
+    assert!(left.notes.is_empty(), "it is gone from the list at once");
+    s.click("notes-undo");
+    assert_eq!(s.text().as_deref(), Some("abc"));
+    // Not by the way back, but from a list that still had it.
+    let (id, scope) = s.notes.read_with(s.cx, |n, _| {
+        let open = n.note.as_ref().unwrap();
+        (open.id.clone(), open.to.key())
+    });
+    s.click("note-delete");
+    s.notes
+        .update_in(s.cx, |n, window, cx| n.show(&id, &scope, window, cx));
+    s.box_.borrow_mut().away = false;
+    s.wait(8100);
+    assert_eq!(
+        (s.texts(), s.text().as_deref()),
+        (vec!["abc".into()], Some("abc"))
+    );
+}
+
+#[gpui::test]
+fn what_was_binned_with_the_box_away_goes_at_the_next_start(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("femme-notes-binned-{}", std::process::id()));
+    let file = dir.join("unsaved.json");
+    let mut s = Stage::over(cx, Box_::default(), Sid::new(), Some(file.clone()));
+    s.open();
+    s.box_.borrow_mut().away = true;
+    s.keys("a b c");
+    s.click("note-delete");
+    let box_ = s.box_.clone();
+    s.cx.update(|window, _| window.remove_window());
+    s.cx.run_until_parked();
+    box_.borrow_mut().away = false;
+    let mut s = Stage::over(&mut s.cx.cx, Box_::default(), Sid::new(), Some(file));
+    s.wait(4100);
+    assert!(s.texts().is_empty());
+    assert_eq!(
+        s.box_.borrow().notes.len(),
+        1,
+        "with its words, to come back"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_panel_that_goes_writes_what_it_has(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("femme-notes-gone-{}", std::process::id()));
+    let file = dir.join("unsaved.json");
+    let s = Stage::new(cx, Box_::default(), Sid::new());
+    let path = Some(file.clone());
+    s.cx.update(|window, cx| {
+        let n = cx.new(|cx| Notes::over(Wire::Nobody, path, window, cx));
+        // As after a write that failed.
+        n.update(cx, |n, _| {
+            let to = To::Scope("org:femme".into());
+            n.out.write("n", &to, false, None, "abc")
+        });
+    });
+    s.cx.run_until_parked();
+    assert_eq!(Outbox::open(Some(file)).ids(), ["n"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn what_fails_is_tried_ever_later_and_at_once_when_the_link_is_back(cx: &mut TestAppContext) {
+    let mut s = Stage::new(cx, Box_::default(), Sid::new());
+    s.open();
+    s.box_.borrow_mut().away = true;
+    s.keys("a");
+    for _ in 0..400 {
+        s.wait(1000);
+    }
+    let calls = |s: &Stage| {
+        let box_ = s.box_.borrow();
+        box_.calls.iter().filter(|c| c.starts_with("POST")).count()
+    };
+    let n = calls(&s);
+    assert!((8..=12).contains(&n), "{n} calls in 400 s");
+    s.box_.borrow_mut().away = false;
+    s.notes
+        .update_in(s.cx, |n, window, cx| n.linked(window, cx));
+    s.settle();
+    assert_eq!((calls(&s), s.texts()), (n + 1, vec!["a".into()]));
 }

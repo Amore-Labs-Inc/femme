@@ -41,6 +41,12 @@ pub struct Draft {
     /// What was sent since `base`: the daemon may have any of it.
     #[serde(default)]
     tried: Vec<String>,
+    /// Binned: once the daemon has the text, so that it can be brought back, the note is deleted.
+    #[serde(default)]
+    bin: bool,
+    /// Not to be sent for now.
+    #[serde(skip)]
+    held: bool,
     /// The last call got no answer.
     #[serde(default)]
     unsure: bool,
@@ -63,6 +69,10 @@ enum Sent {
 pub enum Came {
     /// The daemon has all of it; the note as it stands there.
     Saved(Box<Note>),
+    /// The same for a binned note: it is to be deleted now, at the daemon on this machine or not.
+    Bin(Box<Note>, bool),
+    /// A binned note that says something else there by now: it stays.
+    Kept(Box<Note>),
     /// There is more to send.
     More,
     /// Not now: why, and whether trying again may help.
@@ -125,7 +135,9 @@ impl Outbox {
 
     /// The notes the daemon has none of yet, by their id.
     pub fn unmade(&self) -> impl Iterator<Item = (&String, &Draft)> {
-        self.drafts.iter().filter(|(_, d)| d.base.is_none())
+        self.drafts
+            .iter()
+            .filter(|(_, d)| d.base.is_none() && !d.bin)
     }
 
     pub fn get(&self, id: &str) -> Option<&Draft> {
@@ -144,10 +156,13 @@ impl Outbox {
             text: String::new(),
             base: base.cloned(),
             tried: Vec::new(),
+            bin: false,
+            held: false,
             unsure: false,
             sending: None,
             refused: false,
         });
+        d.bin = false;
         d.text = text.to_owned();
         d.refused = false;
         // With a base the caller has not heard of there is one more call to make: its answer says it.
@@ -162,7 +177,32 @@ impl Outbox {
         }
     }
 
-    /// Drops what waits for `id`: the note is being deleted.
+    /// Bins `id` with what waits for it. `false`: nothing does.
+    pub fn bin(&mut self, id: &str) -> bool {
+        let d = self.drafts.get_mut(id);
+        d.map(|d| d.bin = true).is_some()
+    }
+
+    /// Takes `id` out of the bin again.
+    pub fn spare(&mut self, id: &str) {
+        if let Some(d) = self.drafts.get_mut(id) {
+            d.bin = false;
+        }
+    }
+
+    pub fn binned(&self) -> impl Iterator<Item = &String> {
+        let binned = self.drafts.iter().filter(|(_, d)| d.bin);
+        binned.map(|(id, _)| id)
+    }
+
+    /// Whether `id` is kept from being sent. Not in the file: after a restart it goes like any other.
+    pub fn hold(&mut self, id: &str, held: bool) {
+        if let Some(d) = self.drafts.get_mut(id) {
+            d.held = held;
+        }
+    }
+
+    /// Drops what waits for `id`: it has gone into another note.
     pub fn forget(&mut self, id: &str) {
         self.drafts.remove(id);
     }
@@ -170,7 +210,7 @@ impl Outbox {
     /// The next call for `id`, unless one is on its way.
     pub fn next(&mut self, id: &str) -> Option<Req> {
         let d = self.drafts.get_mut(id)?;
-        if d.sending.is_some() || d.refused {
+        if d.sending.is_some() || d.refused || d.held {
             return None;
         }
         if d.unsure && d.base.is_some() {
@@ -217,8 +257,7 @@ impl Outbox {
         match sent {
             Some(Sent::Text(sent)) if note.body == sent || d.base.is_some() => {
                 if d.text == sent {
-                    self.drafts.remove(id);
-                    return Came::Saved(Box::new(note));
+                    return self.landed(id, note);
                 }
                 // The user typed on. What was sent is what they typed over; with somebody else's words
                 // merged into it at the daemon, the old rev has the next save merged too.
@@ -244,10 +283,19 @@ impl Outbox {
             .as_ref()
             .is_some_and(|b| b.text == d.text && b.rev == note.head.rev)
         {
-            self.drafts.remove(id);
-            return Came::Saved(Box::new(note));
+            return self.landed(id, note);
         }
         Came::More
+    }
+
+    /// The daemon has the text of `id`; `note` may have another device's words in it too.
+    fn landed(&mut self, id: &str, note: Note) -> Came {
+        let note = Box::new(note);
+        match self.drafts.remove(id) {
+            Some(d) if d.bin && d.text == note.body => Came::Bin(note, d.local),
+            Some(d) if d.bin => Came::Kept(note),
+            _ => Came::Saved(note),
+        }
     }
 
     /// Writes the file, or takes it away when nothing waits.

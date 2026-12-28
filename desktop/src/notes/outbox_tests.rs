@@ -243,6 +243,46 @@ fn what_does_not_read_is_put_aside_and_the_rest_goes_on() {
     assert_eq!(dir.aside(), [&one[..20]]);
 }
 
+/// Binned with words that were not sent yet: they are saved first, then it goes, after a restart too.
+#[test]
+fn a_binned_note_goes_once_its_words_are_there_and_only_if_they_are_all() {
+    let dir = Dir::new("bin");
+    let mut out = Outbox::open(Some(dir.file()));
+    assert!(!out.bin("n"), "nothing waits");
+    out.write("n", &to(), true, None, "T");
+    assert!(out.bin("n"));
+    out.keep().unwrap();
+    let mut out = Outbox::open(Some(dir.file()));
+    assert_eq!((out.binned().count(), out.unmade().count()), (1, 0));
+    let mut box_ = Fake::default();
+    let req = out.next("n").unwrap();
+    let came = out.answered("n", box_.answer(req));
+    assert!(matches!(came, Came::Bin(note, true) if note.head.rev == 1));
+
+    // Another device wrote in it meanwhile: nobody here has seen that.
+    let base = Base {
+        text: "T".into(),
+        rev: 1,
+    };
+    box_.store("T and more");
+    out.write("n", &to(), true, Some(&base), "Tea");
+    out.bin("n");
+    let req = out.next("n").unwrap();
+    let came = out.answered("n", box_.answer(req));
+    assert!(matches!(came, Came::Kept(note) if note.body == "T and more\nTea"));
+
+    // Out of the bin, by the way back or by a letter.
+    for spare in [true, false] {
+        out.write("n", &to(), true, None, "T");
+        out.bin("n");
+        match spare {
+            true => out.spare("n"),
+            false => out.write("n", &to(), true, None, "To"),
+        }
+        assert_eq!(out.binned().count(), 0);
+    }
+}
+
 /// The app ended with a save on its way, and the line was typed over since.
 #[test]
 fn after_a_restart_it_looks_before_it_saves() {

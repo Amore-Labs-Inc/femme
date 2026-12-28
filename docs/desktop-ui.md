@@ -337,7 +337,8 @@ Keep it current: when your module's public API changes, edit your section in the
     chat that works for a manager lists its own, and under `MANAGER NOTES · <name>` the manager's, to
     read and to write in; over its first empty note `<name>'s notes · 3` goes there.
   - `all notes` has every chat's, newest first, each with whose it is, and a search box over their
-    text. An opened one names its chat at the top; a click goes there and leaves the note open.
+    text. An opened one names its chat at the top; a click goes there and leaves the note open. It lists the
+    box's notes: those on chats of this machine's own daemon are in their chats only.
   - In a note the first line is the title. A click on a tick ticks it. `[] `, `- `, `1. ` and `# `
     at the start of a line make a checklist, bullets, numbers and a heading; Enter goes on with a list, Enter
     on an empty line of it ends it, Backspace at the start of the words takes the mark away, Tab and
@@ -349,7 +350,8 @@ Keep it current: when your module's public API changes, edit your section in the
     the note is open. Until the box has it, what was typed is kept in
     `~/.local/state/femme/notes-unsaved.json`, written with every letter, over a restart too. With the box
     away the note says `kept here, not sent yet`, and one the box does not have yet stands in the list with
-    `not sent yet`. A file that does not read is put aside as `notes-unsaved.bad-<time>.json`.
+    `not sent yet`. A failed send is tried again after 4 s,
+    then ever later up to a minute, and at once when the link is back. A file that does not read is put aside as `notes-unsaved.bad-<time>.json`.
   - `delete` takes the note away and the list offers `bring it back`.
 - **Team board**: the `▤` button under diffs' opens the team's task board (`app/tasks.rs`, its
   rules in `app/tasks/model.rs`) in a panel of the same kind, 430 px wide and the height of the
