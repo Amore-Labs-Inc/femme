@@ -1,6 +1,7 @@
 //! Git, run so that nothing of a client's question can be an option of it, and nothing a repository's
 //! own configuration names is started: the panel opens repositories an agent only unpacked. Its lists are read NUL-separated: a name may hold anything else.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -208,6 +209,23 @@ pub(super) async fn commit(root: &Path, rev: &str) -> Said<Option<String>> {
     }
     let hash = String::from_utf8_lossy(&out.good()?).trim_end().to_owned();
     Ok(Some(hash).filter(|h| h.starts_with(&rev.to_ascii_lowercase())))
+}
+
+/// Those of `words` that are commits here, looked up by one git.
+pub(super) async fn which_commits(root: &Path, words: &[&str]) -> Said<HashSet<String>> {
+    let words: Vec<&str> = words.iter().copied().filter(|w| is_hash(w)).collect();
+    if words.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let ask: String = words.iter().map(|w| format!("{w}^{{commit}}\n")).collect();
+    let args = ["cat-file", "--batch-check=%(objectname)"];
+    let out = run(root, &args, ask.as_bytes()).await?.good()?;
+    // One line for each: its hash, or the word again and why not.
+    let out = String::from_utf8_lossy(&out);
+    let there = words.iter().zip(out.lines()).filter(|(word, line)| {
+        line.starts_with(&word.to_ascii_lowercase()) && line.bytes().all(|b| b.is_ascii_hexdigit())
+    });
+    Ok(there.map(|(word, _)| (*word).to_owned()).collect())
 }
 
 pub(super) async fn known(root: &Path, rev: &str) -> Said<String> {

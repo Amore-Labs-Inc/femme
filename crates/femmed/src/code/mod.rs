@@ -122,6 +122,18 @@ async fn answer(
             watch::until(&root().await?, path, q.get("stamp"), gone).await
         }
         ("GET", "find") => find::what(d, sid(&q)?, q.need("text")?).await,
+        ("POST", "names") => {
+            let v: Value = serde_json::from_str(body).or_else(|_| no(400, "not JSON"))?;
+            let sid = v["sid"].as_str().and_then(|s| s.parse().ok());
+            let Some(sid) = sid else {
+                return no(400, "sid: not a chat's id");
+            };
+            let words = v["names"].as_array().into_iter().flatten();
+            let words = words
+                .filter_map(|w| w.as_str().map(str::to_owned))
+                .collect();
+            find::names_there(d, sid, words).await
+        }
         ("POST", "restore") => {
             let v: Value = serde_json::from_str(body).or_else(|_| no(400, "not JSON"))?;
             restore::put(d, &v).await

@@ -239,7 +239,7 @@ async fn a_word_of_a_message_is_a_file_or_a_commit() {
         (format!("file://{root}/a/mod%2Ers"), "a/mod.rs", None),
         ("~/r/b/mod.rs".to_owned(), "b/mod.rs", None),
     ];
-    for (text, path, line) in hits {
+    for (text, path, line) in hits.clone() {
         let expect = json!({ "kind": "file", "root": root, "path": path, "line": line });
         assert_eq!(find(text.clone()).await, (200, expect), "{text}");
     }
@@ -259,6 +259,17 @@ async fn a_word_of_a_message_is_a_file_or_a_commit() {
     for text in none {
         assert_eq!(find(text.into()).await.0, 404, "{text}");
     }
+    // the same words all at once: those that are found, and no other
+    let mut there: Vec<&str> = hits.iter().map(|(text, ..)| text.as_str()).collect();
+    there.extend(["there.md", &hash[..8], &hash]);
+    let all: Vec<&str> = there.iter().chain(&none).copied().collect();
+    let body = json!({ "sid": sid, "names": all }).to_string();
+    let (status, v) = b.ask("POST", "names", &body).await;
+    let found = v["there"].as_array().unwrap().iter();
+    let mut found: Vec<&str> = found.map(|w| w.as_str().unwrap()).collect();
+    found.sort_unstable();
+    there.sort_unstable();
+    assert_eq!((status, found), (200, there));
 }
 
 #[test]
