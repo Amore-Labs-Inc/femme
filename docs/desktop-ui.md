@@ -498,8 +498,10 @@ Keep it current: when your module's public API changes, edit your section in the
   (table below), and none of its settings changes that. While it is on, holding Ctrl+Alt (and
   nothing else) in a message box records the microphone (`pw-record`), and letting go writes what
   was said at the caret, or at the end of that chat's draft when another chat is on show by then.
-  Esc, or any other key, drops the recording, and so does letting go within 0.3 s. Meanwhile the box
-  has a neon border and a small moving sound wave over the input (drawn from the clock, not the
+  The next take can be spoken while the last one is still being written; they keep their order. The
+  microphone also goes off when the window is left or the chat closes with the keys still down. Esc,
+  or any other key, drops the recording, and so does letting go within 0.3 s. Meanwhile the box has
+  a neon border and a small moving sound wave over the input (drawn from the clock, not the
   microphone's level), which lies flat while the text is being written. The Fn key cannot be used:
   the laptop's keyboard does not report it to Linux. The model is not part of FEMME: the first
   switch-on downloads it (about 100 MB, about 20 s on a good line; about 190 MB on disk) to
@@ -513,11 +515,11 @@ Keep it current: when your module's public API changes, edit your section in the
   starts by itself with FEMME. The model is served by `desktop/src/dictation/server.py` on
   `127.0.0.1`, on whatever port is free (a line in its log says which), so another FEMME or a server
   left behind by an older one is not in the way; a recording is only ever sent to the server this
-  FEMME started. The recording and the log are `femme-dictation-<pid>.wav` and `.log` in
-  `$XDG_RUNTIME_DIR`; the recording is deleted once it is written down, and kept, its name said,
-  when that failed. `FEMME_DICTATION_QUANT` picks the precision (`int8`, `q4`, `fp32`) and
-  `FEMME_DICTATION_LANG` the language (`mix`, `tr`, `en`, `auto`). What is said never leaves the
-  computer.
+  FEMME started. The log is `femme-dictation-<pid>.log` in `$XDG_RUNTIME_DIR`, and beside it each
+  take has a file of its own (`-<n>.wav`): it is deleted once it is written down, and moved to
+  `$XDG_STATE_HOME/femme`, its name said, when that failed. `FEMME_DICTATION_QUANT` picks the
+  precision (`int8`, `q4`, `fp32`) and `FEMME_DICTATION_LANG` the language (`mix`, `tr`, `en`,
+  `auto`). What is said never leaves the computer.
   Against Odesa-1 Mini, the model before it, on the same 140 recordings on the laptop (RTX 4050;
   2026-12-28; FLEURS test clips of real speakers, the rest made with a speech program):
 
