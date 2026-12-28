@@ -141,6 +141,7 @@ class _NotePageState extends State<NotePage> {
         base: _base,
         text: c.text,
         isComposing: c.isComposing,
+        over: c.takeOver(),
       );
     }
     // While something waits to be sent, the answer to it brings the other words. Taken back
@@ -225,13 +226,15 @@ class _NotePageState extends State<NotePage> {
     notes.show(id, null);
     // after this frame: what listens to the notes is being built or taken down in it
     scheduleMicrotask(() {
-      if (done || text == null) return;
-      // a note with nothing left in it goes
-      if (text.trim().isEmpty && (base != null || notes.draft(id) != null)) {
-        notes.bin(id, base: base);
-      } else {
-        notes.flush();
+      if (!done && text != null) {
+        // a note with nothing left in it goes
+        if (text.trim().isEmpty && (base != null || notes.draft(id) != null)) {
+          notes.bin(id, base: base);
+        } else {
+          notes.flush();
+        }
       }
+      notes.left(id);
     });
     _text?.dispose();
     _focus.dispose();

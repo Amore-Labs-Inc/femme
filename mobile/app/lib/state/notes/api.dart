@@ -129,6 +129,17 @@ NoteCall makeNote(String id, String to, String body) => (
     'body': body,
   },
 );
+
+/// Makes a note that is deleted already. An older daemon makes a usual one.
+NoteCall putNoteAway(String id, String to, String body) {
+  final c = makeNote(id, to, body);
+  return (
+    method: c.method,
+    path: c.path,
+    body: {...c.body! as Map<String, Object?>, 'deleted': true},
+  );
+}
+
 NoteCall saveNote(String id, String body, String base, int baseRev) => (
   method: 'PATCH',
   path: '$_path/$id',

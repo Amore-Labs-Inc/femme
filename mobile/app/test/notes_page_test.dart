@@ -443,6 +443,47 @@ void main() {
     expect(s.box.texts, isEmpty);
   }, box: () => one('Lisbon\nx'));
 
+  run('all of it selected and typed over: the old text can be had back', (
+    s,
+  ) async {
+    await s.tap('note-n1');
+    await s.t.tap(find.byType(NoteField));
+    await s.wait();
+    await s.select(0, s.text.length);
+    await s.type('Porto');
+    await s.t.pageBack();
+    await s.wait(900);
+    expect(
+      [s.box.texts, s.box.goneTexts],
+      [
+        ['Porto'],
+        ['Lisbon\nx'],
+      ],
+    );
+    await s.wait();
+    expect(find.textContaining('typed over'), findsOneWidget);
+    await s.tap('notes-undo');
+    expect(s.box.texts, unorderedEquals(['Porto', 'Lisbon\nx']));
+  }, box: () => one('Lisbon\nx'));
+
+  run('selected and typed over, then undone: nothing is put away', (s) async {
+    await s.tap('note-n1');
+    await s.t.tap(find.byType(NoteField));
+    await s.wait();
+    await s.select(0, s.text.length);
+    await s.key('P');
+    s.t.widget<NoteField>(find.byType(NoteField)).controller.undo();
+    await s.t.pageBack();
+    await s.wait(900);
+    expect(
+      [s.box.texts, s.box.notes.length],
+      [
+        ['Lisbon\nx'],
+        1,
+      ],
+    );
+  }, box: () => one('Lisbon\nx'));
+
   run('recently deleted, at the foot of all notes', (s) async {
     await s.tap('note-n1');
     await s.tap('note-delete');

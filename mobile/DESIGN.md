@@ -223,6 +223,12 @@ The user's own notes (`docs/notes.md`), the same as on the desktop. No agent see
   note is not saved over its words: once it is left it goes with the longest it said since the last save,
   or with what the box has if that is more. A new one that never had more than
   two letters, and that the box never had, goes without a trace.
+- **Typed over whole** (all of it selected and a letter or a paste put in its place, or emptied and written
+  anew): the old text is not lost. When the note is left, or the app ends, and no more than half of its
+  lines stand there again, it becomes a note of its own that is deleted already: under `Recently deleted`
+  and in no other list. The foot says so, with `Bring back`. Once for each time a note is open; not for two
+  letters, nor for one line of at most 40 letters tried in a new note and erased. An older server makes a
+  usual note of it: the phone shows it in no list and deletes it, until it is deleted.
 - **Offline**: the phone keeps a copy of all notes (`changes?since=`), so they open and are searched
   without a connection. It lies in the app's caches: in no backup, and iOS may clear it, for the box has it
   all. `Forget this box` and a pairing with another box take it away; what was never sent stays, for its

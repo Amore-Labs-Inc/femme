@@ -267,9 +267,11 @@ class _NotesPageState extends State<NotesPage> {
     };
     final words = gone == null
         ? _notes.notice ?? _notes.waiting
-        : gone.elsewhere
-        ? '$title was deleted on another device'
-        : 'Deleted $title';
+        : switch (gone.how) {
+            Went.here => 'Deleted $title',
+            Went.elsewhere => '$title was deleted on another device',
+            Went.over => 'What was typed over is kept as deleted: $title',
+          };
     if (words == null) return null;
     final said = Padding(
       padding: const EdgeInsets.symmetric(vertical: 12),

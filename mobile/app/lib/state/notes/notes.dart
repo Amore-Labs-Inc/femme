@@ -58,8 +58,11 @@ class _Whose {
   final String? manager;
 }
 
+/// How a note came to be deleted: here, on another device, or typed over whole.
+enum Went { here, elsewhere, over }
+
 /// A note that was just deleted.
-typedef GoneNote = ({String id, String title, bool elsewhere});
+typedef GoneNote = ({String id, String title, Went how});
 
 /// How long after the last letter a note is sent.
 const _pause = Duration(milliseconds: 400);
@@ -284,25 +287,54 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
   static String newId() => Ulid.next();
 
   /// Note [id] reads [text] now, typed over [base]. Kept on the phone when this returns, a word
-  /// that is still being composed too.
+  /// that is still being composed too. [over] is what one edit put this text in place of.
   void typed(
     String id, {
     required String to,
     NoteBase? base,
     required String text,
     bool isComposing = false,
+    String? over,
   }) {
-    _out.write(
-      id,
-      to: to,
-      box: _here,
-      base: base,
-      text: text,
-      at: _now().millisecondsSinceEpoch,
-    );
+    // emptied before, in whatever way: what is typed now is typed over all it had
+    final old = _out.cleared(id) ?? over;
+    final had = _out.awayOf(id);
+    final wasBack = had == null ? null : _out[had]?.isBack;
+    final at = _now().millisecondsSinceEpoch;
+    _out.write(id, to: to, box: _here, base: base, text: text, at: at);
+    if (old != null && text.trim().isNotEmpty) {
+      _out.typedOver(
+        id,
+        old,
+        away: newId(),
+        to: to,
+        box: _here,
+        text: text,
+        at: at,
+      );
+    }
+    // the old text is in its file before the new one is in this
+    final away = _out.awayOf(id);
+    if (away != null && (away != had || _out[away]!.isBack != wasBack)) {
+      _keep(away);
+      if (had != null && had != away) _keep(had);
+    }
     _keep(id);
     _waiting?.cancel();
     _waiting = Timer(isComposing ? _pauseComposing : _pause, flush);
+    notifyListeners();
+  }
+
+  /// Note [id] is on show no more: a text that was typed over whole in it goes to the deleted ones.
+  void left(String id) {
+    final away = _out.left(id);
+    if (away == null) return;
+    final (of, goes) = away;
+    if (goes) {
+      gone ??= (id: of, title: saidOf(_out[of]!.text).title, how: Went.over);
+    }
+    _keep(of);
+    if (goes) flush();
     notifyListeners();
   }
 
@@ -363,6 +395,8 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
       case CameSaved(:final note):
         _sent(id);
         _settled(id, note);
+      case CameBin(:final note) when _out.isPutAway(id):
+        unawaited(_deletePutAway(id, note.rev));
       case CameBin(:final note):
         _sent(id);
         unawaited(_delete(id, note.rev));
@@ -374,6 +408,12 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
       case CameMore():
         _sent(id);
         unawaited(_post(id));
+      case CameNot(:final why, again: false) when _out.isPutAway(id):
+        // not even as a deleted one: then it stands among the others, and says why
+        _out.spare(id);
+        _keep(id);
+        if (gone?.id == id) gone = null;
+        _unsaved[id] = why;
       case CameNot(again: false) when _giveUp(id):
         break;
       case CameNot(:final why, :final again):
@@ -421,11 +461,11 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
       gone = null;
       _keep(id);
     } else if (_out.bin(id)) {
-      gone = (id: id, title: said.title, elsewhere: false);
+      gone = (id: id, title: said.title, how: Went.here);
       _keep(id);
       if (!_giveUp(id)) flush();
     } else if (base != null) {
-      gone = (id: id, title: said.title, elsewhere: false);
+      gone = (id: id, title: said.title, how: Went.here);
       unawaited(_delete(id, base.rev));
     }
     notifyListeners();
@@ -474,6 +514,24 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  /// An older box made a usual note of a text that was typed over: that is deleted, and tried until
+  /// it is.
+  Future<void> _deletePutAway(String id, int rev) async {
+    try {
+      _put(await askNote(_link, deleteNote(id, rev)));
+    } on NoteRefused catch (e) {
+      if (e.status >= 500) return _disposed ? null : _tryAgain();
+    } on NoteTrouble {
+      return _disposed ? null : _tryAgain();
+    }
+    if (_disposed) return;
+    _out.forget(id);
+    _sent(id);
+    _keep(id);
+    _save();
+    notifyListeners();
+  }
+
   static Note _marked(Note n, int? deleted) => Note(
     id: n.id,
     scope: n.scope,
@@ -489,6 +547,16 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
     if (g == null) return false;
     gone = null;
     final d = _out[g.id];
+    if (d != null && _out.isPutAway(g.id) && d.tried.isNotEmpty) {
+      // the box may have it as a deleted one by now: it is made anew beside that
+      final id = newId();
+      final at = _now().millisecondsSinceEpoch;
+      _out.write(id, to: d.to, box: d.box, text: d.text, at: at);
+      _keep(id);
+      flush();
+      notifyListeners();
+      return true;
+    }
     if (d != null) {
       // not gone yet: then it need not go at all
       final went =
@@ -544,7 +612,7 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
 
   /// The note on show was deleted on another device.
   void deletedElsewhere(Note n) {
-    gone = (id: n.id, title: saidOf(n.body).title, elsewhere: true);
+    gone = (id: n.id, title: saidOf(n.body).title, how: Went.elsewhere);
     notifyListeners();
   }
 

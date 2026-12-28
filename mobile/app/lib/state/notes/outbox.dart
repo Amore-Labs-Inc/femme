@@ -76,6 +76,16 @@ class NoteDraft {
   /// Deleted here: once the box has the text, so that it can be brought back, the note goes.
   bool bin = false;
 
+  /// The note whose text this was till it was typed over whole: once that is left, this goes to
+  /// the deleted ones as a note of its own.
+  String? over;
+
+  /// Most of it stands in that note again: then there is nothing to put away.
+  bool _back = false;
+
+  /// That note is still open.
+  bool _held = false;
+
   /// The last call got no answer.
   bool unsure = false;
 
@@ -90,6 +100,9 @@ class NoteDraft {
   bool get isSending => _sending != null;
   bool get _givenUp => bin && refused != null;
   bool get _emptied => words != null;
+
+  /// A text that was typed over whole and has most of its lines in its note again.
+  bool get isBack => _back;
 
   /// Emptied, unknown to the box, and never more than a slip of the finger: nothing to keep.
   bool get _isNothing =>
@@ -138,6 +151,8 @@ class NoteDraft {
     'full': _full,
     'most': _most,
     'bin': bin,
+    'over': over,
+    'back': _back,
     'unsure': unsure,
     'at': at,
   };
@@ -157,6 +172,8 @@ class NoteDraft {
           ..text = j['text'] as String
           ..tried = (j['tried'] as List).cast<String>().toList()
           ..bin = j['bin'] == true
+          ..over = j['over'] as String?
+          .._back = j['back'] == true
           // a call may have been on its way when the app ended: look before saving over it
           ..unsure = j['unsure'] == true || (j['tried'] as List).isNotEmpty
           ..words = j['words'] as String?
@@ -168,6 +185,23 @@ class NoteDraft {
 }
 
 bool _blank(String text) => text.trim().isEmpty;
+
+/// What the lines of [text] say, the marks at their start aside.
+List<String> _lines(String text) => [
+  for (final l in linesOf(text))
+    if (text.substring(l.words, l.end).trim() case final line
+        when line.isNotEmpty)
+      line,
+];
+
+/// Whether most of the lines of [old] stand in [now]. One alone may be the title both have.
+bool _hasMost(String now, String old) {
+  final (has, had) = (_lines(now).toSet(), _lines(old));
+  return 2 * had.where(has.contains).length > had.length;
+}
+
+/// The most letters of one line that are only a few words, spaces too.
+const _few = 40;
 
 String _longer(String a, String b) => b.length > a.length ? b : a;
 
@@ -234,6 +268,22 @@ class NoteOutbox {
       }
       if (name.endsWith('.json')) _take(f, name);
     }
+    // the app was ended: that left every note, too
+    for (final MapEntry(key: id, value: d) in _drafts.entries.toList()) {
+      if (d.over == null || d.base != null || d.tried.isNotEmpty) continue;
+      // the files may be of two letters: what the note says counts
+      if (_drafts[d.over] case final note?) {
+        d._back = _hasMost(note.text, d.text);
+      }
+      if (!_goes(d)) {
+        _drafts.remove(id);
+        try {
+          keep(id);
+        } on FileSystemException {
+          // then it is looked at again at the next start
+        }
+      }
+    }
   }
 
   final Directory? dir;
@@ -279,6 +329,9 @@ class NoteOutbox {
     required String text,
     int at = 0,
   }) {
+    if (_drafts[awayOf(id)] case final away?) {
+      away._back = _hasMost(text, away.text);
+    }
     final d = _drafts.putIfAbsent(id, () {
       final d = NoteDraft(to: to, box: box, base: base);
       final said = _said.remove(id);
@@ -302,6 +355,72 @@ class NoteOutbox {
     }
   }
 
+  /// The id of the text that was typed over in note [id] since it was opened.
+  String? awayOf(String id) {
+    for (final MapEntry(:key, value: d) in _drafts.entries) {
+      if (d._held && d.over == id) return key;
+    }
+    return null;
+  }
+
+  /// What emptied note [id] said, if that is to be kept though it is written anew. A few words
+  /// tried in a new note and erased again are not.
+  String? cleared(String id) {
+    final d = _drafts[id], words = d?.words;
+    if (d == null || words == null) return null;
+    final lines = _lines(words);
+    final few = lines.length == 1 && lines.single.characters.length <= _few;
+    return d.base == null && few ? null : words;
+  }
+
+  /// [text] stands in note [id] in place of all of [old], which note [away] will have. The first
+  /// such text counts, as long as the note is open and does not have most of it again.
+  void typedOver(
+    String id,
+    String old, {
+    required String away,
+    required String to,
+    required NoteBox box,
+    required String text,
+    int at = 0,
+  }) {
+    final first = awayOf(id);
+    if (_letters(old) <= 2) return;
+    if (first != null && !_drafts[first]!._back) return;
+    _drafts[away] = NoteDraft(to: to, box: box)
+      ..text = old
+      ..at = at
+      ..bin = true
+      ..over = id
+      .._back = _hasMost(text, old)
+      .._held = true;
+    if (first != null) _drafts.remove(first);
+  }
+
+  /// Whether a text typed over is to be put away, now that its note is left: not when most of it
+  /// stands there again, nor when the note goes with that text itself.
+  bool _goes(NoteDraft d) {
+    final note = _drafts[d.over];
+    return !d._back && !(note != null && note.bin && note.text == d.text);
+  }
+
+  /// Note [id] is left. The id of the text that was typed over in it, and whether it goes to the
+  /// deleted ones now; if not, it is dropped.
+  (String, bool)? left(String id) {
+    _said.remove(id);
+    final away = awayOf(id);
+    if (away == null) return null;
+    final d = _drafts[away]!.._held = false;
+    final goes = _goes(d);
+    if (!goes) _drafts.remove(away);
+    return (away, goes);
+  }
+
+  bool isPutAway(String id) => _drafts[id]?.over != null;
+
+  /// Drops what waits for [id]: there is nothing more to do with it.
+  void forget(String id) => _drafts.remove(id);
+
   /// Drops [id] if it was emptied and there is nothing in it to keep.
   bool drop(String id) {
     if (!(_drafts[id]?._isNothing ?? false)) return false;
@@ -320,8 +439,10 @@ class NoteOutbox {
   /// A deleted note whose words the box refuses: there is nothing to wait for.
   bool isGivenUp(String id) => _drafts[id]?._givenUp ?? false;
 
-  /// Takes [id] out of the bin again.
-  void spare(String id) => _drafts[id]?.bin = false;
+  /// Takes [id] out of the bin again. A text that was typed over is a note like any other then.
+  void spare(String id) => _drafts[id]
+    ?..bin = false
+    ..over = null;
 
   /// What the box says it is now is another database: no rev of the old one means anything there,
   /// so every save is merged with what is there.
@@ -338,11 +459,15 @@ class NoteOutbox {
   /// The next call for [id], unless one is on its way.
   NoteCall? next(String id) {
     final d = _drafts[id];
-    if (d == null || d.isSending || d.refused != null || d._emptied) {
+    if (d == null ||
+        d.isSending ||
+        d._held ||
+        d.refused != null ||
+        d._emptied) {
       return null;
     }
     final base = d.base;
-    if (d.unsure && base != null) {
+    if ((d.unsure || d.over != null) && base != null) {
       d._sending = const _Sent(null);
       return readNote(id);
     }
@@ -351,7 +476,7 @@ class NoteOutbox {
       .._sending = _Sent(d.text)
       .._fullSince = d.text;
     return base == null
-        ? makeNote(id, d.to, d.text)
+        ? (d.over == null ? makeNote : putNoteAway)(id, d.to, d.text)
         : saveNote(id, d.text, base.text, base.rev);
   }
 
@@ -386,6 +511,7 @@ class NoteOutbox {
     d
       .._sending = null
       ..unsure = false;
+    if (d.over != null) return _putAway(id, d, note);
     // an answer from before the base says nothing of what was sent since
     final known =
         note.rev >= math.max(seen, d.base?.rev ?? 0) &&
@@ -416,6 +542,19 @@ class NoteOutbox {
     final d = _drafts.remove(id)!;
     if (!d.bin) return CameSaved(note);
     return d.text == note.body ? CameBin(note) : CameKept(note);
+  }
+
+  /// The box has a text that was typed over. An older daemon made a usual note of it: that waits
+  /// here until it is deleted there, unless somebody wrote in it.
+  Came _putAway(String id, NoteDraft d, Note note) {
+    if (note.isDeleted || note.body != d.text) {
+      _drafts.remove(id);
+      return CameSaved(note);
+    }
+    d
+      ..base = NoteBase.of(note)
+      ..tried.clear();
+    return CameBin(note);
   }
 
   /// Writes the file of [id], or takes it away when nothing waits. What is given up is only in

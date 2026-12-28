@@ -33,6 +33,9 @@ class NotesBox implements Requester {
   bool get isOnline => line.value;
   set isOnline(bool v) => line.value = v;
 
+  /// Whether it makes a note that is deleted already when asked to.
+  bool putsAway = true;
+
   /// Which database it has.
   int epoch = 7;
 
@@ -85,6 +88,12 @@ class NotesBox implements Requester {
   List<String> get texts => [
     for (final n in notes.values)
       if (n['deleted'] == null) n['body']! as String,
+  ];
+
+  /// The texts of those that are.
+  List<String> get goneTexts => [
+    for (final n in notes.values)
+      if (n['deleted'] != null) n['body']! as String,
   ];
 
   @override
@@ -189,6 +198,7 @@ class NotesBox implements Requester {
             sid == null ? body['scope'] as String : _scopeOf(sid),
             text!,
           );
+          if (body['deleted'] == true && putsAway) mark(made, true);
         }
         return note(made);
     }

@@ -82,7 +82,25 @@ class NoteController extends TextEditingController {
     }
     final then = typed(old, now);
     if (then.text != now.text) _before = (_now(), now);
+    final s = old.selection;
+    if (s.isValid &&
+        !s.isCollapsed &&
+        then.text != old.text &&
+        old.text.trim().isNotEmpty &&
+        s.textBefore(old.text).trim().isEmpty &&
+        s.textAfter(old.text).trim().isEmpty) {
+      _over ??= old.text;
+    }
     return then;
+  }
+
+  String? _over;
+
+  /// What was selected whole and typed over since this was last asked, the first of it.
+  String? takeOver() {
+    final over = _over;
+    _over = null;
+    return over;
   }
 
   @override

@@ -550,6 +550,260 @@ void main() {
     expect([b.texts, b.text(id(1))], [<String>[], 'Tea']);
   });
 
+  const list = 'Shopping\nmilk\nbread';
+
+  /// Note 1 with [list], typed over whole with [now].
+  Future<(Notes, NoteBase)> over(
+    WidgetTester t,
+    NotesBox b, [
+    String now = 'x',
+  ]) async {
+    b.put(id(1), 'chat:a', list);
+    final n = start(b);
+    await wait(t);
+    final base = NoteBase.of(n[id(1)]!);
+    n.typed(id(1), to: 'chat:a', base: base, text: now, over: list);
+    return (n, base);
+  }
+
+  run('typed over whole: the old text is a deleted note once it is left', (
+    t,
+  ) async {
+    final b = NotesBox();
+    final (n, _) = await over(t, b);
+    await wait(t);
+    expect(
+      [b.texts, b.goneTexts],
+      [
+        ['x'],
+        isEmpty,
+      ],
+      reason: 'not while it is open',
+    );
+    n.left(id(1));
+    expect(
+      [titles(n.all()), n.gone!.how],
+      [
+        ['x'],
+        Went.over,
+      ],
+    );
+    await wait(t);
+    expect(
+      [b.texts, b.goneTexts, titles(n.deleted)],
+      [
+        ['x'],
+        [list],
+        ['Shopping'],
+      ],
+    );
+    expect(n.all(), hasLength(1));
+    expect(await n.undoBin(), isTrue);
+    expect(b.texts, unorderedEquals(['x', list]));
+    // once for each time it is open
+    n.left(id(1));
+    await wait(t);
+    expect(b.notes, hasLength(2));
+  });
+
+  run('typed over whole, and most of it there again: no note of it', (t) async {
+    final b = NotesBox();
+    final (n, base) = await over(t, b);
+    n.typed(id(1), to: 'chat:a', base: base, text: 'Shopping\nmilk\ntea');
+    n.left(id(1));
+    await wait(t);
+    expect([b.notes.length, n.gone], [1, null]);
+    // the title alone is not most of it
+    final now = NoteBase.of(n[id(1)]!);
+    n
+      ..typed(
+        id(1),
+        to: 'chat:a',
+        base: now,
+        text: 'Shopping\nnails',
+        over: now.text,
+      )
+      ..left(id(1));
+    await wait(t);
+    expect(b.goneTexts, [now.text]);
+  });
+
+  run('typed over twice, the first text counts', (t) async {
+    final b = NotesBox();
+    final (n, base) = await over(t, b, 'some other\nwords');
+    n
+      ..typed(
+        id(1),
+        to: 'chat:a',
+        base: base,
+        text: 'y',
+        over: 'some other\nwords',
+      )
+      ..left(id(1));
+    await wait(t);
+    expect(
+      [b.texts, b.goneTexts],
+      [
+        ['y'],
+        [list],
+      ],
+    );
+  });
+
+  run('emptied and written anew is typed over too', (t) async {
+    final b = NotesBox()..put(id(1), 'chat:a', list);
+    final n = start(b);
+    await wait(t);
+    final base = NoteBase.of(n[id(1)]!);
+    hold(n, 1, list, base: base);
+    n.typed(id(1), to: 'chat:a', base: base, text: 'new');
+    // and emptied again: it goes, and the first text beside it
+    n.typed(id(1), to: 'chat:a', base: base, text: '');
+    n
+      ..bin(id(1), base: base)
+      ..left(id(1));
+    await wait(t);
+    expect(b.texts, isEmpty);
+    expect(b.goneTexts, contains(list));
+  });
+
+  run('a few words tried in a new note and erased leave nothing', (t) async {
+    final b = NotesBox();
+    final n = start(b);
+    await wait(t);
+    void type(int i, String first) {
+      n.typed(id(i), to: 'chat:a', text: first);
+      hold(n, i, first);
+      n
+        ..typed(id(i), to: 'chat:a', text: 'kept')
+        ..left(id(i));
+    }
+
+    type(1, 'a' * 40);
+    await wait(t);
+    expect(
+      [b.texts, b.goneTexts],
+      [
+        ['kept'],
+        isEmpty,
+      ],
+    );
+    type(2, 'b' * 41);
+    type(3, 'two\nlines');
+    await wait(t);
+    expect(b.goneTexts, unorderedEquals(['b' * 41, 'two\nlines']));
+  });
+
+  run('typed over whole and the app ended: it is there at the next start', (
+    t,
+  ) async {
+    final b = NotesBox();
+    final (n, base) = await over(t, b);
+    b.isOnline = false;
+    await wait(t);
+    end(n);
+    b.isOnline = true;
+    final again = start(b);
+    await wait(t);
+    expect(
+      [b.texts, b.goneTexts],
+      [
+        ['x'],
+        [list],
+      ],
+    );
+    // but not where most of it stood in the note again
+    b.isOnline = false;
+    final now = NoteBase.of(again[id(1)]!);
+    again
+      ..typed(id(1), to: 'chat:a', base: now, text: list)
+      ..typed(id(1), to: 'chat:a', base: now, text: 'z', over: list)
+      ..typed(id(1), to: 'chat:a', base: now, text: '$list\nz');
+    end(again);
+    b.isOnline = true;
+    start(b);
+    await wait(t);
+    expect(
+      [b.texts, b.goneTexts],
+      [
+        ['$list\nz'],
+        [list],
+      ],
+    );
+    expect(base.text, list);
+  });
+
+  run('an older box makes a usual note of it: deleted till it is', (t) async {
+    final b = NotesBox()..putsAway = false;
+    final (n, _) = await over(t, b);
+    await wait(t);
+    // made; the delete finds no answer, and the look after it neither
+    b.fate.addAll(['', 'lost', 'lost']);
+    n.left(id(1));
+    await wait(t);
+    expect(b.texts, unorderedEquals(['x', list]));
+    expect(titles(n.all()), ['x'], reason: 'in no list meanwhile');
+    await wait(t, 4100);
+    await wait(t, 8100);
+    expect(
+      [b.texts, b.goneTexts, titles(n.all())],
+      [
+        ['x'],
+        [list],
+        ['x'],
+      ],
+    );
+  });
+
+  run('typed over without a connection, and brought back before it went', (
+    t,
+  ) async {
+    final b = NotesBox();
+    final (n, _) = await over(t, b);
+    b.isOnline = false;
+    n.left(id(1));
+    expect(await n.undoBin(), isTrue);
+    b.isOnline = true;
+    await wait(t);
+    expect(
+      [b.texts, b.goneTexts],
+      [
+        unorderedEquals(['x', list]),
+        isEmpty,
+      ],
+    );
+  });
+
+  run('brought back while its answer is missing it is there all the same', (
+    t,
+  ) async {
+    final b = NotesBox();
+    final (n, _) = await over(t, b);
+    await wait(t);
+    b.fate.add('unheard');
+    n.left(id(1));
+    await wait(t);
+    expect(await n.undoBin(), isTrue);
+    await wait(t, 4100);
+    expect(b.texts, unorderedEquals(['x', list]));
+  });
+
+  run('a text typed over that the box does not take stays in the list', (
+    t,
+  ) async {
+    final b = NotesBox()..most = 30;
+    final n = start(b);
+    await wait(t);
+    final long = 'Long\n${'w' * 40}';
+    n
+      ..typed(id(1), to: 'chat:a', text: long)
+      ..typed(id(1), to: 'chat:a', text: 'x', over: long)
+      ..left(id(1));
+    await wait(t);
+    expect(titles(n.all()), unorderedEquals(['x', 'Long']));
+    expect(n.all().singleWhere((h) => h.said.title == 'Long').refused, isTrue);
+  });
+
   run('a delete whose answer is lost is not said to have failed', (t) async {
     final b = NotesBox()..put(id(1), 'chat:a', 'T');
     final n = start(b);
