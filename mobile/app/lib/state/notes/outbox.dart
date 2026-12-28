@@ -9,8 +9,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:flutter/widgets.dart'
-    show StringCharacters, debugPrint, immutable;
+import 'package:flutter/foundation.dart' show debugPrint, immutable;
 
 import 'api.dart';
 import 'text.dart';
