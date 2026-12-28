@@ -5,6 +5,8 @@
 /// The marks are Markdown and stay in the text. Places are UTF-16 offsets, as text fields count.
 library;
 
+import 'dart:math' as math;
+
 /// The deepest a list is drawn in.
 const _deepest = 8;
 
@@ -222,6 +224,10 @@ class NoteLink {
   final String url;
 }
 
+/// How far a mark's other half is looked for: a pasted line may be very long and full of marks,
+/// and is read with every letter.
+const _reach = 4000;
+
 /// The runs of [text] from [start] to [end] (one line's words), without a gap, and the links.
 (List<Run>, List<NoteLink>) runsOf(String text, int start, int end) {
   final runs = <Run>[];
@@ -244,7 +250,7 @@ class NoteLink {
     while (at < end) {
       final found = _opens(text, at)
           ? _construct(
-              text.substring(at, end),
+              text.substring(at, math.min(end, at + _reach)),
               _wordBefore(text, start, at),
               style,
             )
