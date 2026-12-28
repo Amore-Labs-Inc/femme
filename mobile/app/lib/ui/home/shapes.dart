@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/cupertino.dart';
 
 import '../theme.dart';
@@ -234,7 +236,13 @@ class MoreBelow extends StatefulWidget {
 }
 
 class _MoreBelowState extends State<MoreBelow> {
+  /// How high the fade is.
+  static const _fade = 28.0;
+
   bool _more = false;
+
+  /// Keeps where it is scrolled to when the fade comes and goes around it.
+  final _kept = GlobalKey();
 
   bool _see(ScrollMetrics m) {
     final more = m.extentAfter > 2;
@@ -244,44 +252,35 @@ class _MoreBelowState extends State<MoreBelow> {
 
   @override
   Widget build(BuildContext context) {
-    final paper = FemmeColors.paperC.resolveFrom(context);
+    // told when it is scrolled, and when what is in it grows or shrinks
+    final Widget inner = NotificationListener<ScrollMetricsNotification>(
+      key: _kept,
+      onNotification: (n) => _see(n.metrics),
+      child: NotificationListener<ScrollUpdateNotification>(
+        onNotification: (n) => _see(n.metrics),
+        child: SingleChildScrollView(
+          primary: false,
+          padding: widget.padding,
+          child: widget.child,
+        ),
+      ),
+    );
     return ConstrainedBox(
       constraints: BoxConstraints(maxHeight: widget.maxHeight),
-      child: Stack(
-        children: [
-          // told when it is scrolled, and when what is in it grows or shrinks
-          NotificationListener<ScrollMetricsNotification>(
-            onNotification: (n) => _see(n.metrics),
-            child: NotificationListener<ScrollUpdateNotification>(
-              onNotification: (n) => _see(n.metrics),
-              child: SingleChildScrollView(
-                primary: false,
-                padding: widget.padding,
-                child: widget.child,
-              ),
-            ),
-          ),
-          if (_more)
-            Positioned(
+      child: _more
+          // what is in it goes, and nothing is painted over it: beside the card is the desk
+          ? ShaderMask(
               key: const ValueKey('more-below'),
-              left: 0,
-              right: 0,
-              bottom: 0,
-              height: 28,
-              child: IgnorePointer(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [paper.withValues(alpha: 0), paper],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
+              blendMode: BlendMode.dstIn,
+              shaderCallback: (r) => LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: const [FemmeColors.paper, Color(0x00000000)],
+                stops: [math.max(0, 1 - _fade / r.height), 1],
+              ).createShader(r),
+              child: inner,
+            )
+          : inner,
     );
   }
 }

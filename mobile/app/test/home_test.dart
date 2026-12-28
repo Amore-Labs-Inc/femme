@@ -665,15 +665,8 @@ void main() {
     await show(t, long, _Link());
     await t.pump();
     expect(fade, findsOneWidget, reason: 'the last answers are below the edge');
-    // it takes no tap from what lies under it
-    expect(
-      t
-          .widget<IgnorePointer>(
-            find.descendant(of: fade, matching: find.byType(IgnorePointer)),
-          )
-          .ignoring,
-      isTrue,
-    );
+    // the card itself fades: nothing lies over it to take a tap, or on the desk beside it
+    expect(t.widget(fade), isA<ShaderMask>());
     final inCard = find
         .ancestor(of: card, matching: find.byType(Scrollable))
         .first;
