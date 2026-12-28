@@ -244,6 +244,12 @@ pub enum Command {
         #[command(subcommand)]
         cmd: Option<crate::org::cli::OrgCmd>,
     },
+    /// The user's own notes on the chat this runs in, and its manager's: with no more words, a list.
+    /// Run it only when the user refers to their notes. It reads and never writes.
+    Notes {
+        #[command(subcommand)]
+        cmd: Option<crate::notes::cli::NotesCmd>,
+    },
     /// Puts a question to a guest's gateway chat (the one their femme MCP `ask` reaches) and
     /// prints its answer: how Exposure Instinct hands on a teammate's WhatsApp message.
     Ask {
@@ -1210,6 +1216,7 @@ pub async fn run(cli: Cli) -> ExitCode {
             }
         }
         Command::Org { cmd } => finish("org", crate::org::cli::run(cmd).await),
+        Command::Notes { cmd } => finish("notes", crate::notes::cli::run(cmd).await),
         Command::Team { all, cmd } => {
             let ask = match cmd {
                 None => crate::team::Ask::List { all },

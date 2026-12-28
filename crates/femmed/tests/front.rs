@@ -2669,6 +2669,117 @@ async fn an_app_says_what_it_shows_and_hears_how_the_pushes_stand() {
     assert_eq!(got, answer(200, day));
 }
 
+/// The user's notes over the wire: written on one device and seen on the other, merged when both wrote,
+/// read by `femmed notes` in the chat they are of and nowhere else, and left in no log and no
+/// recorded answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_note_is_the_same_on_two_devices_and_an_agent_only_reads_its_chats() {
+    let rig = rig().await;
+    let (dev, phone) = (rig.enroll("laptop"), rig.enroll("phone"));
+    let mut c = rig.desktop(&dev, Cursors::default()).await;
+    let mut p = rig.desktop(&phone, Cursors::default()).await;
+    let call = |method: &str, path: &str, body: serde_json::Value| Req::BoardApi {
+        method: method.into(),
+        path: format!("/api/notes{path}"),
+        body: body.to_string(),
+    };
+    let said = |r: Result<Resp, femme_proto::rpc::Err>| match r {
+        Ok(Resp::BoardApi { status: 200, body }) => {
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()
+        }
+        other => panic!("{other:?}"),
+    };
+    let json = |v| serde_json::Value::clone(v);
+    let nothing = serde_json::Value::Null;
+    let sid = c.session(&rig.home()).await;
+    let other = c.session(&rig.home()).await;
+
+    let list = format!("?chat={sid}");
+    let empty = said(p.call(call("GET", &list, nothing.clone())).await);
+    assert_eq!(empty["notes"], serde_json::json!([]));
+    // the phone waits, the laptop writes
+    let held = format!("{list}&since={}&wait=20", empty["rev"]);
+    let op = OpId::new();
+    p.send(op, call("GET", &held, nothing.clone())).await;
+    let new = serde_json::json!({
+        "id": "01KD0000000000000000000001", "chat": sid, "body": "Shopping\n- [ ] milk\n- [ ] bread",
+    });
+    let made = said(c.call(call("POST", "", new.clone())).await);
+    let (got, seen) = p.next_answer().await;
+    assert_eq!(got, op);
+    assert_eq!(said(seen)["notes"][0]["title"], "Shopping");
+    // sent again, by any connection, it is that note
+    assert_eq!(said(p.call(call("POST", "", new)).await), made);
+
+    let note = json(&made["note"]);
+    let path = "/01KD0000000000000000000001";
+    let save = |body: &str| {
+        let v = serde_json::json!({"body": body, "base": note["body"], "base_rev": note["rev"]});
+        call("PATCH", path, v)
+    };
+    said(c.call(save("Shopping\n- [x] milk\n- [ ] bread")).await);
+    let v = said(p.call(save("Shopping\n- [ ] milk\n- [x] bread")).await);
+    let both = "Shopping\n- [x] milk\n- [x] bread";
+    assert_eq!(v["note"]["body"], both);
+    assert_eq!(v["merged"], true);
+
+    // a text as long as one may be, over one as long, every letter of it escaped
+    let long = |c: &str| c.repeat(256 << 10);
+    let big = serde_json::json!({"body": long("\u{1}"), "base": long("\u{2}"), "base_rev": v["note"]["rev"]});
+    let v = said(c.call(call("PATCH", path, big)).await);
+    assert_eq!(v["note"]["body"].as_str().unwrap().len(), 256 << 10);
+    let back = serde_json::json!({"body": both, "base_rev": v["note"]["rev"]});
+    said(c.call(call("PATCH", path, back)).await);
+
+    // an agent's command, in the chat, in another one and in none
+    let femmed = |args: &'static [&'static str], sid: Option<Sid>| {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_femmed"));
+        cmd.args(args)
+            .env_clear()
+            .env("HOME", rig.home())
+            .env("XDG_RUNTIME_DIR", rig.b.dir.path().join("rt"))
+            .envs(sid.map(|s| ("FEMME_SID", s.to_string())));
+        async move {
+            let out = within("femmed", cmd.output()).await.unwrap();
+            let text = |b: Vec<u8>| String::from_utf8(b).unwrap().trim().to_owned();
+            (out.status.success(), text(out.stdout), text(out.stderr))
+        }
+    };
+    let (ok, out, err) = femmed(&["notes"], Some(sid)).await;
+    assert!(ok, "{err}");
+    let shown = "this chat\n  01KD000000  Shopping  [2/2]  milk";
+    assert_eq!(out, shown);
+    let (_, out, _) = femmed(&["notes", "read", "shopping"], Some(sid)).await;
+    assert_eq!(out, both);
+    let (_, out, _) = femmed(&["notes", "search", "bread", "milk"], Some(sid)).await;
+    assert!(out.contains("Shopping"), "{out}");
+    let (_, out, _) = femmed(&["notes", "search", "cheese"], Some(sid)).await;
+    assert_eq!(out, "no notes");
+    let (_, out, _) = femmed(&["notes"], Some(other)).await;
+    assert_eq!(out, "no notes");
+    let (ok, _, err) = femmed(&["notes", "read", "shopping"], Some(other)).await;
+    assert!(!ok && err.contains("no note of this chat"), "{err}");
+    let (ok, out, err) = femmed(&["notes"], None).await;
+    assert!(!ok && out.is_empty() && err.contains("not inside a FEMME chat"));
+    let (ok, _, err) = femmed(&["org", "call", "GET", "/api/notes?all=1"], Some(sid)).await;
+    assert!(!ok && err.contains("not under /api/org"), "{err}");
+
+    said(c.call(call("DELETE", path, nothing)).await);
+    let log = std::fs::read_to_string(rig.b.dir.path().join("state/usage.tsv")).unwrap();
+    let uses = |what: &str| log.lines().filter(|l| l.ends_with(what)).count();
+    assert_eq!((uses("notes: new"), uses("notes: delete")), (2, 1), "{log}");
+    assert!(!log.contains("Shopping"));
+    let kept = |c: &rusqlite::Connection| {
+        let mut all = c.prepare("SELECT resp FROM ops")?;
+        let rows = all.query_map([], |r| r.get::<_, Vec<u8>>(0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    };
+    let kept = rig.d.store.read(kept).unwrap();
+    assert!(!kept.is_empty(), "the two sessions' answers");
+    let clean = |r: &Vec<u8>| !String::from_utf8_lossy(r).contains("Shopping");
+    assert!(kept.iter().all(clean));
+}
+
 /// `GET /api/models` over the wire: the newest model of each Claude family, from the state
 /// directory's `claude-models.json` or built in. The daemon answers it itself (no board, no owner
 /// token); anything below or beside it is still refused.

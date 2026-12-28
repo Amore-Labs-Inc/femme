@@ -54,7 +54,8 @@ pub enum OrgCmd {
     },
 }
 
-async fn ask(
+/// One call of the daemon's API, as the apps make it: its answer, or why there is none.
+pub(crate) async fn ask(
     srv: &crate::mcp::Server,
     method: &str,
     path: &str,
@@ -76,7 +77,9 @@ async fn ask(
     if !(200..300).contains(&status) {
         bail!(
             "{}",
-            v["error"].as_str().unwrap_or("the daemon has no org chart")
+            v["error"]
+                .as_str()
+                .unwrap_or("this daemon does not know the call")
         );
     }
     Ok(v)
@@ -120,6 +123,8 @@ pub async fn run(cmd: Option<OrgCmd>) -> anyhow::Result<String> {
             Ok(format!("said to {person}"))
         }
         Some(OrgCmd::Call { method, path, body }) => {
+            // the org's calls and no others: the user's notes have a command that only reads
+            anyhow::ensure!(super::is_ours(&path), "{path}: not under /api/org");
             let method = method.to_uppercase();
             let v = ask(&srv, &method, &path, serde_json::from_str(&body)?).await?;
             Ok(serde_json::to_string(&v)?)

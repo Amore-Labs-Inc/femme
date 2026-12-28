@@ -5,12 +5,14 @@
 //! | `mod.rs` | the calls under `/api/notes`, their long poll, whose notes a chat shows |
 //! | `list.rs` | a note as the lists carry it, the search |
 //! | `merge.rs` | a note saved on two devices at once |
+//! | `cli.rs` | `femmed notes`, which only reads |
 //!
 //! They are the user's alone. Nothing here, and nothing that calls it, may put a title or a text into
 //! a prompt, a log or the `ops` table; an agent reads them with `femmed notes`, when the user speaks
 //! of them. Every call is safe to repeat: an app chooses a new note's id, and a save says what it was
 //! typed over.
 
+pub(crate) mod cli;
 mod list;
 mod merge;
 #[cfg(test)]
