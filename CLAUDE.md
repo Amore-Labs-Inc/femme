@@ -4,7 +4,7 @@ Each rule names the check that enforces it. More than one session works in this 
 once, so most of these exist to keep sessions from breaking each other.
 
 1. **Test the crate you touched.** Daemon and libraries: `cargo test -p <crate>` from the root.
-   Desktop: `cargo test --lib` in `desktop/` (its own workspace). Phone: `flutter test` in
+   Desktop: `cargo test --lib --bins` in `desktop/` (its own workspace). Phone: `flutter test` in
    `mobile/app`. `cargo clippy -p <crate> --all-targets` is clean before a push.
 2. **Format single files only:** `rustfmt --edition 2021 <file>`. Never `cargo fmt` over the
    tree: it rewrites files other sessions are editing.
