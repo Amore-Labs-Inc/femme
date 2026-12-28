@@ -31,6 +31,8 @@ mod side;
 mod tests;
 mod watch;
 
+pub(crate) use git::ask as ask_git;
+
 use std::future::Future;
 
 use femme_proto::Sid;

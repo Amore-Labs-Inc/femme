@@ -174,18 +174,18 @@ fn key_github_fields_are_plain() {
     // The with_github half of this test is keys_crud_and_github_accounts below: the account now goes through the core.
 }
 
-#[test]
-fn outcome_reads_the_clone() {
+#[tokio::test]
+async fn outcome_reads_the_clone() {
     let cfg = Config::from_vars([]);
     let dir = std::env::temp_dir().join(format!("femme-outcome-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let git = |args: &[&str]| agents::git(&cfg, &dir, args);
     assert_eq!(
-        agents::outcome(&cfg, &dir, None, "working", "x")["message"],
+        agents::outcome(&dir, None, "working", "x").await["message"],
         Value::Null
     );
     assert_eq!(
-        agents::outcome(&cfg, &dir, None, "idle", "x")["message"],
+        agents::outcome(&dir, None, "idle", "x").await["message"],
         "finished: read the screen"
     );
     // A clone whose HEAD sits on origin/main: pushed, unless it is the HEAD the task started from.
@@ -205,20 +205,74 @@ fn outcome_reads_the_clone() {
     sh("git init -q -b main && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m x \
         && git remote add origin https://github.com/example-org/example-repo.git && git update-ref refs/remotes/origin/main HEAD");
     let head = git(&["rev-parse", "HEAD"]).unwrap();
-    let v = agents::outcome(&cfg, &dir, Some("0000"), "idle", "x");
+    let v = agents::outcome(&dir, Some("0000"), "idle", "x").await;
     assert_eq!(v["message"], "changes created and pushed to example-repo");
     assert_eq!(v["pushed"], true);
     assert_eq!(v["commit"], head);
     assert_eq!(
-        agents::outcome(&cfg, &dir, Some(&head), "done", "x")["message"],
+        agents::outcome(&dir, Some(&head), "done", "x").await["message"],
         "finished, nothing new to push: read the screen"
     );
     sh("echo x > f");
     assert_eq!(
-        agents::outcome(&cfg, &dir, Some("0000"), "idle", "x")["message"],
+        agents::outcome(&dir, Some("0000"), "idle", "x").await["message"],
         "changes ready, not pushed to main: read the report, then POST /api/agents/x/push or /discard"
     );
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// A clone's own configuration names no command that a look at its state runs.
+#[tokio::test]
+async fn outcome_runs_nothing_of_the_clone() {
+    let dir = tempfile::tempdir().unwrap();
+    let ran = dir.path().join("ran");
+    let dir = dir.path().join("clone");
+    fs::create_dir(&dir).unwrap();
+    let git = |args: &[&str]| {
+        let mut cmd = StdCommand::new("git");
+        cmd.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
+        assert!(cmd.args(args).current_dir(&dir).status().unwrap().success());
+    };
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(dir.join(".gitattributes"), "* filter=evil\n").unwrap();
+    fs::write(dir.join("f"), "one\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "x"]);
+    let evil = format!("touch '{}'; cat", ran.display());
+    git(&["config", "filter.evil.clean", &evil]);
+    git(&["config", "core.fsmonitor", &evil]);
+    // as long as before, so that git has to read it
+    fs::write(dir.join("f"), "two\n").unwrap();
+    let v = agents::outcome(&dir, Some("0000"), "idle", "x").await;
+    let said = v["message"].as_str().unwrap();
+    assert!(said.starts_with("changes ready, not pushed"), "{said}");
+    assert!(!ran.exists(), "a command of the clone ran");
+}
+
+/// A git that never answers is stopped, and nothing is said of changes it did not look at.
+#[tokio::test(start_paused = true)]
+async fn outcome_does_not_wait_for_ever() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let git = |args: &[&str]| {
+        let done = StdCommand::new("git").args(args).current_dir(dir).status();
+        assert!(done.unwrap().success());
+    };
+    git(&["init", "-q"]);
+    let pipe = dir.join("pipe");
+    assert!(StdCommand::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap()
+        .success());
+    // every git here waits for somebody to write into it
+    let config = format!("[include]\n\tpath = {}\n", pipe.display());
+    fs::write(dir.join(".git/config"), config).unwrap();
+    let t0 = tokio::time::Instant::now();
+    let v = agents::outcome(dir, None, "idle", "x").await;
+    assert_eq!(v["message"], "finished: read the screen");
+    let waited = t0.elapsed().as_secs();
+    assert_eq!(waited, 10, "one time limit, not one for each question");
 }
 
 #[test]

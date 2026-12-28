@@ -16,6 +16,7 @@ use super::util::{
     clone_url, home_dir, lock, text, tool, valid_branch, valid_name, valid_repo, NAME_RULE,
 };
 use super::{blocking, core_err, err, json_response, ok, App, Req};
+use crate::code::ask_git;
 use crate::config::Config;
 use crate::core::{ApiKey, CreateSession, PaneRef, SessionInfo};
 
@@ -64,16 +65,8 @@ pub(super) async fn get(app: &Arc<App>, name: &str) -> Response {
         .or_else(|| session.agent_status().map(str::to_owned))
         .unwrap_or_else(|| "unknown".to_owned());
     let before = lock(&app.heads).get(name).cloned();
-    let (cfg, dir, n, st) = (
-        app.cfg().clone(),
-        app.cfg().work_root().join(name),
-        name.to_string(),
-        status.clone(),
-    );
-    let mut v = match blocking(move || outcome(&cfg, &dir, before.as_deref(), &st, &n)).await {
-        Ok(v) => v,
-        Err(r) => return r,
-    };
+    let dir = app.cfg().work_root().join(name);
+    let mut v = outcome(&dir, before.as_deref(), &status, name).await;
     v["pane_id"] = pane.to_string().into();
     v["status"] = status.into();
     v["screen"] = screen.into();
@@ -235,30 +228,40 @@ pub(super) fn git(cfg: &Config, dir: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// HEAD, its branch, that branch at origin, the changed files and origin's address, each `None` when
+/// git says no. `None` for all at the first git that gives no answer: the next would wait as long.
+async fn clone_state(dir: &Path) -> Option<[Option<String>; 5]> {
+    let head = ask_git(dir, &["rev-parse", "HEAD"]).await.ok()?;
+    let branch = ask_git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let branch = branch.await.ok()?;
+    let there = format!("origin/{}", branch.as_deref().unwrap_or_default());
+    let remote = ask_git(dir, &["rev-parse", &there]).await.ok()?;
+    let changes = ask_git(dir, &["status", "--porcelain"]).await.ok()?;
+    let repo = ask_git(dir, &["remote", "get-url", "origin"]).await.ok()?;
+    Some([head, branch, remote, changes, repo])
+}
+
 /// What a task came to, for the caller: read off the clone's git state once Claude stopped.
 /// Pushed = clean tree with HEAD on its remote branch (a push moves origin/<branch> too, so no
 /// fetch) and HEAD moved since the task was sent (`before`; unknown after a daemon restart).
-pub(super) fn outcome(
-    cfg: &Config,
-    dir: &Path,
-    before: Option<&str>,
-    status: &str,
-    name: &str,
-) -> Value {
+/// Git is coding mode's: the clone's own filters and monitor are not run, and it has a time limit.
+pub(super) async fn outcome(dir: &Path, before: Option<&str>, status: &str, name: &str) -> Value {
     let no = |m: &str| json!({"message": m, "pushed": false});
     match status {
         "working" => return json!({"message": null, "pushed": false}),
         "blocked" => return no("waiting for an answer: read the screen"),
         _ => {}
     }
-    if !dir.join(".git").is_dir() {
+    // no clone, or git gave no answer about it: nothing is claimed of its changes
+    let read = match dir.join(".git").is_dir() {
+        true => clone_state(dir).await,
+        false => None,
+    };
+    let Some([head, branch, remote, changes, repo]) = read else {
         return no("finished: read the screen");
-    }
-    let head = git(cfg, dir, &["rev-parse", "HEAD"]).unwrap_or_default();
-    let branch = git(cfg, dir, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
-    let remote = git(cfg, dir, &["rev-parse", &format!("origin/{branch}")]).unwrap_or_default();
-    let clean = git(cfg, dir, &["status", "--porcelain"]).is_some_and(|s| s.is_empty());
-    let repo = git(cfg, dir, &["remote", "get-url", "origin"]).unwrap_or_default();
+    };
+    let clean = changes.is_some_and(|s| s.is_empty());
+    let [head, branch, remote, repo] = [head, branch, remote, repo].map(Option::unwrap_or_default);
     let repo = repo
         .trim_end_matches('/')
         .trim_end_matches(".git")
