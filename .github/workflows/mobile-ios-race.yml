@@ -18,9 +18,9 @@ permissions:
 
 env:
   FLUTTER_VERSION: 3.47.7
-  APP_REF: ${{ inputs.app_ref || '9ec435156716bd29b0ad5f1b69a86d5e40014fe9' }}
+  APP_REF: ${{ inputs.app_ref || '084f61a76cf3c2063e0af5239883acf725562f79' }}
   # '1': the simulator app only, no device build
-  SIM_ONLY: '1'
+  SIM_ONLY: '0'
 
 jobs:
   ios:
