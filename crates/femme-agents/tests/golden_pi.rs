@@ -971,13 +971,6 @@ fn other_events() {
     .is_empty());
     let t = text(feed(
         &mut d,
-        3,
-        &json!({"type":"compaction_end","reason":"threshold","result":{"tokensBefore":150000},"aborted":false}),
-        &mut out,
-    ));
-    assert_eq!(t, "Context compacted (threshold), 150000 tokens before");
-    let t = text(feed(
-        &mut d,
         4,
         &json!({"type":"extension_error","extensionPath":"/x.ts","event":"tool_call","error":"boom"}),
         &mut out,
@@ -1037,6 +1030,7 @@ const TYPES: &[&str] = &[
     "extension_error",
     "auto_retry_start",
     "auto_retry_end",
+    "compaction_start",
     "compaction_end",
     "queue_update",
 ];

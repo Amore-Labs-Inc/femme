@@ -114,6 +114,10 @@ pub struct PiDriver {
     announced: bool,
     /// A `compact` command (a typed `/compact`) is running: pi answers it once it is done.
     compacting: bool,
+    /// Its text, until pi says it began.
+    compact_typed: Option<String>,
+    /// A `compaction_end` came since it was sent.
+    compact_told: bool,
     /// `prompt` commands written and not answered yet, oldest first: (command id, prompt). A
     /// `Vec`, not a map keyed by id: `f10` sorts before `f9`.
     pending: Vec<(String, HeldPrompt)>,
@@ -239,6 +243,8 @@ impl PiDriver {
                 cmd["customInstructions"] = json!(rest);
             }
             self.compacting = true;
+            self.compact_told = false;
+            self.compact_typed = Some(h.text);
             self.send(out, cmd);
             return;
         }
@@ -377,12 +383,16 @@ impl PiDriver {
             }
             "compact" => {
                 self.compacting = false;
-                // success shows as `compaction_end`'s note; a refusal has no event of its own
-                if !ok {
-                    ev.push(note(
-                        offset,
-                        format!("Compaction failed: {}", str_of(v, "error")),
-                    ));
+                self.compact_typed = None;
+                // `compaction_end` has said it, unless pi refused before it began
+                if !ok && !std::mem::take(&mut self.compact_told) {
+                    ev.push(AgentEvent::CompactFailed {
+                        id: format!("o{offset}"),
+                        why: Some(str_of(v, "error").to_owned()),
+                    });
+                }
+                if self.in_turn {
+                    self.end_turn(false, ev, out);
                 }
                 self.flush(out);
             }
@@ -1076,26 +1086,46 @@ impl Driver for PiDriver {
                     ));
                 }
             }
+            "compaction_start" => {
+                // a typed `/compact` runs outside pi's agent runs: here it is a turn like the others
+                if let Some(text) = self.compact_typed.take() {
+                    self.begin_turn(offset, &mut ev);
+                    ev.push(done(
+                        &format!("o{offset}"),
+                        ItemKind::UserMessage,
+                        ItemStatus::Completed,
+                        body(&items::UserMessage { text }),
+                    ));
+                }
+                ev.push(AgentEvent::Compacting {
+                    id: format!("o{offset}-compacting"),
+                });
+            }
             "compaction_end" => {
-                let text = if v["aborted"].as_bool() == Some(true) {
-                    "Compaction aborted".to_owned()
-                } else if v["result"].is_object() {
-                    format!(
-                        "Context compacted ({}), {} tokens before",
-                        str_of(&v, "reason"),
-                        num(&v["result"]["tokensBefore"])
-                    )
+                let id = format!("o{offset}");
+                let result = &v["result"];
+                ev.push(if result.is_object() {
+                    AgentEvent::Compacted {
+                        id,
+                        pre_tokens: result["tokensBefore"].as_u64(),
+                        post_tokens: result["estimatedTokensAfter"].as_u64(),
+                    }
                 } else {
-                    format!("Compaction failed: {}", str_of(&v, "errorMessage"))
-                };
-                ev.push(note(offset, text));
+                    let why = str_of(&v, "errorMessage");
+                    let why = why.strip_prefix("Compaction failed: ").unwrap_or(why);
+                    let aborted = v["aborted"].as_bool() == Some(true) || why.is_empty();
+                    AgentEvent::CompactFailed {
+                        id,
+                        why: Some(if aborted { "stopped" } else { why }.to_owned()),
+                    }
+                });
+                self.compact_told = true;
             }
             "agent_end"
             | "turn_start"
             | "turn_end"
             | "queue_update"
             | "tool_execution_update"
-            | "compaction_start"
             | "summarization_retry_scheduled"
             | "summarization_retry_attempt_start"
             | "summarization_retry_finished"
