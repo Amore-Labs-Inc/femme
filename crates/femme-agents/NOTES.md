@@ -481,6 +481,9 @@ the flag (FEMME's chats run without permission prompts) and still maps a request
     `swarm`, `run_workflow`. The hook docs leave out the last two and `update_steps`.
   All but `ask_question` were called once with the hook in place, and did what the list says. MCP
   tools (`call_mcp_tool`, `mcp_*`) are refused too; this box's agy has none.
+- `schedule` starts no agent of its own: with a one-shot timer of 12 s the turn stayed open until it
+  fired, and its prompt ran in the same session, where the hook refused its edit (tried twice; a
+  recurring one was not tried).
 - It fails open, as the docs say: with a hook that exits 1, or sleeps past its `timeout` (5 s), the
   edit goes through, about 5 s late in the second case. Neither hangs the turn. Hence a bare `echo`.
 - A running chat picks the file up at its next tool call, also when `.agents/` was not there when it
