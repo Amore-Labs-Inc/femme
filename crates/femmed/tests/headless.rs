@@ -522,6 +522,41 @@ async fn the_context_window_follows_the_agent_and_a_restart_does_not_count_a_com
     d.close_session(sid).await.unwrap();
 }
 
+/// The row that says "compacting" goes with the turn it stood in, also when the daemon that wrote it
+/// is gone by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_compaction_that_never_ends_leaves_no_row_behind_after_a_restart() {
+    let b = Box_::new();
+    let (mut d, mut stop) = b.start(None).await;
+    let port = port_of(&d);
+    let s = d.create_session(headless(&b.home())).await.unwrap();
+    let (sid, pane) = (s.sid, pane_of(&s));
+    let rows = |d: &Daemon| {
+        items(d, sid)
+            .iter()
+            .filter(|i| i.kind == ItemKind::Event && i.preview.starts_with("Compacting the"))
+            .count()
+    };
+    d.prompt(&pane, "compacting").await.unwrap();
+    let t0 = Instant::now();
+    while rows(&d) == 0 {
+        assert!(t0.elapsed() < Duration::from_secs(20), "no row");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    drop(stop);
+    drop(d);
+    (d, stop) = b.start(Some(port)).await;
+    d.reconcile().await;
+    assert_eq!(rows(&d), 1, "it still runs");
+    wait_for(&d, sid, "done", |s| {
+        s.is_some_and(|s| s.status == SessionStatus::Idle && s.attention == Attention::Done)
+    })
+    .await;
+    assert_eq!(rows(&d), 0, "and is over");
+    d.close_session(sid).await.unwrap();
+    drop(stop);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_held_prompt_survives_a_restart_and_runs_after_attach() {
     let b = Box_::new();

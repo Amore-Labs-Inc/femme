@@ -13,6 +13,7 @@
 #          result says so, the turn ends, and 1 s later the task's notification starts a turn
 #   (a `rewind_conversation` control request answers `rewound` with the named message's text)
 #   quit   exits 0 mid-turn        crash   exits 1 with text on stderr
+#   compacting  headless only: a compaction begins and never ends, then 30 lines 200 ms apart
 #   refuse  headless only: after 1 s our PreCompact hook refuses the CLI's own compaction, then
 #          50 lines 200 ms apart (the daemon interrupts them)
 #   stray  headless only: the CLI is on Haiku from here on without saying so; replies "echo: stray"
@@ -465,6 +466,9 @@ def turn(v):
              "uuid": uid(), "user_message_uuid": u, "user_message_uuids": [u]})
         system("compact_boundary", compact_metadata={"trigger": "manual", "pre_tokens": 150002})
         ok = stream(f"msg_{uid()[:8]}", [f"tick {i}\n" for i in range(1, 51)], 0.2, True, u)
+    elif word == "compacting":
+        system("status", status="compacting")
+        ok = stream(f"msg_{uid()[:8]}", [f"tick {i}\n" for i in range(1, 31)], 0.2, True, u)
     else:
         ok = stream(f"msg_{uid()[:8]}", ["echo: ", text], 0.1, True, u)
     if ok:

@@ -156,6 +156,9 @@ pub(crate) struct Saved {
     /// process's.
     #[serde(default)]
     run: Option<String>,
+    /// The row that says a compaction runs, until it ended: a new daemon ends it as this one would.
+    #[serde(default)]
+    compacting: Option<String>,
 }
 
 /// A process that was starting when the last daemon ended. An engine takes a message before it reads
@@ -879,6 +882,7 @@ impl Actor {
         let recompact = saved.recompact.clone();
         let wakeup_until = saved.wakeup.then(|| Instant::now() + WAKEUP_MAX);
         let saved_run = saved.run.clone();
+        let compacting = saved.compacting.clone();
         Actor {
             d: d.me.clone(),
             sid: s.id,
@@ -905,6 +909,7 @@ impl Actor {
                 // until the agent says which model it runs on, the row's
                 model: s.model.clone(),
                 run: saved_run,
+                compacting,
                 ..FoldState::default()
             },
             pending_puts: Vec::new(),
@@ -2775,6 +2780,7 @@ impl Actor {
             account: self.saved.account.clone(),
             codex: self.saved.codex.clone(),
             run: self.saved.run.clone(),
+            compacting: self.fold.compacting.clone(),
         };
         // not while replaying: the driver has not seen the questions it holds answers for yet
         let state = (self.replay_until.is_none() && saved != self.saved).then(|| saved.json());
@@ -2936,6 +2942,8 @@ impl Actor {
         self.saved.asleep = false;
         self.saved.run = Some(new_run());
         self.fold.run.clone_from(&self.saved.run);
+        // the last process ended while no daemon looked, in the middle of a compaction
+        self.fold.compaction_gone(&mut self.pending_puts);
         self.save_state(d);
         self.stderr.clear();
         Ok(())
@@ -3790,6 +3798,30 @@ struct FoldState {
     model: Option<String>,
     /// [`Saved::run`]: each turn's end names it.
     run: Option<String>,
+    /// The "Compacting" row of a compaction that has not ended ([`Saved::compacting`]).
+    compacting: Option<String>,
+    /// That compaction was refused and the daemon does it over: the turn's end does not end it.
+    compact_over: bool,
+}
+
+impl FoldState {
+    /// A compaction that did not come to its end takes its row back: clients show one as running
+    /// for as long as the row stands.
+    fn compaction_gone(&mut self, puts: &mut Vec<Put>) {
+        if let Some(id) = self.compacting.take() {
+            puts.push(Put::Remove(id));
+        }
+    }
+}
+
+/// `520k` for 519,516 tokens.
+fn tokens_short(n: u64) -> String {
+    match n {
+        0..1_000 => n.to_string(),
+        1_000..999_500 => format!("{}k", (n + 500) / 1_000),
+        #[expect(clippy::cast_precision_loss, reason = "one decimal of it is shown")]
+        _ => format!("{:.1}M", n as f64 / 1e6),
+    }
 }
 
 /// A name for an agent process.
@@ -3961,6 +3993,9 @@ fn fold(st: &mut FoldState, sid: Sid, base: &str, events: Vec<AgentEvent>, now: 
             } => {
                 st.done = stop != StopReason::Interrupted;
                 f.turn_ended = true;
+                if !std::mem::take(&mut st.compact_over) {
+                    st.compaction_gone(&mut f.puts);
+                }
                 let b = body(&TurnEnd {
                     stop,
                     usage,
@@ -4126,16 +4161,52 @@ fn fold(st: &mut FoldState, sid: Sid, base: &str, events: Vec<AgentEvent>, now: 
             AgentEvent::Cleared => {
                 st.streams.clear();
                 st.last_end = None;
+                st.compacting = None;
                 f.puts.push(Put::Clear);
                 f.ctx_used = Some(0);
             }
-            // The bar empties at the level up; the next model call says the new size.
-            AgentEvent::Compacted { .. } => {
+            // The two rows' words are read by clients: the desktop and the phone show the strip from
+            // the one to the other. Nothing in the daemon reads them.
+            AgentEvent::Compacting { id } => {
+                if st.compacting.is_none() {
+                    f.puts.push(Put::Done(event_item(
+                        sid,
+                        id.clone(),
+                        "Compacting the conversation…",
+                        now,
+                    )));
+                    st.compacting = Some(id);
+                }
+            }
+            // The bar falls at the level up; the next model call says the size again.
+            AgentEvent::Compacted {
+                id,
+                pre_tokens,
+                post_tokens,
+            } => {
+                st.compacting = None;
+                st.compact_over = false;
                 f.compacted += 1;
-                f.ctx_used = Some(0);
+                f.ctx_used = Some(post_tokens.unwrap_or(0));
+                let text = match (pre_tokens, post_tokens) {
+                    (Some(pre), Some(post)) => format!(
+                        "Conversation compacted, {} to {}",
+                        tokens_short(pre),
+                        tokens_short(post)
+                    ),
+                    _ => "Conversation compacted".to_owned(),
+                };
+                f.puts.push(Put::Done(event_item(sid, id, &text, now)));
+            }
+            AgentEvent::CompactFailed { id, why } => {
+                st.compaction_gone(&mut f.puts);
+                if let Some(why) = why {
+                    let text = format!("Compaction failed: {why}");
+                    f.puts.push(Put::Done(event_item(sid, id, &text, now)));
+                }
             }
             // the actor acts on it ([`Actor::recompact_start`])
-            AgentEvent::CompactBlocked => {}
+            AgentEvent::CompactBlocked => st.compact_over = true,
             AgentEvent::Goal(g) => f.goal = Some(g),
             AgentEvent::BackgroundTasks(t) => {
                 f.bg_tasks = Some(t.into_iter().map(|t| BgTask { since: now, ..t }).collect());
@@ -4149,7 +4220,8 @@ fn fold(st: &mut FoldState, sid: Sid, base: &str, events: Vec<AgentEvent>, now: 
             AgentEvent::McpServers { servers, asked } => {
                 f.mcp.extend(asked.map(|a| (a, servers)));
             }
-            AgentEvent::Exited { .. } | AgentEvent::Raw(_) => {}
+            AgentEvent::Exited { .. } => st.compaction_gone(&mut f.puts),
+            AgentEvent::Raw(_) => {}
         }
     }
     f
@@ -4958,8 +5030,132 @@ mod tests {
 
     fn compacted() -> AgentEvent {
         AgentEvent::Compacted {
+            id: "c1".into(),
             pre_tokens: Some(45_000),
+            post_tokens: None,
         }
+    }
+
+    /// What the chat shows of a compaction after the events: its rows, those taken back left out.
+    fn compaction_rows(st: &mut FoldState, events: Vec<AgentEvent>) -> Vec<String> {
+        let mut rows: Vec<(String, String)> = Vec::new();
+        for p in fold(st, SID, "d0", events, 1).puts {
+            match p {
+                Put::Done(i) if i.kind == ItemKind::Event => {
+                    rows.push((i.item_id, i.preview));
+                }
+                Put::Remove(id) => rows.push((id, "taken back".into())),
+                _ => {}
+            }
+        }
+        rows.into_iter()
+            .map(|(id, t)| format!("{id}: {t}"))
+            .collect()
+    }
+
+    fn compacting(id: &str) -> AgentEvent {
+        AgentEvent::Compacting { id: id.into() }
+    }
+
+    #[test]
+    fn a_compaction_is_two_rows_with_the_sizes_the_agent_knows() {
+        let done = |pre_tokens, post_tokens| AgentEvent::Compacted {
+            id: "b".into(),
+            pre_tokens,
+            post_tokens,
+        };
+        let mut st = FoldState::default();
+        assert_eq!(
+            compaction_rows(
+                &mut st,
+                vec![
+                    compacting("a"),
+                    compacting("a2"),
+                    done(Some(519_516), Some(36_031)),
+                ]
+            ),
+            [
+                "a: Compacting the conversation…",
+                "b: Conversation compacted, 520k to 36k"
+            ]
+        );
+        assert_eq!(st.compacting, None);
+        for (pre, post) in [(None, None), (Some(9), None), (None, Some(9))] {
+            assert_eq!(
+                compaction_rows(&mut st, vec![done(pre, post)]),
+                ["b: Conversation compacted"]
+            );
+        }
+        assert_eq!(
+            context_after(vec![vec![
+                say(519_516, Some(1_048_576)),
+                done(Some(519_516), Some(36_031))
+            ]]),
+            ctx(36_031, 1_048_576, 1),
+            "the bar falls to what is left"
+        );
+        assert_eq!(
+            [999, 1_000, 36_031, 999_499, 999_500, 1_250_000].map(tokens_short),
+            ["999", "1k", "36k", "999k", "1.0M", "1.2M"]
+        );
+    }
+
+    #[test]
+    fn a_compaction_with_no_end_takes_its_row_back() {
+        let ends = [
+            turn(StopReason::EndTurn),
+            turn(StopReason::Interrupted),
+            vec![AgentEvent::Exited { code: Some(1) }],
+            vec![AgentEvent::CompactFailed {
+                id: "b".into(),
+                why: None,
+            }],
+        ];
+        for end in ends {
+            // said to one daemon, ended before the next
+            let mut st = FoldState::default();
+            compaction_rows(&mut st, vec![compacting("a")]);
+            let mut st = FoldState {
+                compacting: st.compacting,
+                ..FoldState::default()
+            };
+            let rows = compaction_rows(&mut st, end.clone());
+            assert_eq!(
+                rows.first().map(String::as_str),
+                Some("a: taken back"),
+                "{end:?}"
+            );
+            assert_eq!(st.compacting, None);
+        }
+        let mut st = FoldState::default();
+        let failed = AgentEvent::CompactFailed {
+            id: "b".into(),
+            why: Some("too small".into()),
+        };
+        assert_eq!(
+            compaction_rows(&mut st, vec![compacting("a"), failed]),
+            [
+                "a: Compacting the conversation…",
+                "a: taken back",
+                "b: Compaction failed: too small"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_compaction_the_daemon_does_over_keeps_its_row_past_the_turn() {
+        let mut st = FoldState::default();
+        let mut refused = vec![compacting("a"), AgentEvent::CompactBlocked];
+        refused.extend(turn(StopReason::Interrupted));
+        assert_eq!(
+            compaction_rows(&mut st, refused),
+            ["a: Compacting the conversation…"]
+        );
+        assert_eq!(
+            compaction_rows(&mut st, vec![compacting("a2"), compacted()]),
+            ["c1: Conversation compacted"]
+        );
+        assert_eq!(st.compacting, None);
     }
 
     fn ctx(used: u64, window: u64, compactions: u32) -> Option<Context> {

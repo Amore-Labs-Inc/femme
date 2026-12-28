@@ -1707,16 +1707,17 @@ mod tests {
                     femme_agents::AgentEvent::ItemCompleted { kind, body, .. } => {
                         kinds.push((kind, body["text"].clone()))
                     }
-                    femme_agents::AgentEvent::Compacted { pre_tokens } => compacted = pre_tokens,
+                    femme_agents::AgentEvent::Compacted {
+                        pre_tokens,
+                        post_tokens,
+                        ..
+                    } => compacted = Some((pre_tokens, post_tokens)),
                     _ => {}
                 }
             }
         }
-        assert_eq!(
-            kinds,
-            [(ItemKind::Event, Value::from("Conversation compacted"))]
-        );
-        assert_eq!(compacted, Some(310172));
+        assert_eq!(kinds, [], "the boundary alone is the row");
+        assert_eq!(compacted, Some((Some(310172), None)));
     }
 
     /// A peer's message (SendMessage from another session) passes the `isMeta` drop, whether it

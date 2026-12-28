@@ -877,12 +877,16 @@ impl ClaudeDriver {
             "compact_boundary" => {
                 self.compacting = false;
                 self.blocked = false;
-                ev.push(event_item(item_id(v, offset), "Conversation compacted"));
                 // the stream says `compact_metadata`, the transcript on disk `compactMetadata`
-                ev.push(AgentEvent::Compacted {
-                    pre_tokens: v["compact_metadata"]["pre_tokens"]
+                let tokens = |stream: &str, disk: &str| {
+                    v["compact_metadata"][stream]
                         .as_u64()
-                        .or_else(|| v["compactMetadata"]["preTokens"].as_u64()),
+                        .or_else(|| v["compactMetadata"][disk].as_u64())
+                };
+                ev.push(AgentEvent::Compacted {
+                    id: item_id(v, offset),
+                    pre_tokens: tokens("pre_tokens", "preTokens"),
+                    post_tokens: tokens("post_tokens", "postTokens"),
                 });
                 // what the last call read is gone and the bar is empty until the next call says.
                 // The CLI's own count still is the old one here (seen on 2.1.321: the bar filled
@@ -981,18 +985,16 @@ impl ClaudeDriver {
     /// (`can_use_tool`, `elicitation`), and also for a wait no request of ours shows (a dialog kind
     /// we never declared): `Blocked` either way, until the next state. A wait that ended without a
     /// request of ours is logged, once.
-    /// The CLI is compacting the conversation by itself (auto-compaction): one Event item per
-    /// compaction, until its `compact_boundary`. A typed `/compact` sends no such status; the
-    /// desktop marks that one from its own send.
+    /// The CLI is compacting the conversation: said once per compaction, until its
+    /// `compact_boundary` or the end of the turn.
     fn compacting(&mut self, offset: u64, v: &Value, ev: &mut Vec<AgentEvent>) {
         if self.compacting {
             return;
         }
         self.compacting = true;
-        ev.push(event_item(
-            item_id(v, offset),
-            "Compacting the conversation…",
-        ));
+        ev.push(AgentEvent::Compacting {
+            id: item_id(v, offset),
+        });
     }
 
     fn cli_state(&mut self, state: &str) {
@@ -3825,27 +3827,25 @@ mod tests {
     }
 
     #[test]
-    fn a_compacting_status_is_one_event_item_until_the_boundary() {
+    fn a_compacting_status_is_one_start_until_the_boundary() {
         let mut f = Feed::new();
         let status = |uuid: &str| json!({"type":"system","subtype":"status","status":"compacting","session_id":"s","uuid":uuid});
+        let start = |id: &str| AgentEvent::Compacting { id: id.into() };
         let ev = f.line(status("c1"));
         assert!(
-            ev.contains(&event_item("c1".into(), "Compacting the conversation…")),
+            ev.contains(&start("c1")),
             "the line announces the compaction: {ev:?}"
         );
         // the status repeats while it runs; one row, not one per frame
         let again = f.line(status("c2"));
         assert!(
-            !again.iter().any(|e| matches!(
-                e,
-                AgentEvent::ItemStarted { preview, .. } if preview.starts_with("Compacting the")
-            )),
+            !again.contains(&start("c2")),
             "a repeated status says nothing: {again:?}"
         );
         // the boundary ends it, and the next compaction says again
         f.line(json!({"type":"system","subtype":"compact_boundary","session_id":"s","uuid":"c3"}));
         let ev = f.line(status("c4"));
-        assert!(ev.contains(&event_item("c4".into(), "Compacting the conversation…")));
+        assert!(ev.contains(&start("c4")));
     }
 
     #[test]
@@ -3953,7 +3953,7 @@ mod tests {
     }
 
     #[test]
-    fn a_compact_boundary_is_an_event_item_and_a_compaction() {
+    fn a_compact_boundary_is_the_end_of_a_compaction_with_its_sizes() {
         let mut f = Feed::new();
         let at = |trigger: &str, uuid: &str, pre: Option<u64>| {
             let mut v = json!({"type":"system","subtype":"compact_boundary","session_id":"s","uuid":uuid,
@@ -3966,16 +3966,22 @@ mod tests {
         let ev = f.line(at("auto", "c1", Some(123_456)));
         assert_eq!(
             ev,
-            [
-                event_item("c1".into(), "Conversation compacted"),
-                AgentEvent::Compacted {
-                    pre_tokens: Some(123_456)
-                }
-            ]
+            [AgentEvent::Compacted {
+                id: "c1".into(),
+                pre_tokens: Some(123_456),
+                post_tokens: None,
+            }]
         );
         // a boundary that does not say how big the conversation was
         let ev = f.line(at("manual", "c2", None));
-        assert_eq!(ev.last(), Some(&AgentEvent::Compacted { pre_tokens: None }));
+        assert_eq!(
+            ev.last(),
+            Some(&AgentEvent::Compacted {
+                id: "c2".into(),
+                pre_tokens: None,
+                post_tokens: None,
+            })
+        );
         // the context itself is the next call's to say
         assert!(contexts(ev).is_empty());
         // the transcript on disk spells it its own way
@@ -3986,7 +3992,9 @@ mod tests {
         assert_eq!(
             ev.last(),
             Some(&AgentEvent::Compacted {
-                pre_tokens: Some(310_172)
+                id: "c3".into(),
+                pre_tokens: Some(310_172),
+                post_tokens: Some(31_302),
             })
         );
     }

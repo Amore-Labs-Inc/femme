@@ -423,10 +423,27 @@ pub enum AgentEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         compact_at: Option<u64>,
     },
+    /// The agent is compacting its conversation. Said only when the agent says so (or was told to):
+    /// one that says it afterwards has a [`AgentEvent::Compacted`] and no start.
+    Compacting {
+        /// The transcript row's id.
+        id: String,
+    },
     /// The conversation was compacted: the context shrinks, the desktop's level goes up.
     Compacted {
-        /// Tokens before compaction, when reported.
+        /// The transcript row's id.
+        id: String,
+        /// Tokens before compaction, when known.
         pre_tokens: Option<u64>,
+        /// Tokens after it, when known.
+        post_tokens: Option<u64>,
+    },
+    /// The compaction ended and the conversation is what it was.
+    CompactFailed {
+        /// The transcript row's id.
+        id: String,
+        /// Why; `None` when the agent told it in the chat, or there is nothing to tell.
+        why: Option<String>,
     },
     /// The agent's own compaction was refused (Claude: our `PreCompact` hook) and the turn goes on
     /// uncompacted: the daemon compacts it on a faster model.
