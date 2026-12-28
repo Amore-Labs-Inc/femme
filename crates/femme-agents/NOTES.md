@@ -468,6 +468,11 @@ the flag (FEMME's chats run without permission prompts) and still maps a request
 - `<cwd>/.agents/hooks.json` with a `PreToolUse` command that prints `{"decision":"deny","reason":..}`
   refuses `write_file`, `edit_file` and `invoke_subagent`: the call ends `failed`, the model reads the
   reason and ends its turn normally. It counts for chats of that folder only; the shell stays open.
+- The tools a chat has (its own list, `gemini-4-neon-high`): `read_file`, `write_file`, `edit_file`,
+  `run_command`, `manage_task`, `ask_question`, `search_web`, `update_steps`, `define_subagent`,
+  `invoke_subagent`, `manage_subagents`, `send_message`, `schedule`, `swarm`, `run_workflow`. Only
+  `write_file` and `edit_file` change files themselves; `invoke_subagent`, `swarm` and `run_workflow`
+  start other agents. The hook docs leave out the last two.
 - It fails open, as the docs say: with a hook that exits 1, or sleeps past its `timeout` (5 s), the
   edit goes through, about 5 s late in the second case. Neither hangs the turn.
 - A running chat picks the file up at its next tool call, also when `.agents/` was not there when it

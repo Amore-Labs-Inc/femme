@@ -371,7 +371,7 @@ fn antigravity_hooks() -> serde_json::Value {
         "reason": "A manager does not edit files or start subagents: start a worker with femmed spawn.",
     });
     serde_json::json!({ "manager": { "PreToolUse": [{
-        "matcher": "write_file|edit_file|invoke_subagent",
+        "matcher": "write_file|edit_file|invoke_subagent|swarm|run_workflow",
         "hooks": [{ "type": "command", "command": format!("echo '{no}'"), "timeout": 5 }],
     }] } })
 }

@@ -276,7 +276,10 @@ fn only_an_antigravity_seat_gets_the_hook_that_refuses_editing() {
             with.push(format!("{}/{}", p.id, s.key));
             let v: serde_json::Value = serde_json::from_str(&text).unwrap();
             let rule = &v["manager"]["PreToolUse"][0];
-            assert_eq!(rule["matcher"], "write_file|edit_file|invoke_subagent");
+            assert_eq!(
+                rule["matcher"],
+                "write_file|edit_file|invoke_subagent|swarm|run_workflow"
+            );
             // what the harness gets when it runs the command as it stands in the file
             let out = std::process::Command::new("sh")
                 .args(["-c", rule["hooks"][0]["command"].as_str().unwrap()])
