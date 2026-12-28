@@ -314,6 +314,13 @@ impl Doc {
             // An empty line of a list: one step out, then out of the list.
             return self.unlist();
         }
+        if l.kind == Kind::Check(true) && self.caret() == l.words {
+            // Before the words of a done one: an open line above, and it stays done.
+            let new = format!("{}- [ ] \n", "  ".repeat(l.depth));
+            let at = self.caret() + new.len();
+            self.replace(l.range.start..l.range.start, &new);
+            return self.go(at, false);
+        }
         let next = match l.kind {
             Kind::Check(_) => "- [ ] ".to_owned(),
             Kind::Number(n) => format!("{}. ", n + 1),
@@ -511,13 +518,56 @@ impl Doc {
         true
     }
 
-    /// Puts `mark` around the selection (or the word at the caret), or takes it away again.
+    /// The caret from inside a style to outside of it or back, when only a mark is between: what is typed
+    /// next has the style or not. Blanks typed last go out with it, where a style cannot end on one.
+    fn cross(&mut self, mark: &str) -> bool {
+        let (at, m) = (self.caret(), mark.len());
+        let (before, after) = (
+            &self.text[self.line().words..at],
+            &self.text[at..self.line().range.end],
+        );
+        let sign = &mark[..1];
+        let behind = before.len() - before.trim_end_matches(sign).len();
+        let ahead = after.len() - after.trim_start_matches(sign).len();
+        let words = before.trim_end();
+        let was_open = is_open(&before[..before.len() - behind], mark);
+        let to = if is_open(before, mark) {
+            if has(ahead, mark) && is_open(words.trim_end_matches(sign), mark) {
+                let blanks = before[words.len()..].to_owned();
+                if !blanks.is_empty() {
+                    self.replace(at - blanks.len()..at + m, &format!("{mark}{blanks}"));
+                    return true;
+                }
+                at + m
+            } else if has(behind, mark) && !was_open && ahead == 0 && after.contains(mark) {
+                at - m
+            } else {
+                return false;
+            }
+        } else if has(behind, mark) && was_open {
+            at - m
+        } else if has(ahead, mark) && after[ahead..].contains(mark) {
+            at + m
+        } else {
+            return false;
+        };
+        self.go(to, false);
+        true
+    }
+
+    /// Puts `mark` around the selection (or the word the caret is in), or takes it away again.
     pub fn wrap(&mut self, mark: &str) {
+        let mut caret = None;
         if self.sel.is_empty() {
             let at = self.caret();
+            if self.cross(mark) {
+                return;
+            }
             self.select_word(at);
-            if !self.selected().contains(char::is_alphanumeric) {
-                // No word here: between two marks is where the next letters go.
+            let inside = self.sel.start < at && at < self.sel.end;
+            caret = Some(at);
+            if !inside || !self.selected().contains(char::is_alphanumeric) {
+                // In no word: between two marks is where the next letters go.
                 self.go(at, false);
                 let empty_pair =
                     self.text[..at].ends_with(mark) && self.text[at..].starts_with(mark);
@@ -579,6 +629,12 @@ impl Doc {
             first..last - 2 * n * m
         } else {
             first + inner..last + outer
+        };
+        // Without a selection the caret stays where it is in its word: the next letter replaces nothing.
+        let sel = match caret {
+            Some(at) if off_around || off_within => at - m..at - m,
+            Some(at) => at + m..at + m,
+            None => sel,
         };
         self.set(text, sel);
     }
@@ -642,6 +698,19 @@ impl Doc {
         self.typed = None;
         self.set(new, sel);
     }
+}
+
+/// Whether so many of its signs in a row have `mark` in them: `***` is bold and italic.
+fn has(signs: usize, mark: &str) -> bool {
+    signs == mark.len() || signs == 3 && mark != "`"
+}
+
+/// Whether a `mark` in `words` waits for its other one.
+fn is_open(words: &str, mark: &str) -> bool {
+    let sign = mark.as_bytes()[0];
+    let rows = words.as_bytes().chunk_by(|a, b| a == b);
+    let marks = rows.filter(|row| row[0] == sign && has(row.len(), mark));
+    marks.count() % 2 == 1
 }
 
 /// Whether `mark` stands right around `p`, and is not half of a longer one.

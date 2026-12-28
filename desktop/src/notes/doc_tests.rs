@@ -54,6 +54,12 @@ fn enter_goes_on_with_a_list_and_ends_it_on_an_empty_line() {
     );
     // before the words: a new line above them
     assert_eq!(enter("- |a"), "- \n- |a");
+    // above a done one the new line is open, and what is done stays done
+    assert_eq!(
+        enter("T\n  - [x] |milk\n- b"),
+        "T\n  - [ ] \n  - [x] |milk\n- b"
+    );
+    assert_eq!(enter("- [ ] |milk"), "- [ ] \n- [ ] |milk");
 }
 
 #[test]
@@ -165,7 +171,8 @@ fn styles_wrap_the_words_and_come_off_again() {
     assert_eq!(bold("a |b| c"), "a **|b|** c");
     assert_eq!(bold("a **|b|** c"), "a |b| c");
     assert_eq!(bold("a |**b**| c"), "a |b| c");
-    assert_eq!(bold("one t|wo"), "one **|two|**");
+    assert_eq!(bold("one t|wo"), "one **t|wo**");
+    assert_eq!(bold("one **t|wo**"), "one t|wo");
     assert_eq!(bold("a |"), "a **|**");
     assert_eq!(bold("a **|**"), "a |");
     assert_eq!(bold("- |a\n- b|"), "- **|a**\n- **b|**");
@@ -284,4 +291,36 @@ fn no_order_of_keys_breaks_it() {
             d = Doc::new("");
         }
     }
+}
+
+/// Bold on, a word, bold off, as one types it.
+#[test]
+fn a_style_ends_where_it_is_switched_off() {
+    let run = |mark: &'static str, words: &[&str]| {
+        let mut d = doc("a |");
+        for w in words {
+            match *w {
+                "^" => d.wrap(mark),
+                w => typed(&mut d, w),
+            }
+        }
+        told(&d)
+    };
+    for mark in ["**", "*", "`"] {
+        let m = mark;
+        assert_eq!(run(m, &["^", "b", "^", " c"]), format!("a {m}b{m} c|"));
+        // the blank before it is switched off does not stay inside
+        assert_eq!(run(m, &["^", "b ", "^", "c"]), format!("a {m}b{m} c|"));
+        // off and on again goes on with it; on and off again leaves nothing
+        assert_eq!(run(m, &["^", "b", "^", "^", "c"]), format!("a {m}bc|{m}"));
+        assert_eq!(run(m, &["^", "^", "c"]), "a c|");
+        // at the end of a word the word is not touched, and not replaced
+        assert_eq!(run(m, &["word", "^", "s"]), format!("a word{m}s|{m}"));
+    }
+    let both = |s: &str, mark| after(s, |d| d.wrap(mark));
+    assert_eq!(both("***b|***", "*"), "***b*|**");
+    assert_eq!(both("***b*|**", "**"), "***b***|");
+    assert_eq!(both("***b|***", "**"), "***b**|*");
+    assert_eq!(both("**|b**", "**"), "|**b**");
+    assert_eq!(both("|**b**", "**"), "**|b**");
 }
