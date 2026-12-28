@@ -1,6 +1,8 @@
 //! The panel against a box made of a map: what it asks and when, that an edit that lands moves
 //! nothing but shows itself, that comments follow their lines, and that nothing is put back unasked.
 
+mod keeping;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -28,6 +30,8 @@ struct Disk {
     watches: usize,
     restores: Vec<Value>,
     refuse: Option<(u16, &'static str)>,
+    /// The box does not answer: every call but `watch` and `restore` fails.
+    down: bool,
     /// What `find` finds instead of `a.rs`.
     finds: Option<Value>,
 }
@@ -52,6 +56,9 @@ impl Disk {
             };
         }
         self.asked.push(call.to_owned());
+        if self.down && call != "restore" {
+            return (500, json!({ "error": "git took too long" }).to_string());
+        }
         let side = |at: &str| match self.files.get(&(at.to_owned(), q["path"].to_owned())) {
             Some(t) => json!({ "text": t, "len": t.len(), "why": null }),
             None => Value::Null,
@@ -180,7 +187,8 @@ impl Stage<'_> {
             panel.update(cx, |p, cx| {
                 p.press_line(Which::New, line, false, cx);
                 p.drop_line(window, cx);
-                let editor = p.editor.clone().expect("the box opens under the line");
+                let draft = p.draft.as_ref().expect("the box opens under the line");
+                let editor = draft.editor.clone();
                 editor.update(cx, |e, cx| e.set_value(words.to_owned(), window, cx));
                 p.add_comment(window, cx);
             });

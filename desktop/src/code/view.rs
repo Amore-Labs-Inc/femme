@@ -11,7 +11,7 @@ use gpui::{
 use gpui_component::scroll::Scrollbar;
 use gpui_component::tooltip::Tooltip;
 
-use super::comments::summary;
+use super::comments::{place, summary};
 use super::model::{short, FileChange, Range, Repo};
 use super::panel::{to_the_second, version_name, Menu, Panel, ToApp};
 use super::rows::{name_of, small};
@@ -654,23 +654,62 @@ impl Panel {
         )
     }
 
-    /// The comments that wait, and the way to the chat.
+    /// The comments that wait, those that were begun and left, and the way to the chat.
     fn waiting(&self, cx: &mut Context<Self>) -> Option<Div> {
         let all = self.comments();
-        (!all.is_empty()).then(|| {
-            ruled_sides(strip(), px(1.), px(0.), px(0.), px(0.))
+        let left: Vec<_> = self
+            .unfinished()
+            .map(|c| place(name_of(&c.path), c.from, c.to))
+            .collect();
+        if all.is_empty() && left.is_empty() {
+            return None;
+        }
+        let mut row = ruled_sides(strip(), px(1.), px(0.), px(0.), px(0.));
+        if !left.is_empty() {
+            row = row
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(format!("not finished: {}", left.join(", "))),
+                )
+                .child(tip(
+                    tab("code-finish", "add as it is", false),
+                    "what you were writing there becomes a comment; it also opens again when you go back",
+                    cx.listener(|p, _, _, cx| p.finish_kept(cx)),
+                ));
+        }
+        if !all.is_empty() {
+            row = row
                 .child(div().flex_1().min_w_0().truncate().child(summary(&all)))
                 .child(tip(
                     button_dark("code-to-chat", "put in the message").h(px(BUTTON)),
                     "all of them as one message in the chat's box; nothing is sent yet",
                     cx.listener(|p, _, _, cx| p.hand_over(cx)),
-                ))
-        })
+                ));
+        }
+        Some(row)
+    }
+
+    /// Why the lines on show may not be the newest.
+    fn trouble(&self) -> Option<Div> {
+        let why = self.error.as_ref().filter(|_| self.shown.is_some())?;
+        Some(
+            strip().bg(paper()).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(bad())
+                    .child(format!("not read again: {why}")),
+            ),
+        )
     }
 
     /// The lines, or why there are none.
     fn body(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(why) = &self.error {
+        // With lines on show they stay, and `trouble` says it above them.
+        if let Some(why) = self.error.as_ref().filter(|_| self.shown.is_none()) {
             return middle(why.clone())
                 .text_color(bad())
                 .when(self.repo.is_none(), |d| d.child(edits(cx)))
@@ -735,8 +774,8 @@ impl Panel {
 
     fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let m = &ev.keystroke.modifiers;
-        let writing = self.editor.as_ref().is_some_and(|e| {
-            gpui::Focusable::focus_handle(e.read(cx), cx).contains_focused(window, cx)
+        let writing = self.draft.as_ref().is_some_and(|d| {
+            gpui::Focusable::focus_handle(d.editor.read(cx), cx).contains_focused(window, cx)
         });
         match ev.keystroke.key.as_str() {
             // One thing at a time: the menu, the question, the comment box, then the panel.
@@ -793,6 +832,7 @@ impl Render for Panel {
             .flex_col()
             .children(self.file_head(cx))
             .children(self.version_line(cx))
+            .children(self.trouble())
             .child(div().flex_1().min_h_0().child(self.body(cx)));
         win()
             .size_full()

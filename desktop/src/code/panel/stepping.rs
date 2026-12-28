@@ -45,10 +45,13 @@ impl Panel {
             cx.notify();
             return;
         }
+        if self.stepped_from.is_none() {
+            self.stepped_from = self.versions.get(self.at).cloned();
+        }
         self.at = at;
         self.landed = None;
         self.version_text = None;
-        self.drop_editor();
+        self.put_away(cx);
         self.read_file(cx);
         cx.notify();
     }

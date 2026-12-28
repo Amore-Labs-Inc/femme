@@ -26,9 +26,12 @@ use super::text::Text;
 use super::versions::{Seen, Version};
 use super::wire::Wire;
 use crate::google::when;
+use review::{Draft, Pinned};
 
-/// How long the panel waits before it asks again after the box did not answer.
+/// How long the panel waits before it asks again after the box did not answer, and the longest that
+/// gets when it goes on not answering.
 const AGAIN: Duration = Duration::from_secs(5);
+const AGAIN_MAX: Duration = Duration::from_secs(60);
 /// The commits of a file the version line goes back to.
 const COMMITS: &str = "60";
 /// Edits that follow each other this closely are one: an agent writes a file in several.
@@ -97,12 +100,6 @@ impl Pick {
     }
 }
 
-/// A comment and the text its line numbers count in.
-struct Pinned {
-    comment: Comment,
-    basis: Arc<str>,
-}
-
 /// What opened below a button of the head.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Menu {
@@ -129,6 +126,8 @@ pub(crate) struct Panel {
     pub(super) repos: Vec<Repo>,
     /// The repositories were asked for once: an empty list then means there are none.
     pub(super) asked: bool,
+    /// They were read since the panel came on the screen.
+    listed: bool,
     pub(super) repo: Option<Repo>,
     pub(super) range: Range,
     /// The user chose the range, so it is not changed for them.
@@ -171,12 +170,10 @@ pub(crate) struct Panel {
     next_id: u64,
     pub(super) pick: Option<Pick>,
     pub(super) dragging: bool,
-    pub(super) editor: Option<Entity<TextareaState>>,
-    /// The comment being changed; `None` while a new one is written.
-    pub(super) editing: Option<u64>,
-    /// The text the picked lines count in.
-    picked_in: Option<Arc<str>>,
-    _editor: Option<Subscription>,
+    /// The comment being written, under the picked lines.
+    pub(super) draft: Option<Draft>,
+    /// Those the user left unfinished, on this file or another.
+    kept: Vec<Draft>,
 
     pub(super) focus: FocusHandle,
     listing: Option<Task<()>>,
@@ -185,6 +182,13 @@ pub(crate) struct Panel {
     log: Option<Task<()>>,
     finding: Option<Task<()>>,
     watching: Option<Task<()>>,
+    /// What waits to ask again after a call that failed, how long the next one waits, and what the
+    /// failed one was to show.
+    again: Option<Task<()>>,
+    pause: Duration,
+    unmet: Option<(Wish, bool)>,
+    /// The version that was on show before the one being read.
+    stepped_from: Option<Version>,
 }
 
 impl EventEmitter<ToApp> for Panel {}
@@ -209,6 +213,7 @@ impl Panel {
             wide: false,
             repos: Vec::new(),
             asked: false,
+            listed: false,
             repo: None,
             range: Range::default(),
             chosen: false,
@@ -239,10 +244,8 @@ impl Panel {
             next_id: 0,
             pick: None,
             dragging: false,
-            editor: None,
-            editing: None,
-            picked_in: None,
-            _editor: None,
+            draft: None,
+            kept: Vec::new(),
             focus: cx.focus_handle(),
             listing: None,
             asking: None,
@@ -250,6 +253,10 @@ impl Panel {
             log: None,
             finding: None,
             watching: None,
+            again: None,
+            pause: AGAIN,
+            unmet: None,
+            stepped_from: None,
         }
     }
 
@@ -267,6 +274,8 @@ impl Panel {
             self.reading = None;
             self.log = None;
             self.watching = None;
+            self.again = None;
+            self.pause = AGAIN;
             self.menu = None;
         }
         cx.notify();
@@ -314,8 +323,35 @@ impl Panel {
         })
     }
 
-    fn fail(&mut self, why: String) {
+    /// Says that a call failed, and asks again by itself: each time later than the last. What is on
+    /// show stays, and so does what the user writes.
+    fn fail(&mut self, why: String, cx: &mut Context<Self>) {
+        let hopeless = why == TOO_OLD;
         self.error = Some(why.into());
+        if !self.on || hopeless || self.again.is_some() {
+            return;
+        }
+        let pause = self.pause;
+        self.pause = (pause * 2).min(AGAIN_MAX);
+        self.again = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(pause).await;
+            this.update(cx, |p, cx| {
+                p.again = None;
+                if p.listed {
+                    p.changed(cx);
+                } else {
+                    p.read_repos(cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// The box answered.
+    fn well(&mut self) {
+        self.error = None;
+        self.again = None;
+        self.pause = AGAIN;
     }
 
     // -----------------------------------------------------------------------------------------
@@ -325,15 +361,17 @@ impl Panel {
     fn read_repos(&mut self, cx: &mut Context<Self>) {
         let call = model::path("repos", &[("sid", &self.sid.to_string())]);
         self.led = false;
+        self.listed = false;
         self.listing = Some(self.ask::<Repos>(
             call,
             |p, said, cx| {
                 p.asked = true;
                 match said {
                     Ok(said) => p.repos = said.repos,
-                    Err(why) => return p.fail(why),
+                    Err(why) => return p.fail(why, cx),
                 }
-                p.error = None;
+                p.well();
+                p.listed = true;
                 // The one on show stays, also when the list does not have it (a link named it):
                 // another one's file by the same name would pass for it.
                 let kept = p.repo.as_ref();
@@ -359,6 +397,7 @@ impl Panel {
         if self.repo.as_ref().is_some_and(|r| r.root == root) {
             return;
         }
+        self.leave_file(cx);
         let known = self.repos.iter().find(|r| r.root == root).cloned();
         self.repo = Some(known.unwrap_or_else(|| Repo {
             root: root.to_owned(),
@@ -367,7 +406,6 @@ impl Panel {
         }));
         self.range = Range::default();
         self.chosen = false;
-        self.leave_file();
         self.changes = None;
         self.path = None;
         self.read_changes(Wish::default(), false, cx);
@@ -379,8 +417,8 @@ impl Panel {
         if self.range == range {
             return;
         }
+        self.leave_file(cx);
         self.range = range;
-        self.leave_file();
         self.read_changes(Wish::default(), false, cx);
         cx.notify();
     }
@@ -399,12 +437,14 @@ impl Panel {
                 let changes = match said {
                     Ok(changes) => changes,
                     Err(why) => {
-                        p.changes = None;
-                        p.leave_file();
-                        return p.fail(why);
+                        if p.shown.is_none() {
+                            p.changes = None;
+                        }
+                        p.unmet = Some((wish, keep));
+                        return p.fail(why, cx);
                     }
                 };
-                p.error = None;
+                p.well();
                 // Nothing is uncommitted when it is first looked at: the newest commit is what the
                 // user came for.
                 if changes.files.is_empty()
@@ -426,7 +466,7 @@ impl Panel {
                 };
                 p.changes = Some(changes);
                 if p.path != path {
-                    p.leave_file();
+                    p.leave_file(cx);
                 }
                 p.path = path;
                 if wish.line.is_some() {
@@ -444,7 +484,7 @@ impl Panel {
         if self.path.as_deref() == Some(path) {
             return;
         }
-        self.leave_file();
+        self.leave_file(cx);
         self.path = Some(path.to_owned());
         self.read_file(cx);
         self.read_log(cx);
@@ -470,8 +510,11 @@ impl Panel {
         }
     }
 
-    /// Forgets the file on show, not the comments on it.
-    fn leave_file(&mut self) {
+    /// Forgets the file on show, not the comments on it, nor one that is not finished.
+    fn leave_file(&mut self, cx: &App) {
+        self.put_away(cx);
+        self.unmet = None;
+        self.stepped_from = None;
         self.shown = None;
         self.rows.clear();
         self.list.reset(0);
@@ -484,7 +527,6 @@ impl Panel {
         self.now_text = None;
         self.confirm = false;
         self.goto = None;
-        self.drop_editor();
     }
 
     /// The file's whole path, which its snapshots are kept under.
@@ -561,7 +603,7 @@ impl Panel {
             this.update(cx, |p, cx| {
                 match read {
                     Ok(read) => p.take(read, cx),
-                    Err(why) => p.fail(why),
+                    Err(why) => p.not_read(why, cx),
                 }
                 cx.notify();
             })
@@ -569,10 +611,23 @@ impl Panel {
         }));
     }
 
+    /// The file did not read. The lines on show are of the version before the step, so that one is
+    /// the one that is named.
+    fn not_read(&mut self, why: String, cx: &mut Context<Self>) {
+        if let Some(from) = self.stepped_from.take() {
+            let was = self.versions.iter().position(|v| v.key() == from.key());
+            self.at = was.unwrap_or(0);
+            self.follow_comments(cx);
+            self.lay_rows(cx);
+        }
+        self.fail(why, cx);
+    }
+
     /// Takes in what was read: the scroll stays where it is, the comments follow their lines, and an
     /// edit that landed since the last look is marked.
     fn take(&mut self, read: Read, cx: &mut Context<Self>) {
-        self.error = None;
+        self.well();
+        self.stepped_from = None;
         let top = self.top_line();
         let before = self.shown.replace(read.shown);
         if self.at > 0 {
@@ -620,7 +675,7 @@ impl Panel {
         }
         self.now_text = read.now;
         self.list_versions();
-        self.follow_comments();
+        self.follow_comments(cx);
         // An edit above the lines on screen must not move them.
         let moved = before
             .as_ref()
@@ -669,6 +724,7 @@ impl Panel {
             return;
         };
         self.watching = Some(cx.spawn(async move |this, cx| {
+            let mut pause = AGAIN;
             // The stamp and the file it was made with: one for another file says nothing.
             let mut stamp: Option<(Option<String>, String)> = None;
             loop {
@@ -690,13 +746,17 @@ impl Panel {
                 };
                 match answer::<Watched>(said.await) {
                     Ok(said) => {
+                        pause = AGAIN;
                         stamp = Some((path, said.stamp));
                         if said.changed && this.update(cx, |p, cx| p.changed(cx)).is_err() {
                             return;
                         }
                     }
                     Err(why) if why == TOO_OLD => return,
-                    Err(_) => cx.background_executor().timer(AGAIN).await,
+                    Err(_) => {
+                        cx.background_executor().timer(pause).await;
+                        pause = (pause * 2).min(AGAIN_MAX);
+                    }
                 }
             }
         }));
@@ -704,7 +764,8 @@ impl Panel {
 
     /// Something changed on the box.
     pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
-        self.read_changes(Wish::default(), true, cx);
+        let (wish, keep) = self.unmet.take().unwrap_or((Wish::default(), true));
+        self.read_changes(wish, keep, cx);
     }
 
     // -----------------------------------------------------------------------------------------
@@ -767,10 +828,10 @@ impl Panel {
         let mut rows = Vec::with_capacity(code.len() + 4);
         let mut under: Vec<(Which, usize, Row)> = self
             .comments_here()
-            .filter(|c| Some(c.id) != self.editing)
-            .map(|c| (c.which, c.to, Row::Comment(c.id)))
+            .filter(|(c, _)| Some(c.id) != self.draft.as_ref().and_then(|d| d.editing))
+            .map(|(c, under)| (c.which, under, Row::Comment(c.id)))
             .collect();
-        if let (Some(pick), true) = (self.pick, self.editor.is_some()) {
+        if let (Some(pick), true) = (self.pick, self.draft.is_some()) {
             under.push((pick.which, pick.last(), Row::Editor));
         }
         for row in code {
@@ -915,7 +976,7 @@ impl Panel {
                 if matches!(self.range, Range::Commit(_) | Range::Last) {
                     self.range = Range::Uncommitted;
                 }
-                self.leave_file();
+                self.leave_file(cx);
                 let wish = Wish {
                     path: Some(path),
                     line,

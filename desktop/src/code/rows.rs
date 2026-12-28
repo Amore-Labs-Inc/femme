@@ -12,7 +12,7 @@ use gpui::{
 };
 use gpui_component::input::Textarea;
 
-use super::comments::place;
+use super::comments::{place, Comment, GONE};
 use super::diff::{changed_part, Mark, RowKind, Which};
 use super::panel::{Panel, Pick, Row};
 use crate::theme::{
@@ -165,7 +165,9 @@ impl Panel {
         let picked = |p: Pick| p.which == which && (p.first()..=p.last()).contains(&line);
         let look = Look {
             mark: Some(mark),
-            picked: self.pick.is_some_and(picked),
+            // the lines a comment was on are not those that stand there now
+            picked: self.pick.is_some_and(picked)
+                && !self.draft.as_ref().is_some_and(|d| d.about().gone),
             fresh: self.fresh(which, line, window, cx),
         };
         let sign = match mark {
@@ -175,7 +177,7 @@ impl Panel {
         };
         let commented = self
             .comments_here()
-            .any(|c| c.which == which && (c.from..=c.to).contains(&line));
+            .any(|(c, _)| c.which == which && !c.gone && (c.from..=c.to).contains(&line));
         let side = usize::from(which == Which::New);
         shaded(
             div()
@@ -287,6 +289,7 @@ impl Panel {
         let Some(c) = self.comment(id) else {
             return div().into_any_element();
         };
+        let at = about(c);
         boxed()
             .child(
                 ruled(
@@ -307,11 +310,7 @@ impl Panel {
                         .gap(px(8.))
                         .text_size(META_SIZE)
                         .text_color(muted())
-                        .child(div().flex_1().min_w_0().truncate().child(place(
-                            name_of(&c.path),
-                            c.from,
-                            c.to,
-                        )))
+                        .child(div().flex_1().min_w_0().truncate().child(at))
                         .child(small(("comment-edit", id as usize), "change").on_click(
                             cx.listener(move |p, _, window, cx| p.edit_comment(id, window, cx)),
                         ))
@@ -320,15 +319,17 @@ impl Panel {
                                 .on_click(cx.listener(move |p, _, _, cx| p.remove_comment(id, cx))),
                         ),
                 )
+                .children(were(c))
                 .child(div().text_size(BODY_SIZE).child(c.text.clone())),
             )
             .into_any_element()
     }
 
     fn editor_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (Some(editor), Some(pick), Some(path)) = (&self.editor, self.pick, &self.path) else {
+        let Some(draft) = &self.draft else {
             return div().into_any_element();
         };
+        let (editor, on) = (&draft.editor, draft.about());
         let empty = editor.read(cx).value().trim().is_empty();
         let add = if empty {
             crate::ui::button_disabled("comment-add", "add comment")
@@ -351,11 +352,13 @@ impl Panel {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(div().text_size(META_SIZE).text_color(muted()).child(place(
-                        name_of(path),
-                        pick.first(),
-                        pick.last(),
-                    )))
+                    .child(
+                        div()
+                            .text_size(META_SIZE)
+                            .text_color(muted())
+                            .child(about(on)),
+                    )
+                    .children(were(on))
                     .child(
                         Textarea::new(editor)
                             .appearance(false)
@@ -376,13 +379,10 @@ impl Panel {
                             )
                             .child(div().flex_1())
                             .child(small("comment-copy", "copy lines").on_click(cx.listener(
-                                move |p, _, _, cx| {
-                                    if let Some(side) = p.side(pick.which) {
-                                        let text: Vec<_> = (pick.first()..=pick.last())
-                                            .map(|i| side.line(i))
-                                            .collect();
-                                        let item = ClipboardItem::new_string(text.join("\n"));
-                                        cx.write_to_clipboard(item);
+                                |p, _, _, cx| {
+                                    if let Some(d) = &p.draft {
+                                        let text = d.about().quote.join("\n");
+                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
                                     }
                                 },
                             ))),
@@ -390,6 +390,39 @@ impl Panel {
             )
             .into_any_element()
     }
+}
+
+/// Where a comment's lines are, or that they are gone.
+fn about(c: &Comment) -> String {
+    let at = place(name_of(&c.path), c.from, c.to);
+    if c.gone {
+        format!("{at} · {GONE}")
+    } else {
+        at
+    }
+}
+
+/// The lines a comment was on, when they are not there any more to be seen.
+fn were(c: &Comment) -> Option<Div> {
+    c.gone.then(|| {
+        let mut lines: Vec<String> = c
+            .quote
+            .iter()
+            .take(4)
+            .map(|l| layout_line(l, &[]).0.into())
+            .collect();
+        if c.quote.len() > 4 {
+            lines.push("…".into());
+        }
+        div()
+            .px(px(6.))
+            .py(px(3.))
+            .bg(panel())
+            .font_family(FONT_MONO)
+            .text_size(px(SIZE))
+            .text_color(muted())
+            .children(lines)
+    })
 }
 
 /// The room a comment stands in, between the lines.
