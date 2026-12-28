@@ -90,6 +90,16 @@ pub fn compacting(items: &Items, view: Option<&str>) -> Option<i64> {
     since
 }
 
+/// Whether a row written at `since` or after says that a compaction ended, done or failed.
+pub fn compaction_ended(items: &Items, view: Option<&str>, since: i64) -> bool {
+    items.view(view).any(|e| {
+        let text = &items.shown(e).text;
+        e.item.kind == ItemKind::Event
+            && e.item.ts >= since
+            && (text.starts_with("Conversation compacted") || text.starts_with("Compaction failed"))
+    })
+}
+
 /// `42s`, `5m 42s`, `1h 3m`.
 pub(super) fn elapsed(secs: i64) -> String {
     let s = secs.max(0);
@@ -216,6 +226,29 @@ mod tests {
             line(&w, 10_000 + 342_000),
             "· Writing… (5m 42s · ↓ 1.5k tokens)"
         );
+    }
+
+    #[test]
+    fn a_typed_compact_ends_with_a_row_that_says_done_or_failed() {
+        let ended = |kind: ItemKind, text: &str, ts: i64| {
+            let it = items(vec![item(1, kind, ItemStatus::Completed, text, ts)]);
+            compaction_ended(&it, None, 2_000)
+        };
+        let failed = "Compaction failed: Nothing to compact";
+        assert!(ended(ItemKind::Event, failed, 3_000));
+        assert!(ended(
+            ItemKind::Event,
+            "Conversation compacted, 520k to 36k",
+            3_000
+        ));
+        // the end of an earlier one, somebody's words, and the start
+        assert!(!ended(ItemKind::Event, failed, 1_000));
+        assert!(!ended(ItemKind::AssistantMessage, failed, 3_000));
+        assert!(!ended(
+            ItemKind::Event,
+            "Compacting the conversation…",
+            3_000
+        ));
     }
 
     #[test]

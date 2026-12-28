@@ -852,13 +852,7 @@ impl Transcript {
             .net
             .as_ref()
             .and_then(|n| n.read(cx).model.compacting.get(&sid).copied())?;
-        let ended = self.items.view(self.view.as_deref()).any(|e| {
-            let text = &self.items.shown(e).text;
-            e.item.kind == ItemKind::Event
-                && e.item.ts >= marked
-                && (text.starts_with("Conversation compacted")
-                    || text.starts_with("Compaction failed"))
-        });
+        let ended = working::compaction_ended(&self.items, self.view.as_deref(), marked);
         (!ended).then_some(marked)
     }
 
