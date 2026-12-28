@@ -1,5 +1,6 @@
 // The notes' pages over a made-up box: what is typed, ticked, deleted, and what comes from another
 // device while a finger is on the keys.
+import 'dart:async';
 import 'dart:io';
 
 import 'package:femme_mobile/state/notes/notes.dart';
@@ -7,10 +8,14 @@ import 'package:femme_mobile/state/prefs.dart';
 import 'package:femme_mobile/ui/chat.dart';
 import 'package:femme_mobile/ui/femme.dart';
 import 'package:femme_mobile/ui/notes/editor.dart';
+import 'package:femme_mobile/ui/notes/note_page.dart';
 import 'package:femme_mobile/ui/notes/notes_page.dart';
 import 'package:femme_mobile/ui/theme.dart';
 import 'package:flutter/cupertino.dart';
+
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:flutter/services.dart' show UndoDirection, UndoManager;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -319,6 +324,73 @@ void main() {
     expect(s.text, 'To\nphone', reason: 'nothing to take back');
   }, box: () => one('T'));
 
+  run('the phone’s own undo is the note’s, and never goes into other words', (
+    s,
+  ) async {
+    await s.tap('note-n1');
+    await s.t.tap(find.byType(NoteField));
+    await s.wait();
+    await s.select(1);
+    await s.type('ea');
+    await s.wait();
+    s.box.put('n1', chat, 'Tea\nphone');
+    await s.wait(2100);
+    expect(s.text, 'Tea\nphone');
+    void shake() => UndoManager.client!.handlePlatformUndo(UndoDirection.undo);
+    void key() => Actions.maybeInvoke(
+      s.t.element(find.byType(EditableText)),
+      const UndoTextIntent(SelectionChangedCause.keyboard),
+    );
+    for (final undo in [shake, key]) {
+      undo();
+      await s.wait();
+      expect([s.text, s.box.texts.single], everyElement('Tea\nphone'));
+    }
+    // what was typed since goes back, and only that
+    await s.type('!');
+    for (final undo in [shake, shake, key]) {
+      undo();
+      await s.wait();
+      expect([s.text, s.box.texts.single], everyElement('Tea\nphone'));
+    }
+    final field = s.t.widget<EditableText>(find.byType(EditableText));
+    expect(field.smartDashesType, SmartDashesType.disabled);
+    expect(field.smartQuotesType, SmartQuotesType.disabled);
+    await s.tap('note-away');
+    expect(UndoManager.client, isNull);
+  }, box: () => one('T'));
+
+  run('deleted elsewhere while something lies over it: only the note goes', (
+    s,
+  ) async {
+    await s.tap('note-n1');
+    final nav = s.t.state<NavigatorState>(find.byType(Navigator).first);
+    unawaited(
+      nav.push(CupertinoPageRoute<void>(builder: (_) => const Text('above'))),
+    );
+    await s.wait(1200);
+    s.box.mark('n1', true);
+    await s.wait(1200);
+    expect(find.text('above'), findsOneWidget);
+    nav.pop();
+    await s.wait(1200);
+    expect(find.byType(NotePage, skipOffstage: false), findsNothing);
+    expect(find.byType(NotesPage), findsOneWidget);
+  }, box: () => one('Lisbon'));
+
+  run('a last word of the keyboard does not bring a deleted note back', (
+    s,
+  ) async {
+    await s.tap('note-n1');
+    await s.t.tap(find.byType(NoteField));
+    await s.wait();
+    final c = s.t.widget<NoteField>(find.byType(NoteField)).controller;
+    await s.t.tap(find.byKey(const ValueKey('note-delete')));
+    c.text = 'Lisbon.';
+    await s.wait(1200);
+    expect(s.box.texts, isEmpty);
+  }, box: () => one('Lisbon'));
+
   run('a long text is pasted whole', (s) async {
     final long = List.generate(3000, (i) => 'satır $i ğüşıöç').join('\n');
     await s.tap('notes-first');
@@ -452,10 +524,11 @@ void main() {
   run('a phone that gives no place says so', (s) async {
     final notes = Notes(s.box);
     addTearDown(notes.dispose);
-    notes.typed(Notes.newId(), to: chat, text: 'T');
-    expect(notes.notKept, isNotNull);
+    final id = Notes.newId();
+    notes.typed(id, to: chat, text: 'T');
+    expect(notes.notKept(id), isNotNull);
     await s.wait();
-    expect((s.box.texts.single, notes.notKept), ('T', null));
+    expect((s.box.texts.single, notes.notKept(id)), ('T', null));
   });
 
   run(
@@ -474,6 +547,22 @@ void main() {
     wide: 320,
     text: 2,
     box: () => one('A rather long title for a note\n- [ ] a\n  - [x] b'),
+  );
+
+  run(
+    'large text: the manager’s name is not cut',
+    (s) async {
+      final head = find.text('Manager · Boat club');
+      final p = s.t.renderObject<RenderParagraph>(
+        find.descendant(of: head, matching: find.byType(RichText)),
+      );
+      expect(p.didExceedMaxLines, isFalse);
+    },
+    wide: 320,
+    text: 2,
+    box: () =>
+        NotesBox(manager: 'org:desk', names: {'org:desk': 'Boat club'})
+          ..put('n2', 'org:desk', 'Plan'),
   );
 
   Widget chatPage(Notes _) => ChatScreen(sid: chatId(1));

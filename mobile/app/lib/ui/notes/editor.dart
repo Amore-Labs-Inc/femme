@@ -8,6 +8,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 
 import '../../state/notes/edit.dart';
 import '../../state/notes/text.dart';
@@ -48,7 +49,7 @@ class NoteField extends StatefulWidget {
   State<NoteField> createState() => _NoteFieldState();
 }
 
-class _NoteFieldState extends State<NoteField> {
+class _NoteFieldState extends State<NoteField> with UndoManagerClient {
   final _field = GlobalKey();
   late bool _empty = widget.controller.text.isEmpty;
 
@@ -56,6 +57,49 @@ class _NoteFieldState extends State<NoteField> {
   void initState() {
     super.initState();
     widget.controller.addListener(_changed);
+    // after the field's own listener, which makes itself the one the phone's undo speaks to
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      widget.focus.addListener(_onFocus);
+      _onFocus();
+    });
+  }
+
+  // The phone's own undo (a shake, three fingers, a key) is the note's way back too. The field
+  // keeps steps of its own, and those go back over another device's words.
+  bool _toldUndo = false;
+
+  void _onFocus() {
+    if (widget.focus.hasFocus) {
+      UndoManager.client = this;
+      _tellUndo();
+    } else if (UndoManager.client == this) {
+      UndoManager.client = null;
+    }
+  }
+
+  void _tellUndo() {
+    if (UndoManager.client != this) return;
+    _toldUndo = canUndo;
+    UndoManager.setUndoState(canUndo: canUndo);
+  }
+
+  @override
+  bool get canUndo => widget.controller.canUndo;
+  @override
+  bool get canRedo => false;
+  @override
+  void undo() {
+    widget.controller.undo();
+    // told anew each time: the phone takes its step for used
+    _tellUndo();
+  }
+
+  @override
+  void redo() {}
+  @override
+  void handlePlatformUndo(UndoDirection direction) {
+    if (direction == UndoDirection.undo) undo();
   }
 
   @override
@@ -70,12 +114,15 @@ class _NoteFieldState extends State<NoteField> {
   @override
   void dispose() {
     widget.controller.removeListener(_changed);
+    widget.focus.removeListener(_onFocus);
+    if (UndoManager.client == this) UndoManager.client = null;
     super.dispose();
   }
 
   void _changed() {
     final empty = widget.controller.text.isEmpty;
     if (empty != _empty) setState(() => _empty = empty);
+    if (canUndo != _toldUndo) _tellUndo();
   }
 
   void _tick(int line) {
@@ -115,43 +162,52 @@ class _NoteFieldState extends State<NoteField> {
       onTick: _tick,
       reads: () => !widget.focus.hasFocus,
     );
-    return TextFieldTapRegion(
-      child: Stack(
-        children: [
-          CupertinoTextField(
-            key: _field,
-            controller: widget.controller,
-            focusNode: widget.focus,
-            autofocus: widget.autofocus,
-            inputFormatters: [widget.controller.formatter],
-            decoration: null,
-            maxLines: null,
-            keyboardType: TextInputType.multiline,
-            textCapitalization: TextCapitalization.sentences,
-            scrollPhysics: const NeverScrollableScrollPhysics(),
-            padding: EdgeInsets.fromLTRB(g.column, 10, 18, 24),
-            // the first letter is a title's: the cursor waits for it at that size
-            style: _empty
-                ? noteTitle
-                : const TextStyle(fontSize: noteSize, height: noteLine),
-            // each line is as high as what stands in it: a title, a tick
-            strutStyle: StrutStyle.disabled,
-            placeholder: widget.hint,
-            placeholderStyle: noteTitle.copyWith(color: muted),
-          ),
-          Positioned.fill(
-            child: GestureDetector(
-              // only the ticks take a finger: the rest is the field's
-              onTapUp: (d) {
-                final i = ticks.lineOf(d.localPosition);
-                if (i != null) return _tick(i);
-                final url = ticks.linkAt(d.localPosition);
-                if (url != null) widget.onLink(url);
-              },
-              child: CustomPaint(painter: ticks),
+    return Actions(
+      actions: {
+        UndoTextIntent: CallbackAction<UndoTextIntent>(onInvoke: (_) => undo()),
+        RedoTextIntent: CallbackAction<RedoTextIntent>(onInvoke: (_) => null),
+      },
+      child: TextFieldTapRegion(
+        child: Stack(
+          children: [
+            CupertinoTextField(
+              key: _field,
+              controller: widget.controller,
+              focusNode: widget.focus,
+              autofocus: widget.autofocus,
+              inputFormatters: [widget.controller.formatter],
+              decoration: null,
+              maxLines: null,
+              keyboardType: TextInputType.multiline,
+              // `--` and "x" stay what they are: notes hold commands too
+              smartDashesType: SmartDashesType.disabled,
+              smartQuotesType: SmartQuotesType.disabled,
+              textCapitalization: TextCapitalization.sentences,
+              scrollPhysics: const NeverScrollableScrollPhysics(),
+              padding: EdgeInsets.fromLTRB(g.column, 10, 18, 24),
+              // the first letter is a title's: the cursor waits for it at that size
+              style: _empty
+                  ? noteTitle
+                  : const TextStyle(fontSize: noteSize, height: noteLine),
+              // each line is as high as what stands in it: a title, a tick
+              strutStyle: StrutStyle.disabled,
+              placeholder: widget.hint,
+              placeholderStyle: noteTitle.copyWith(color: muted),
             ),
-          ),
-        ],
+            Positioned.fill(
+              child: GestureDetector(
+                // only the ticks take a finger: the rest is the field's
+                onTapUp: (d) {
+                  final i = ticks.lineOf(d.localPosition);
+                  if (i != null) return _tick(i);
+                  final url = ticks.linkAt(d.localPosition);
+                  if (url != null) widget.onLink(url);
+                },
+                child: CustomPaint(painter: ticks),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

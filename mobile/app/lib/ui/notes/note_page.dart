@@ -70,6 +70,7 @@ class _NotePageState extends State<NotePage> {
   /// The rev of the note whose words are on show. A higher one that is known has more to show:
   /// it came while a word was being composed, or while something typed was not sent yet.
   int _rev = 0;
+  late int _era = _notes.era;
 
   /// Why the text is not here.
   String? _trouble;
@@ -117,7 +118,20 @@ class _NotePageState extends State<NotePage> {
 
   void _redraw() => setState(() {});
 
+  /// Another database at the box: its revs start anew, and nothing it says is older than what is
+  /// on show. What was typed over is merged there.
+  void _meet() {
+    if (_era == _notes.era) return;
+    _era = _notes.era;
+    _rev = 0;
+    final base = _base;
+    if (base != null) _base = NoteBase(base.text, 0);
+  }
+
   void _changed() {
+    // a last word of the keyboard to a page that goes: it would take the note out of the bin
+    if (_done) return;
+    _meet();
     final c = _text!;
     if (c.text != _told) {
       _told = c.text;
@@ -145,6 +159,7 @@ class _NotePageState extends State<NotePage> {
     final c = _text;
     if (!mounted || c == null || _done) return;
     if (_notes.draft(widget.id) != null) return;
+    _meet();
     // an answer that a save has overtaken
     if (n.rev < _rev) return;
     if (n.isDeleted) {
@@ -167,7 +182,11 @@ class _NotePageState extends State<NotePage> {
 
   void _leave() {
     _done = true;
-    Navigator.of(context).maybePop();
+    final route = ModalRoute.of(context);
+    if (route == null) return;
+    // the chat it is of may lie over it: that stays
+    final nav = Navigator.of(context);
+    route.isCurrent ? nav.pop() : nav.removeRoute(route);
   }
 
   void _bin() {
@@ -359,7 +378,7 @@ class _NotePageState extends State<NotePage> {
   /// What is not as it should be with the note's saving, in a line. Nothing while all is well.
   Widget? _state(BuildContext context) {
     final d = _notes.draft(widget.id);
-    final kept = _notes.notKept;
+    final kept = _notes.notKept(widget.id);
     final (words, bad) = kept != null
         ? (
             'Not kept on this phone: $kept. Copy the text before you leave.',

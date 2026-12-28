@@ -151,7 +151,8 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// Why a letter could not be written to the phone itself.
-  String? notKept;
+  String? notKept(String id) => _notKept[id];
+  final _notKept = <String, String>{};
 
   /// How many notes have words the box does not have yet.
   int get unsent => _out.drafts.where((d) => !d.value.bin).length;
@@ -307,14 +308,16 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
 
   void _keep(String id, {bool sync = false}) {
     if (_dir == null) {
-      notKept = _out[id] == null ? null : 'it gives the app no place';
+      _out[id] == null
+          ? _notKept.remove(id)
+          : _notKept[id] = 'it gives the app no place';
       return;
     }
     try {
       _out.keep(id, sync: sync);
-      notKept = null;
+      _notKept.remove(id);
     } on FileSystemException catch (e) {
-      notKept = e.osError?.message ?? e.message;
+      _notKept[id] = e.osError?.message ?? e.message;
       debugPrint('femme notes: a letter is not on the phone: ${e.message}');
     }
   }
@@ -395,7 +398,8 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
   /// Told when the box has all that was typed into a note, or somebody else changed it.
   final _open = <String, void Function(Note)>{};
 
-  void _settled(String id, Note note) => _open[id]?.call(note);
+  /// The page hears the newest there is, not an answer that something overtook.
+  void _settled(String id, Note note) => _open[id]?.call(_notes[id] ?? note);
 
   /// A page has [id] on show: [on] is told each time the box has it anew. Null: no more.
   void show(String id, void Function(Note)? on) {
@@ -508,6 +512,11 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
     notice = null;
     try {
       _put(await askNote(_link, restoreNote(id)));
+      // the words the box did not take are still here
+      if (_out.isGivenUp(id)) {
+        _out.spare(id);
+        _keep(id);
+      }
       return true;
     } on NoteTrouble catch (e) {
       notice = 'not brought back: ${e.why}';
@@ -526,7 +535,8 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
     final old = _now().millisecondsSinceEpoch - _listed.inMilliseconds;
     return [
       for (final n in _notes.values)
-        if ((n.deleted ?? 0) > old && _out[n.id] == null)
+        if ((n.deleted ?? 0) > old &&
+            (_out[n.id] == null || _out.isGivenUp(n.id)))
           if (_saidOf(n.id, n.body) case final said when said.title.isNotEmpty)
             NoteHead(id: n.id, scope: n.scope, said: said, at: n.deleted!),
     ]..sort((a, b) => b.at.compareTo(a.at));
@@ -588,7 +598,11 @@ class Notes extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  /// Goes up when the revs start anew: the box has another database, or it is another box.
+  int era = 0;
+
   void _dropCopy() {
+    era++;
     _forgetCopy();
     _saving?.cancel();
     _saving = null;

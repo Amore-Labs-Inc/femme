@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:femme_mobile/state/notes/notes.dart';
@@ -407,9 +408,7 @@ void main() {
     expect(titles(n.deleted), unorderedEquals(['Süt al', 'New']));
   });
 
-  run('emptied, what was there before the last letters counts, not a slip', (
-    t,
-  ) async {
+  run('emptied, the longest it said since the last save counts', (t) async {
     final b = NotesBox()..isOnline = false;
     final n = start(b);
     n
@@ -420,7 +419,71 @@ void main() {
     n.bin(id(1));
     b.isOnline = true;
     await wait(t);
-    expect(b.text(id(1)), 'Milk');
+    expect(b.text(id(1)), 'a long wrong text, pasted');
+  });
+
+  run('emptied while a save is on its way: it goes with what was sent', (
+    t,
+  ) async {
+    final b = NotesBox()..put(id(1), 'chat:a', 'Old');
+    final n = start(b);
+    await wait(t);
+    final base = NoteBase.of(n[id(1)]!);
+    b.slow = Completer();
+    n.typed(id(1), to: 'chat:a', base: base, text: 'Old and longer');
+    await wait(t);
+    n.typed(id(1), to: 'chat:a', base: base, text: '');
+    b.slow!.complete();
+    b.slow = null;
+    await wait(t);
+    n.bin(id(1), base: base);
+    await wait(t);
+    expect([b.texts, b.text(id(1))], [<String>[], 'Old and longer']);
+    expect(b.merges, 0);
+  });
+
+  run('through the saved text to nothing: what was added is kept', (t) async {
+    final b = NotesBox()..put(id(1), 'chat:a', 'Old');
+    final n = start(b);
+    await wait(t);
+    final base = NoteBase.of(n[id(1)]!);
+    n.typed(id(1), to: 'chat:a', base: base, text: 'Old and new');
+    hold(n, 1, 'Old and new', base: base);
+    n.bin(id(1), base: base);
+    await wait(t);
+    expect(b.text(id(1)), 'Old and new');
+  });
+
+  run('a tick alone is no letter', (t) async {
+    final b = NotesBox()..isOnline = false;
+    final n = start(b);
+    n
+      ..typed(id(1), to: 'chat:a', text: '- [ ] ab')
+      ..typed(id(1), to: 'chat:a', text: '')
+      ..bin(id(1));
+    expect([n.unsent, n.gone], [0, null]);
+  });
+
+  run('a refused note that was deleted is listed, and comes back whole', (
+    t,
+  ) async {
+    final b = NotesBox()..put(id(1), 'chat:a', 'old');
+    b.most = 3;
+    final n = start(b);
+    await wait(t);
+    n.typed(id(1), to: 'chat:a', base: NoteBase.of(n[id(1)]!), text: 'older');
+    await wait(t);
+    n.bin(id(1));
+    await wait(t);
+    expect(titles(n.deleted), ['old']);
+    expect(await n.bringBack(id(1)), isTrue);
+    expect(
+      [titles(n.all()), n.deleted],
+      [
+        ['older'],
+        isEmpty,
+      ],
+    );
   });
 
   run('a new note of two letters goes without a trace when it is emptied', (
@@ -522,7 +585,7 @@ void main() {
     // a file where the folder should be
     File('${dir.path}/unsent').writeAsStringSync('');
     n.typed(id(1), to: 'chat:a', text: 'T');
-    expect(n.notKept, isNotNull);
+    expect(n.notKept(id(1)), isNotNull);
     await wait(t);
     expect(b.texts, ['T'], reason: 'it is sent all the same');
     File('${dir.path}/unsent').deleteSync();

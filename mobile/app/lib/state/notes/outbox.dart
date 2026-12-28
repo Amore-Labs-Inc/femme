@@ -13,6 +13,7 @@ import 'package:flutter/widgets.dart'
     show StringCharacters, debugPrint, immutable;
 
 import 'api.dart';
+import 'text.dart';
 
 /// The text a note was typed over, and its rev.
 @immutable
@@ -63,10 +64,13 @@ class NoteDraft {
   /// it waits until it is left, and then goes with them.
   String? words;
 
-  /// What it said before letters were last taken away from it, one after the other or at once.
+  /// The longest it said since the last save.
   String _full;
 
-  /// The most letters it has had here, as they are seen: an emoji of several parts is one.
+  /// The same since the text that is on its way was sent: with its answer that is the last save.
+  String _fullSince = '';
+
+  /// The most letters it has had here; past two it is not counted on.
   int _most = 0;
 
   /// Deleted here: once the box has the text, so that it can be brought back, the note goes.
@@ -102,17 +106,25 @@ class NoteDraft {
   }
 
   /// What it says now. Emptied with one key held down, the text shrinks with every step: what is
-  /// kept is not the last letter but what stood there before, or what the box has if that is more.
+  /// kept is not the last letter but the longest it said since the last save, what is on its way
+  /// among it, or what the box has if that is more.
   void _say(String now) {
     if (!_blank(now)) {
       words = null;
-      if (now.length >= text.length) _full = now;
+      _full = _longer(_full, now);
+      _fullSince = _longer(_fullSince, now);
     } else if (!_blank(text)) {
-      final had = base?.text ?? '';
-      words = had.length > _full.length ? had : _full;
+      words = _longer(_full, base?.text ?? '');
     }
-    _most = math.max(_most, now.trim().characters.length);
+    if (_most <= 2) _most = math.max(_most, _letters(now));
     text = now;
+  }
+
+  /// The box has what was sent, and it was typed on since.
+  void _typedOver(NoteBase now) {
+    base = now;
+    _full = _longer(now.text, _fullSince);
+    if (_emptied) words = _full;
   }
 
   Map<String, Object?> toJson() => {
@@ -156,6 +168,12 @@ class NoteDraft {
 }
 
 bool _blank(String text) => text.trim().isEmpty;
+
+String _longer(String a, String b) => b.length > a.length ? b : a;
+
+/// How many letters it has as they are seen, the marks aside: an emoji of several parts is one.
+int _letters(String text) =>
+    linesOf(text).fold(0, (n, l) => n + plainWords(text, l).characters.length);
 
 /// What is on its way: a text, or (null) a look at what the box has after a call without answer.
 class _Sent {
@@ -221,6 +239,10 @@ class NoteOutbox {
   final Directory? dir;
   final _drafts = <String, NoteDraft>{};
 
+  /// Of notes that say what the box has again: the longest they said since that was saved. One key
+  /// held down goes through that text on its way to nothing.
+  final _said = <String, (NoteBase, String)>{};
+
   /// How many files of this start did not read; they stay in [dir].
   int bad = 0;
 
@@ -257,10 +279,12 @@ class NoteOutbox {
     required String text,
     int at = 0,
   }) {
-    final d = _drafts.putIfAbsent(
-      id,
-      () => NoteDraft(to: to, box: box, base: base),
-    );
+    final d = _drafts.putIfAbsent(id, () {
+      final d = NoteDraft(to: to, box: box, base: base);
+      final said = _said.remove(id);
+      if (said != null && said.$1 == base) d._full = said.$2;
+      return d;
+    });
     d
       ..bin = false
       .._say(text)
@@ -272,7 +296,10 @@ class NoteOutbox {
         // a note nobody wrote anything in is none
         ? _blank(text)
         : d.base!.text == text;
-    if (settled && same && !d._emptied) _drafts.remove(id);
+    if (settled && same && !d._emptied) {
+      _drafts.remove(id);
+      if (base != null && d._full != base.text) _said[id] = (base, d._full);
+    }
   }
 
   /// Drops [id] if it was emptied and there is nothing in it to keep.
@@ -320,7 +347,9 @@ class NoteOutbox {
       return readNote(id);
     }
     if (d.tried.lastOrNull != d.text) d.tried.add(d.text);
-    d._sending = _Sent(d.text);
+    d
+      .._sending = _Sent(d.text)
+      .._fullSince = d.text;
     return base == null
         ? makeNote(id, d.to, d.text)
         : saveNote(id, d.text, base.text, base.rev);
@@ -367,7 +396,7 @@ class NoteOutbox {
       // The user typed on. What was sent is what they typed over; with somebody else's words
       // merged into it at the box, the old rev has the next save merged too.
       final old = d.base?.rev ?? 0;
-      d.base = NoteBase(text, note.body == text ? note.rev : old);
+      d._typedOver(NoteBase(text, note.body == text ? note.rev : old));
     } else if (text != null && !known) {
       // making it found it there: from a try whose answer was lost, and changed since
       d.base = NoteBase(d.tried.firstOrNull ?? '', 0);
