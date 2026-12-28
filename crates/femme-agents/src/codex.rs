@@ -288,7 +288,9 @@ pub struct CodexDriver {
     turn_id: Option<String>,
     last_turn: Option<String>,
     turn_running: bool,
-    turn_start_inflight: bool,
+    /// How many `turn/start` went out since a turn began or answered: two when a steer came before the
+    /// turn was known.
+    starting_turns: u32,
     /// A typed `/compact` whose turn has not begun: Codex says no user message for it.
     compact_typed: Option<String>,
     /// Tokens the conversation held at the last call, and what Codex says is left of it while it
@@ -377,7 +379,7 @@ impl CodexDriver {
     }
 
     fn busy(&self) -> bool {
-        self.turn_running || self.turn_start_inflight || self.turn_id.is_some()
+        self.turn_running || self.starting_turns > 0 || self.turn_id.is_some()
     }
 
     /// Whether a notification's `threadId` is this session's thread (or cannot be told).
@@ -399,7 +401,7 @@ impl CodexDriver {
     fn start_turn(&mut self, thread: &str, h: HeldPrompt, out: &mut Out) {
         // Codex's own terminal knows the command; as a prompt it is text for the model
         if is_compact(&h.text) {
-            self.turn_start_inflight = true;
+            self.starting_turns += 1;
             self.compact_typed = Some(h.text.clone());
             let (model, held) = (None, Some(h));
             let p = json!({ "threadId": thread });
@@ -417,7 +419,7 @@ impl CodexDriver {
         if let Some(m) = &model {
             p["model"] = json!(m);
         }
-        self.turn_start_inflight = true;
+        self.starting_turns += 1;
         let held = Some(h);
         self.send(
             out,
@@ -629,9 +631,10 @@ impl CodexDriver {
                     ev,
                 ),
                 Some(Pending::TurnStart { held, .. }) => {
-                    self.turn_start_inflight = false;
+                    // a second one may be on its way still, and with it what the stop is meant for
+                    self.starting_turns = self.starting_turns.saturating_sub(1);
                     self.compact_typed = None;
-                    if !self.turn_running {
+                    if !self.turn_running && self.starting_turns == 0 {
                         self.stop = Stop::None;
                         self.running = None;
                     }
@@ -685,7 +688,7 @@ impl CodexDriver {
             Some(Pending::Account) => {}
             Some(Pending::TurnStart { model, .. }) => {
                 // the answer to a `/compact` names no turn: its `turn/started` comes right after
-                self.turn_start_inflight = self.compact_typed.is_some();
+                self.starting_turns = u32::from(self.compact_typed.is_some());
                 if let Some(m) = model {
                     ev.push(AgentEvent::ModelChanged(m));
                 }
@@ -1161,7 +1164,7 @@ impl CodexDriver {
                     self.thread_id = p["threadId"].as_str().map(str::to_owned);
                 }
                 self.turn_running = true;
-                self.turn_start_inflight = false;
+                self.starting_turns = 0;
                 // seen while the daemon was away: its chat had decided about the turn before
                 self.parked = None;
                 self.limited = false;
@@ -1442,7 +1445,7 @@ impl Driver for CodexDriver {
             // but the turn of a `/compact` takes nothing: it is held for after it
             PromptHow::Steer
                 if ready
-                    && self.turn_start_inflight
+                    && self.starting_turns > 0
                     && self.compact_typed.is_none()
                     && !self.stop.holds() =>
             {
@@ -1706,7 +1709,7 @@ impl Driver for CodexDriver {
         set_status(&mut self.status, AgentStatus::Idle, &mut ev);
         self.off.turn_end();
         self.turn_running = false;
-        self.turn_start_inflight = false;
+        self.starting_turns = 0;
         self.turn_id = None;
         self.handshake = false;
         self.stop = Stop::None;

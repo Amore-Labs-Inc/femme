@@ -712,3 +712,31 @@ fn a_chat_with_a_message_that_waits_a_moment_is_not_idle() {
         }
     }
 }
+
+/// Two messages are on their way to Codex and one is refused: the stop is still for the other.
+#[test]
+fn a_refused_message_does_not_take_the_stop_of_the_one_beside_it() {
+    let mut r = Rig::new(Codex);
+    r.says("A", Queue);
+    r.says("B", Steer);
+    assert_eq!(r.sent(), ["A", "B"]);
+    r.stop();
+    let before = r.stops();
+    r.refuses();
+    r.line(json!({"method":"turn/started","params":{"threadId":"th","turn":{"id":"t1"}}}));
+    assert_eq!(r.stops(), before + 1, "A runs on");
+}
+
+/// message refused after it leaves the chat free for the next.
+#[test]
+fn an_answer_that_never_came_does_not_hold_the_chat_up() {
+    let mut r = Rig::new(Codex);
+    r.says("A", Queue);
+    r.line(json!({"method":"turn/started","params":{"threadId":"th","turn":{"id":"t1"}}}));
+    r.turns = 1;
+    r.says("B", Queue);
+    r.ends();
+    r.refuses();
+    r.says("C", Queue);
+    assert_eq!(r.sent(), ["A", "B", "C"]);
+}
