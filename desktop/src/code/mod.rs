@@ -9,9 +9,11 @@
 //! * [`versions`]: the versions of a file to step back to.
 //! * [`panel`]: the state; [`view`] and [`rows`]: how it is drawn.
 
+pub(crate) mod comments;
 pub(crate) mod diff;
 pub(crate) mod model;
 pub(crate) mod text;
+pub(crate) mod versions;
 pub(crate) mod wire;
 pub(crate) mod words;
 
