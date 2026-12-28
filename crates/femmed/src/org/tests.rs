@@ -331,6 +331,23 @@ fn every_seat_has_the_hook_that_refuses_what_a_manager_may_not_use() {
 }
 
 #[test]
+fn a_seats_folder_is_told_from_a_place_to_work_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut org = Org::load(dir.path(), dir.path());
+    org.root = dir.path().join("org");
+    let people = org.read(|st| st.people.clone());
+    let p = &people[0];
+    furnish(&org, p, &p.seats[0], &people).unwrap();
+    let seat = org.root.join(&p.id).join(&p.seats[0].key);
+    std::fs::create_dir_all(org.root.join("work/repo")).unwrap();
+    std::fs::create_dir_all(dir.path().join("repo")).unwrap();
+    assert!(seat_in(&org.root, &seat) && seat_in(&org.root, &seat.join(".claude")));
+    for free in ["org", "org/work", "org/work/repo", "repo"] {
+        assert!(!seat_in(&org.root, &dir.path().join(free)), "{free}");
+    }
+}
+
+#[test]
 fn files_are_uploads_or_paths() {
     let hex = "0f".repeat(32);
     let v = json!({"files": ["/tmp/a.png", {"name": "b.png", "blob": hex}]});

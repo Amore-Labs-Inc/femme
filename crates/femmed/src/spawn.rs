@@ -87,7 +87,7 @@ pub async fn spawn(
         .map_err(|e| anyhow::anyhow!(e))?;
     let cwd = match cwd {
         Some(c) => c,
-        None => std::env::current_dir()?.to_string_lossy().into_owned(),
+        None => here(std::env::current_dir()?, crate::org::is_a_seat)?,
     };
     let srv = crate::mcp::connect("femmed spawn").await?;
     let client = &srv.client;
@@ -124,6 +124,19 @@ pub async fn spawn(
         });
     }
     Ok(out.join("\n"))
+}
+
+/// The folder a chat starts in when none is named: this one, unless it is a manager's own, where the
+/// worker would read that it is a manager and may not edit.
+fn here(
+    cwd: std::path::PathBuf,
+    is_a_seat: fn(&std::path::Path) -> bool,
+) -> anyhow::Result<String> {
+    anyhow::ensure!(
+        !is_a_seat(&cwd),
+        "this is a manager's own folder: say where the worker works with --cwd <folder>"
+    );
+    Ok(cwd.to_string_lossy().into_owned())
 }
 
 /// What a spawned chat is told under its task: the chat that started it, and the commands that
@@ -314,6 +327,15 @@ mod tests {
         );
         assert!(signed("ab12cd", None, "hi").starts_with("[from FEMME chat ab12cd; answer"));
         assert!(spawned_note("cnjnwr").contains("femmed send cnjnwr"));
+    }
+
+    #[test]
+    fn a_worker_does_not_start_in_a_managers_folder_unasked() {
+        assert_eq!(here("/repo".into(), |_| false).unwrap(), "/repo");
+        let no = here("/org/desk/opus".into(), |_| true)
+            .unwrap_err()
+            .to_string();
+        assert!(no.contains("--cwd") && !no.contains('\n'), "{no}");
     }
 
     #[test]

@@ -314,6 +314,23 @@ fn root(home: &Path) -> PathBuf {
     std::env::var_os("FEMME_ORG").map_or_else(|| home.join("org"), PathBuf::from)
 }
 
+/// Whether `cwd` is a manager's own folder. A chat started there reads the manager's instructions
+/// and rules as its own.
+pub(crate) fn is_a_seat(cwd: &Path) -> bool {
+    std::env::var_os("HOME").is_some_and(|h| seat_in(&root(Path::new(&h)), cwd))
+}
+
+/// The same under `root`: `<person>/<seat>`, where the person has a notebook.
+fn seat_in(root: &Path, cwd: &Path) -> bool {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_owned());
+    let (root, cwd) = (real(root), real(cwd));
+    let mut parts = cwd.strip_prefix(&root).into_iter().flatten();
+    match (parts.next(), parts.next()) {
+        (Some(person), Some(_)) => root.join(person).join("NOTEBOOK.md").exists(),
+        _ => false,
+    }
+}
+
 fn save(path: &Path, st: &State) -> std::io::Result<()> {
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_vec_pretty(st)?)?;

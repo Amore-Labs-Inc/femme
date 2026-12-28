@@ -28,6 +28,8 @@ an ordinary chat on one model) and a notebook of what the user wants. Every othe
   (`.claude/settings.json`, `.qwen/settings.json` and `.agents/hooks.json` in its folder); on the
   other harnesses its instructions say so. The shell stays open on all of them. On Antigravity it
   is a list of what a manager keeps; any other tool is refused with the reason.
+- `femmed spawn` in a manager's own folder needs `--cwd`: a worker started there would read that it
+  is a manager.
 - Qwen asks the user before it runs a command. A manager on Qwen may run the ones its job is made of
   without asking (`femmed org`, `chats`, `read`, `send`, `spawn`, `wait`); the rest still ask.
   Qwen's automatic memory is off for a manager: it is one memory for all Qwen chats, and a manager

@@ -110,7 +110,7 @@ pub enum Command {
         /// Default: each harness's own.
         #[arg(long, value_parser = NonEmptyStringValueParser::new())]
         effort: Option<String>,
-        /// The directory the chats start in (default: here).
+        /// The directory the chats start in (default: here; a manager's own folder needs it named).
         #[arg(long, value_parser = NonEmptyStringValueParser::new())]
         cwd: Option<String>,
         /// What each chat is asked: its first message.
