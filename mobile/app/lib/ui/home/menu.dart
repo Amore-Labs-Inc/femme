@@ -76,8 +76,10 @@ class _MenuPanelState extends State<MenuPanel> {
     final f = Femme.of(context);
     final org = f.org?.org;
     final ink = FemmeColors.inkC.resolveFrom(context);
-    final muted = FemmeColors.mutedC.resolveFrom(context);
-    final paper = FemmeColors.paperC.resolveFrom(context);
+    // the menu is the desk drawn out: names in ink, their quiet words in the desk's own quiet
+    // colour, the search field a piece of paper on it
+    final muted = FemmeColors.onDeskC.resolveFrom(context);
+    final paper = FemmeColors.deskC.resolveFrom(context);
     final q = _search.text.trim().toLowerCase();
     bool has(String t) => q.isEmpty || t.toLowerCase().contains(q);
 
@@ -227,7 +229,11 @@ class _MenuPanelState extends State<MenuPanel> {
                     controller: _search,
                     placeholder: 'Search',
                     borderRadius: BorderRadius.circular(22),
-                    backgroundColor: FemmeColors.panelC.resolveFrom(context),
+                    backgroundColor: FemmeColors.paperC.resolveFrom(context),
+                    placeholderStyle: TextStyle(
+                      color: FemmeColors.mutedC.resolveFrom(context),
+                    ),
+                    itemColor: FemmeColors.mutedC,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 12,
                       vertical: 11,
