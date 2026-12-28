@@ -64,6 +64,15 @@ snap '40 hours ago'; run; check "a deleted policy shows by its old copies" "$(ha
 echo '{"Policies":[{"PolicyId":"p-1","Description":"femme nightly"}]}' >"$T/policies"
 snap '1 hour ago'; policy ENABLED '30 days ago'; run
 
+n=$(sent); touch "$T/away"; for _ in $(seq 70); do date -Is; done >"$T/state/backup-skips"
+run; check "71 looks without an answer: silent" "$(sent)" "$n"
+run; check "72, three days: told" "$(sent) $(has "$(last)" 'Nobody knows')" "$((n + 1)) yes"
+run; check "told once, and no fault" "$(sent) $(grep -c 'PROBLEM: backup' "$T/out")" "$((n + 1)) 0"
+rm "$T/away"; run; check "an answer again: told" "$(sent) $(has "$(last)" 'looked at again')" "$((n + 2)) yes"
+touch "$T/away"; run; rm "$T/away"; run; check "the count starts anew" "$(sent) $(wc -l <"$T/state/backup-skips")" "$((n + 2)) 0"
+rm "$T/state/backup-skips"; touch "$T/away"; run; rm "$T/away"
+check "a box that never had an answer counts nothing" "$([ -e "$T/state/backup-skips" ] && echo counted)" ""
+
 rm -f "$T/issues"; n=$(sent); policy ERROR '30 days ago'
 touch "$T/mute"; run; check "a message that fails is not counted" "$(sent)" "$n"
 rm "$T/mute"; run; check "it is sent the next hour" "$(sent)" $((n + 1))

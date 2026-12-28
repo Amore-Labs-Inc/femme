@@ -67,11 +67,22 @@ while read -r pid ppid age comm; do
   problem "leaked $comm (pid $pid, display ${disp:-?}, $((age / 60)) min, orphaned) killed"
 done < <(ps -u "$(id -u)" -o pid=,ppid=,etimes=,comm=)
 
-# The nightly copies of the disk. Desk is told once; an unknown (AWS away) is only a line here.
+# The nightly copies of the disk. Desk is told once; an unknown (AWS away) is only a line here,
+# until 72 hourly looks in a row got no answer (3 days). The file holds one line per such look. A real answer
+# empties it and first makes it, so a box that never had an answer (not on AWS, no policy) is left alone.
 backup=$(./server/backup-check.sh) || backup='skipped: the check itself failed'
 what=${backup%%$'\n'*} why=''
 [ "$what" = "$backup" ] || why=" AWS says: ${backup#*$'\n'}"
 echo "backup $what"
+skips=$state/backup-skips
+case $what in
+  skipped:*)
+    if [ -e "$skips" ]; then
+      date -Is >>"$skips"
+      [ "$(wc -l <"$skips")" -lt 72 ] || ./server/tell-desk.sh backup-unseen fault "Nobody knows whether the box's nightly backup works: since $(head -n1 "$skips") every hourly look at it failed (${what#skipped: }). It may be fine or broken. Run server/backup-check.sh on the box to see." || true
+    fi ;;
+  *) : >"$skips"; ./server/tell-desk.sh backup-unseen ok "The box's nightly backup can be looked at again: $what." || true ;;
+esac
 case $what in
   fault:*)
     problem "backup: ${what#fault: }"
