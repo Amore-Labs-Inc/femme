@@ -28,6 +28,11 @@ final _dir = Platform.environment['STILLS'];
 /// `STILLS_DARK=1`: the same screens as a dark phone shows them (`<name>-dark.png`).
 final _dark = Platform.environment['STILLS_DARK'] != null;
 
+/// `STILLS_WIDE=320` and `STILLS_TEXT=2.0`: a narrow phone, and the text size of someone who
+/// reads large.
+final _wide = double.tryParse(Platform.environment['STILLS_WIDE'] ?? '');
+final _text = double.tryParse(Platform.environment['STILLS_TEXT'] ?? '');
+
 Future<void> _fonts() async {
   final manifest = jsonDecode(
     await rootBundle.loadString('FontManifest.json'),
@@ -71,11 +76,13 @@ void main() {
   Future<void> show(
     WidgetTester t,
     Made m, {
-    Size size = const Size(393, 852),
-    double text = 1,
+    Size? size,
+    double? text,
     double keyboard = 0,
   }) async {
     final brightness = _dark ? Brightness.dark : Brightness.light;
+    size ??= Size(_wide ?? 393, 852);
+    text ??= _text ?? 1;
     t.view
       ..devicePixelRatio = ratio
       ..physicalSize = size * ratio
@@ -295,4 +302,29 @@ void main() {
       await save(t, '$n-place-${place.toLowerCase()}');
     });
   }
+
+  testWidgets('12 a new chat', skip: skip, (t) async {
+    await show(t, made(quiet: true));
+    await t.tap(find.byKey(const ValueKey('home-new')));
+    for (var i = 0; i < 4; i++) {
+      await t.pump(const Duration(milliseconds: 300));
+    }
+    await save(t, '12-new-chat');
+  });
+
+  testWidgets('13 what the box knows about a chat', skip: skip, (t) async {
+    await show(t, made(quiet: true, talk: true));
+    await t.tap(find.byKey(const ValueKey('home-menu')));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    await t.tap(find.byKey(const ValueKey('menu-desk')));
+    for (var i = 0; i < 4; i++) {
+      await t.pump(const Duration(milliseconds: 300));
+    }
+    await t.tap(find.bySemanticsLabel('Desk').last);
+    for (var i = 0; i < 4; i++) {
+      await t.pump(const Duration(milliseconds: 300));
+    }
+    await save(t, '13-chat-info');
+  });
 }
