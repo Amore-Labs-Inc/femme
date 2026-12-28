@@ -333,6 +333,37 @@ fn a_compact_typed_to_agy_starts_with_the_turn_and_ends_once() {
 }
 
 #[test]
+fn agy_answering_a_compact_with_words_has_compacted_only_after_a_count_without_any() {
+    // an empty conversation: agy's model answers that there is nothing to compact
+    let mut r = Rig::acp(AgyDriver::new());
+    let pid = r.turn("/compact");
+    r.used(0);
+    r.text("There is nothing here yet.");
+    r.used(12_641);
+    r.over(&pid);
+    assert_eq!(
+        r.said(),
+        ["turn", "user /compact", "start", "failed ", "end"]
+    );
+    // with instructions: the compaction, and then words about it
+    let pid = r.turn("/compact and keep the names");
+    r.used(13_611);
+    r.text("Done, the names are kept.");
+    r.used(12_742);
+    r.over(&pid);
+    assert_eq!(
+        r.said(),
+        [
+            "turn",
+            "user /compact and keep the names",
+            "start",
+            "done 13611 ?",
+            "end"
+        ]
+    );
+}
+
+#[test]
 fn a_compaction_with_no_end_ends_with_its_turn() {
     let mut r = Rig::acp(AgyDriver::new());
     let pid = r.turn("/compact");

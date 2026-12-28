@@ -617,6 +617,9 @@ when no end comes. Nothing in the daemon reads those words. Tests: `tests/compac
   before it, and the next count is a fraction (519,516 → 36,031). The driver takes a fall as a
   compaction only after such a call, below half and by 10,000 tokens or more. In all recorded
   conversations (139 counts) that found both compactions and nothing else.
+- Antigravity, typed `/compact` (1.6.4): when it compacts, the count without a word comes first, also
+  with instructions behind the command (words may follow). Words before any count are the model's
+  answer that there is nothing to compact: no "compacted" row then.
 - Antigravity, subagents: in a recorded run (1.6.4, `invoke_subagent`, a parent at 64k, a subagent that
   read three files) none of the subagent's calls was counted in the parent's chat (63,868 → 64,185 →
   64,488). All the same the counts are not read in a turn that starts a subagent, nor in the turn of a
