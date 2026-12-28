@@ -95,8 +95,10 @@ if "--version" in ARGV:
     print(f"{VERSION} (Claude Code)")
     sys.exit(0)
 
-with open(os.path.join(HOME, "claude.pid"), "w") as f:
+# Put in place whole: a test that looks while a new launch writes it must not find it empty.
+with open(os.path.join(HOME, f"claude.pid.{os.getpid()}"), "w") as f:
     f.write(f"{os.getpid()}\n")
+os.replace(f.name, os.path.join(HOME, "claude.pid"))
 
 
 # ---- TUI --------------------------------------------------------------------------------------
