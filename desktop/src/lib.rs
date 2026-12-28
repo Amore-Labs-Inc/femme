@@ -24,6 +24,7 @@ pub mod meeting;
 pub mod menu;
 pub mod motion;
 pub mod net;
+pub mod notes;
 pub mod org;
 pub mod picture;
 pub mod power;

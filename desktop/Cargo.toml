@@ -48,6 +48,7 @@ femme-app-host = { path = "../femme-app/host", features = ["wayland"] }
 # The window's wl_display and wl_surface, which gpui gives through this crate's traits.
 raw-window-handle = "0.6"
 ulid = "3"
+unicode-segmentation = "1"
 # The drawing board (src/board): tiny-skia strokes and fills the exported PNG with no GPU (it is already in the
 # graph through gpui's resvg, same version), ttf-parser gives the outlines of the bundled body font for the
 # labels, serde keeps the scene as JSON on disk (serde_json is below, shared with accounts/transcript).
