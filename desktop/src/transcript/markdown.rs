@@ -11,6 +11,8 @@ use pulldown_cmark::{
     Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd, TextMergeStream,
 };
 
+use crate::code::{link_of_address, link_of_code};
+
 /// The inline styles in force over a stretch of text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Style {
@@ -255,7 +257,12 @@ impl Builder {
                     code: true,
                     ..self.style()
                 };
+                let from = self.cur.text.len();
                 self.cur.push(&t, style);
+                // The name of a file or a commit opens the code; inside a link the link decides.
+                if let Some(code) = link_of_code(&t).filter(|_| self.link.is_none()) {
+                    self.cur.links.push((from..self.cur.text.len(), code));
+                }
             }
             Event::SoftBreak | Event::HardBreak => self.text("\n"),
             Event::Html(t) | Event::InlineHtml(t) => self.text(&t),
@@ -424,15 +431,19 @@ impl Builder {
                     let to = self.cur.text.len();
                     // The words carry the link style already (it was on while they were read).
                     // Show where the link goes unless the words are the address.
-                    if !url.is_empty() && self.cur.text[from..] != url {
+                    // A file on the box opens beside the chat: its long address says nothing more.
+                    let code = link_of_address(&url).filter(|_| !opens(&url));
+                    if code.is_none() && !url.is_empty() && self.cur.text[from..] != url {
                         let style = Style {
                             dim: true,
                             ..self.style()
                         };
                         self.cur.push(&format!(" ({url})"), style);
                     }
-                    if from < to && opens(&url) {
-                        self.cur.links.push((from..to, url));
+                    if let Some(link) = code.or_else(|| opens(&url).then_some(url)) {
+                        if from < to {
+                            self.cur.links.push((from..to, link));
+                        }
                     }
                 }
             }
@@ -676,13 +687,38 @@ mod tests {
         );
         assert_eq!(
             links_of(&p),
-            [("f", "HTTPS://Up.example"), ("g", "mailto:me@x.example")]
+            [
+                // files: the code beside the chat, never the system's own opener
+                ("a", "femme-code:file:///etc/passwd"),
+                ("c", "femme-code:./README.md"),
+                ("f", "HTTPS://Up.example"),
+                ("g", "mailto:me@x.example")
+            ]
         );
         // The others still say where they go.
-        assert!(p
-            .text
-            .contains("a (file:///etc/passwd) b (javascript:alert(1)) c (./README.md)"));
+        assert!(p.text.contains("a b (javascript:alert(1)) c d (#top)"));
         assert!(!opens("") && !opens("http:/x") && !opens("é"));
+    }
+
+    #[test]
+    fn the_name_of_a_file_or_a_commit_opens_the_code() {
+        let p = only_paragraph("`1bbd415` fixed `src/a.rs:12`, not `cargo test` or `v1.2`");
+        assert_eq!(
+            links_of(&p),
+            [
+                ("1bbd415", "femme-code:1bbd415"),
+                ("src/a.rs:12", "femme-code:src/a.rs:12")
+            ]
+        );
+        // In a link the link's own address counts, once.
+        let p = only_paragraph("[`a.rs`](https://x.example) [`b.rs`](file:///w/b.rs)");
+        assert_eq!(
+            links_of(&p),
+            [
+                ("a.rs", "https://x.example"),
+                ("b.rs", "femme-code:file:///w/b.rs")
+            ]
+        );
     }
 
     #[test]
