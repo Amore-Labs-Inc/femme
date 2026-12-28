@@ -512,7 +512,8 @@ Keep it current: when your module's public API changes, edit your section in the
   red dot, the tooltip and Ctrl+Alt say why; switching off and on starts clean. When the
   switch was left on, that download starts by itself with FEMME. The model is served by
   `desktop/src/dictation/server.py` on `127.0.0.1:8177`, for one running FEMME at a time: a second
-  one says that the port is taken, and a recording is only ever sent to FEMME's own server. The
+  one says that dictation is on in the first, a left-over server of the model before this one
+  (Odesa) is named as that, and a recording is only ever sent to FEMME's own server. The
   recording and the log are `femme-dictation-<pid>.wav` and `.log` in `$XDG_RUNTIME_DIR`; the
   recording is deleted once it is written down, and kept, its name said, when that failed. `FEMME_DICTATION_QUANT` picks the precision
   (`int8`, `q4`, `fp32`) and `FEMME_DICTATION_LANG` the language (`mix`, `tr`, `en`, `auto`). What

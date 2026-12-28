@@ -12,6 +12,8 @@ import os
 import struct
 import sys
 import time
+import urllib.request
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 model_dir, port, quant, lang = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
@@ -72,7 +74,19 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def taken() -> None:
-    print(f"femme: port {port} is taken by another program, maybe a second FEMME", flush=True)
+    """Says who has the port, by the answer to /health. Nothing else is ever sent there."""
+    who = f"another program has port {port}"
+    try:
+        straight = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with straight.open(f"http://127.0.0.1:{port}/health", timeout=3) as r:
+            health = json.loads(r.read(1000))
+        if health == {"ok": True}:  # FEMME's server until 2026-12: no pid, and it outlived a crash
+            who = "Odesa, the old speech model, was left running (restarting the computer ends it)"
+        elif isinstance(health, dict) and "pid" in health:
+            who = "dictation is on in a second FEMME"
+    except (OSError, ValueError, HTTPException):
+        pass
+    print(f"femme: {who}", flush=True)
     sys.exit(1)
 
 
