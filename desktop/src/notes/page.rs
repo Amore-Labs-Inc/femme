@@ -132,12 +132,12 @@ impl Row {
             .ok()
             .and_then(|mut lines| (!lines.is_empty()).then(|| lines.remove(0)))
             .unwrap_or_default();
-        let mut ends: Vec<usize> = shaped
-            .wrap_boundaries()
-            .iter()
-            .map(|b| shaped.runs()[b.run_ix].glyphs[b.glyph_ix].index)
-            .collect();
-        ends.push(shown.text.len());
+        let wraps = shaped.wrap_boundaries().iter();
+        let ends = onward(
+            wraps
+                .map(|b| shaped.runs()[b.run_ix].glyphs[b.glyph_ix].index)
+                .chain([shown.text.len()]),
+        );
         Row {
             kind,
             left,
@@ -214,6 +214,17 @@ impl Row {
             })
             .collect()
     }
+}
+
+/// `ends` with none before the one it follows. The glyphs of Arabic or Hebrew run backwards through the
+/// words, so where such a line wraps can be before where the last one did.
+fn onward(ends: impl Iterator<Item = usize>) -> Vec<usize> {
+    let mut far = 0;
+    ends.map(|end| {
+        far = end.max(far);
+        far
+    })
+    .collect()
 }
 
 /// A row and where it is on the page.
@@ -421,5 +432,17 @@ impl Page {
             .into_iter()
             .find(|(boxes, _)| hit(boxes))
             .map(|(_, url)| url)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::onward;
+
+    #[test]
+    fn a_line_never_ends_before_it_starts() {
+        assert_eq!(onward([5, 9, 14].into_iter()), [5, 9, 14]);
+        assert_eq!(onward([12, 4, 20].into_iter()), [12, 12, 20]);
+        assert_eq!(onward([0].into_iter()), [0]);
     }
 }
