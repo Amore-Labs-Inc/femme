@@ -12,6 +12,7 @@ import '../widgets.dart';
 import 'accounts.dart';
 import 'poll.dart';
 import 'prs.dart';
+import '../desk.dart';
 
 /// The box's Codex accounts (cswap for Codex, the daemon's `codex` key of `/api/accounts`): the
 /// rows with their bars, caps, switch, disable, remove, rotation, and the device sign-in. Every
@@ -142,7 +143,7 @@ class _CodexAccountsSectionState extends State<CodexAccountsSection>
   Future<void> _remove(CodexAccount a) async {
     final sure = await showCupertinoDialog<bool>(
       context: context,
-      builder: (ctx) => CupertinoAlertDialog(
+      builder: (ctx) => AskDialog(
         title: Text('Remove ${a.title}?'),
         content: Text(
           a.active
@@ -151,11 +152,11 @@ class _CodexAccountsSectionState extends State<CodexAccountsSection>
               : 'Its sign-in is deleted from the box.',
         ),
         actions: [
-          CupertinoDialogAction(
+          AskAction(
             onPressed: () => Navigator.pop(ctx, false),
             child: const Text('Cancel'),
           ),
-          CupertinoDialogAction(
+          AskAction(
             isDestructiveAction: true,
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Remove'),
@@ -217,7 +218,7 @@ class _CodexAccountsSectionState extends State<CodexAccountsSection>
     final login = codex?.login;
     final signingIn = login != null && login.state == CodexLoginState.waiting;
     return CupertinoListSection.insetGrouped(
-      backgroundColor: FemmeColors.washC,
+      backgroundColor: FemmeColors.paperC,
       decoration: sectionBox(context),
       header: const Text('Codex accounts'),
       footer: codex == null
@@ -230,9 +231,9 @@ class _CodexAccountsSectionState extends State<CodexAccountsSection>
             ),
       children: [
         if (codex == null && _error == null)
-          const CupertinoListTile(title: CupertinoActivityIndicator()),
+          const ListRow(title: CupertinoActivityIndicator()),
         if (codex == null && _error != null)
-          CupertinoListTile(
+          ListRow(
             title: Text(
               _error!,
               style: TextStyle(color: FemmeColors.mutedC.resolveFrom(context)),
@@ -251,9 +252,10 @@ class _CodexAccountsSectionState extends State<CodexAccountsSection>
               onCap: (v) => _setCap(a.number, v),
             ),
         if (codex != null)
-          CupertinoListTile(
+          ListRow(
             title: const Text('Rotate when a cap is reached'),
             trailing: CupertinoSwitch(
+              activeTrackColor: FemmeColors.deepC.resolveFrom(context),
               value: codex.rotate,
               onChanged: _busy ? null : _rotate,
             ),
@@ -263,7 +265,7 @@ class _CodexAccountsSectionState extends State<CodexAccountsSection>
             login.state != CodexLoginState.done)
           _CodexLoginView(login: login, onCancel: _busy ? null : _cancelLogin),
         if (codex != null)
-          CupertinoListTile(
+          ListRow(
             leading: const Icon(CupertinoIcons.add_circled),
             title: const Text('Add Codex account'),
             onTap: _busy || signingIn ? null : _add,
@@ -429,7 +431,7 @@ class _CodexLoginView extends StatelessWidget {
   Widget build(BuildContext context) {
     final muted = FemmeColors.mutedC.resolveFrom(context);
     if (login.state == CodexLoginState.failed) {
-      return CupertinoListTile(
+      return ListRow(
         title: Text(
           login.message.isEmpty ? 'sign-in failed' : login.message,
           style: TextStyle(
@@ -442,7 +444,7 @@ class _CodexLoginView extends StatelessWidget {
     final url = login.url;
     final code = login.code;
     if (url == null) {
-      return CupertinoListTile(
+      return ListRow(
         leading: const CupertinoActivityIndicator(),
         title: Text('getting the sign-in link', style: TextStyle(color: muted)),
       );
@@ -516,7 +518,7 @@ class _CodexLoginView extends StatelessWidget {
             style: TextStyle(color: muted, fontSize: 13),
           ),
         ),
-        CupertinoListTile(
+        ListRow(
           title: Text(
             'Cancel sign-in',
             style: TextStyle(color: FemmeColors.badC.resolveFrom(context)),

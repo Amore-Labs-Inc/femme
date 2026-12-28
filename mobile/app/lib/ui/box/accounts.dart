@@ -13,6 +13,7 @@ import 'add_account.dart';
 import 'codex_accounts.dart';
 import 'poll.dart';
 import 'prs.dart';
+import '../desk.dart';
 
 /// The box's Claude accounts (cswap): usage bars, sign-in warnings, switch, rotation caps.
 class AccountsSection extends StatefulWidget {
@@ -170,7 +171,7 @@ class _AccountsSectionState extends State<AccountsSection> with Polling {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         CupertinoListSection.insetGrouped(
-          backgroundColor: FemmeColors.washC,
+          backgroundColor: FemmeColors.paperC,
           decoration: sectionBox(context),
           header: const Text('Accounts'),
           footer: _meta == null && !_capsKnown
@@ -187,9 +188,9 @@ class _AccountsSectionState extends State<AccountsSection> with Polling {
                 ),
           children: [
             if (accounts == null && _error == null)
-              const CupertinoListTile(title: CupertinoActivityIndicator()),
+              const ListRow(title: CupertinoActivityIndicator()),
             if (_error != null)
-              CupertinoListTile(
+              ListRow(
                 title: Text(_error!, style: TextStyle(color: muted)),
               ),
             for (final a in accounts ?? const <Account>[])
@@ -205,7 +206,7 @@ class _AccountsSectionState extends State<AccountsSection> with Polling {
                 onCap: (v) => _setCap(a.number, v),
               ),
             if (accounts != null)
-              CupertinoListTile(
+              ListRow(
                 leading: const Icon(CupertinoIcons.add_circled),
                 title: Text(
                   _loginLink == null
