@@ -79,25 +79,6 @@ const softShadow = [
   BoxShadow(color: Color(0x1F000000), blurRadius: 12, offset: Offset(0, 4)),
 ];
 
-/// What is read in a chat lies on one sheet of paper on the desk: the talk and the lines that
-/// belong to it (the state, the goal, the context), with round corners. The header and the box
-/// stay on the desk.
-class PaperPanel extends StatelessWidget {
-  const PaperPanel({super.key, required this.child});
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    margin: const EdgeInsets.fromLTRB(8, 2, 8, 6),
-    clipBehavior: Clip.antiAlias,
-    decoration: BoxDecoration(
-      color: paper(context),
-      borderRadius: BorderRadius.circular(22),
-    ),
-    child: child,
-  );
-}
-
 /// The hairline width: one physical pixel.
 double hairline(BuildContext context) =>
     1 / MediaQuery.devicePixelRatioOf(context);

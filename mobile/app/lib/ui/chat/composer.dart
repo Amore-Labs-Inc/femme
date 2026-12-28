@@ -23,6 +23,7 @@ import 'attachments.dart';
 import 'look.dart';
 import 'media.dart';
 import 'slash.dart';
+import '../desk.dart';
 
 /// The session's earlier prompts, newest first, without `Attached:` lines, no repeats.
 List<String> promptHistory(List<Item> items, {int max = 20}) {
@@ -257,7 +258,7 @@ class _ComposerState extends State<Composer> {
     final now = currentModel(s?.agent, s?.model);
     final m = await showCupertinoModalPopup<ModelChoice>(
       context: context,
-      builder: (ctx) => CupertinoActionSheet(
+      builder: (ctx) => MenuSheet(
         title: const Text('Model'),
         actions: [
           for (final g in modelGroups) ...[
@@ -272,7 +273,7 @@ class _ComposerState extends State<Composer> {
               ),
             ),
             for (final c in models.where((c) => c.group == g))
-              CupertinoActionSheetAction(
+              MenuAction(
                 key: ValueKey('model-${c.name}'),
                 isDefaultAction: c == now,
                 onPressed: () => Navigator.pop(ctx, c),
@@ -280,7 +281,7 @@ class _ComposerState extends State<Composer> {
               ),
           ],
         ],
-        cancelButton: CupertinoActionSheetAction(
+        cancelButton: MenuAction(
           onPressed: () => Navigator.pop(ctx),
           child: const Text('Cancel'),
         ),
@@ -296,11 +297,11 @@ class _ComposerState extends State<Composer> {
         : s?.effort;
     final e = await showCupertinoModalPopup<String>(
       context: context,
-      builder: (ctx) => CupertinoActionSheet(
+      builder: (ctx) => MenuSheet(
         title: Text('${_label(m)}: how hard it thinks'),
         actions: [
           for (final e in m.efforts)
-            CupertinoActionSheetAction(
+            MenuAction(
               key: ValueKey('effort-$e'),
               isDefaultAction: e == mine,
               onPressed: () => Navigator.pop(ctx, e),
@@ -321,7 +322,7 @@ class _ComposerState extends State<Composer> {
               ),
             ),
         ],
-        cancelButton: CupertinoActionSheetAction(
+        cancelButton: MenuAction(
           onPressed: () => Navigator.pop(ctx),
           child: const Text('Cancel'),
         ),
@@ -408,11 +409,11 @@ class _ComposerState extends State<Composer> {
     if (h.isEmpty) return toast(context, 'no earlier prompts');
     final pick = await showCupertinoModalPopup<String>(
       context: context,
-      builder: (ctx) => CupertinoActionSheet(
+      builder: (ctx) => MenuSheet(
         title: const Text('Earlier prompts'),
         actions: [
           for (final t in h)
-            CupertinoActionSheetAction(
+            MenuAction(
               onPressed: () => Navigator.pop(ctx, t),
               child: Text(
                 t,
@@ -422,7 +423,7 @@ class _ComposerState extends State<Composer> {
               ),
             ),
         ],
-        cancelButton: CupertinoActionSheetAction(
+        cancelButton: MenuAction(
           onPressed: () => Navigator.pop(ctx),
           child: const Text('Cancel'),
         ),
@@ -682,17 +683,17 @@ Future<bool> confirmStop(
 ]) async {
   final yes = await showCupertinoModalPopup<bool>(
     context: context,
-    builder: (ctx) => CupertinoActionSheet(
+    builder: (ctx) => MenuSheet(
       title: const Text('Stop this turn?'),
       message: Text(stopsToo(tasks)),
       actions: [
-        CupertinoActionSheetAction(
+        MenuAction(
           isDestructiveAction: true,
           onPressed: () => Navigator.pop(ctx, true),
           child: const Text('Stop'),
         ),
       ],
-      cancelButton: CupertinoActionSheetAction(
+      cancelButton: MenuAction(
         onPressed: () => Navigator.pop(ctx, false),
         child: const Text('Cancel'),
       ),

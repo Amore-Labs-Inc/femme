@@ -62,8 +62,8 @@ abstract final class FemmeColors {
     darkColor: Color(0xFF3B1A34),
   );
 
-  /// A wash of the desk's pink: the ground of a page of lists (its rows are paper), and a block
-  /// set into the paper (code, a card in the talk).
+  /// A wash of the desk's pink: a block set into the paper (the rows of a list section, code, a
+  /// card in the talk).
   static const washC = CupertinoDynamicColor.withBrightness(
     color: Color(0xFFFAEEF4),
     darkColor: Color(0xFF3B1A34),
@@ -133,7 +133,7 @@ abstract final class FemmeColors {
     ('the place one is at', inkC, placeC),
     ('quiet words on paper', mutedC, paperC),
     ('quiet words on a chip', mutedC, panelC),
-    ('quiet words on a page of lists', mutedC, washC),
+    ('quiet words on a block', mutedC, washC),
     ('quiet words on the desk', onDeskC, deskC),
     ('a link on paper', linkC, paperC),
     ('a link on a block', linkC, washC),
@@ -143,7 +143,8 @@ abstract final class FemmeColors {
     ('what failed, on a block', badC, washC),
     ('what is fine, on paper', goodC, paperC),
     ('a warning on paper', warnTextC, paperC),
-    ('a warning on a page of lists', warnTextC, washC),
+    ('what is fine, on a block', goodC, washC),
+    ('a warning on a block', warnTextC, washC),
   ];
 
   /// What must stand out from the paper as a shape (3 to 1): a mark, a fill, the line of a box.
@@ -159,7 +160,9 @@ CupertinoThemeData femmeTheme(Brightness? brightness) => CupertinoThemeData(
   // Controls are ink on paper: no colour asks for attention by itself.
   primaryColor: FemmeColors.inkC,
   primaryContrastingColor: FemmeColors.paperC,
-  scaffoldBackgroundColor: FemmeColors.paperC,
-  barBackgroundColor: FemmeColors.paperC,
+  // a page is the desk, its header too; what is read lies on paper on it (desk.dart)
+  scaffoldBackgroundColor: FemmeColors.deskC,
+  barBackgroundColor: FemmeColors.deskC,
   textTheme: const CupertinoTextThemeData(primaryColor: FemmeColors.inkC),
+  selectionHandleColor: FemmeColors.linkC,
 );

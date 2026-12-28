@@ -152,6 +152,12 @@ class _FemmeAppState extends State<FemmeApp> {
         debugShowCheckedModeBanner: false,
         navigatorKey: _nav,
         theme: femmeTheme(brightness),
+        // text that is marked, and the cursor of a field that names none, in the palette's pink
+        builder: (context, child) => DefaultSelectionStyle(
+          selectionColor: FemmeColors.accent.withValues(alpha: 0.35),
+          cursorColor: FemmeColors.linkC.resolveFrom(context),
+          child: child!,
+        ),
         home: widget.prefs.paired
             ? Shell(open: _openSid)
             : PairScreen(prefs: widget.prefs),
