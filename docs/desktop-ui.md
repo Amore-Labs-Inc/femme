@@ -324,7 +324,7 @@ Keep it current: when your module's public API changes, edit your section in the
   repository, or for a manager its workers', as diffs or whole files, unified or split. `coding mode`
   folds the sidebar and gives the code most of the room. The file follows the agent's edits, its
   text is selected and copied with the mouse, a click on a line number begins a comment (they go into
-  the message box together), and earlier versions can be looked at and put back (it asks first). A
+  the message box together, and until then outlive the chat's and the app's end), and earlier versions can be looked at and put back (it asks first). A
   commit's hash or a file's name in a message is a link there when the box has it: one click opens it
   after 0.4 s, `ctrl` and a click at once, a double click selects the word.
 - **Latest edits**: a chat that works in no repository offers `the chat's latest edits` there: a card

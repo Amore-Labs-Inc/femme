@@ -99,8 +99,8 @@ repository (`git lfs install --local`) its files therefore look changed here.
 
 The `±` button of the right strip, or `ctrl-shift-g`, opens the code of the chat on show in the
 centre's right part (`desktop/src/app/code_dock.rs`), where a picture stands too; again, `close` or
-Esc closes it. Every chat keeps its own panel while the app runs: its file, its place, and comments
-that are not sent yet. A picture opened over it steps in front and gives the place back.
+Esc closes it. Every chat keeps its own panel while the app runs: its file and its place. Comments that
+are not sent yet are kept longer (below). A picture opened over it steps in front and gives the place back.
 
 - **Coding mode** folds the sidebar, gives the code 60 % of the centre, sets the changed files in a
   column and shows the two versions side by side. Pressed again, or when the code leaves the screen,
@@ -132,6 +132,14 @@ that are not sent yet. A picture opened over it steps in front and gives the pla
   until you send it. What is half written when you go to another file, version, range or repository
   stays with its file: the box opens again there, and until then the bar below names it (`add as it is`
   makes it a comment).
+- **Comments that are not sent stay**, the half-written ones too, when the chat or the app is closed or
+  the app falls over: every letter is on this computer's disk, as with a message's draft, and beside it
+  (`$XDG_STATE_HOME/femme/drafts/<sid>.code/`, else `~/.local/state/femme/...`; `code/saved.rs`). They are
+  there when the chat's code is opened again, and nothing announces them; a box opens again when its file
+  is on show, without taking the keyboard. They still find their lines when the file changed meanwhile, as
+  the text of each commented file is kept with them, readable only by you. `put in the message`, `remove` and
+  `cancel` take them off the disk, and the last one takes the folder. A list that does not read is put aside
+  (`<sid>.code-bad-<time>.json`), never written over.
 - **Versions**: `‹ now ›` (or `[` and `]`) steps through the file before each edit the open panel saw
   (40 a file, 24 MB in all, gone when the app closes) and its commits, each against the file now.
   `restore this version` asks first and puts that one file back. What was there becomes a version, so
@@ -152,7 +160,7 @@ the card with the last five changes the agent said it made (`app/diffs.rs`).
 
 - A comment on a file that is not on show follows its lines only when the file is shown again. One on the
   old side is not drawn once HEAD moved on, but still goes with the message.
-- Closing a chat drops the comments that wait in its panel.
+- Comments are kept on the computer they were written on: another one does not show them.
 - A call may wait for one of the four places git has before its 10 s begin.
 - Two texts are compared on the window's thread when an edit lands; for two large files that have nothing
   in common that can take over a second.
