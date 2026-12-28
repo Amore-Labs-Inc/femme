@@ -289,6 +289,10 @@ pub struct CodexDriver {
     last_turn: Option<String>,
     turn_running: bool,
     turn_start_inflight: bool,
+    /// Tokens the conversation held at the last call, and what Codex says is left of it while it
+    /// compacts.
+    used: Option<u64>,
+    left: Option<u64>,
     interrupt_wanted: bool,
     resolving: bool,
     want_limits: bool,
@@ -923,6 +927,13 @@ impl CodexDriver {
     }
 
     fn item_started(&mut self, offset: u64, item: &Value, ev: &mut Vec<AgentEvent>) -> bool {
+        if let Some(id) = compaction(item) {
+            self.left = None;
+            ev.push(AgentEvent::Compacting {
+                id: format!("{id}-compacting"),
+            });
+            return true;
+        }
         let Some(m) = map_item(item) else {
             return false;
         };
@@ -971,6 +982,15 @@ impl CodexDriver {
     }
 
     fn item_completed(&mut self, item: &Value, ev: &mut Vec<AgentEvent>) -> bool {
+        if let Some(id) = compaction(item) {
+            let post_tokens = self.left.take();
+            ev.push(AgentEvent::Compacted {
+                id: id.to_owned(),
+                pre_tokens: std::mem::replace(&mut self.used, post_tokens),
+                post_tokens,
+            });
+            return true;
+        }
         let Some(m) = map_item(item) else {
             return false;
         };
@@ -1160,7 +1180,10 @@ impl CodexDriver {
                     u.cache_read = u.cache_read.saturating_add(n("cachedInputTokens"));
                     u.cache_write = u.cache_write.saturating_add(n("cacheWriteInputTokens"));
                     // the call's input (cached included) is the conversation so far
-                    if n("inputTokens") > 0 {
+                    if n("inputTokens") == 0 {
+                        self.left = Some(n("totalTokens")).filter(|t| *t > 0);
+                    } else {
+                        self.used = Some(n("inputTokens"));
                         ev.push(AgentEvent::Context {
                             used: n("inputTokens"),
                             window: p["tokenUsage"]["modelContextWindow"].as_u64(),
@@ -1681,6 +1704,13 @@ fn numbered(id: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// The id of an item that is a compaction of the thread.
+fn compaction(item: &Value) -> Option<&str> {
+    (item["type"] == "contextCompaction")
+        .then(|| item["id"].as_str())
+        .flatten()
+}
+
 /// A Codex `ThreadItem` in FEMME terms; `None` without an `id`.
 fn map_item(item: &Value) -> Option<Mapped> {
     let id = item["id"].as_str()?.to_owned();
@@ -1710,7 +1740,6 @@ fn map_item(item: &Value) -> Option<Mapped> {
             )
         }
         "plan" => (ItemKind::Plan, s("text")),
-        "contextCompaction" => (ItemKind::Event, "Context compacted".to_owned()),
         "enteredReviewMode" => (ItemKind::Event, format!("Review started: {}", s("review"))),
         "exitedReviewMode" => (ItemKind::Event, format!("Review finished: {}", s("review"))),
         "hookPrompt" => {
