@@ -17,6 +17,7 @@ import 'chat/question.dart';
 import 'chat/strips.dart';
 import 'chat/transcript.dart';
 import 'chat/turns.dart';
+import 'desk.dart';
 import 'femme.dart';
 import 'theme.dart';
 

@@ -23,6 +23,7 @@ import '../theme.dart';
 import 'attached.dart';
 import 'look.dart';
 import '../femme.dart';
+import '../desk.dart';
 
 /// `MAX_BLOB_PUT`. It goes as a JSON array (~4x), so a full-size file briefly costs a few hundred MB.
 const maxFileBytes = 64 * 1024 * 1024;
@@ -234,27 +235,27 @@ Future<List<String>> pickInto(
       from ??
       await showCupertinoModalPopup<String>(
         context: context,
-        builder: (ctx) => CupertinoActionSheet(
+        builder: (ctx) => MenuSheet(
           actions: [
-            CupertinoActionSheetAction(
+            MenuAction(
               onPressed: () => Navigator.pop(ctx, 'camera'),
               child: const Text('Take Photo'),
             ),
-            CupertinoActionSheetAction(
+            MenuAction(
               onPressed: () => Navigator.pop(ctx, 'photos'),
               child: const Text('Photo Library'),
             ),
-            CupertinoActionSheetAction(
+            MenuAction(
               onPressed: () => Navigator.pop(ctx, 'files'),
               child: const Text('Files'),
             ),
             if (canPaste)
-              CupertinoActionSheetAction(
+              MenuAction(
                 onPressed: () => Navigator.pop(ctx, 'paste'),
                 child: const Text('Paste'),
               ),
           ],
-          cancelButton: CupertinoActionSheetAction(
+          cancelButton: MenuAction(
             onPressed: () => Navigator.pop(ctx),
             child: const Text('Cancel'),
           ),
@@ -330,26 +331,26 @@ Future<void> chipMenu(
   final viewable = isPicture(f.name) || isVideo(f.name);
   final pick = await showCupertinoModalPopup<String>(
     context: context,
-    builder: (ctx) => CupertinoActionSheet(
+    builder: (ctx) => MenuSheet(
       title: Text(f.name),
       actions: [
         if (viewable)
-          CupertinoActionSheetAction(
+          MenuAction(
             onPressed: () => Navigator.pop(ctx, 'preview'),
             child: const Text('Preview'),
           ),
         if (raster && canCopyImage)
-          CupertinoActionSheetAction(
+          MenuAction(
             onPressed: () => Navigator.pop(ctx, 'copy'),
             child: const Text('Copy image'),
           ),
-        CupertinoActionSheetAction(
+        MenuAction(
           isDestructiveAction: true,
           onPressed: () => Navigator.pop(ctx, 'remove'),
           child: const Text('Remove'),
         ),
       ],
-      cancelButton: CupertinoActionSheetAction(
+      cancelButton: MenuAction(
         onPressed: () => Navigator.pop(ctx),
         child: const Text('Cancel'),
       ),
@@ -420,7 +421,8 @@ class _FileChip extends StatelessWidget {
         padding: const EdgeInsets.only(left: 4),
         clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
-          color: fill(context),
+          // a ground of its own: over a chat's message box it lies on the desk
+          color: wash(context),
           borderRadius: BorderRadius.circular(codeRadius),
           border: failed ? Border.all(color: FemmeColors.bad, width: 1) : null,
         ),

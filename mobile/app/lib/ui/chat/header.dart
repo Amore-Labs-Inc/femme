@@ -17,6 +17,7 @@ import '../theme.dart';
 import '../widgets.dart';
 import 'look.dart';
 import 'turns.dart';
+import '../desk.dart';
 
 ObstructingPreferredSizeWidget chatNavBar(BuildContext context, String sid) {
   final s = Femme.of(context).store.sessions[sid];
@@ -96,7 +97,7 @@ Future<void> showChatMenu(BuildContext context, String sid) async {
   final canFork = s != null && forkOf(s) != null;
   final pick = await showCupertinoModalPopup<String>(
     context: context,
-    builder: (ctx) => CupertinoActionSheet(
+    builder: (ctx) => MenuSheet(
       // what the line under the header said: state, then model and effort
       message: s == null
           ? null
@@ -108,7 +109,7 @@ Future<void> showChatMenu(BuildContext context, String sid) async {
             ),
       actions: [
         if (foreground)
-          CupertinoActionSheetAction(
+          MenuAction(
             onPressed: () => Navigator.pop(ctx, 'background'),
             child: const Text('Background all'),
           ),
@@ -123,17 +124,17 @@ Future<void> showChatMenu(BuildContext context, String sid) async {
           if (canFork) ('fork', 'Fork'),
           if (canMute(context)) ('mute', muteLabel(context, sid)),
         ])
-          CupertinoActionSheetAction(
+          MenuAction(
             onPressed: () => Navigator.pop(ctx, k),
             child: Text(label),
           ),
-        CupertinoActionSheetAction(
+        MenuAction(
           isDestructiveAction: true,
           onPressed: () => Navigator.pop(ctx, 'close'),
           child: const Text('Close chat'),
         ),
       ],
-      cancelButton: CupertinoActionSheetAction(
+      cancelButton: MenuAction(
         onPressed: () => Navigator.pop(ctx),
         child: const Text('Cancel'),
       ),
@@ -193,23 +194,25 @@ Future<void> renameChat(BuildContext context, String sid) async {
   final text = TextEditingController(text: s?.label ?? '');
   final ok = await showCupertinoDialog<bool>(
     context: context,
-    builder: (ctx) => CupertinoAlertDialog(
+    builder: (ctx) => AskDialog(
       title: const Text('Rename chat'),
       content: Padding(
         padding: const EdgeInsets.only(top: 8),
         child: CupertinoTextField(
           controller: text,
+          decoration: fieldBox(ctx),
+          placeholderStyle: fieldHint(ctx),
           autofocus: true,
           placeholder: s == null ? 'label' : sessionTitle(s),
           onSubmitted: (_) => Navigator.pop(ctx, true),
         ),
       ),
       actions: [
-        CupertinoDialogAction(
+        AskAction(
           onPressed: () => Navigator.pop(ctx, false),
           child: const Text('Cancel'),
         ),
-        CupertinoDialogAction(
+        AskAction(
           isDefaultAction: true,
           onPressed: () => Navigator.pop(ctx, true),
           child: const Text('Save'),
@@ -234,15 +237,15 @@ Future<void> closeChat(BuildContext context, String sid) async {
   final f = Femme.of(context);
   final ok = await showCupertinoDialog<bool>(
     context: context,
-    builder: (ctx) => CupertinoAlertDialog(
+    builder: (ctx) => AskDialog(
       title: const Text('Close this chat?'),
       content: const Text('It stops the agent.'),
       actions: [
-        CupertinoDialogAction(
+        AskAction(
           onPressed: () => Navigator.pop(ctx, false),
           child: const Text('Cancel'),
         ),
-        CupertinoDialogAction(
+        AskAction(
           isDestructiveAction: true,
           onPressed: () => Navigator.pop(ctx, true),
           child: const Text('Close chat'),

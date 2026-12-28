@@ -241,11 +241,7 @@ class _TranscriptViewState extends State<TranscriptView> {
                   ),
                   child: Text(
                     _count > _seen ? '↓ new' : '↓',
-                    style: mono(
-                      context,
-                      size: 14,
-                      color: _count > _seen ? linkText(context) : null,
-                    ),
+                    style: mono(context, size: 14, color: ink(context)),
                   ),
                 ),
               ),

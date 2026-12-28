@@ -12,16 +12,17 @@ import '../theme.dart';
 import 'look.dart';
 import 'media.dart';
 import 'turns.dart';
+import '../desk.dart';
 
 Future<void> _note(BuildContext context, String title, String body) =>
     showCupertinoDialog<void>(
       context: context,
       barrierDismissible: true,
-      builder: (ctx) => CupertinoAlertDialog(
+      builder: (ctx) => AskDialog(
         title: Text(title),
         content: Text(body),
         actions: [
-          CupertinoDialogAction(
+          AskAction(
             isDefaultAction: true,
             onPressed: () => Navigator.pop(ctx),
             child: const Text('OK'),

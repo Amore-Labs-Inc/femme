@@ -15,6 +15,7 @@ import 'media.dart';
 import 'transcript.dart';
 import 'turns.dart';
 import '../femme.dart';
+import '../desk.dart';
 
 class SubagentScreen extends StatelessWidget {
   const SubagentScreen({
@@ -37,7 +38,7 @@ class SubagentScreen extends StatelessWidget {
       middle: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
       previousPageTitle: 'main',
     ),
-    child: SafeArea(
+    child: DeskBody(
       child: ChatScope(
         controller: controller,
         child: TranscriptView(

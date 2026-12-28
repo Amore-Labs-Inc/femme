@@ -20,6 +20,7 @@ import 'question.dart';
 import 'tool_row.dart';
 import 'transcript.dart' show TranscriptJump;
 import 'turns.dart';
+import '../desk.dart';
 
 const _side = 16.0;
 
@@ -63,9 +64,9 @@ Future<void> messageMenu(
   VoidCallback? discard,
 }) => showCupertinoModalPopup<void>(
   context: context,
-  builder: (ctx) => CupertinoActionSheet(
+  builder: (ctx) => MenuSheet(
     actions: [
-      CupertinoActionSheetAction(
+      MenuAction(
         onPressed: () {
           markUsed(context, 'copy message');
           Clipboard.setData(ClipboardData(text: text));
@@ -75,7 +76,7 @@ Future<void> messageMenu(
         child: const Text('Copy text'),
       ),
       if (resend != null)
-        CupertinoActionSheetAction(
+        MenuAction(
           onPressed: () {
             Navigator.pop(ctx);
             resend();
@@ -83,7 +84,7 @@ Future<void> messageMenu(
           child: const Text('Resend'),
         ),
       if (discard != null)
-        CupertinoActionSheetAction(
+        MenuAction(
           isDestructiveAction: true,
           onPressed: () {
             Navigator.pop(ctx);
@@ -92,7 +93,7 @@ Future<void> messageMenu(
           child: const Text('Discard'),
         ),
     ],
-    cancelButton: CupertinoActionSheetAction(
+    cancelButton: MenuAction(
       onPressed: () => Navigator.pop(ctx),
       child: const Text('Cancel'),
     ),
