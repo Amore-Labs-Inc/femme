@@ -35,8 +35,9 @@ pub(crate) mod mark;
 
 /// The laptop's name in `~/.ssh/config`: the one `pc` uses.
 const HOST: &str = "pc";
-/// How long `femmed chats` waits for the laptop's part of the list: it is asked for all day.
-pub(crate) const SHORT: Duration = Duration::from_secs(3);
+/// How long `femmed chats` waits for the laptop's part of the list: it is asked for all day. An idle
+/// laptop takes 1.5 s, one that builds something took 3; one that is away says so before.
+pub(crate) const SHORT: Duration = Duration::from_secs(5);
 /// Names another socket there than the app's daemon has.
 const OTHER: &str = "FEMME_LAPTOP_SOCK";
 /// How long the laptop may take to say whether it can start a chat.

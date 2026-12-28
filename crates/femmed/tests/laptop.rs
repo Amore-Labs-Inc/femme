@@ -470,7 +470,7 @@ fn the_laptop_is_asked_only_when_a_chat_was_started_there_and_never_for_long() {
     let id = two.local("work");
     assert!(two.ok("box", &["chats"]).contains(&id));
     // away: at once; asleep a moment ago: its own chats at once and the rest after the limit
-    for (how, limit) in [("away", 2), ("hangs", 5)] {
+    for (how, limit) in [("away", 2), ("hangs", 7)] {
         std::fs::write(two.flag(how), "").unwrap();
         let started = Instant::now();
         let list = two.ok("box", &["chats"]);
