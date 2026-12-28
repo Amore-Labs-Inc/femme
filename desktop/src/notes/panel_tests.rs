@@ -1141,7 +1141,12 @@ fn a_note_cleared_and_written_anew_leaves_its_old_text_too(cx: &mut TestAppConte
 
 #[gpui::test]
 fn a_few_words_tried_in_a_new_note_leave_nothing_but_a_page_does(cx: &mut TestAppContext) {
-    for (typed, kept) in [("a f e w", 0), ("a f e w enter m o r e", 1)] {
+    let line = |letters: usize| vec!["x"; letters].join(" ");
+    for (typed, text, kept) in [
+        (&*line(40), "x".repeat(40), 0),
+        (&line(41), "x".repeat(41), 1),
+        ("a f e w enter m o r e", "afew\nmore".to_owned(), 1),
+    ] {
         let mut s = Stage::new(cx, Box_::default(), Sid::new());
         s.open();
         s.box_.borrow_mut().away = true;
@@ -1154,6 +1159,6 @@ fn a_few_words_tried_in_a_new_note_leave_nothing_but_a_page_does(cx: &mut TestAp
         let box_ = s.box_.borrow();
         let gone: Vec<_> = box_.notes.values().filter(|n| n.3).collect();
         assert_eq!(gone.len(), kept, "{typed}");
-        assert!(gone.iter().all(|n| n.1 == "afew\nmore"));
+        assert!(gone.iter().all(|n| n.1 == text));
     }
 }

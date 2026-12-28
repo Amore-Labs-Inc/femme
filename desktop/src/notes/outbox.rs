@@ -333,8 +333,8 @@ impl Outbox {
     /// erased again are not.
     pub fn cleared(&self, id: &str) -> Option<&str> {
         let there = self.drafts.get(id)?.base.is_some();
-        self.words(id)
-            .filter(|words| there || said(words).len() > 1)
+        let few = |words: &str| matches!(&*said(words), [line] if line.chars().count() <= FEW);
+        self.words(id).filter(|words| there || !few(words))
     }
 
     /// A binned note whose words the daemon refuses: there is nothing to wait for. Its rev there, if it has
@@ -488,6 +488,9 @@ impl Outbox {
         std::fs::rename(tmp, file)
     }
 }
+
+/// The most letters of one line that are only a few words, spaces too.
+const FEW: usize = 40;
 
 /// What the lines of `text` say, marks aside.
 fn said(text: &str) -> Vec<&str> {
