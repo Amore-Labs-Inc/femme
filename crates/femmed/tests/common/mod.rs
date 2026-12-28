@@ -80,14 +80,15 @@ pub struct Box_ {
 }
 
 /// `took` is within `limit`. The limits are promises for a machine that has room: over one while
-/// others kept the processors busy says nothing of the app, so that is said and not judged. Within
-/// it, or over it on a calm machine, is judged always.
+/// others kept the processors busy says nothing of the app, so that is said and not judged. Ten
+/// times the limit is no machine's doing (the worst seen on a busy one was 4.7 times): that fails,
+/// busy or not.
 pub fn in_time(what: &str, took: Duration, limit: Duration) {
     if took < limit {
         return;
     }
     let waited = cpu_wait();
-    if waited > BUSY {
+    if waited > BUSY && took < limit * 10 {
         // past the capture of the test's output, so that it is seen in a run that passes
         let _ = std::io::Write::write_all(
             &mut std::io::stderr(),
