@@ -118,6 +118,8 @@ pub struct PiDriver {
     window: Option<u64>,
     /// The text of a typed `/compact`, until pi says it began.
     compact_typed: Option<String>,
+    /// The running turn is that `/compact`'s: its answer ends it.
+    compact_turn: bool,
     /// A `compaction_end` came since it was sent.
     compact_told: bool,
     /// `prompt` commands written and not answered yet, oldest first: (command id, prompt). A
@@ -393,7 +395,8 @@ impl PiDriver {
                         why: Some(str_of(v, "error").to_owned()),
                     });
                 }
-                if self.in_turn {
+                // after a daemon restart a message held for its end may run by now: not its turn
+                if std::mem::take(&mut self.compact_turn) {
                     self.end_turn(false, ev, out);
                 }
                 self.flush(out);
@@ -1106,6 +1109,7 @@ impl Driver for PiDriver {
             "compaction_start" => {
                 // a typed `/compact` runs outside pi's agent runs: here it is a turn like the others
                 if let Some(text) = self.compact_typed.take() {
+                    self.compact_turn = true;
                     self.begin_turn(offset, &mut ev);
                     ev.push(done(
                         &format!("o{offset}"),

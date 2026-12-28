@@ -696,3 +696,25 @@ fn a_message_waits_for_a_compaction_of_pis_the_driver_did_not_ask_for() {
     r.feed(json!({"type": "response", "id": "f9", "command": "compact", "success": true}));
     assert!(r.wrote().is_empty(), "sent once");
 }
+
+#[test]
+fn the_late_answer_to_a_failed_compact_does_not_end_the_next_messages_turn() {
+    // after a daemon restart: pi says the end, then waits for its extensions before it answers
+    let mut r = Rig::new(PiDriver::new());
+    r.feed(json!({"type": "compaction_start", "reason": "manual"}));
+    r.prompt("and then this");
+    r.feed(pi_end("manual", Value::Null, false, json!("no model")));
+    r.feed(json!({"type": "agent_start"}));
+    assert_eq!(r.said(), ["start", "failed no model", "turn"]);
+    r.feed(
+        json!({"type": "response", "id": "f9", "command": "compact", "success": false,
+        "error": "no model"}),
+    );
+    assert_eq!(
+        r.said(),
+        Vec::<String>::new(),
+        "its turn goes on, said once"
+    );
+    r.feed(json!({"type": "agent_settled", "aborted": false}));
+    assert_eq!(r.said(), ["end"]);
+}
