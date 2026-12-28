@@ -506,9 +506,12 @@ Keep it current: when your module's public API changes, edit your section in the
   or with Python 3.12 to 3.14 where there is no `uv` (`desktop/src/dictation/install.py`). No code
   is taken from there: the engine is `desktop/src/dictation/engine.py`. Until it is ready the row's
   tooltip says what goes on ("downloading the speech model, 34 of 56 MB"). When it cannot start, a
-  red dot, the tooltip and Ctrl+Alt say why; switching off and on starts clean. The full log is
-  `femme-dictation.log` in the temporary folder. It is served by `desktop/src/dictation/server.py`
-  on `127.0.0.1:8177`, for one running FEMME at a time. `FEMME_DICTATION_QUANT` picks the precision
+  red dot, the tooltip and Ctrl+Alt say why; switching off and on starts clean. When the
+  switch was left on, that download starts by itself with FEMME. The model is served by
+  `desktop/src/dictation/server.py` on `127.0.0.1:8177`, for one running FEMME at a time: a second
+  one says that the port is taken, and a recording is only ever sent to FEMME's own server. The
+  recording and the log are `femme-dictation-<pid>.wav` and `.log` in `$XDG_RUNTIME_DIR`; the
+  recording is deleted once it is written down, and kept, its name said, when that failed. `FEMME_DICTATION_QUANT` picks the precision
   (`int8`, `q4`, `fp32`) and `FEMME_DICTATION_LANG` the language (`mix`, `tr`, `en`, `auto`). What
   is said never leaves the computer.
   Against Odesa-1 Mini, the model before it, on the same 140 recordings on the laptop (RTX 4050;
