@@ -41,7 +41,7 @@ class ToolRow extends StatelessWidget {
     final isAgent = line.name == 'Agent' || line.name == 'Task';
     final hasSub = isAgent && call != null && c.parents.contains(call.itemId);
     final mutedC = muted(context);
-    final nameColor = line.failed ? FemmeColors.bad : ink(context);
+    final nameColor = line.failed ? badText(context) : ink(context);
 
     final summary = Text.rich(
       TextSpan(
@@ -58,18 +58,18 @@ class ToolRow extends StatelessWidget {
             TextSpan(
               text: ' ${line.hint}',
               style: TextStyle(
-                color: line.linkUrl != null ? FemmeColors.accent : mutedC,
+                color: line.linkUrl != null ? linkText(context) : mutedC,
               ),
             ),
           if (line.result != null && line.result!.isNotEmpty)
             TextSpan(
               text: ' → ${line.result}',
-              style: TextStyle(color: line.failed ? FemmeColors.bad : mutedC),
+              style: TextStyle(color: line.failed ? badText(context) : mutedC),
             ),
           if (line.running)
             TextSpan(
               text: ' …',
-              style: TextStyle(color: FemmeColors.neon),
+              style: TextStyle(color: linkText(context)),
             ),
           if (line.inBackground)
             TextSpan(
@@ -146,7 +146,7 @@ class _Action extends StatelessWidget {
     onPressed: onTap,
     child: Text(
       label,
-      style: mono(context, size: 12, color: FemmeColors.accent),
+      style: mono(context, size: 12, color: linkText(context)),
     ),
   );
 }
@@ -205,7 +205,7 @@ class _Opened extends StatelessWidget {
               onPressed: () => openLink(line.linkUrl),
               child: Text(
                 'open ${line.linkUrl} ↗',
-                style: mono(context, size: 12, color: FemmeColors.accent),
+                style: mono(context, size: 12, color: linkText(context)),
               ),
             ),
           if (input.isNotEmpty) CodeBlock(capped(input), label: 'input'),
@@ -236,7 +236,7 @@ class CodeBlock extends StatelessWidget {
       margin: const EdgeInsets.only(top: 6),
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        color: CupertinoColors.secondarySystemBackground.resolveFrom(context),
+        color: wash(context),
         borderRadius: BorderRadius.circular(codeRadius),
         border: red ? Border.all(color: FemmeColors.bad, width: 1) : null,
       ),
@@ -259,7 +259,7 @@ class CodeBlock extends StatelessWidget {
               style: mono(
                 context,
                 size: 12,
-                color: red ? FemmeColors.bad : null,
+                color: red ? badText(context) : null,
               ),
             ),
           ),

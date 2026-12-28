@@ -267,7 +267,7 @@ class _ComposerState extends State<Composer> {
                 g,
                 style: TextStyle(
                   fontSize: 13,
-                  color: CupertinoColors.secondaryLabel.resolveFrom(ctx),
+                  color: FemmeColors.mutedC.resolveFrom(ctx),
                 ),
               ),
             ),
@@ -314,7 +314,7 @@ class _ComposerState extends State<Composer> {
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 13,
-                        color: CupertinoColors.secondaryLabel.resolveFrom(ctx),
+                        color: FemmeColors.mutedC.resolveFrom(ctx),
                       ),
                     ),
                 ],
@@ -469,9 +469,7 @@ class _ComposerState extends State<Composer> {
       constraints: const BoxConstraints(maxHeight: 280),
       margin: const EdgeInsets.fromLTRB(12, 0, 12, 6),
       decoration: BoxDecoration(
-        color: CupertinoColors.secondarySystemGroupedBackground.resolveFrom(
-          context,
-        ),
+        color: paper(context),
         borderRadius: BorderRadius.circular(cardRadius),
         boxShadow: softShadow,
       ),
@@ -559,7 +557,7 @@ class _ComposerState extends State<Composer> {
             CupertinoIcons.stop_fill,
             _interrupt,
             'interrupt',
-            color: FemmeColors.bad,
+            color: badText(context),
           )
         : null;
     final send = GestureDetector(
@@ -583,7 +581,8 @@ class _ComposerState extends State<Composer> {
         // With the focus it grows: the words on top, under them + and the chip that says which
         // model answers and how hard it thinks (a tap changes it).
         Container(
-          color: paper(context),
+          // the box lies on the desk, like the one on the home
+          color: FemmeColors.deskC.resolveFrom(context),
           padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
           child: Container(
             decoration: softBox(context, radius: composerRadius),
