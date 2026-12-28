@@ -638,6 +638,14 @@ impl CodexDriver {
                         self.stop = Stop::None;
                         self.running = None;
                     }
+                    // the one beside it runs: at a usage limit this one must not go out again
+                    let same = |(r, _): &(HeldPrompt, bool)| {
+                        held.as_ref()
+                            .is_some_and(|h| (&h.id, &h.text) == (&r.id, &r.text))
+                    };
+                    if self.running.as_ref().is_some_and(same) {
+                        self.running = None;
+                    }
                     Self::notice(
                         format!("o{offset}"),
                         true,

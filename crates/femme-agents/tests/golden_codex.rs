@@ -1394,6 +1394,24 @@ fn a_usage_limit_holds_the_queue_back_until_the_chat_has_decided() {
     assert!(d.at_rest() && !d.parked());
 }
 
+/// A is refused and the steer beside it runs into a usage limit: A was given back, it is not sent
+/// again with the next account.
+#[test]
+fn a_refused_message_is_not_sent_again_after_the_limit_of_the_one_beside_it() {
+    let (mut d, mut out, mut off) = threaded();
+    d.prompt("A", PromptHow::Queue, &mut out).unwrap();
+    d.prompt("B", PromptHow::Steer, &mut out).unwrap();
+    let w = written(&mut out);
+    assert_eq!((text_of(&w[0]), text_of(&w[1])), ("A", "B"));
+    let no = json!({"id": w[0]["id"], "error": {"code": -32600, "message": "no"}});
+    feed(&mut d, &mut off, no);
+    assert!(turn(&mut d, &mut off, &w[1], "u1", true).is_empty());
+    d.unpark(true, &mut out);
+    assert!(written(&mut out).is_empty(), "A goes out again");
+    d.prompt("C", PromptHow::Queue, &mut out).unwrap();
+    assert_eq!(text_of(&written(&mut out)[0]), "C");
+}
+
 /// Without a switch what waits goes on in its order, and the message that failed does not go again.
 #[test]
 fn a_usage_limit_without_a_switch_lets_the_queue_go_on() {
