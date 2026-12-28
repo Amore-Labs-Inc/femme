@@ -9,16 +9,22 @@ use super::{blocking, git, no, place, Said};
 pub(super) fn is_secret(path: &str) -> bool {
     let path = path.to_ascii_lowercase();
     let (dirs, name) = path.rsplit_once('/').unwrap_or(("", &path));
-    const DIRS: [&str; 4] = [".ssh", ".gnupg", ".aws", ".kube"];
+    const DIRS: [&str; 5] = [".ssh", ".gnupg", ".aws", ".kube", ".docker"];
     if dirs.split('/').any(|d| DIRS.contains(&d)) {
         return true;
     }
     let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
-    // `.env.example` is there to be read
-    if ["example", "sample", "template", "dist"].contains(&ext) {
+    // `.env.example` and `.env-example` are there to be read
+    const SAMPLES: [&str; 4] = ["example", "sample", "template", "dist"];
+    let env = name.strip_prefix(".env");
+    let env = env.filter(|rest| !rest.starts_with(|c: char| c.is_alphanumeric()));
+    if SAMPLES.contains(&ext)
+        || env.is_some_and(|rest| SAMPLES.contains(&&rest[rest.len().min(1)..]))
+    {
         return false;
     }
-    const NAMES: [&str; 14] = [
+    const NAMES: [&str; 15] = [
+        "auth.json",
         ".envrc",
         ".netrc",
         "_netrc",
@@ -39,19 +45,12 @@ pub(super) fn is_secret(path: &str) -> bool {
     ];
     // the data, not the code that reads it
     let data = ["json", "yml", "yaml", "toml", "ini", "txt", "tfstate"].contains(&ext);
-    let kinds = [
-        "secret",
-        "credential",
-        ".credential",
-        "client_secret",
-        "service-account",
-        "service_account",
-    ];
+    let kinds = ["secret", "credential", "service-account", "service_account"];
     NAMES.contains(&name)
         || KEYS.contains(&ext)
         || ext == "tfstate"
-        || name.starts_with(".env.")
-        || data && kinds.iter().any(|k| name.starts_with(k))
+        || env.is_some()
+        || data && kinds.iter().any(|k| name.contains(k))
 }
 
 /// Why the file on the disk is not shown: `secret` or `ignored`; `None` when it may be.
@@ -81,11 +80,27 @@ pub(super) async fn why(root: &Path, path: &str) -> Said<Option<&'static str>> {
 /// `path` from the top, links on the way resolved. One in a repository inside this one is refused:
 /// that one has its own list of what it ignores.
 fn own(root: &Path, path: &str) -> Said<Option<PathBuf>> {
-    let Some(at) = place::on_disk(root, path)? else {
-        return Ok(None);
+    let full = root.join(path);
+    let (dir, at) = match place::on_disk(root, path)? {
+        Some(at) => (at.parent().unwrap_or(root).to_owned(), at),
+        // Its folder went: the deepest one that is there says whose it is.
+        None => {
+            let mut there = full.ancestors().skip(1);
+            let named = there.find(|a| a.symlink_metadata().is_ok()).unwrap_or(root);
+            // a link that leads nowhere: there is no file behind it
+            let Ok(dir) = named.canonicalize() else {
+                return Ok(None);
+            };
+            place::held(root, &dir)?;
+            let at = dir.join(full.strip_prefix(named).unwrap_or(&full));
+            (dir, at)
+        }
     };
-    let dirs = at.ancestors().skip(1).take_while(|a| *a != root);
-    if dirs.into_iter().any(place::is_top) {
+    if dir
+        .ancestors()
+        .take_while(|a| *a != root)
+        .any(place::is_top)
+    {
         return no(
             400,
             "path: that file belongs to a repository inside this one",

@@ -496,3 +496,31 @@ async fn what_git_started_ends_with_it() {
     }
     panic!("{pid} still runs");
 }
+
+#[tokio::test]
+async fn a_file_with_secrets_does_not_show_them_under_another_name() {
+    let b = Box::new();
+    let r = b.repo("r");
+    r.write(".env", "KEY=made-up\n");
+    r.commit("first");
+    r.git(&["mv", ".env", "notes.txt"]);
+    let hash = r.commit("second");
+    let first = r.git(&["rev-parse", "HEAD~1"]);
+    let root = &*r.root();
+    for to in ["work", &hash] {
+        let asked = [
+            ("root", root),
+            ("path", "notes.txt"),
+            ("old", ".env"),
+            ("from", first.as_str()),
+            ("to", to),
+        ];
+        let (status, v) = b.get("file", &asked).await;
+        assert_eq!(status, 200, "{v}");
+        assert!(!v.to_string().contains("made-up"), "{v}");
+        assert_eq!(
+            (&v["old"]["why"], &v["new"]["why"]),
+            (&json!("secret"), &json!("secret"))
+        );
+    }
+}

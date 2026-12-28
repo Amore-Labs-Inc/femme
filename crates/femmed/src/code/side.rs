@@ -12,20 +12,22 @@ use super::{blocking, no, place, secret, Said, TEXT_MAX};
 pub(super) async fn both(root: &Path, from: (&str, &str), to: (&str, &str)) -> Said<Value> {
     place::inside(from.1)?;
     place::inside(to.1)?;
-    let (old, new) = tokio::join!(one(root, from), one(root, to));
+    // A file that holds secrets does not show them under the name it was given since, or had before.
+    let secret = secret::is_secret(from.1) || secret::is_secret(to.1);
+    let (old, new) = tokio::join!(one(root, from, secret), one(root, to, secret));
     Ok(json!({ "old": old?, "new": new? }))
 }
 
 /// A file as it was in a commit, is on the disk, or `null` where there is none.
-async fn one(root: &Path, (at, path): (&str, &str)) -> Said<Value> {
+async fn one(root: &Path, (at, path): (&str, &str), secret: bool) -> Said<Value> {
     match at {
         "none" => Ok(Value::Null),
-        "work" => on_disk(root, path).await,
-        rev => in_commit(root, &git::known(root, rev).await?, path).await,
+        "work" => on_disk(root, path, secret).await,
+        rev => in_commit(root, &git::known(root, rev).await?, path, secret).await,
     }
 }
 
-async fn in_commit(root: &Path, commit: &str, path: &str) -> Said<Value> {
+async fn in_commit(root: &Path, commit: &str, path: &str, secret: bool) -> Said<Value> {
     let args = ["ls-tree", "-z", "-l", "--full-tree", commit, "--", path];
     let out = git(root, &args).await?;
     let out = String::from_utf8_lossy(&out);
@@ -34,7 +36,7 @@ async fn in_commit(root: &Path, commit: &str, path: &str) -> Said<Value> {
     let fields: Vec<&str> = fields.split_whitespace().collect();
     match fields[..] {
         [_, "blob", hash, size] => match size.parse::<u64>() {
-            Ok(size) if secret::is_secret(path) => Ok(untold(size, "secret")),
+            Ok(size) if secret => Ok(untold(size, "secret")),
             Ok(size) if size > TEXT_MAX as u64 => Ok(untold(size, "big")),
             _ => Ok(told(git(root, &["cat-file", "blob", hash]).await?)),
         },
@@ -50,8 +52,11 @@ enum Disk {
     Repo(std::path::PathBuf),
 }
 
-async fn on_disk(root: &Path, path: &str) -> Said<Value> {
-    let why = secret::why(root, path).await?;
+async fn on_disk(root: &Path, path: &str, secret: bool) -> Said<Value> {
+    let why = match secret {
+        true => Some("secret"),
+        false => secret::why(root, path).await?,
+    };
     let (root, path) = (root.to_owned(), path.to_owned());
     match blocking(move || look(&root, &path, why)).await? {
         Disk::None => Ok(Value::Null),

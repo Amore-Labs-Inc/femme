@@ -57,11 +57,19 @@ fn secrets_go_by_their_names() {
         "credentials.json",
         "infra/live.tfstate",
         ".npmrc",
+        ".env-prod",
+        ".env_live",
+        "auth.json",
+        "prod-secrets.yaml",
+        "app/application_default_credentials.json",
+        "home/.docker/config.json",
     ] {
         assert!(is_secret(path), "{path}");
     }
     for path in [
         ".env.example",
+        ".env-example",
+        ".environment/readme.md",
         "src/env.rs",
         "src/secrets.rs",
         "secrets/mod.rs",
