@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     point, px, size, AppContext as _, Entity, Modifiers, MouseButton, MouseDownEvent, Pixels,
@@ -179,4 +180,45 @@ fn a_selection_stays_on_its_lines_and_counts_what_a_fold_hides(cx: &mut TestAppC
     new[29] = "other".into();
     write(&mut w, &new);
     assert!(w.panel.read_with(w.cx, |p, _| p.marked_text().is_none()));
+}
+
+/// The list also measures lines that are not on the screen yet, and never draws those. The next push
+/// brings one in before anything is drawn: it has no place yet that could be asked for.
+#[gpui::test]
+fn a_selection_pushed_over_the_edge_survives_an_edit(cx: &mut TestAppContext) {
+    let old: Vec<String> = (1..=400).map(|i| format!("line {i}")).collect();
+    let of = |t: &[String]| t.iter().map(|l| &*l.clone().leak()).collect::<Vec<_>>();
+    let mut new = old.clone();
+    new[300] = "other".into();
+    let mut w = window(cx, &of(&old), &of(&new));
+    w.panel.update(w.cx, |p, cx| p.set_whole(true, cx));
+    w.cx.run_until_parked();
+    let (left, none) = (MouseButton::Left, Modifiers::default());
+    let from = w.at("text", Which::New, 5, 4.);
+    w.cx.simulate_mouse_move(from, None, none);
+    w.cx.simulate_mouse_down(from, left, none);
+    let ends = |w: &mut Window, y: Pixels| {
+        w.cx.simulate_mouse_move(point(from.x, y), left, none);
+        for step in 0..12 {
+            new.insert(0, format!("put in {step}"));
+            w.disk.borrow_mut().put("work", "a.rs", &text(&new));
+            w.panel.update(w.cx, |p, cx| p.changed(cx));
+            w.cx.run_until_parked();
+            for _ in 0..3 {
+                w.cx.executor().advance_clock(Duration::from_millis(34));
+                w.cx.run_until_parked();
+            }
+        }
+        let list = |p: &Panel, _: &gpui::App| p.list.logical_scroll_top().item_ix;
+        (
+            w.panel.read_with(w.cx, list),
+            w.copied().map_or(0, |t| t.lines().count()),
+        )
+    };
+    let mut ends = ends;
+    let (down, lines) = ends(&mut w, px(1000.));
+    assert!(down > 20 && lines > 60, "{down} {lines}");
+    let (up, _) = ends(&mut w, px(-40.));
+    assert!(up < down, "{up} {down}");
+    w.cx.simulate_mouse_up(from, left, none);
 }

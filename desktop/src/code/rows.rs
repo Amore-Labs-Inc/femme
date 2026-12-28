@@ -325,13 +325,16 @@ impl Panel {
             }
         }
         let text = StyledText::new(text).with_highlights(runs);
-        self.drew(which, line, text.layout().clone());
-        if blank && marked.is_some() {
-            // A blank line among the selected ones shows that it is one of them.
-            let mark = div().w(px(5.)).h(px(LINE)).bg(select::selection());
-            return mark.child(text).into_any_element();
-        }
-        text.into_any_element()
+        let place = self.place_of(which, line, text.layout().clone());
+        // A blank line among the selected ones shows that it is one of them.
+        let mark = blank && marked.is_some();
+        div()
+            .relative()
+            .when(mark, |d| d.w(px(5.)).h(px(LINE)).bg(select::selection()))
+            .child(text)
+            // after the text, which has its place by then
+            .child(place)
+            .into_any_element()
     }
 
     /// Unchanged lines left out: a click shows them.

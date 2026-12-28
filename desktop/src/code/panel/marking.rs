@@ -6,7 +6,11 @@
 //! counts in lines of the file: it stays through scrolling, a fold that opens and an edit elsewhere in
 //! the file, and copies what is in the file, without the numbers and signs.
 
-use gpui::{ClipboardItem, Pixels, Point, TextLayout};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use gpui::{canvas, ClipboardItem, IntoElement, Pixels, Point, Styled as _, TextLayout};
 
 use super::*;
 use crate::viewer::text::drawn_part;
@@ -33,11 +37,14 @@ pub(super) struct Marking {
     held: bool,
 }
 
+/// The texts of the lines that are on the screen, each with its place there.
+type Texts = Rc<RefCell<HashMap<(Which, usize), TextLayout>>>;
+
 /// What of a frame the selection needs: where the texts of the lines were drawn, and the rows it goes
 /// over, from the first (with the byte it begins at) to the last (with the one it ends before).
 #[derive(Default)]
 pub(super) struct Drawn {
-    texts: std::cell::RefCell<std::collections::HashMap<(Which, usize), TextLayout>>,
+    texts: Texts,
     rows: Option<((usize, usize), (usize, usize))>,
 }
 
@@ -69,8 +76,24 @@ impl Panel {
         self.drawn.rows = self.marked_rows();
     }
 
-    pub(in crate::code) fn drew(&self, which: Which, line: usize, text: TextLayout) {
-        self.drawn.texts.borrow_mut().insert((which, line), text);
+    /// Goes beside the text of a line and notes where it is, once it has a place. The list also makes
+    /// lines that it only measures, for later: asking one of those where a byte of it is would end the
+    /// app.
+    pub(in crate::code) fn place_of(
+        &self,
+        which: Which,
+        line: usize,
+        text: TextLayout,
+    ) -> impl IntoElement {
+        let texts = self.drawn.texts.clone();
+        canvas(
+            move |_, _, _| {
+                texts.borrow_mut().insert((which, line), text);
+            },
+            |_, _, _, _| (),
+        )
+        .absolute()
+        .size_0()
     }
 
     fn marked_rows(&self) -> Option<((usize, usize), (usize, usize))> {
