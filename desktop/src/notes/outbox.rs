@@ -203,9 +203,9 @@ impl Outbox {
         let nothing_new = match &d.base {
             Some(base) => base.text == text,
             // A note nobody wrote anything in is none.
-            None => is_blank(text) && !d.is_emptied(),
+            None => is_blank(text),
         };
-        if settled && nothing_new {
+        if settled && nothing_new && !d.is_emptied() {
             self.drafts.remove(id);
         }
     }
@@ -300,7 +300,7 @@ impl Outbox {
         let known = d.tried.contains(&note.body);
         match sent {
             Some(Sent::Text(sent)) if note.body == sent || d.base.is_some() => {
-                if d.text == sent {
+                if d.text == sent && !d.is_emptied() {
                     return self.landed(id, note);
                 }
                 // The user typed on. What was sent is what they typed over; with somebody else's words
@@ -323,10 +323,8 @@ impl Outbox {
             _ => {}
         }
         d.tried.clear();
-        if d.base
-            .as_ref()
-            .is_some_and(|b| b.text == d.text && b.rev == note.head.rev)
-        {
+        let has_all = |b: &Base| b.text == d.text && b.rev == note.head.rev;
+        if !d.is_emptied() && d.base.as_ref().is_some_and(has_all) {
             return self.landed(id, note);
         }
         Came::More

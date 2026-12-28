@@ -356,7 +356,8 @@ Keep it current: when your module's public API changes, edit your section in the
   - What another device wrote comes in place by place: the caret stays among its words, and undo takes back
     what was typed here only. While an input method composes (a dead key too) nothing is sent or taken in.
   - A note that is emptied is not saved so: as long as it is open, undo has its words, and once it is left
-    it counts as deleted, with the last words it had. What was typed over them is a change like any other.
+    it counts as deleted, with the last words it had. Cleared bit by bit with pauses, those are only the few
+    that were left. What was typed over them is a change like any other.
   - `delete` takes the note away and the list offers `bring it back`. `recently deleted`, at the foot of
     `all notes`, has those of the last 30 days, each with `bring back`. Older ones are not listed; their
     text stays in the box's database.

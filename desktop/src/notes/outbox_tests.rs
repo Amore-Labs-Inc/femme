@@ -334,6 +334,84 @@ fn an_emptied_note_waits_and_goes_with_its_last_words() {
     assert_eq!(out.get("m").unwrap().text, "a whole page");
 }
 
+/// Sends until nothing waits, and gives what came last.
+fn send_all(out: &mut Outbox, box_: &mut Fake) -> Came {
+    let mut came = Came::More;
+    while let Some(req) = out.next("n") {
+        came = out.answered("n", box_.answer(req));
+    }
+    came
+}
+
+#[test]
+fn a_note_emptied_while_its_words_are_on_the_way_goes_with_them() {
+    let base = Base {
+        text: "T".into(),
+        rev: 1,
+    };
+    // The save arrives, or does not, or arrives and nobody hears of it.
+    for (arrives, heard) in [(true, true), (false, false), (true, false)] {
+        let (mut out, mut box_) = (Outbox::default(), Fake::default());
+        box_.store("T");
+        out.write("n", &to(), false, Some(&base), "T and more");
+        let sent = out.next("n").unwrap();
+        out.write("n", &to(), false, Some(&base), "");
+        let answer = if arrives {
+            box_.answer(sent)
+        } else {
+            Err(lost())
+        };
+        out.answered("n", if heard { answer } else { Err(lost()) });
+        assert_eq!(out.next("n"), None, "it waits while it is open");
+        assert_eq!(out.words("n"), Some("T and more"));
+        assert!(out.bin("n"));
+        let came = send_all(&mut out, &mut box_);
+        assert!(matches!(came, Came::Bin(note, _) if note.body == "T and more"));
+        assert_eq!(box_.merges, 0);
+    }
+}
+
+#[test]
+fn a_note_emptied_here_and_written_in_elsewhere_stays() {
+    let (mut out, mut box_) = (Outbox::default(), Fake::default());
+    box_.store("T");
+    let base = Base {
+        text: "T".into(),
+        rev: 1,
+    };
+    out.write("n", &to(), false, Some(&base), "");
+    box_.store("T\nfrom the phone");
+    assert!(out.bin("n"));
+    let came = send_all(&mut out, &mut box_);
+    assert!(matches!(came, Came::Kept(note) if note.body.contains("from the phone")));
+}
+
+#[test]
+fn words_typed_into_a_note_that_was_blank_are_not_lost_with_it() {
+    let base = Base {
+        text: String::new(),
+        rev: 1,
+    };
+    for looks in [false, true] {
+        let (mut out, mut box_) = (Outbox::default(), Fake::default());
+        box_.store("");
+        out.write("n", &to(), false, Some(&base), "a whole page");
+        if looks {
+            out.next("n").unwrap();
+            out.answered("n", Err(lost()));
+            let look = out.next("n").unwrap();
+            out.write("n", &to(), false, Some(&base), "");
+            assert_eq!(out.answered("n", box_.answer(look)), Came::More);
+        } else {
+            out.write("n", &to(), false, Some(&base), "");
+        }
+        assert_eq!(out.words("n"), Some("a whole page"));
+        assert!(out.bin("n"));
+        let came = send_all(&mut out, &mut box_);
+        assert!(matches!(came, Came::Bin(note, _) if note.body == "a whole page"));
+    }
+}
+
 /// The app ended with a save on its way, and the line was typed over since.
 #[test]
 fn after_a_restart_it_looks_before_it_saves() {
