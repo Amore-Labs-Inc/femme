@@ -162,6 +162,9 @@ if [ "$femmed" != 0 ]; then
   # femmed and the per-session holder. Copy then rename: a running binary can't be written over, and
   # holders already running keep the old binary open until their session ends (plan §5, upgrade by rename).
   ~/.cargo/bin/cargo build -q --release -p femmed -p femme-holder
+  # A chat the user has just written to says its first words first, two minutes at most. Before the copy:
+  # the daemon that still runs starts its chats with the holder in place.
+  timeout -k 5 130 ./server/before-restart.sh || true
   for b in femmed femme-holder; do cp "target/release/$b" ~/.local/bin/$b.new && mv ~/.local/bin/$b.new ~/.local/bin/$b; done
   # Non-interactive ssh (`ssh agentbox femmed proxy`, the desktop app's fallback transport) has no ~/.local/bin on PATH.
   sudo ln -sf ~/.local/bin/femmed /usr/local/bin/femmed
