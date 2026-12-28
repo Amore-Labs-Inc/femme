@@ -207,7 +207,10 @@ class _FilesBrowserState extends State<FilesBrowser> {
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
             child: Text(
               'Refresh failed: ${d!.error}',
-              style: const TextStyle(color: FemmeColors.bad, fontSize: 13),
+              style: TextStyle(
+                color: FemmeColors.badC.resolveFrom(context),
+                fontSize: 13,
+              ),
             ),
           ),
         ),
@@ -278,7 +281,7 @@ class Crumbs extends StatelessWidget {
               label,
               style: TextStyle(
                 fontSize: 15,
-                color: last ? ink : FemmeColors.accent,
+                color: last ? ink : FemmeColors.linkC.resolveFrom(context),
                 fontWeight: last ? FontWeight.w600 : FontWeight.w400,
               ),
             ),

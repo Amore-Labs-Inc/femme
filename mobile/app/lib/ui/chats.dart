@@ -192,6 +192,8 @@ class _ChatsTabState extends State<ChatsTab> {
         for (final p in projects)
           SliverToBoxAdapter(
             child: CupertinoListSection.insetGrouped(
+              backgroundColor: FemmeColors.washC,
+              decoration: sectionBox(context),
               header: Row(
                 children: [
                   Expanded(

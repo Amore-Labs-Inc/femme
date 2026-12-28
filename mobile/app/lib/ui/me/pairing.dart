@@ -88,6 +88,8 @@ class _PairFormState extends State<PairForm> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         CupertinoListSection.insetGrouped(
+          backgroundColor: FemmeColors.washC,
+          decoration: sectionBox(context),
           footer: sectionFooter(
             context,
             'Run `femmed pair --name <this phone>` on your box and scan the code it prints.',
@@ -102,17 +104,23 @@ class _PairFormState extends State<PairForm> {
           ],
         ),
         CupertinoListSection.insetGrouped(
+          backgroundColor: FemmeColors.washC,
+          decoration: sectionBox(context),
           header: const Text('Or paste the link'),
           footer: _error == null
               ? null
               : Text(
                   _error!,
-                  style: const TextStyle(fontSize: 13, color: FemmeColors.bad),
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: FemmeColors.badC.resolveFrom(context),
+                  ),
                 ),
           children: [
             Padding(
               padding: const EdgeInsets.all(10),
               child: CupertinoTextField(
+                decoration: fieldBox(context),
                 controller: _link,
                 placeholder: 'femme://pair?host=…&token=…',
                 autocorrect: false,
@@ -128,6 +136,8 @@ class _PairFormState extends State<PairForm> {
           ],
         ),
         CupertinoListSection.insetGrouped(
+          backgroundColor: FemmeColors.washC,
+          decoration: sectionBox(context),
           children: [
             CupertinoListTile(
               title: const Text('Enter host and token'),
@@ -144,6 +154,7 @@ class _PairFormState extends State<PairForm> {
               Padding(
                 padding: const EdgeInsets.all(10),
                 child: CupertinoTextField(
+                  decoration: fieldBox(context),
                   controller: _host,
                   placeholder:
                       'host (wss://box.example.com, ws://127.0.0.1:8787)',
@@ -155,6 +166,7 @@ class _PairFormState extends State<PairForm> {
               Padding(
                 padding: const EdgeInsets.all(10),
                 child: CupertinoTextField(
+                  decoration: fieldBox(context),
                   controller: _token,
                   placeholder: 'token',
                   autocorrect: false,

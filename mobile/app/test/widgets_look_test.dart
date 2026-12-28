@@ -46,7 +46,7 @@ void main() {
     expect(laneWord(FemmeColors.done), 'closed');
   });
 
-  testWidgets('a section footer is footnote: 13 pt, secondary label', (
+  testWidgets('a section footer is footnote: 13 pt, the quiet colour', (
     t,
   ) async {
     await t.pumpWidget(
@@ -63,14 +63,11 @@ void main() {
     );
     final text = t.widget<Text>(find.text('checked just now'));
     expect(text.style!.fontSize, 13);
-    expect(
-      text.style!.color,
-      isSameColorAs(CupertinoColors.secondaryLabel.color),
-    );
+    expect(text.style!.color, isSameColorAs(FemmeColors.mutedC.color));
   });
 
   for (final b in Brightness.values) {
-    testWidgets('a tab page is grouped grey all over ($b)', (t) async {
+    testWidgets('a tab page is the wash of the desk all over ($b)', (t) async {
       await t.pumpWidget(
         _app(
           const TabPage(title: 'Box', status: 'online', slivers: []),
@@ -78,8 +75,8 @@ void main() {
         ),
       );
       final want = b == Brightness.light
-          ? CupertinoColors.systemGroupedBackground.color
-          : CupertinoColors.systemGroupedBackground.darkColor;
+          ? FemmeColors.washC.color
+          : FemmeColors.washC.darkColor;
       final scaffold = t.widget<CupertinoPageScaffold>(
         find.byType(CupertinoPageScaffold),
       );

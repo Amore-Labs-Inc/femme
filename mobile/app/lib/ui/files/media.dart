@@ -8,7 +8,7 @@ import 'package:video_player/video_player.dart';
 import '../theme.dart';
 
 /// The lightbox's backdrop.
-const backdrop = Color(0xFF111111);
+const backdrop = FemmeColors.night;
 
 /// A picture fitted on a dark backdrop, pinch to zoom.
 class ImageView extends StatelessWidget {

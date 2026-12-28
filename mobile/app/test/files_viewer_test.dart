@@ -7,6 +7,7 @@ import 'package:femme_mobile/ui/files/media.dart';
 import 'package:femme_mobile/ui/files/pdf.dart';
 import 'package:femme_mobile/ui/files/text_view.dart';
 import 'package:femme_mobile/ui/files/viewer.dart';
+import 'package:femme_mobile/ui/theme.dart';
 import 'package:femme_mobile/net/rpc.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -86,8 +87,8 @@ void main() {
       expect(runs[0].any((r) => r.tok == Tok.keyword), isTrue);
     });
     test('the colours follow the theme', () {
-      expect(tokColor(Tok.plain, dark: false), const Color(0xFF1A1A1A));
-      expect(tokColor(Tok.plain, dark: true), const Color(0xFFECECEC));
+      expect(tokColor(Tok.plain, dark: false), FemmeColors.ink);
+      expect(tokColor(Tok.plain, dark: true), FemmeColors.darkInk);
       expect(
         tokColor(Tok.keyword, dark: false),
         isNot(tokColor(Tok.keyword, dark: true)),
