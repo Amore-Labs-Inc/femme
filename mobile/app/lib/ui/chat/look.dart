@@ -57,7 +57,7 @@ Color ink(BuildContext context) => FemmeColors.inkC.resolveFrom(context);
 Color panel(BuildContext context) => FemmeColors.panelC.resolveFrom(context);
 Color paper(BuildContext context) => FemmeColors.paperC.resolveFrom(context);
 
-/// Words that say something failed; a mark for it (a dot, a border) is `badText(context)`.
+/// Words that say something failed; a mark for it (a dot, a border) is `FemmeColors.bad`.
 Color badText(BuildContext context) => FemmeColors.badC.resolveFrom(context);
 
 /// Words that lead somewhere or stand for what runs.
