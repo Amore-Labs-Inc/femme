@@ -61,6 +61,15 @@ impl Recompact {
         matches!(self.step, Step::Stopping | Step::Restoring)
     }
 
+    /// Whether what this step gave the agent is FEMME's own, not a `/compact` the user typed.
+    pub(super) fn own_command(&self) -> bool {
+        match self.step {
+            Step::Stopping => false,
+            Step::Compacting => self.id.is_none(),
+            Step::Effort | Step::Restoring => true,
+        }
+    }
+
     /// Whether `h` is one of the steps' own commands, not a message to the chat.
     fn sent(&self, h: &HeldPrompt) -> bool {
         let back = self.effort.as_ref().map(|e| format!("/effort {e}"));

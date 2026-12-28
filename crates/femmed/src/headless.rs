@@ -1461,8 +1461,13 @@ impl Actor {
             return Ok(()); // nothing runs
         }
         self.ready()?;
-        self.driver.interrupt(&mut self.out).map_err(driver_err)?;
-        self.stopped = self.driver.status() != AgentStatus::Idle || self.driver.stopping();
+        // a step's own command that has not begun is not the user's to stop: the last one leads
+        // back to the chat's effort
+        let steps = |r: &Recompact| r.own_command();
+        if self.turn || !self.recompact.as_ref().is_some_and(steps) {
+            self.driver.interrupt(&mut self.out).map_err(driver_err)?;
+            self.stopped = self.driver.status() != AgentStatus::Idle || self.driver.stopping();
+        }
         if let Some(r) = &mut self.recompact {
             r.resume = false;
         }
@@ -7920,6 +7925,26 @@ mod tests {
         begins(&mut rig, &uuid).await;
         assert_eq!(stops(&rig), 1, "the compaction was stopped");
         assert!(rig.a.recompact.as_ref().unwrap().resume);
+    }
+
+    /// The user's stop while a step's command is on its way: the work does not go on afterwards,
+    /// and the step runs. Their own `/compact` is theirs to stop, and so is a step that runs.
+    #[tokio::test]
+    async fn a_stop_between_the_steps_of_a_compaction_leaves_the_way_back() {
+        for (step, id, before) in [
+            (Step::Effort, None, 0),
+            (Step::Compacting, None, 0),
+            (Step::Compacting, Some("mine".to_owned()), 1),
+            (Step::Restoring, None, 0),
+        ] {
+            let (mut rig, uuid) = at_step(step, id).await;
+            rig.a.interrupt().await.unwrap();
+            assert!(!rig.a.recompact.as_ref().unwrap().resume);
+            begins(&mut rig, &uuid).await;
+            assert_eq!(stops(&rig), before, "{step:?}");
+            rig.a.interrupt().await.unwrap();
+            assert_eq!(stops(&rig), before + 1, "{step:?} runs");
+        }
     }
 
     #[tokio::test]
