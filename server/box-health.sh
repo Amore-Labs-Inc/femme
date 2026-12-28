@@ -41,7 +41,7 @@ pct=$(df --output=pcent / | tail -n1 | tr -dc 0-9)
 # Told once too; over only at 80 %, so a disk that goes back and forth around 85 % is not told each time.
 if [ "$pct" -gt 85 ]; then
   problem "disk / at $pct % (over 85 %)"
-  ./server/tell-desk.sh disk fault "For the owner: the box's disk is at $pct % (over 85 %), after the hourly cleaning. When it is full, FEMME and every chat on the box stop. Free some space or make the disk bigger." || true
+  ./server/tell-desk.sh disk fault "The box's disk is at $pct % (over 85 %), after the hourly cleaning. When it is full, FEMME and every chat on the box stop. What to free, or whether to make the disk bigger, is the user's choice." || true
 elif [ "$pct" -le 80 ]; then
   ./server/tell-desk.sh disk ok "The box's disk is fine again: $pct %." || true
 fi
@@ -75,7 +75,7 @@ echo "backup $what"
 case $what in
   fault:*)
     problem "backup: ${what#fault: }"
-    ./server/tell-desk.sh backup fault "For the owner: the box's nightly backup is broken: ${what#fault: }.$why Until it is mended there is no fresh copy of the box. What to do: docs/troubleshooting.md, 'box: nightly backup'." || true ;;
+    ./server/tell-desk.sh backup fault "The box's nightly backup is broken: ${what#fault: }.$why Until it is mended there is no fresh copy of the box. How to mend it: docs/troubleshooting.md, 'box: nightly backup'." || true ;;
   ok:*) ./server/tell-desk.sh backup ok "The box's nightly backup works again: ${what#ok: }." || true ;;
 esac
 

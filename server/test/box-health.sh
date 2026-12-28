@@ -45,6 +45,7 @@ snap '40 hours ago'; run
 check "an old copy is a fault" "$line" "backup fault: the newest completed nightly copy is 40 h old (over 36 h)"
 check "told to the chat on the seat desk" "$(last | cut -d' ' -f1)" abc123
 run; check "told once" "$(sent)" 1
+check "never as the user's own words" "$(last | grep -c '^abc123 (FEMME: .* Tell the user; change nothing yourself\.)$')" 1
 touch "$T/away"; run
 check "AWS away is no fault" "$line" "backup skipped: AWS did not answer (policies)"
 check "AWS away is not 'works again'" "$(sent)" 1
@@ -55,7 +56,9 @@ run; check "works again: once" "$(sent)" 2
 
 echo '<html>' >"$T/snaps"; run; check "an unreadable answer is no fault" "$(has "$line" skipped)" yes
 none; run; check "no copy at all is a fault" "$line" "backup fault: there is no completed nightly copy at all"
-policy ENABLED '2 hours ago'; run; check "a policy set up just now: not due yet" "$line" "backup ok: the first nightly copy is not due yet"
+n=$(sent); policy ENABLED '2 hours ago'; run; check "a mended policy without a copy is not 'works again'" "$(sent)" "$n"
+echo '{"Policy":{"State":"ENABLED"}}' >"$T/policy"; run; check "a policy without a date is unknown" "$line" "backup skipped: unreadable date (policy)"
+policy ENABLED '2 hours ago'; run; check "a policy set up just now: not due yet" "$line" "backup waiting: the first nightly copy is not due yet"
 echo '{"Policies":[]}' >"$T/policies"; run; check "a box without the policy is left alone" "$line" "backup skipped: no nightly snapshot policy"
 snap '40 hours ago'; run; check "a deleted policy shows by its old copies" "$(has "$line" fault)" yes
 echo '{"Policies":[{"PolicyId":"p-1","Description":"femme nightly"}]}' >"$T/policies"

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Is there a fresh nightly copy of the box's disk (docs/aws.md, Backups)? Prints one of
-#   ok: ...        the newest completed copy is young enough, or the first one is not due yet
+#   ok: ...        the newest completed copy is young enough
+#   waiting: ...   no copy yet, but the policy was set up or mended less than 36 h ago: nothing proved, nothing told
 #   fault: ...     the policy is on ERROR, or the newest completed copy is older than 36 h, or there is none
 #   skipped: ...   not known: not on AWS, no policy, AWS does not answer or refuses. Never a fault.
 # and, under a fault, AWS's own reason if there is one. That line names the account: it is for the
@@ -26,7 +27,8 @@ if [ -n "$id" ]; then
   policy=$(ask dlm get-lifecycle-policy --policy-id "$id") || skip "AWS did not answer (policy)"
   state=$(jq -er '.Policy.State' <<<"$policy" 2>/dev/null) || skip "unreadable answer (policy)"
   reason=$(jq -r '.Policy.StatusMessage // ""' <<<"$policy")
-  changed=$(date -d "$(jq -r '.Policy.DateModified // ""' <<<"$policy")" +%s 2>/dev/null) || skip "unreadable date (policy)"
+  # An empty date is no error for `date`: it is today's midnight.
+  changed=$(jq -er '.Policy.DateModified' <<<"$policy" 2>/dev/null) && changed=$(date -d "$changed" +%s 2>/dev/null) || skip "unreadable date (policy)"
 fi
 [ "$state" != ERROR ] || { printf 'fault: the nightly snapshot policy is on ERROR\n%s\n' "$reason"; exit 0; }
 
@@ -36,7 +38,7 @@ newest=$(jq -er '.Snapshots | map(.StartTime) | max // ""' <<<"$snaps" 2>/dev/nu
 now=$(date +%s)
 if [ -z "$newest" ]; then
   [ -n "$id" ] || skip "no nightly snapshot policy"
-  [ $((now - changed)) -gt $((max_h * 3600)) ] || { echo "ok: the first nightly copy is not due yet"; exit 0; }
+  [ $((now - changed)) -gt $((max_h * 3600)) ] || { echo "waiting: the first nightly copy is not due yet"; exit 0; }
   echo "fault: there is no completed nightly copy at all"; exit 0
 fi
 at=$(date -d "$newest" +%s 2>/dev/null) || skip "unreadable date (snapshots)"
