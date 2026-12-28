@@ -9,7 +9,6 @@ import '../../net/models.dart' hide Row;
 import '../../net/wire.dart';
 import '../../state/chat.dart';
 import '../femme.dart';
-import '../theme.dart';
 import 'look.dart';
 import 'media.dart';
 import 'rows.dart';
