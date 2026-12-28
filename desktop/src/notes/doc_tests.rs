@@ -227,7 +227,53 @@ fn a_text_from_elsewhere_keeps_the_caret_among_its_words() {
     typed(&mut d, "b");
     d.take("abc");
     d.undo();
-    assert_eq!(d.text(), "abc");
+    assert_eq!(d.text(), "abc", "it goes on with the word typed here");
+    // two places at once, the caret between them
+    let two = take("T\nmilk\neg|gs\ntea", "T\noat milk\neggs\ngreen tea");
+    assert_eq!(two, "T\noat milk\neg|gs\ngreen tea");
+}
+
+#[test]
+fn the_steps_back_go_on_over_what_somebody_else_wrote() {
+    let mut d = doc("T|");
+    for word in ["\none", "\ntwo", "\nthree"] {
+        let at = d.text().len();
+        d.replace(at..at, word);
+    }
+    d.take("T!\none\ntwo\nthree");
+    d.undo();
+    assert_eq!(told(&d), "T!\none\ntwo|");
+    // in words that came with a step: it and those before it are not there any more
+    d.take("T!\none\ntwo and a half");
+    d.undo();
+    assert_eq!(d.text(), "T!\none\ntwo and a half");
+}
+
+#[test]
+fn an_accent_is_no_step_of_its_own() {
+    let now = Instant::now();
+    let mut d = doc("caf|");
+    d.type_text(Some(3..3), "´", now);
+    d.compose(3..5, "é", now);
+    assert_eq!(d.text(), "café");
+    d.undo();
+    assert_eq!(d.text(), "caf");
+    d.redo();
+    assert_eq!(d.text(), "café");
+    // over a selection, and given up
+    let mut d = doc("a |word|");
+    d.type_text(None, "´", now);
+    d.compose(2..4, "", now);
+    assert_eq!(d.text(), "a ");
+    d.undo();
+    assert_eq!(told(&d), "a |word|");
+    // given up with nothing under it: no step at all
+    let mut d = doc("a|");
+    d.type_text(None, "´", now);
+    d.compose(1..3, "", now);
+    typed(&mut d, "b");
+    d.undo();
+    assert_eq!(d.text(), "a");
 }
 
 /// Whatever is done in whatever order, the selection stays on letters' edges and out of the marks.
@@ -268,7 +314,7 @@ fn no_order_of_keys_breaks_it() {
     let now = Instant::now();
     for i in 0..20_000 {
         let step = steps[roll(steps.len())];
-        match roll(16) {
+        match roll(18) {
             0..=5 => d.type_text(None, words[roll(words.len())], now),
             6 => d.enter(),
             7 => d.erase(step, now),
@@ -278,6 +324,23 @@ fn no_order_of_keys_breaks_it() {
             12 => d.shift(roll(2) == 0),
             13 => d.undo(),
             14 => d.redo(),
+            15 => {
+                // another device: a line more somewhere, or one gone
+                let mut lines: Vec<&str> = d.text().split('\n').collect();
+                let at = roll(lines.len());
+                match roll(3) {
+                    0 => drop(lines.remove(at)),
+                    _ => lines.insert(at, words[roll(words.len())]),
+                }
+                let text = lines.join("\n");
+                d.take(&text);
+                assert_eq!(d.text(), text, "{i}");
+            }
+            16 => {
+                let at = d.selection();
+                d.type_text(None, "´", now);
+                d.compose(at.start..at.start + 2, ["é", ""][roll(2)], now);
+            }
             _ => {
                 let lines = d.lines().len();
                 d.tick(roll(lines));

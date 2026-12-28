@@ -8,10 +8,13 @@ use std::time::{Duration, Instant};
 
 use unicode_segmentation::UnicodeSegmentation as _;
 
+use super::change::{self, Change};
 use super::text::{self, Kind, Line};
 
 /// Typing within this long of the last letter is undone with it.
 const ONE_GO: Duration = Duration::from_millis(1200);
+/// The longest a text from elsewhere is compared with the one here.
+const TAKE: Duration = Duration::from_millis(100);
 /// The most text the undo steps hold together.
 const KEPT: usize = 8 << 20;
 
@@ -244,7 +247,6 @@ impl Doc {
     /// `new` typed over the selection, or over `range` (what an input method was composing).
     pub fn type_text(&mut self, range: Option<Range<usize>>, new: &str, now: Instant) {
         let range = range.unwrap_or(self.sel.clone());
-        let new = tidy(new);
         let going_on = range.is_empty()
             && self
                 .typed
@@ -252,6 +254,22 @@ impl Doc {
         if !going_on {
             self.keep();
         }
+        self.write(range, new, now);
+    }
+
+    /// `new` in place of `range`, what an input method has been composing: with it one step, so that the
+    /// way back does not lead over a bare accent.
+    pub fn compose(&mut self, range: Range<usize>, new: &str, now: Instant) {
+        self.write(range, new, now);
+        // Given up again: nothing was done.
+        if self.undo.last().is_some_and(|k| k.text == self.text) {
+            self.undo.pop();
+            self.typed = None;
+        }
+    }
+
+    fn write(&mut self, range: Range<usize>, new: &str, now: Instant) {
+        let new = tidy(new);
         self.redo.clear();
         self.put(range.clone(), &new);
         let mut at = range.start + new.len();
@@ -674,27 +692,28 @@ impl Doc {
         if new == self.text {
             return;
         }
-        let was = std::mem::take(&mut self.text);
-        let same = |a: &mut dyn Iterator<Item = (char, char)>| -> usize {
-            a.take_while(|(x, y)| x == y)
-                .map(|(x, _)| x.len_utf8())
-                .sum()
+        let until = Instant::now() + TAKE;
+        let changes = change::between(&self.text, &new, until);
+        let place = |sel: &Range<usize>, changes: &[Change]| {
+            let start = change::moved(sel.start, changes);
+            start..change::moved(sel.end, changes).max(start)
         };
-        let head = same(&mut was.chars().zip(new.chars()));
-        let tail = same(&mut was[head..].chars().rev().zip(new[head..].chars().rev()));
-        let moved = |at: usize| {
-            if at <= head {
-                at
-            } else if at >= was.len() - tail {
-                new.len() - (was.len() - at)
-            } else {
-                new.len() - tail
+        let sel = place(&self.sel, &changes);
+        // A step back takes back what was done here and leaves what somebody else wrote. Where that is in
+        // the same words the steps end.
+        for steps in [&mut self.undo, &mut self.redo] {
+            let mut good = steps.len();
+            for kept in steps.iter_mut().rev() {
+                let carried = change::carry(&kept.text, &self.text, &new, &changes, until);
+                let Some((text, made)) = carried.filter(|_| Instant::now() < until) else {
+                    break;
+                };
+                kept.sel = place(&kept.sel, &made);
+                kept.text = text;
+                good -= 1;
             }
-        };
-        let sel = moved(self.sel.start)..moved(self.sel.end);
-        // Going back over it would undo what somebody else wrote.
-        self.undo.clear();
-        self.redo.clear();
+            steps.drain(..good);
+        }
         self.typed = None;
         self.set(new, sel);
     }
