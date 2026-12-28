@@ -200,8 +200,17 @@ Keep it current: when your module's public API changes, edit your section in the
   take the ids and handles of these chats too (a label means a chat of the server first), and `femmed chats` lists them with `(local: on the laptop)`: only
   those that a chat of the server started, never the ones you opened on the laptop yourself. When
   the link drops, a message is sent again under the same number, which the laptop runs once; if the
-  link stays away the command says that it is not known whether it arrived. Code:
-  `crates/femmed/src/laptop.rs`.
+  link stays away the command says that it is not known whether it arrived. A chat there reports
+  back with `femmed send`, over the ssh name the desktop app has for the server (`FEMME_SSH` in
+  `desktop.env`): only that command, and only to the chat that started it. When the server cannot be
+  reached it is told `not sent`, and its last message is there for `femmed wait` and `read`. What it
+  spawns itself starts on the laptop too, with `--local` or without. Closing the app (an update does)
+  does not end what these chats are doing: each agent runs beside the app, and the app takes them
+  back when it opens. `femmed wait` sits out a restart; after 15 seconds it says that FEMME on the
+  laptop was closed and ends with exit code 1, and run again later it finds the answer. A chat that
+  has a question or needs a permission shows it with its choices in `femmed wait` and `read`: you
+  answer it in the app, or another chat takes it back with `femmed stop` and answers with
+  `femmed send`. Code: `crates/femmed/src/laptop.rs`.
 - **Several chats on screen**: drag a chat's row from the sidebar onto the centre and it opens
   beside the one shown, in a tile of its own: its name and model tile, its transcript, its own
   composer (`app/split.rs`). While it is dragged a chip follows the pointer and the centre is
