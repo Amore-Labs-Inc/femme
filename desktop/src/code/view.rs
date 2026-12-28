@@ -13,7 +13,7 @@ use gpui_component::tooltip::Tooltip;
 
 use super::comments::summary;
 use super::model::{short, FileChange, Range, Repo};
-use super::panel::{version_name, Menu, Panel, ToApp};
+use super::panel::{to_the_second, version_name, Menu, Panel, ToApp};
 use super::rows::{name_of, small};
 use super::versions::Version;
 use crate::google::when;
@@ -242,11 +242,20 @@ impl Panel {
         self.repos.iter().enumerate().map(row).collect()
     }
 
+    /// What the newest stop of the version line is called: a commit on show is not the file now.
+    fn now_word(&self) -> String {
+        let commit = self.changes.as_ref().and_then(|c| c.commit.as_ref());
+        match commit.filter(|_| matches!(self.range, Range::Last | Range::Commit(_))) {
+            Some(c) => c.short().to_owned(),
+            None => "now".to_owned(),
+        }
+    }
+
     fn version_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let now = when::now_ms();
         let row = |(i, v): (usize, &Version)| {
             let (words, meta) = match v {
-                Version::Now => ("now".to_owned(), String::new()),
+                Version::Now => (self.now_word(), String::new()),
                 Version::Before(s) => (version_name(v), format!("the edit: +{} −{}", s.add, s.del)),
                 Version::Commit(c) => (
                     format!("{} {}", c.short(), c.subject),
@@ -549,9 +558,9 @@ impl Panel {
                 }
             };
             let words = match &self.versions[at] {
-                Version::Now => "now".to_owned(),
+                Version::Now => self.now_word(),
                 Version::Before(s) => {
-                    format!("before {}", when::clock(s.until, when::offset_at(s.until)))
+                    format!("before {}", to_the_second(s.until))
                 }
                 Version::Commit(c) => c.short().to_owned(),
             };
@@ -568,7 +577,10 @@ impl Panel {
                 at.checked_sub(1),
             );
             let button = tip(
+                // One width: the arrows beside it stay under the pointer from step to step.
                 tab("code-versions", words, self.menu == Some(Menu::Versions))
+                    .w(px(128.))
+                    .justify_between()
                     .child(icon(Glyph::Down)),
                 "every version of this file",
                 cx.listener(|p, _, _, cx| p.toggle_menu(Menu::Versions, cx)),
@@ -600,8 +612,11 @@ impl Panel {
             let name = name_of(self.path.as_deref().unwrap_or_default()).to_owned();
             return Some(
                 row.child(div().flex_1().min_w(px(200.)).child(format!(
-                    "Put {name} back {} on the box? What is there now is kept as a version.",
-                    version_name(v)
+                    "Put {name} back as it was {}? What is there now is kept as a version.",
+                    match v {
+                        Version::Commit(c) => format!("in {}", c.short()),
+                        _ => version_name(v),
+                    }
                 )))
                 .child(
                     button_dark("code-restore-yes", "yes, put it back")

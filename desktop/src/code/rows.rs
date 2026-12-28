@@ -131,8 +131,12 @@ impl Panel {
         cx: &Context<Self>,
     ) -> Option<f32> {
         let landed = self.landed.as_ref().filter(|l| l.here)?;
-        if which != Which::New || !landed.lines.iter().any(|r| r.contains(&line)) {
+        let of = |all: &[std::ops::Range<usize>]| all.iter().any(|r| r.contains(&line));
+        if which != Which::New {
             return None;
+        }
+        if !of(&landed.lines) {
+            return of(&landed.before).then(|| glow(1.));
         }
         // It stands still with reduced motion and in low power: the mark is there at once.
         if cx.reduce_motion() || crate::power::low() {
@@ -336,6 +340,14 @@ impl Panel {
             .child(
                 ruled(div().w_full().max_w(px(640.)).bg(paper()).p(px(8.)))
                     .border_color(neon())
+                    // A press beside the text leaves the keyboard in it.
+                    .on_mouse_down(MouseButton::Left, {
+                        let editor = editor.clone();
+                        move |_, window, cx| {
+                            window.prevent_default();
+                            editor.update(cx, |e, cx| e.focus(window, cx));
+                        }
+                    })
                     .flex()
                     .flex_col()
                     .gap(px(6.))

@@ -31,6 +31,8 @@ use crate::google::when;
 const AGAIN: Duration = Duration::from_secs(5);
 /// The commits of a file the version line goes back to.
 const COMMITS: &str = "60";
+/// Edits that follow each other this closely are one: an agent writes a file in several.
+const TOGETHER: Duration = Duration::from_secs(15);
 
 /// What the panel asks of the app.
 pub(crate) enum ToApp {
@@ -57,6 +59,8 @@ pub(super) struct Shown {
 pub(super) struct Landed {
     /// The new version's lines it put in; an empty stretch where it only took lines out.
     pub lines: Vec<std::ops::Range<usize>>,
+    /// Where the lines of the edits just before it are now: marked, and still.
+    pub before: Vec<std::ops::Range<usize>>,
     pub add: usize,
     pub del: usize,
     pub at: Instant,
@@ -129,6 +133,8 @@ pub(crate) struct Panel {
     pub(super) range: Range,
     /// The user chose the range, so it is not changed for them.
     chosen: bool,
+    /// A link of a message chose what is on show since the repositories were asked for.
+    led: bool,
     pub(super) changes: Option<Changes>,
     pub(super) path: Option<String>,
     pub(super) shown: Option<Shown>,
@@ -173,6 +179,7 @@ pub(crate) struct Panel {
     _editor: Option<Subscription>,
 
     pub(super) focus: FocusHandle,
+    listing: Option<Task<()>>,
     asking: Option<Task<()>>,
     reading: Option<Task<()>>,
     log: Option<Task<()>>,
@@ -205,6 +212,7 @@ impl Panel {
             repo: None,
             range: Range::default(),
             chosen: false,
+            led: false,
             changes: None,
             path: None,
             shown: None,
@@ -236,6 +244,7 @@ impl Panel {
             picked_in: None,
             _editor: None,
             focus: cx.focus_handle(),
+            listing: None,
             asking: None,
             reading: None,
             log: None,
@@ -253,6 +262,7 @@ impl Panel {
         if on {
             self.read_repos(cx);
         } else {
+            self.listing = None;
             self.asking = None;
             self.reading = None;
             self.log = None;
@@ -314,7 +324,8 @@ impl Panel {
     /// Reads which repositories the chat and its workers are in, then the changes of the one on show.
     fn read_repos(&mut self, cx: &mut Context<Self>) {
         let call = model::path("repos", &[("sid", &self.sid.to_string())]);
-        self.asking = Some(self.ask::<Repos>(
+        self.led = false;
+        self.listing = Some(self.ask::<Repos>(
             call,
             |p, said, cx| {
                 p.asked = true;
@@ -327,6 +338,10 @@ impl Panel {
                 let same = p.repos.iter().find(|r| Some(&r.root) == kept.as_ref());
                 if let Some(repo) = same.or(p.repos.first()).cloned() {
                     p.repo = Some(repo);
+                }
+                // A link opened something meanwhile: that is what the user wants to see.
+                if p.led {
+                    return;
                 }
                 // Back on the screen: the file on show stays, even one a link opened.
                 p.read_changes(Wish::default(), p.path.is_some(), cx);
@@ -569,10 +584,22 @@ impl Panel {
             // Only an edit of a file that was on show: one that is opened now has nothing to pulse.
             if let (Some(_), Some(had), Some(since)) = (&before, had, &read.since) {
                 if had != *now {
-                    let (add, del) = since.counts();
+                    let (mut add, mut del) = since.counts();
+                    let mut earlier = Vec::new();
+                    let last = self.landed.take();
+                    if let Some(last) = last.filter(|l| l.at.elapsed() < TOGETHER) {
+                        (add, del) = (add + last.add, del + last.del);
+                        let moved = |r: &std::ops::Range<usize>| {
+                            let to = since.carry(r.end.max(r.start + 1) - 1) + 1;
+                            since.carry(r.start)..to
+                        };
+                        let lines = last.lines.iter().chain(&last.before);
+                        earlier.extend(lines.filter(|r| !r.is_empty()).map(moved));
+                    }
                     let on_show = self.shown.as_ref().and_then(|s| s.new.as_ref());
                     self.landed = Some(Landed {
                         lines: since.fresh(),
+                        before: earlier,
                         add,
                         del,
                         at: Instant::now(),
@@ -867,6 +894,10 @@ impl Panel {
         };
         self.set_repo(&root, cx);
         self.chosen = true;
+        self.led = true;
+        if self.watching.is_none() {
+            self.watch(cx);
+        }
         match found {
             Found::Commit { hash, .. } => self.set_range(Range::Commit(hash), cx),
             Found::File { path, line, .. } => {
@@ -903,12 +934,17 @@ pub(super) fn line_of(row: &RowKind, which: Which) -> Option<usize> {
 }
 
 /// A version in the words of the version line and of a message.
+/// `15:20:41`, local: an agent's edits come seconds apart.
+pub(super) fn to_the_second(ms: i64) -> String {
+    let clock = when::clock(ms, when::offset_at(ms));
+    format!("{clock}:{:02}", ms.div_euclid(1000).rem_euclid(60))
+}
+
 pub(super) fn version_name(v: &Version) -> String {
     match v {
         Version::Now => "now".to_owned(),
         Version::Before(s) => {
-            let at = when::clock(s.until, when::offset_at(s.until));
-            format!("before the edit at {at}")
+            format!("before the edit at {}", to_the_second(s.until))
         }
         Version::Commit(c) => format!("as of {} {}", c.short(), c.subject),
     }

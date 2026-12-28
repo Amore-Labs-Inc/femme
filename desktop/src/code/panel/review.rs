@@ -55,6 +55,10 @@ impl Panel {
             let last = len.saturating_sub(1);
             c.from = d.carry(c.from).min(last);
             c.to = d.carry(c.to).clamp(c.from, last.max(c.from));
+            // The message quotes what the lines are now, under the place they have now.
+            c.quote = (c.from..=c.to)
+                .filter_map(|i| is.get(i).map(|l| (*l).to_owned()))
+                .collect();
             p.basis = text.clone();
         }
         // An open editor moves the same way, through the comment-to-be's own lines.

@@ -510,7 +510,7 @@ impl Element for Selectable {
             }
         });
         let press = retained.press.clone();
-        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
                 return;
             }
@@ -529,6 +529,9 @@ impl Element for Selectable {
                     Some(word) => crate::app::code_dock::clicked(view, word, cx),
                     None => cx.open_url(link),
                 }
+                // The press began a selection, and its end is not told of the release below: without
+                // this the text would be selected wherever the pointer goes next.
+                TextSelection::clear(window, cx);
                 // the click was the link's: a row behind it (a tool row's toggle) keeps still
                 cx.stop_propagation();
             }

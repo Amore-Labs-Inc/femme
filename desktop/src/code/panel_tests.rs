@@ -271,6 +271,42 @@ fn an_edit_that_lands_shows_itself_and_moves_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn edits_that_follow_each_other_are_one(cx: &mut TestAppContext) {
+    let mut s = stage(cx, &text(&changed(80, 60)));
+    s.on(true);
+    let mut next = changed(80, 60);
+    next.insert(50, "second place".into());
+    s.edit(&text(&next));
+    next.insert(5, "first place".into());
+    s.edit(&text(&next));
+    let landed = s.see(|p| {
+        let l = p.landed.as_ref().unwrap();
+        (l.lines[0].clone(), l.before[0].clone(), l.add, l.del)
+    });
+    // the earlier one is still marked, a line further down now
+    assert_eq!(landed, (5..6, 51..52, 2, 0));
+}
+
+#[gpui::test]
+fn a_link_clicked_before_the_repositories_are_known_wins(cx: &mut TestAppContext) {
+    let mut s = stage(cx, &text(&changed(80, 60)));
+    s.panel.update(s.cx, |p, cx| {
+        p.set_on(true, cx);
+        p.find("a.rs:30", cx);
+    });
+    s.cx.run_until_parked();
+    let repo = s.see(|p| p.repo.clone()).unwrap();
+    assert_eq!(
+        repo.branch.as_deref(),
+        Some("fix"),
+        "what is known of it comes after"
+    );
+    assert_eq!(s.see(|p| p.path.clone()).as_deref(), Some("a.rs"));
+    assert!(s.see(|p| p.shown.is_some()));
+    assert!(s.disk.borrow().watches >= 1);
+}
+
+#[gpui::test]
 fn an_edit_is_told_of_while_a_commit_is_on_show(cx: &mut TestAppContext) {
     let mut s = stage(cx, &text(&lines(80)));
     s.on(true);
@@ -287,6 +323,7 @@ fn a_comment_follows_its_line_and_all_go_as_one_message(cx: &mut TestAppContext)
     s.comment(40, "why this?");
     s.comment(42, "and this");
     let mut next = changed(80, 40);
+    next[42] = "line 43 is new".into();
     next.insert(0, "first".into());
     s.edit(&text(&next));
     let at: Vec<_> = s.see(|p| {
@@ -314,6 +351,7 @@ fn a_comment_follows_its_line_and_all_go_as_one_message(cx: &mut TestAppContext)
         "a.rs:42",
         "a.rs:44",
         "changed",
+        "line 43 is new",
         "why this?",
         "and this",
         "/w/shop",
