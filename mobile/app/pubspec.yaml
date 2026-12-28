@@ -106,14 +106,16 @@ flutter_launcher_icons:
   image_path_ios_dark_transparent: assets/brand/icon-dark.png
   image_path_ios_tinted_grayscale: assets/brand/icon-tinted.png
 
+# The ground is the desk of the app (ui/theme.dart, deskC), so the app opens without a flash of
+# white before the pink.
 flutter_native_splash:
-  color: "#FEFEFE"
-  color_dark: "#1E1E1E"
+  color: "#F386A1"
+  color_dark: "#3B1A34"
   image: assets/brand/splash.png
   ios: true
   android: true
   web: false
   android_12:
-    color: "#FEFEFE"
-    color_dark: "#1E1E1E"
+    color: "#F386A1"
+    color_dark: "#3B1A34"
     image: assets/brand/splash-a12.png

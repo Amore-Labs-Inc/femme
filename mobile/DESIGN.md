@@ -328,9 +328,11 @@ two different apps"; the desktop's 0-radius, hard-shadow rule is the desktop's, 
 - **Words and what they stand on**: ink `#1E1E1E` / `#ECECEC`; quiet words `#625A60` /
   `#CDBDC8`; quiet words and marks on the desk itself `#4A0E33` / `#D8C3D0` (the ordinary quiet
   colour is too faint on pink); links, the cursor and what runs `#B53094` / `#FF8FCF`; what
-  failed `#B81D2C` / `#FF9A9D`, a red of its own and no pink. Each of these on each ground it is
-  drawn on has 4.5 to 1 or more in both modes, and `test/theme_test.dart` measures it; a new
-  colour for words goes into that list with its ground. `accent` `#D45BB6`, `neon` `#FF4FB4`
+  failed `#B81D2C` / `#FF9A9D`, a red of its own and no pink; what is fine `#0A7D45` /
+  `#5FDCA0`. The theme lists each of these with every ground it may be drawn on
+  (`FemmeColors.words`); each pair has 4.5 to 1 or more in both modes. `test/theme_test.dart`
+  reads that list and measures it, fails when a colour of the theme is in no pair, and fails
+  when a screen writes a colour of its own or takes one of the system's opaque greys. `accent` `#D45BB6`, `neon` `#FF4FB4`
   and the mark red `#E5484D` are for marks (a dot, a bar, a border), never for words. The blue
   is gone.
 - **Soft round shapes**: the message box, the card and the round buttons are paper with one hair
@@ -456,8 +458,9 @@ three landed in that chat.
 launch window until now. The icon is FEMME's mark (`assets/logo.svg`: ink tile, sunset disc, four
 slats) rendered by `mobile/ci/brand.py` into `mobile/app/assets/brand`: iOS light plus the iOS 18
 dark and tinted variants, an Android adaptive icon (ink background, inset foreground, monochrome
-layer for themed icons) and legacy mipmaps. The launch screen shows the mark on paper (light) or
-ink (dark) on iOS, Android and the Android 12 splash API. Both are generated from `pubspec.yaml`
+layer for themed icons) and legacy mipmaps. The launch screen shows the mark on the desk's pink
+(light) or plum (dark) on iOS, Android and the Android 12 splash API, so the app opens without a
+flash of white before the pink. Both are generated from `pubspec.yaml`
 by `flutter_launcher_icons` and `flutter_native_splash`. The recipe is
 `mobile/ci/devicefarm.sh <apk> '<pair link>'`. The unsigned ipa ran the same day on a physical
 Apple iPhone 16 (iOS 18) there too: Device Farm re-signs it with its own profile, the Appium test
