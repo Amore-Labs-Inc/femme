@@ -9,7 +9,7 @@
 //! precision (`int8`, `q4`, `fp32`) and `FEMME_DICTATION_LANG` the language (`mix`, `tr`, `en`,
 //! `auto`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
@@ -29,6 +29,9 @@ const PORT: u16 = 8177;
 /// trouble. Loading takes about a second; it is a download that may be slow, and that one prints
 /// as it goes.
 const QUIET_FOR: Duration = Duration::from_secs(120);
+
+/// How long one recording may take to be written: at a tenth of its length, an hour of speech.
+const TAKE_FOR: Duration = Duration::from_secs(360);
 
 /// A child process, killed when dropped.
 struct Proc(Child);
@@ -236,7 +239,7 @@ impl Dictation {
         }
     }
 
-    /// Ends the recording and resolves to what was said.
+    /// Ends the recording and resolves to what was said, never to nothing: the user is told.
     pub fn finish(&mut self, cx: &mut Context<Self>) -> Task<Result<String, String>> {
         let rec = self.rec.take();
         let pid = self.server.as_ref().map(|p| p.0.id());
@@ -247,22 +250,48 @@ impl Dictation {
             let id = proc.0.id().to_string();
             Command::new("kill").args(["-INT", &id]).status().ok();
             proc.0.wait().ok();
-            let said = if ours(pid) {
-                let file = format!("@{}", wav.display());
-                curl(&["--data-binary", &file, "/transcribe"])
-            } else {
-                Err("the speech model did not answer".into())
-            };
-            std::fs::remove_file(&wav).ok();
-            text_of(&said?)
+            written(&wav, pid)
         })
+    }
+}
+
+/// What was said in `wav`, by the server `pid`. The recording is deleted when it was read, and kept
+/// under a name of its own when it was not: it may be minutes of speech.
+fn written(wav: &Path, pid: Option<u32>) -> Result<String, String> {
+    let said = if ours(pid) {
+        let file = format!("@{}", wav.display());
+        curl(TAKE_FOR, &["--data-binary", &file, "/transcribe"]).and_then(|body| text_of(&body))
+    } else {
+        Err("the speech model did not answer".into())
+    };
+    match said {
+        Ok(text) => {
+            std::fs::remove_file(wav).ok();
+            if text.is_empty() {
+                return Err("nothing was heard".into());
+            }
+            Ok(text)
+        }
+        Err(why) => {
+            let at = std::time::SystemTime::UNIX_EPOCH
+                .elapsed()
+                .map_or(0, |d| d.as_secs());
+            let kept = wav.with_extension(format!("{at}.wav"));
+            if std::fs::rename(wav, &kept).is_err() {
+                return Err(why);
+            }
+            Err(format!(
+                "{why}. The recording is kept in {}",
+                kept.display()
+            ))
+        }
     }
 }
 
 /// Whether the server that answers is the process `pid` (python replaces itself, so the pid stays):
 /// another program on the port must not be taken for the model, nor be sent a recording.
 fn ours(pid: Option<u32>) -> bool {
-    let answer = curl(&["-f", "/health"]).unwrap_or_default();
+    let answer = curl(Duration::from_secs(5), &["-f", "/health"]).unwrap_or_default();
     pid.is_some() && pid == pid_of(&answer)
 }
 
@@ -273,10 +302,11 @@ fn pid_of(health: &str) -> Option<u32> {
 
 /// One request to the server; the last argument is the path. Its body when the server answered.
 /// Without the user's curl settings and proxies: what is said stays on this computer.
-fn curl(args: &[&str]) -> Result<String, String> {
+fn curl(limit: Duration, args: &[&str]) -> Result<String, String> {
     let (path, rest) = args.split_last().ok_or("no path")?;
     let out = Command::new("curl")
-        .args(["-q", "--noproxy", "*", "-s", "-m", "60"])
+        .args(["-q", "--noproxy", "*", "-s", "-m"])
+        .arg(limit.as_secs().to_string())
         .args(rest)
         .arg(format!("http://127.0.0.1:{PORT}{path}"))
         .output()
@@ -437,5 +467,16 @@ mod tests {
         assert_eq!(pid_of(r#"{"ok": true}"#), None);
         assert_eq!(pid_of("<html>"), None);
         assert!(!ours(None));
+    }
+
+    #[test]
+    fn a_recording_nobody_could_read_is_kept() {
+        let wav = std::env::temp_dir().join(format!("femme-test-{}.wav", std::process::id()));
+        std::fs::write(&wav, "sound").unwrap();
+        let why = written(&wav, None).unwrap_err();
+        let kept = why.split("kept in ").nth(1).expect("its name is said");
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), "sound");
+        assert!(!wav.exists());
+        std::fs::remove_file(kept).unwrap();
     }
 }
