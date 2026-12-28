@@ -209,6 +209,11 @@ async fn outcome_reads_the_clone() {
     assert_eq!(v["message"], "changes created and pushed to example-repo");
     assert_eq!(v["pushed"], true);
     assert_eq!(v["commit"], head);
+    // where HEAD was is not known: the push may be an earlier task's
+    let v = agents::outcome(&dir, None, "idle", "x").await;
+    let unknown =
+        "finished, everything is pushed, but not known whether by this task: read the screen";
+    assert_eq!(v, json!({"message": unknown, "pushed": false}));
     assert_eq!(
         agents::outcome(&dir, Some(&head), "done", "x").await["message"],
         "finished, nothing new to push: read the screen"

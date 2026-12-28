@@ -241,7 +241,8 @@ async fn clone_state(dir: &Path) -> Option<[Option<String>; 5]> {
 
 /// What a task came to, for the caller: read off the clone's git state once Claude stopped.
 /// Pushed = clean tree with HEAD on its remote branch (a push moves origin/<branch> too, so no
-/// fetch) and HEAD moved since the task was sent (`before`; unknown after a daemon restart).
+/// fetch) and HEAD moved since the task was sent. Where it was then (`before`) is unknown after a
+/// daemon restart or a git that gave no answer: whether the task pushed is then not known, and said so.
 /// Git is coding mode's: the clone's own filters and monitor are not run (a submodule's filters are),
 /// and it has a time limit.
 pub(super) async fn outcome(dir: &Path, before: Option<&str>, status: &str, name: &str) -> Value {
@@ -268,7 +269,10 @@ pub(super) async fn outcome(dir: &Path, before: Option<&str>, status: &str, name
         .next()
         .unwrap_or("")
         .to_string();
-    if clean && !head.is_empty() && head == remote && before != Some(head.as_str()) {
+    let there = clean && !head.is_empty() && head == remote;
+    if there && before.is_none() {
+        no("finished, everything is pushed, but not known whether by this task: read the screen")
+    } else if there && before != Some(head.as_str()) {
         json!({"message": format!("changes created and pushed to {repo}"), "pushed": true, "commit": head})
     } else if clean && head == remote {
         no("finished, nothing new to push: read the screen")
