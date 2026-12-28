@@ -1,0 +1,194 @@
+use serde_json::Value;
+
+use super::super::model::Head;
+use super::*;
+
+/// A daemon with one note, as docs/notes.md has it. Where it would merge it counts, and keeps both.
+#[derive(Default)]
+struct Fake {
+    note: Option<(String, u64)>,
+    rev: u64,
+    merges: usize,
+}
+
+impl Fake {
+    fn store(&mut self, text: &str) {
+        self.rev += 1;
+        self.note = Some((text.to_owned(), self.rev));
+    }
+
+    fn answer(&mut self, req: Req) -> Result<Note, Trouble> {
+        let Req::BoardApi { method, body, .. } = req else {
+            panic!("a board call")
+        };
+        let v: Value = serde_json::from_str(&body).unwrap_or_default();
+        let body = v["body"].as_str().unwrap_or_default().to_owned();
+        match (&*method, self.note.clone()) {
+            ("POST", None) => self.store(&body),
+            ("POST", Some(_)) => {}
+            ("PATCH", Some((now, rev))) => {
+                if now == body {
+                } else if v["base_rev"] == rev {
+                    self.store(&body);
+                } else {
+                    self.merges += 1;
+                    self.store(&format!("{now}\n{body}"));
+                }
+            }
+            (_, None) => return Err(Trouble::No(404, "no such note".into())),
+            _ => {}
+        }
+        let (body, rev) = self.note.clone().unwrap();
+        Ok(Note {
+            head: Head {
+                id: "n".into(),
+                rev,
+                ..Head::default()
+            },
+            body,
+            deleted: None,
+        })
+    }
+}
+
+fn to() -> To {
+    To::Scope("org:femme".into())
+}
+
+fn lost() -> Trouble {
+    Trouble::Lost("timeout".into())
+}
+
+#[test]
+fn a_new_note_is_made_once_and_saved_after() {
+    let (mut out, mut box_) = (Outbox::default(), Fake::default());
+    out.write("n", &to(), false, None, "  ");
+    assert!(out.get("n").is_none(), "nobody wrote anything");
+    out.write("n", &to(), false, None, "T");
+    let sent = out.next("n").unwrap();
+    assert!(out.next("n").is_none(), "one at a time");
+    out.write("n", &to(), false, None, "Title");
+    let answer = box_.answer(sent);
+    assert_eq!(out.answered("n", answer), Came::More);
+    let sent = out.next("n").unwrap();
+    let Came::Saved(note) = out.answered("n", box_.answer(sent)) else {
+        panic!("saved")
+    };
+    assert_eq!((note.body.as_str(), note.head.rev), ("Title", 2));
+    assert!(out.get("n").is_none() && box_.merges == 0);
+}
+
+#[test]
+fn going_back_to_the_saved_text_leaves_nothing_to_send() {
+    let mut out = Outbox::default();
+    let base = Base {
+        text: "a".into(),
+        rev: 1,
+    };
+    out.write("n", &to(), false, Some(&base), "ab");
+    out.write("n", &to(), false, Some(&base), "a");
+    assert!(out.ids().is_empty());
+}
+
+#[test]
+fn words_merged_in_at_the_daemon_come_back_and_are_not_undone() {
+    let (mut out, mut box_) = (Outbox::default(), Fake::default());
+    box_.store("a");
+    let base = Base {
+        text: "a".into(),
+        rev: 1,
+    };
+    box_.store("a phone");
+    out.write("n", &to(), false, Some(&base), "a desk");
+    let sent = out.next("n").unwrap();
+    let Came::Saved(note) = out.answered("n", box_.answer(sent)) else {
+        panic!("saved")
+    };
+    assert_eq!(note.body, "a phone\na desk");
+
+    // typed on while the merge was on its way: the next save is merged as well
+    out.write("n", &to(), false, Some(&base), "a desk");
+    let sent = out.next("n").unwrap();
+    out.write("n", &to(), false, Some(&base), "a desk!");
+    assert_eq!(out.answered("n", box_.answer(sent)), Came::More);
+    let base = out.get("n").unwrap().base.clone().unwrap();
+    assert_eq!((base.text.as_str(), base.rev), ("a desk", 1));
+}
+
+#[test]
+fn a_refused_text_waits_for_the_next_change() {
+    let mut out = Outbox::default();
+    out.write("n", &to(), false, None, "long");
+    out.next("n").unwrap();
+    let no = Err(Trouble::No(413, "too long".into()));
+    assert_eq!(out.answered("n", no), Came::Not("too long".into(), false));
+    assert!(out.next("n").is_none());
+    out.write("n", &to(), false, None, "short");
+    assert!(out.next("n").is_some());
+}
+
+/// One user on a bad line: calls and answers get lost, and still the daemon ends with the text as typed,
+/// without having merged anything.
+#[test]
+fn a_bad_line_neither_loses_nor_doubles_a_word() {
+    let mut rng = 99u64;
+    let mut roll = |n: u64| {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        rng % n
+    };
+    for round in 0..500 {
+        let (mut out, mut box_) = (Outbox::default(), Fake::default());
+        let mut text = String::new();
+        let mut base: Option<Base> = None;
+        for step in 0..60 {
+            let calm = step >= 45;
+            if !calm && roll(2) == 0 {
+                if roll(4) == 0 {
+                    text.pop();
+                } else {
+                    text.push((b'a' + roll(26) as u8) as char);
+                }
+                out.write("n", &to(), false, base.as_ref(), &text);
+            }
+            let Some(req) = out.next("n") else { continue };
+            let typed_on = !calm && roll(3) == 0;
+            let answer = match roll(4) {
+                0 if !calm => Err(lost()),
+                1 if !calm => box_.answer(req).and(Err(lost())),
+                _ => box_.answer(req),
+            };
+            if typed_on {
+                text.push('+');
+                out.write("n", &to(), false, base.as_ref(), &text);
+            }
+            if let Came::Saved(note) = out.answered("n", answer) {
+                assert_eq!(note.body, text, "{round}");
+                base = Some(Base::of(&note));
+            }
+        }
+        assert!(out.ids().is_empty(), "{round}: {:?}", out.get("n"));
+        let has = box_.note.map(|n| n.0).unwrap_or_default();
+        assert_eq!((has, box_.merges), (text, 0), "{round}");
+    }
+}
+
+#[test]
+fn what_waits_outlives_the_app() {
+    let dir = std::env::temp_dir().join(format!("femme-notes-{}", std::process::id()));
+    let file = dir.join("unsaved.json");
+    let mut out = Outbox::open(Some(file.clone()));
+    out.write("n", &to(), true, None, "değişiklik");
+    out.next("n").unwrap();
+    out.keep().unwrap();
+    let mut back = Outbox::open(Some(file.clone()));
+    let d = back.get("n").unwrap();
+    assert_eq!((d.text.as_str(), d.local), ("değişiklik", true));
+    assert!(back.next("n").is_some(), "what was on its way goes again");
+    back.forget("n");
+    back.keep().unwrap();
+    assert!(!file.exists());
+    back.keep().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
