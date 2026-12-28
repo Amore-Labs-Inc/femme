@@ -184,7 +184,7 @@ class PrRow extends StatelessWidget {
             TextSpan(text: '${pr.branch} · '),
             TextSpan(
               text: '+${pr.additions} ',
-              style: const TextStyle(color: FemmeColors.work),
+              style: TextStyle(color: FemmeColors.goodC.resolveFrom(context)),
             ),
             TextSpan(
               text: '−${pr.deletions}',

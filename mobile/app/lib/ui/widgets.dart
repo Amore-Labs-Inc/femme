@@ -278,11 +278,16 @@ Widget section(String header, List<Widget> children, {Widget? footer}) =>
             ),
     );
 
-/// A grey centred line for empty states.
+/// A quiet centred line for empty states.
 Widget emptyLine(String text) => SliverFillRemaining(
   hasScrollBody: false,
   child: Center(
-    child: Text(text, style: const TextStyle(color: FemmeColors.done)),
+    child: Builder(
+      builder: (context) => Text(
+        text,
+        style: TextStyle(color: FemmeColors.mutedC.resolveFrom(context)),
+      ),
+    ),
   ),
 );
 
