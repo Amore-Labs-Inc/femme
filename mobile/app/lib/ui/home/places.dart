@@ -139,7 +139,7 @@ class PlacesBar extends CupertinoTabBar {
   }
 }
 
-/// An icon with a count, or a plain red dot, at its top right.
+/// An icon with a count, or a plain dot, at its top right.
 class _Marked extends StatelessWidget {
   const _Marked({required this.child, this.count = 0, this.dot});
   final Widget child;
