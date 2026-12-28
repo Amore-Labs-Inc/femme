@@ -525,60 +525,100 @@ class _CapStepperState extends State<CapStepper> {
   Widget build(BuildContext context) {
     final muted = FemmeColors.mutedC.resolveFrom(context);
     final v = widget.value;
+    final label = Text(
+      widget.label,
+      style: TextStyle(fontSize: 11, color: muted),
+    );
+    final said = Text(
+      v == null ? 'default' : '$v%',
+      maxLines: 1,
+      style: TextStyle(
+        fontWeight: FontWeight.w600,
+        color: v == null ? muted : null,
+      ),
+    );
+    Widget words(Widget child) => GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onLongPress: v == null ? null : () => widget.onChanged(null),
+      child: child,
+    );
+    final less = _button(CupertinoIcons.minus_circle, -1, 'lower');
+    final more = _button(CupertinoIcons.plus_circle, 1, 'raise');
+    final clear = v == null
+        ? null
+        : Semantics(
+            button: true,
+            label: 'clear ${widget.label}',
+            excludeSemantics: true,
+            child: CupertinoButton(
+              padding: EdgeInsets.zero,
+              minimumSize: const Size(44, 44),
+              onPressed: () {
+                tapHaptic();
+                widget.onChanged(null);
+              },
+              child: Icon(
+                CupertinoIcons.clear_circled_solid,
+                size: 18,
+                color: muted,
+              ),
+            ),
+          );
     return DecoratedBox(
       decoration: BoxDecoration(
         color: CupertinoColors.tertiarySystemFill.resolveFrom(context),
         borderRadius: const BorderRadius.all(Radius.circular(10)),
       ),
-      child: Row(
-        children: [
-          _button(CupertinoIcons.minus_circle, -1, 'lower'),
-          Expanded(
-            child: GestureDetector(
-              onLongPress: v == null ? null : () => widget.onChanged(null),
-              child: Column(
+      child: LayoutBuilder(
+        builder: (context, box) => box.maxWidth < _wide
+            // two of them side by side on a phone: three buttons leave no room for the number
+            ? Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    widget.label,
-                    style: TextStyle(fontSize: 11, color: muted),
-                  ),
-                  FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      v == null ? 'default' : '$v%',
-                      maxLines: 1,
-                      style: TextStyle(
-                        fontWeight: FontWeight.w600,
-                        color: v == null ? muted : null,
+                  words(
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          spacing: 6,
+                          children: [label, said],
+                        ),
                       ),
                     ),
                   ),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: [
+                      Flexible(child: less),
+                      Flexible(child: more),
+                      if (clear != null) Flexible(child: clear),
+                    ],
+                  ),
+                ],
+              )
+            : Row(
+                children: [
+                  less,
+                  Expanded(
+                    child: words(
+                      Column(
+                        children: [
+                          label,
+                          FittedBox(fit: BoxFit.scaleDown, child: said),
+                        ],
+                      ),
+                    ),
+                  ),
+                  more,
+                  ?clear,
                 ],
               ),
-            ),
-          ),
-          _button(CupertinoIcons.plus_circle, 1, 'raise'),
-          if (v != null)
-            Semantics(
-              button: true,
-              label: 'clear ${widget.label}',
-              excludeSemantics: true,
-              child: CupertinoButton(
-                padding: EdgeInsets.zero,
-                minimumSize: const Size(44, 44),
-                onPressed: () {
-                  tapHaptic();
-                  widget.onChanged(null);
-                },
-                child: Icon(
-                  CupertinoIcons.clear_circled_solid,
-                  size: 18,
-                  color: muted,
-                ),
-              ),
-            ),
-        ],
       ),
     );
   }
+
+  /// From here on the number has room beside the three buttons.
+  static const _wide = 220.0;
 }

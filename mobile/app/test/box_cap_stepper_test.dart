@@ -67,6 +67,26 @@ void main() {
     },
   );
 
+  testWidgets('two side by side on a phone leave the number its size', (
+    t,
+  ) async {
+    await t.pumpWidget(
+      CupertinoApp(
+        home: Center(
+          child: SizedBox(
+            width: 155,
+            child: CapStepper(label: '7 d cap', value: 90, onChanged: (_) {}),
+          ),
+        ),
+      ),
+    );
+    final scaled = t.getRect(find.text('90%'));
+    expect(scaled.size, t.getSize(find.text('90%')));
+    final buttons = find.byType(CupertinoButton);
+    expect(t.getSize(buttons), const Size(44, 44));
+    expect(scaled.bottom, lessThanOrEqualTo(t.getRect(buttons).top));
+  });
+
   testWidgets('a hold stops at the top of the range', (t) async {
     final changes = <int?>[];
     await t.pumpWidget(_Host(changes));
