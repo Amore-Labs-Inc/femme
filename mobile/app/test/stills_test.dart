@@ -12,11 +12,13 @@ import 'dart:ui' as ui;
 import 'package:femme_mobile/net/rpc.dart';
 import 'package:femme_mobile/state/chat.dart';
 import 'package:femme_mobile/state/files.dart';
+import 'package:femme_mobile/state/notes/notes.dart';
 import 'package:femme_mobile/state/prefs.dart';
 import 'package:femme_mobile/ui/app.dart';
 import 'package:femme_mobile/ui/chat/transcript.dart';
 import 'package:femme_mobile/ui/femme.dart';
 import 'package:femme_mobile/ui/files/browser.dart';
+import 'package:femme_mobile/ui/notes/notes_page.dart';
 import 'package:femme_mobile/ui/pair.dart';
 import 'package:femme_mobile/ui/theme.dart';
 import 'package:flutter/cupertino.dart';
@@ -27,6 +29,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'demo_fake.dart';
 import 'files_fake.dart';
+import 'notes_fake.dart';
 
 final _dir = Platform.environment['STILLS'];
 
@@ -84,6 +87,7 @@ void main() {
     Size? size,
     double? text,
     double keyboard = 0,
+    Notes? notes,
   }) async {
     final brightness = _dark ? Brightness.dark : Brightness.light;
     size ??= Size(_wide ?? 393, 852);
@@ -120,6 +124,7 @@ void main() {
                 link: m.link,
                 prefs: prefs,
                 org: m.org,
+                notes: notes,
                 child: CupertinoApp(
                   debugShowCheckedModeBanner: false,
                   theme: femmeTheme(brightness),
@@ -420,6 +425,61 @@ void main() {
         }
       }
       await save(t, name);
+    });
+  }
+
+  // the notes: a worker's with its manager's, all of them, one that is read, one that is written
+  for (final (name, press) in const [
+    ('20-notes', ''),
+    ('21-notes-all', 'all'),
+    ('22-note', 'note-n5'),
+    ('23-note-typing', 'notes-new'),
+  ]) {
+    testWidgets(name, skip: skip, (t) async {
+      final typing = press == 'notes-new';
+      final notes = Notes(
+        demoNotes(chatId(9)),
+        dir: Directory.systemTemp.createTempSync('femme-notes'),
+      );
+      await show(
+        t,
+        made(quiet: true),
+        keyboard: typing ? 336 : 0,
+        notes: notes,
+      );
+      Navigator.of(t.element(find.byType(Shell)), rootNavigator: true).push(
+        CupertinoPageRoute<void>(
+          builder: (_) => NotesPage(notes: notes, sid: chatId(9)),
+        ),
+      );
+      Future<void> settle() async {
+        for (var i = 0; i < 5; i++) {
+          await t.pump(const Duration(milliseconds: 300));
+        }
+      }
+
+      await settle();
+      if (press.isNotEmpty) {
+        await t.tap(
+          press == 'all' ? find.text('All notes') : find.byKey(ValueKey(press)),
+        );
+        await settle();
+      }
+      if (typing) {
+        const words =
+            'Monday\n- [x] call the bank\n- [ ] order **paper** for the '
+            'printer\n- [ ] ';
+        t.testTextInput.updateEditingValue(
+          const TextEditingValue(
+            text: words,
+            selection: TextSelection.collapsed(offset: words.length),
+          ),
+        );
+        await settle();
+      }
+      await save(t, name);
+      await t.pump(const Duration(seconds: 2));
+      notes.dispose();
     });
   }
 }
