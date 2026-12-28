@@ -73,6 +73,10 @@ class NoteWords {
       final i = f.indexOf(w);
       if (i >= 0 && i < at) at = i;
     }
-    return at <= 24 ? line : '…${line.substring(at - 12)}';
+    if (at <= 24) return line;
+    // from the start of a word: a cut in the middle may go through an emoji
+    final space = line.lastIndexOf(' ', at - 1);
+    final from = line.indexOf(' ', at - 12);
+    return '…${line.substring(space < at - 12 ? at : from + 1)}';
   }
 }

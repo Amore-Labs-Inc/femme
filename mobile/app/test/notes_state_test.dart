@@ -925,4 +925,16 @@ void main() {
     }
     expect(NoteWords('istanbul ankara').findIn(text), isNull);
   });
+
+  test('a long line is shown from the start of a word, no emoji is cut', () {
+    String line(String s) => NoteWords('peynir').findIn('T\n$s')!;
+    final far = 'x' * 30;
+    expect(line('$far 👍🏽👍🏽 taze peynir'), '…taze peynir');
+    expect(line('$far${'👍🏽' * 9}peynir al'), '…peynir al');
+    expect(line('beyaz peynir'), 'beyaz peynir');
+    for (var n = 0; n < 14; n++) {
+      final shown = line('$far${'😀' * 5}${'a' * n}peynir');
+      expect(shown.runes.any((r) => r >= 0xD800 && r < 0xE000), isFalse);
+    }
+  });
 }
