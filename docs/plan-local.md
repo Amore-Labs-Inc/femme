@@ -44,6 +44,9 @@ files or questions changes; only "which daemon" does.
      opens by `(BoxId, PaneId)` where a client is needed. Session ids are ULIDs: unique across
      boxes, so the merged session map is safe.
 
+Since then a chat on the server can start chats here: `femmed spawn --local`
+(`docs/desktop-ui.md`, "Spawned chats on the laptop").
+
 ## Not in this round
 Moving a session between boxes; the phone seeing local sessions (it cannot reach the laptop);
 more than two boxes.

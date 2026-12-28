@@ -188,6 +188,20 @@ Keep it current: when your module's public API changes, edit your section in the
   ends (or that it waits on a question, failed or was closed), for up to `--timeout` seconds
   (540), then names the ones still working. A spawned chat is in its parent's project even when
   it was started in another folder (`--cwd`); one whose parent is closed is listed on its own.
+- **Spawned chats on the laptop**: `femmed spawn --local ...`, in a chat on the server, starts the
+  chats in the laptop's own `femmed local` instead: with its files, its programs and its own
+  sign-ins. For work that may or can only run there. They stand under the chat that started them,
+  with the `local` pill, and are opened, written to, stopped and closed like any other. `--cwd` is a
+  folder on the laptop, looked up there (`~` is its home); without it, the path the command runs in,
+  when the laptop has it too. The server goes there over the link `pc` uses (`ssh pc`), so nothing
+  new listens and it can do no more than `pc` can; the task travels on stdin. It needs FEMME open on
+  the laptop. A laptop that is asleep, away or without FEMME is an error at once (exit code 1), and
+  the chat is never started on the server instead. `femmed wait`, `read`, `send`, `stop` and `close`
+  take the ids of these chats too, and `femmed chats` lists them with `(local: on the laptop)`: only
+  those that a chat of the server started, never the ones you opened on the laptop yourself. When
+  the link drops, a message is sent again under the same number, which the laptop runs once; if the
+  link stays away the command says that it is not known whether it arrived. Code:
+  `crates/femmed/src/laptop.rs`.
 - **Several chats on screen**: drag a chat's row from the sidebar onto the centre and it opens
   beside the one shown, in a tile of its own: its name and model tile, its transcript, its own
   composer (`app/split.rs`). While it is dragged a chip follows the pointer and the centre is
