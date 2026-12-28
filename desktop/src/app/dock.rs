@@ -109,7 +109,7 @@ pub struct Room {
 
 impl Room {
     /// Whether the centre holds a picture beside its chats: wide enough, and a tile is left for it.
-    fn holds(self) -> bool {
+    pub(super) fn holds(self) -> bool {
         fits(self.centre) && has_slot(self.splits)
     }
 }
@@ -388,6 +388,17 @@ impl Dock {
                 cx.notify();
                 true
             }
+        }
+    }
+
+    pub(super) fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    /// The code is to stand here: a picture that does now goes.
+    pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
+        if self.visible {
+            self.close(cx);
         }
     }
 
@@ -849,6 +860,7 @@ impl super::FemmeApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.fold_for_code(cx);
         // The org covers every chat; an app's screen, a terminal or a card covers the one shown.
         let (shown, splits) = match self.centre_now(cx) {
             Centre::Org => (None, Vec::new()),
@@ -868,10 +880,11 @@ impl super::FemmeApp {
         if !dock.visible && dock.focus.is_focused(window) {
             self.land_focus(window, cx);
         }
+        self.lay_out_code(room, shown, &splits, window, cx);
     }
 
-    /// The centre's content with the docked picture beside it, while the picture is on screen:
-    /// `grid` (the chat and its tiles) keeps the left, the picture's tile the right. The grid stays
+    /// The centre's content with the docked picture, or the code, beside it while that is on screen:
+    /// `grid` (the chat and its tiles) keeps the left, the tile the right. The grid stays
     /// the first child either way, so opening and closing the picture never moves it.
     pub(super) fn beside(&self, grid: gpui::AnyElement, cx: &App) -> gpui::AnyElement {
         let docked = self.dock.read(cx).visible;
@@ -882,6 +895,7 @@ impl super::FemmeApp {
             .gap(GUTTER)
             .child(div().flex_1().min_w_0().h_full().child(grid))
             .when(docked, |d| d.child(self.dock.clone()))
+            .when(self.code.read(cx).is_on(), |d| d.child(self.code.clone()))
             .into_any_element()
     }
 }

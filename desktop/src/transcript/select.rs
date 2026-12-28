@@ -523,7 +523,12 @@ impl Element for Selectable {
                 .and_then(|ix| link_at(&links, ix));
             if up == Some(down.link) && event.click_count == 1 && !dragged(down.at, event.position)
             {
-                cx.open_url(&links[down.link].1);
+                let link = &links[down.link].1;
+                match crate::code::wanted(link) {
+                    // a file or a commit: the code beside the chat
+                    Some(word) => crate::app::code_dock::clicked(view, word, cx),
+                    None => cx.open_url(link),
+                }
                 // the click was the link's: a row behind it (a tool row's toggle) keeps still
                 cx.stop_propagation();
             }

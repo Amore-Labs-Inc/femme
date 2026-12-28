@@ -47,6 +47,17 @@ fn rows_of(n: usize) -> Vec<usize> {
     rows
 }
 
+impl Split {
+    /// Whether the view with this id is its transcript.
+    pub(super) fn shows(&self, view: gpui::EntityId) -> bool {
+        self.transcript.entity_id() == view
+    }
+
+    pub(super) fn composer(&self) -> &Entity<Composer> {
+        &self.composer
+    }
+}
+
 impl FemmeApp {
     /// A chat was dropped on the centre: it opens beside what is shown.
     pub(super) fn add_split(&mut self, sid: Sid, cx: &mut Context<Self>) {
@@ -97,6 +108,7 @@ impl FemmeApp {
         self.splits
             .retain(|s| Some(s.sid) != selected && live.contains(&s.sid));
         self.dock.update(cx, |d, cx| d.keep_live(&live, cx));
+        self.code.update(cx, |d, cx| d.keep_live(&live, cx));
     }
 
     /// One tile beside the first: the `×`, the chat's name and its model's tile, then its

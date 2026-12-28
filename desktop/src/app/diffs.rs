@@ -1,6 +1,7 @@
-//! `diffs`: the last few changes the session on show made to files, as diffs. The button sits under
-//! btw's in the right strip; the card it opens grows out of the strip like btw's (no scrim, no
-//! modality), newest change first.
+//! `diffs`: the button of the right strip that opens the code beside the chat (`code_dock.rs`), and a
+//! card with the last few changes the session on show made to files, for a chat that works in no
+//! repository: the code panel offers it then. The card grows out of the strip like btw's (no scrim,
+//! no modality), newest change first.
 //!
 //! Nothing is asked of the box: an agent's `Edit`, `MultiEdit`, `Write`, `NotebookEdit` and
 //! `apply_patch` calls are transcript items whose input holds what was replaced by what
@@ -12,12 +13,13 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, deferred, div, px, Bounds, Context, Div, Entity, InteractiveElement as _, IntoElement,
+    canvas, deferred, div, px, Bounds, Context, Div, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     MouseDownEvent, ParentElement as _, Pixels, Render, Rgba, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use similar::{ChangeTag, TextDiff};
 
+use super::ToggleCode;
 use crate::motion;
 use crate::theme::{
     self, bad, ink, muted, paper, success, BODY_SIZE, FONT_MONO, FONT_UI, META_SIZE,
@@ -114,6 +116,11 @@ pub(crate) struct Diffs {
     _subs: Vec<Subscription>,
 }
 
+/// The button was pressed with the card closed: the code is asked for.
+pub(super) struct Pressed;
+
+impl EventEmitter<Pressed> for Diffs {}
+
 impl Diffs {
     /// A closed card for `transcript`'s session.
     pub(crate) fn new(transcript: Entity<Transcript>, cx: &mut Context<Self>) -> Self {
@@ -155,7 +162,7 @@ impl Diffs {
         cx.defer(move |cx| transcript.update(cx, |t, cx| t.fetch_edits(SHOWN, cx)));
     }
 
-    fn open(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open(&mut self, cx: &mut Context<Self>) {
         self.open = true;
         self.fetch(cx);
         cx.notify();
@@ -176,14 +183,15 @@ impl Diffs {
         button
             .occlude()
             .tooltip(|window, cx| {
-                gpui_component::tooltip::Tooltip::new("diffs: the session's latest 5 file changes")
+                gpui_component::tooltip::Tooltip::new("code: diffs and files beside the chat")
+                    .action(&ToggleCode, None)
                     .build(window, cx)
             })
             .on_click(cx.listener(|this, _, _, cx| {
                 if this.open {
                     this.close(cx)
                 } else {
-                    this.open(cx)
+                    cx.emit(Pressed);
                 }
             }))
     }

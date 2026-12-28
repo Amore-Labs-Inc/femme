@@ -66,6 +66,7 @@ use crate::ui::{self, ruled, DotGrid};
 
 mod apps;
 pub(crate) mod btw;
+pub(crate) mod code_dock;
 mod diffs;
 mod pushes;
 mod org;
@@ -91,6 +92,7 @@ mod actions_def {
             FocusNext,
             FocusPrev,
             ToggleBoard,
+            ToggleCode,
             ToggleOrg,
             TalkLeft,
             TalkBoth,
@@ -119,7 +121,7 @@ macro_rules! modkey {
 /// Binds the shell's keys: mod+b moves the shown chat's foreground tasks to the background (as
 /// in Claude Code), mod+shift+b the sidebar, mod+j the terminal tab, mod+k closes the right-hand panel, F6 and shift+F6
 /// walk the focus, mod+shift+d the
-/// drawing board, mod+shift+o the org chart. In a pair's view mod+1, 2 and 3 move the switch over
+/// drawing board, mod+shift+o the org chart, mod+shift+g the code beside the chat. In a pair's view mod+1, 2 and 3 move the switch over
 /// the message box (left lead, both, right lead). (The accounts card and the
 /// board hear escape themselves.) The board has the keyboard while it is open, so the "Femme"
 /// context, which holds all of these but the last, is off then; the board's key has no context, so it
@@ -138,6 +140,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-f6", FocusPrev, Some("Femme")),
         KeyBinding::new(modkey!("shift-d"), ToggleBoard, None),
         KeyBinding::new(modkey!("shift-o"), ToggleOrg, Some("Femme")),
+        KeyBinding::new(modkey!("shift-g"), ToggleCode, Some("Femme")),
         KeyBinding::new(modkey!("1"), TalkLeft, Some("Femme")),
         KeyBinding::new(modkey!("2"), TalkBoth, Some("Femme")),
         KeyBinding::new(modkey!("3"), TalkRight, Some("Femme")),
@@ -396,6 +399,10 @@ pub struct FemmeApp {
     lightbox: Entity<crate::lightbox::Lightbox>,
     /// The picture beside the chat, a tile of the centre's right half (`dock.rs`).
     dock: Entity<dock::Dock>,
+    /// The code beside the chat, in the same place (`code_dock.rs`).
+    code: Entity<code_dock::CodeDock>,
+    /// What the code's wide layout did to the sidebar.
+    code_fold: Option<code_dock::Fold>,
     /// The blink reminder (its heart is a layer over everything) and the screen warmth.
     eyecare: EyeCare,
     /// The dictation switch of the menu, and the speech model it loads.
@@ -451,6 +458,11 @@ impl FemmeApp {
         let sidebar = cx.new(|cx| Sidebar::new(net.clone(), cx));
         // Before the first transcript: it watches the tile.
         let dock = dock::install(cx);
+        let code = code_dock::install(
+            net.clone()
+                .map_or(crate::code::Wire::Nobody, crate::code::Wire::Net),
+            cx,
+        );
         let transcript = cx.new(|cx| Transcript::new(net.clone(), cx));
         let composer = cx.new(|cx| Composer::new(net.clone(), cx));
         let terminal = cx.new(|cx| TerminalPanel::new(net.clone(), cx));
@@ -548,6 +560,13 @@ impl FemmeApp {
             }),
             cx.observe(&screen, |_, _, cx| cx.notify()),
             cx.observe(&dock, |_, _, cx| cx.notify()),
+            cx.observe(&code, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&code, window, |t, _, ev: &code_dock::Asks, window, cx| {
+                t.on_code(ev, window, cx)
+            }),
+            cx.subscribe_in(&diffs, window, |t, _, _: &diffs::Pressed, window, cx| {
+                t.toggle_code(window, cx)
+            }),
             cx.observe_in(&terminal, window, |t, _, window, cx| {
                 t.terminal_changed(window, cx)
             }),
@@ -665,6 +684,8 @@ impl FemmeApp {
             board,
             lightbox,
             dock,
+            code,
+            code_fold: None,
             eyecare,
             dictation,
             meeting,
@@ -1284,6 +1305,7 @@ impl Render for FemmeApp {
             .child(pushes::pointer(&self.pushes))
             .on_any_mouse_down(cx.listener(|t, _, window, cx| t.chrome_click(window, cx)))
             .on_action(cx.listener(|t, _: &ToggleSidebar, _, cx| t.toggle_sidebar(cx)))
+            .on_action(cx.listener(|t, _: &ToggleCode, window, cx| t.toggle_code(window, cx)))
             // Ctrl+B of Claude's TUI: every task the turn waits for goes to the background
             .on_action(cx.listener(|t, _: &BackgroundAll, _, cx| {
                 t.transcript.update(cx, |tr, cx| tr.background(None, cx));
