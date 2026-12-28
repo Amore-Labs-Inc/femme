@@ -250,6 +250,7 @@ impl Panel {
                 .map(|i| side.line(i).to_owned())
                 .collect(),
             text,
+            gone: false,
         };
         let pinned = Pinned {
             comment,

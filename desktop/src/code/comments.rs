@@ -22,7 +22,13 @@ pub(crate) struct Comment {
     /// The lines as they were when it was written.
     pub quote: Vec<String>,
     pub text: String,
+    /// The lines were taken out since, or others stand there: `from`, `to` and `quote` are what they
+    /// were when they were last there.
+    pub gone: bool,
 }
+
+/// What is said of a comment whose lines are gone.
+pub(crate) const GONE: &str = "these lines are gone since";
 
 /// `config.go:24-31`, as the user counts lines.
 pub(crate) fn place(path: &str, from: usize, to: usize) -> String {
@@ -71,7 +77,15 @@ pub(crate) fn message(comments: &[Comment]) -> String {
             Which::Old => " (the version before)",
             Which::New => "",
         };
-        out.push_str(&format!("\n`{}`{old}\n", place(&c.path, c.from, c.to)));
+        let gone = if c.gone {
+            format!(" ({GONE})")
+        } else {
+            String::new()
+        };
+        out.push_str(&format!(
+            "\n`{}`{old}{gone}\n",
+            place(&c.path, c.from, c.to)
+        ));
         let mut quote: Vec<String> = c.quote.iter().take(QUOTED).map(|l| cut(l)).collect();
         if c.quote.len() > QUOTED {
             quote.push(format!("… {} more lines", c.quote.len() - QUOTED));
@@ -110,6 +124,7 @@ mod tests {
             to,
             quote: (from..=to).map(|i| format!("code {i}")).collect(),
             text: text.into(),
+            gone: false,
         }
     }
 
@@ -145,5 +160,16 @@ mod tests {
         let mut c = comment("a.go", 0, 0, "keep this");
         c.which = Which::Old;
         assert!(message(&[c]).contains("`a.go:1` (the version before)\n"));
+    }
+
+    #[test]
+    fn lines_that_are_gone_are_quoted_as_they_were_and_said_to_be_gone() {
+        let mut c = comment("a.go", 3, 3, "keep this");
+        c.gone = true;
+        let said = message(&[c]);
+        assert!(
+            said.contains("`a.go:4` (these lines are gone since)\n```\ncode 3\n"),
+            "{said}"
+        );
     }
 }

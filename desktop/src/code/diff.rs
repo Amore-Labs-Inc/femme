@@ -112,6 +112,42 @@ impl Diff {
         self.ops.last().map_or(line, |op| op.new_range().end)
     }
 
+    /// Where the old version's lines `from..=to` are in the new one: from the first of them that is
+    /// still there to the last. `None` when they are gone. A line that was only edited is there; one
+    /// that another took the place of is not, and a bracket or an empty line says nothing by itself.
+    pub(crate) fn follow(
+        &self,
+        old: &[&str],
+        new: &[&str],
+        from: usize,
+        to: usize,
+    ) -> Option<(usize, usize)> {
+        let says = |line: &&str| line.chars().any(char::is_alphanumeric);
+        let mut told = !old.get(from..=to)?.iter().any(says);
+        let mut found = None;
+        for op in &self.ops {
+            let (was, is) = (op.old_range(), op.new_range());
+            for line in was.start.max(from)..was.end.min(to + 1) {
+                let across = is.start + (line - was.start);
+                let at = match op {
+                    DiffOp::Equal { .. } => Some(across),
+                    // the line it stands against first, then any that came with it
+                    DiffOp::Replace { .. } => std::iter::once(across)
+                        .chain(is.clone())
+                        .find(|at| is.contains(at) && akin(old[line], new[*at])),
+                    _ => None,
+                };
+                if let Some(at) = at {
+                    told |= says(&old[line]);
+                    found = Some(found.map_or((at, at), |(first, last): (usize, usize)| {
+                        (first.min(at), last.max(at))
+                    }));
+                }
+            }
+        }
+        found.filter(|_| told)
+    }
+
     /// The rows for `layout`. `open` holds the folds the user opened, by the new version's line they
     /// begin at.
     pub(crate) fn rows(&self, layout: Layout, open: &HashSet<usize>) -> Vec<RowKind> {
@@ -209,6 +245,23 @@ fn same(layout: Layout, old: usize, new: usize) -> RowKind {
             mark: Mark::Same,
         },
     }
+}
+
+/// Whether one line is the other one edited: half of the longer one is the same at the two ends.
+fn akin(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim(), b.trim());
+    let head: usize = a
+        .chars()
+        .zip(b.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    let ends = a[head..].chars().rev().zip(b[head..].chars().rev());
+    let tail: usize = ends
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    (head + tail) * 2 >= a.len().max(b.len())
 }
 
 /// The bytes of `line` that differ from `other`: what is between their common start and end. `None`
@@ -359,6 +412,36 @@ mod tests {
         assert_eq!(d.carry(2), 3);
         assert_eq!(d.carry(3), 3);
         assert_eq!(d.fresh(), [0..1, 3..3]);
+    }
+
+    #[test]
+    fn lines_are_followed_while_they_are_there_and_no_further() {
+        let follow = |old: &str, new: &str, from, to| {
+            let (old, new): (Vec<_>, Vec<_>) = (old.lines().collect(), new.lines().collect());
+            Diff::of(&old, &new).follow(&old, &new, from, to)
+        };
+        let old = "fn one() {\n    first();\n}\n\nfn two() {\n    second();\n}";
+        // moved down
+        assert_eq!(follow(old, &format!("new\n{old}"), 4, 6), Some((5, 7)));
+        // edited, not replaced
+        let edited = old.replace("second()", "second(now)");
+        assert_eq!(follow(old, &edited, 5, 5), Some((5, 5)));
+        // taken out: neither the neighbour's code nor its bracket is it
+        assert_eq!(
+            follow(old, "fn two() {\n    second();\n}", 0, 2),
+            None,
+            "its lines are gone"
+        );
+        assert_eq!(follow(old, "fn one() {\n    first();\n}", 5, 5), None);
+        // something else in its place
+        let other = old.replace("    first();", "    let sum = a + b;");
+        assert_eq!(follow(old, &other, 1, 1), None);
+        // part of it is left
+        let part = old.replace("    second();\n", "");
+        assert_eq!(follow(old, &part, 4, 6), Some((4, 5)));
+        // a comment on a bracket is about the bracket
+        assert_eq!(follow(old, &format!("new\n{old}"), 6, 6), Some((7, 7)));
+        assert_eq!(follow(old, old, 6, 9), None, "past the end");
     }
 
     #[test]
