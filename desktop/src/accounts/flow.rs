@@ -250,7 +250,12 @@ impl AccountsOverlay {
     pub(super) fn acted(&mut self, body: Result<String, String>, cx: &mut Context<Self>) {
         self.busy = false;
         match body.and_then(|b| model::parse_accounts(&b)) {
-            Ok(doc) => self.accounts = Load::Ready(doc),
+            Ok(doc) => {
+                if let Source::Daemon(net) = &self.source {
+                    crate::composer::limits::heard(net, &doc, cx);
+                }
+                self.accounts = Load::Ready(doc);
+            }
             Err(why) => {
                 self.notice = Some(Notice::bad(why));
                 self.read(&ALL, cx);

@@ -36,17 +36,17 @@ fn chat(sid: Sid) -> Session {
     }
 }
 
-struct Rig<'a> {
-    net: Entity<Net>,
-    composer: Entity<Composer>,
+pub(super) struct Rig<'a> {
+    pub(super) net: Entity<Net>,
+    pub(super) composer: Entity<Composer>,
     sid: Sid,
     _rt: tokio::runtime::Runtime,
-    cx: &'a mut VisualTestContext,
+    pub(super) cx: &'a mut VisualTestContext,
 }
 
 impl<'a> Rig<'a> {
     /// A chat on show, over a link that never comes up.
-    fn new(cx: &'a mut TestAppContext) -> Self {
+    pub(super) fn new(cx: &'a mut TestAppContext) -> Self {
         cx.update(gpui_component::init);
         let cx = cx.add_empty_window();
         // nobody turns it: no answer comes but the test's

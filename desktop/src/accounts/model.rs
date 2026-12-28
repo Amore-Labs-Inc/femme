@@ -381,6 +381,33 @@ pub struct AccountsDoc {
     pub login: Option<String>,
     /// The Codex accounts (the `codex` key); `None` for a daemon that does not serve them.
     pub codex: Option<CodexDoc>,
+    /// Antigravity's account; `None` for a daemon that does not serve it, or a box without `agy`.
+    pub antigravity: Option<Antigravity>,
+}
+
+/// Antigravity's one account, once for each of its two groups of models: each has its own limits.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Antigravity {
+    /// Google's own models.
+    pub gemini: CodexDoc,
+    /// The Claude and GPT models it offers.
+    pub others: CodexDoc,
+}
+
+impl Antigravity {
+    fn from_json(v: &Value) -> Option<Self> {
+        let agy = v.get("antigravity")?;
+        let mut others = agy.clone();
+        for a in others.get_mut("accounts")?.as_array_mut()? {
+            a["usage"] = a["usage_others"].take();
+        }
+        // the shape is that of the Codex accounts
+        let read = |doc: &Value| codex_model::parse(&serde_json::json!({ "codex": doc }));
+        Some(Self {
+            gemini: read(agy)?,
+            others: read(&others)?,
+        })
+    }
 }
 
 /// Parses the body of `GET /api/accounts` (and of every account action, which answers the same).
@@ -417,6 +444,7 @@ pub fn parse_accounts(body: &str) -> Result<AccountsDoc, String> {
             .and_then(|l| text(l, "claude"))
             .map(str::to_owned),
         codex: codex_model::parse(&v),
+        antigravity: Antigravity::from_json(&v),
     })
 }
 

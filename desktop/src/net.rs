@@ -26,7 +26,7 @@ use crate::transcript::outbox::Outbox;
 const LABEL: usize = 28;
 
 /// Which daemon: the remote box, or `femmed local` on this machine.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BoxId {
     /// The box the app was told to connect to (QUIC, else ssh).
     #[default]

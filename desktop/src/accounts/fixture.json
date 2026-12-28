@@ -105,6 +105,15 @@
       "active": 1,
       "rotate": true,
       "login": null
+    },
+    "antigravity": {
+      "active": 1,
+      "accounts": [
+        {"number": 1, "email": null, "active": true, "signed_in": true, "problem": null,
+         "usage": {"windows": [{"label": "5h", "used_percent": 2.0, "resets_at": 1793717400}, {"label": "7d", "used_percent": 14.1, "resets_at": 1794236400}]},
+         "usage_others": {"windows": [{"label": "5h", "used_percent": 0.0, "resets_at": null}, {"label": "7d", "used_percent": 91.0, "resets_at": 1794236400}]},
+         "usage_at": 1793699970}
+      ]
     }
   },
   "keys": [

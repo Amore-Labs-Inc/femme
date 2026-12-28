@@ -14,6 +14,9 @@ mod draft;
 mod esc;
 mod files;
 mod history;
+pub(crate) mod limits;
+#[cfg(test)]
+mod limits_tests;
 mod model_pick;
 mod permission;
 pub(crate) mod say;
@@ -93,6 +96,8 @@ pub struct Composer {
     last_permission: Option<String>,
     /// The context the XP bar last showed; the model is observed for a change of it.
     last_xp: Option<Xp>,
+    /// The boxes' accounts, for the limits left of `send`.
+    accounts: Option<Entity<limits::Accounts>>,
     /// When the bar last levelled up.
     level_up: xp::LevelUp,
     previews: Previews,
@@ -215,6 +220,10 @@ impl Composer {
             this.update(cx, |this, cx| this.intercept(ev, window, cx))
                 .ok();
         }));
+        let accounts = net.as_ref().map(|net| limits::Accounts::of(net, cx));
+        if let Some(accounts) = &accounts {
+            subs.push(cx.observe(accounts, |_, _, cx| cx.notify()));
+        }
         if let Some(net) = &net {
             // The model changes on every event; only a change of the session's kind matters here.
             subs.push(cx.observe(net, |this, net, cx| {
@@ -296,6 +305,7 @@ impl Composer {
             last_target: Target::NoSession,
             last_permission: None,
             last_xp: None,
+            accounts,
             level_up: xp::LevelUp::default(),
             previews: Rc::default(),
             ctx: cx.new(crate::ui::ctx::Menu::new),
@@ -427,6 +437,16 @@ impl Composer {
             session.and_then(|s| s.model.as_deref()),
             session.and_then(|s| s.effort.as_deref()),
         )
+    }
+
+    /// The limits of the accounts behind the selected chat; `None` for an engine that has none.
+    fn limits(&self, cx: &App) -> Option<crate::accounts::limits::Limits> {
+        let (net, sid) = self.net.as_ref().zip(self.session)?;
+        let model = &net.read(cx).model;
+        let s = model.sessions.get(&sid)?;
+        let now = crate::accounts::clock::now();
+        let accounts = self.accounts.as_ref()?.read(cx);
+        accounts.limits(model.box_of(sid), s.agent, s.model.as_deref(), now)
     }
 
     /// The selected session's context window, when its agent reported one (Claude, Codex, and the
@@ -2287,6 +2307,7 @@ impl Render for Composer {
                     .gap(px(8.))
                     .child(attach)
                     .child(div().flex_1().min_w_0().child(field))
+                    .children(self.limits(cx).and_then(limits::view))
                     .child(send),
             )
             .when_some(notice, |card, line| {
