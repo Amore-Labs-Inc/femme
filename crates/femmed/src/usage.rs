@@ -103,6 +103,13 @@ pub(crate) fn features(req: &Req) -> Vec<String> {
                 .into_iter()
                 .collect()
         }
+        // Coding mode: a version put back is the person's act, the rest the open tile reads.
+        Req::BoardApi { method, path, .. } if crate::code::is_ours(path) => {
+            crate::code::feature(method, path)
+                .map(str::to_owned)
+                .into_iter()
+                .collect()
+        }
         // The apps: the same.
         Req::BoardApi { method, path, .. } if crate::apps::is_ours(path) => {
             crate::apps::feature(method, path)

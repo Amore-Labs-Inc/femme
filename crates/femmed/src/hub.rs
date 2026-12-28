@@ -161,6 +161,11 @@ impl Hub {
         self.inner.lock().unwrap().clients.len()
     }
 
+    /// Whether the connection of client `id` is still there: what answers one that is gone may stop.
+    pub fn has_client(&self, id: ClientId) -> bool {
+        self.inner.lock().unwrap().clients.contains_key(&id)
+    }
+
     /// Subscribe `client` to `scope` from `after` (None = everything / the newest page for a session).
     /// Sends the backlog in chunks, then live changes. Returns the rev the client is now at.
     pub async fn subscribe(

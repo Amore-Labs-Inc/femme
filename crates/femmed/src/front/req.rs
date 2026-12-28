@@ -105,13 +105,15 @@ pub(crate) fn mutates(req: &Req) -> bool {
 
 /// The most a request may weigh on the wire: [`BODY_MAX`], and for a `BlobPut` the blob's own cap
 /// besides (its name and framing take the `BODY_MAX` part). A meeting's audio and transcript have
-/// caps of their own too, and so has a note.
+/// caps of their own too, and so have a note and a file coding mode restores.
 pub(crate) fn body_max(req: &Req) -> usize {
     match req {
         Req::BlobPut { .. } => MAX_BLOB_PUT + BODY_MAX,
         Req::FsWrite { .. } => MAX_FS_WRITE + BODY_MAX,
         Req::BoardApi { path, .. } => {
-            let own = crate::meetings::body_max(path).or(crate::notes::body_max(path));
+            let own = crate::meetings::body_max(path)
+                .or(crate::notes::body_max(path))
+                .or(crate::code::body_max(path));
             own.unwrap_or(0) + BODY_MAX
         }
         _ => BODY_MAX,
@@ -415,6 +417,16 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
         // The user's notes (`notes/`).
         Req::BoardApi { method, path, body } if crate::notes::is_ours(&path) => {
             let (status, body) = crate::notes::call(d, &method, &path, &body).await;
+            Ok(Resp::BoardApi { status, body })
+        }
+        // Coding mode: the repositories a chat works in (`code/`).
+        Req::BoardApi { method, path, body } if crate::code::is_ours(&path) => {
+            let gone = async {
+                while d.hub.has_client(ctx.client) {
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                }
+            };
+            let (status, body) = crate::code::call(d, &method, &path, &body, gone).await;
             Ok(Resp::BoardApi { status, body })
         }
         // The user's apps, wherever they run (`apps/`).
@@ -833,6 +845,26 @@ mod tests {
         }
         assert!(mutates(&post("/api/meetingsx")) && mutates(&post("/api/notesx")));
         assert_eq!(body_max(&post("/api/keys")), BODY_MAX);
+    }
+
+    #[test]
+    fn a_file_put_back_may_be_big_and_a_retry_gets_what_the_first_try_got() {
+        let call = |method: &str, path: &str| Req::BoardApi {
+            method: method.to_owned(),
+            path: path.to_owned(),
+            body: String::new(),
+        };
+        let restore = call("POST", "/api/code/restore");
+        // run again it would only say that the file changed: the first try changed it
+        assert!(mutates(&restore));
+        assert!(body_max(&restore) >= BODY_MAX + 2 * (2 << 20));
+        assert_eq!(crate::usage::features(&restore), ["code: restore"]);
+        for path in ["/api/code/watch?root=x", "/api/code/repos?sid=x"] {
+            let read = call("GET", path);
+            assert!(!mutates(&read) && body_max(&read) == BODY_MAX, "{path}");
+            assert!(crate::usage::features(&read).is_empty(), "{path}");
+        }
+        assert_eq!(body_max(&call("POST", "/api/codex")), BODY_MAX);
     }
 
     #[test]

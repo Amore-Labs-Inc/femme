@@ -13,6 +13,7 @@
 
 pub mod apps;
 pub mod cli;
+mod code;
 pub mod codex_accounts;
 pub mod compat;
 pub mod config;
