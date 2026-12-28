@@ -179,7 +179,7 @@ Items: `commandExecution` (`exec-<uuid>`, `command` is the full `/bin/bash -lc '
 (`changes:[{path, kind:{type:add|delete|update}, diff}]`) → ToolCall `fileChange {changes}` +
 result listing `<kind> <path>`; `reasoning` → Thinking (summary parts joined by a blank line);
 `plan` → Plan; `mcpToolCall` / `dynamicToolCall` / `webSearch` / `collabAgentToolCall` and any
-unknown type → ToolCall named after it; `contextCompaction`, review mode, hook prompts → Event.
+unknown type → ToolCall named after it; review mode, hook prompts → Event; `contextCompaction` → see "Compaction".
 `turn/plan/updated` → Plan item `<turnId>:plan` (checklist). Fast commands send `item/started`
 only when they are already done.
 
@@ -589,6 +589,34 @@ text is the `AssistantMessage` item(s) completed before that `TurnEnded` (consec
 `agent_message_chunk`s are one item; a tool call in between splits them, so the last one is the
 reply). Usage comes with `TurnEnded`, the context window with `Context` (`4194304` for SubQ
 Savant, `200000` for DeepSeek Flash).
+
+## Compaction
+
+Every driver says one start, `Compacting`, and one end, `Compacted` with the sizes before and after
+where the CLI knows them, or `CompactFailed`. The daemon's fold makes the two rows clients read
+("Compacting the conversation…", "Conversation compacted, 520k to 36k") and takes the first one back
+when no end comes. Nothing in the daemon reads those words. Tests: `tests/compaction.rs`.
+
+| CLI (version tried) | Start | End | Sizes |
+|---|---|---|---|
+| Claude Code 2.1.358 | `system/status` `compacting`, by itself and typed | `compact_boundary` | both, in `compact_metadata` |
+| Codex 0.178.0 | `item/started` `contextCompaction` | `item/completed` | before: the last call's input; after: `totalTokens` of the `thread/tokenUsage/updated` between the two, whose `inputTokens` is 0 |
+| pi 1.3.0 | `compaction_start` | `compaction_end` (`result`, `aborted`, `errorMessage`) | both, the second an estimate |
+| opencode 2.5.1 | `session_info_update`, `_meta["opencode/compaction"].status` `started` | `completed`, `failed` | before: the last count |
+| Qwen Code 0.30.8 (from its code, not tried) | typed `/compress` only: `_meta.contextCompression.phase` `progress` | `done`, `noop`; by itself: a notice in the chat | both |
+| Antigravity 1.6.4 | nothing; ours for a typed `/compact` | nothing: read from the counts | both by itself, the first one typed |
+
+- Codex: `/compact` as a prompt is text for the model. `thread/compact/start {threadId}` answers at
+  once with nothing; `turn/started`, the item, the count and `turn/completed` follow, with no
+  `userMessage`: the driver says the typed message itself.
+- pi: a typed compaction runs outside `agent_start`…`agent_settled`; the driver makes a turn of it. A
+  refused one says so twice (`compaction_end` and the response): said once.
+- Antigravity: the call that writes the summary is counted (`usage_update`) with no text or thought
+  before it, and the next count is a fraction (519,516 → 36,031). The driver takes a fall as a
+  compaction only after such a call, below half and by 10,000 tokens or more. In all recorded
+  conversations (139 counts) that found both compactions and nothing else.
+- **When a later agy says it itself**, read it in one place: `compaction_said` in
+  `src/acp/compaction.rs`. Set `says` there and the counts are no longer read.
 
 ## Hooks (PTY mode)
 

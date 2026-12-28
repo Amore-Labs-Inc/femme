@@ -570,19 +570,30 @@ Keep it current: when your module's public API changes, edit your section in the
   `effortLevel` of Claude's settings, else to `auto`.
 - **Compaction in pi chats** (DeepSeek and the other OpenGateway models): a typed `/compact`, with
   or without instructions after it, is sent as pi's own `compact` command (pi's RPC mode would
-  otherwise pass the text to the model); messages sent meanwhile wait for it, and the transcript
-  notes "Context compacted (manual)". pi also compacts by itself 16k tokens below the window it is
+  otherwise pass the text to the model); messages sent meanwhile wait for it. pi also compacts by itself 16k tokens below the window it is
   told, and FEMME tells it at most 256k for a gateway model (`gateway.rs`), so a long chat
   compacts around 240k instead of running into the gateway's long-context price tier.
+- **Compaction in Codex chats**: a typed `/compact` is Codex's own compaction (`thread/compact/start`;
+  as a message it would be text for the model). It takes no instructions, and one sent into a
+  running turn waits for its end.
+- **Compaction looks the same for every agent**: the strip below while it runs, then the row
+  `Conversation compacted, 520k to 36k` where the agent says both sizes (`Conversation compacted`
+  where it does not), the context bar down to what is left and its level-up pulse. Claude, Codex,
+  pi and opencode say when one starts and ends. Antigravity says nothing: a typed `/compact`
+  shows the strip, one it does by itself shows only its end, read from its token counts (a call
+  without a word in the chat, then less than half the tokens and at least 10k fewer). Qwen Code
+  says the start of a typed `/compress` only. One that fails says why (`Compaction failed: …`),
+  and one that never ends (stopped, crashed, FEMME restarted meanwhile) takes its strip and row
+  with it at the end of the turn.
 - **Compaction hand-off**: while the conversation is being compacted, the transcript says so
   instead of standing on "Thinking": a ruled strip with `compacting the conversation…`, the elapsed
   time and a neon bar that fills from 0 to 100% with its number (an estimate from the clock and
-  the conversation's size against how long such compactions took: Claude Code reports no
+  the conversation's size against how long such compactions took: no agent reports its
   progress; it reaches 95% at the expected time and never claims 100%), and for a Claude chat
-  Claude's mark with `haiku 5.5 · xhigh`, who writes the summary (the driver's `Compacting the conversation…` row for an
-  automatic one, the composer's own mark for a typed `/compact`; the working line reads
+  Claude's mark with `haiku 5.5 · xhigh`, who writes the summary (from the daemon's `Compacting the conversation…` row,
+  or the composer's own mark for a typed `/compact`; the working line reads
   `✻ Compacting…` meanwhile). When it is done, a compaction shows as one row, `· Conversation
-  compacted`. Claude Code
+  compacted, 524k to 32k`. Claude Code
   restarts the model with a summary it writes itself ("This session is being continued from a
   previous conversation… Summary: …", after an `<artifact-content-authored-by-others/>` preamble
   when the conversation held artifact content): the summary is Claude's, not a message. Its
