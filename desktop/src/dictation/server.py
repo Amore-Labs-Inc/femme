@@ -12,7 +12,7 @@ import os
 import struct
 import sys
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 model_dir, port, quant, lang = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
 
@@ -47,6 +47,8 @@ def transcribe(wav: bytes) -> str:
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 10  # each caller has a thread; one that says nothing does not keep it
+
     def answer(self, code: int, body: dict) -> None:
         data = json.dumps(body).encode()
         self.send_response(code)
@@ -71,7 +73,7 @@ class Handler(BaseHTTPRequestHandler):
 
 # The port is taken before the model is loaded and listened on after it: a port in use is said soon,
 # and nothing answers /health before the model can. A FEMME that is just closing gets 5 s to let go.
-http = HTTPServer(("127.0.0.1", port), Handler, bind_and_activate=False)
+http = ThreadingHTTPServer(("127.0.0.1", port), Handler, bind_and_activate=False)
 for left in range(10, -1, -1):
     try:
         http.server_bind()
