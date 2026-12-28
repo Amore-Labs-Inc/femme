@@ -45,7 +45,7 @@ pub fn holder_bin() -> PathBuf {
 
 /// A `claude` for the suites: headless (`-p`) it speaks the stream-json protocol, otherwise it is
 /// a TUI that reports through the hooks. The prompts it understands are listed in the script.
-const FAKE_CLAUDE: &str = include_str!("../../../femme-agents/fixtures/claude/fake-claude.py");
+pub const FAKE_CLAUDE: &str = include_str!("../../../femme-agents/fixtures/claude/fake-claude.py");
 
 /// An `agy` that speaks the ACP server (`agy acp`) a headless Antigravity chat needs: it echoes
 /// prompts, and a few words make it run a tool, wait to be cancelled, ask a question, and so on
