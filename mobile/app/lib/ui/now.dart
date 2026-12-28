@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/services.dart';
 
 import '../net/models.dart' hide Row;
 import '../net/rpc.dart';
@@ -542,170 +543,177 @@ class _NowTabState extends State<NowTab> {
       _ => null,
     };
 
-    return CupertinoPageScaffold(
-      backgroundColor: FemmeColors.deskC.resolveFrom(context),
-      child: SafeArea(
-        bottom: false,
-        child: LayoutBuilder(
-          builder: (context, page) => Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    RoundButton(
-                      key: const ValueKey('home-menu'),
-                      icon: CupertinoIcons.line_horizontal_3,
-                      label: 'Menu',
-                      onPressed: _menu,
-                    ),
-                    RoundButton(
-                      key: const ValueKey('home-new'),
-                      icon: CupertinoIcons.square_pencil,
-                      label: 'New chat',
-                      onPressed: () => openNewChat(context),
-                    ),
-                  ],
+    // The home has no header to say it: the clock and the marks at the top are dark on the
+    // pink desk and light on the plum one.
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: CupertinoTheme.brightnessOf(context) == Brightness.dark
+          ? SystemUiOverlayStyle.light
+          : SystemUiOverlayStyle.dark,
+      child: CupertinoPageScaffold(
+        backgroundColor: FemmeColors.deskC.resolveFrom(context),
+        child: SafeArea(
+          bottom: false,
+          child: LayoutBuilder(
+            builder: (context, page) => Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      RoundButton(
+                        key: const ValueKey('home-menu'),
+                        icon: CupertinoIcons.line_horizontal_3,
+                        label: 'Menu',
+                        onPressed: _menu,
+                      ),
+                      RoundButton(
+                        key: const ValueKey('home-new'),
+                        icon: CupertinoIcons.square_pencil,
+                        label: 'New chat',
+                        onPressed: () => openNewChat(context),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              // The middle gives way first: to the card, to the box as it grows, to the keyboard.
-              Expanded(
-                child: LayoutBuilder(
-                  builder: (context, mid) {
-                    // The figure and its line need air round them (24 pt above and below):
-                    // where a high card or the keyboard leaves less, both go rather than stand
-                    // pressed against an edge or half covered.
-                    final scaler = MediaQuery.textScalerOf(context);
-                    final greets =
-                        mid.maxHeight >=
-                        (seat == null ? 0 : 44 + 14) +
-                            scaler.scale(26) * 1.15 +
-                            (link.online ? 0 : 6 + scaler.scale(15) * 1.4) +
-                            2 * _air;
-                    // a tap on the empty part, or a drag, puts the keyboard away
-                    return GestureDetector(
-                      key: const ValueKey('home-empty'),
-                      behavior: HitTestBehavior.translucent,
-                      onTap: _focus.unfocus,
-                      child: CustomScrollView(
-                        keyboardDismissBehavior:
-                            ScrollViewKeyboardDismissBehavior.onDrag,
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        slivers: [
-                          CupertinoSliverRefreshControl(onRefresh: _refresh),
-                          SliverFillRemaining(
-                            hasScrollBody: false,
-                            child: Center(
-                              child: Padding(
-                                padding: EdgeInsets.symmetric(
-                                  horizontal: 24,
-                                  vertical: greets ? _air : 4,
-                                ),
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    if (greets && seat != null) ...[
-                                      Figure(
-                                        look: seat.look,
-                                        color: seat.color,
-                                      ),
-                                      const SizedBox(height: 14),
+                // The middle gives way first: to the card, to the box as it grows, to the keyboard.
+                Expanded(
+                  child: LayoutBuilder(
+                    builder: (context, mid) {
+                      // The figure and its line need air round them (24 pt above and below):
+                      // where a high card or the keyboard leaves less, both go rather than stand
+                      // pressed against an edge or half covered.
+                      final scaler = MediaQuery.textScalerOf(context);
+                      final greets =
+                          mid.maxHeight >=
+                          (seat == null ? 0 : 44 + 14) +
+                              scaler.scale(26) * 1.15 +
+                              (link.online ? 0 : 6 + scaler.scale(15) * 1.4) +
+                              2 * _air;
+                      // a tap on the empty part, or a drag, puts the keyboard away
+                      return GestureDetector(
+                        key: const ValueKey('home-empty'),
+                        behavior: HitTestBehavior.translucent,
+                        onTap: _focus.unfocus,
+                        child: CustomScrollView(
+                          keyboardDismissBehavior:
+                              ScrollViewKeyboardDismissBehavior.onDrag,
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          slivers: [
+                            CupertinoSliverRefreshControl(onRefresh: _refresh),
+                            SliverFillRemaining(
+                              hasScrollBody: false,
+                              child: Center(
+                                child: Padding(
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: 24,
+                                    vertical: greets ? _air : 4,
+                                  ),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      if (greets && seat != null) ...[
+                                        Figure(
+                                          look: seat.look,
+                                          color: seat.color,
+                                        ),
+                                        const SizedBox(height: 14),
+                                      ],
+                                      if (greets)
+                                        Text(
+                                          'Back at it',
+                                          key: const ValueKey('home-line'),
+                                          textAlign: TextAlign.center,
+                                          // the phone's own font, like all the rest
+                                          style: TextStyle(
+                                            fontSize: 26,
+                                            fontWeight: FontWeight.w500,
+                                            height: 1.15,
+                                            color: ink,
+                                          ),
+                                        ),
+                                      // The link is said only when it is not fine, and then
+                                      // also where the greeting has no room.
+                                      if (!link.online)
+                                        Padding(
+                                          padding: EdgeInsets.only(
+                                            top: greets ? 6 : 0,
+                                          ),
+                                          child: LinkLine(
+                                            status: linkLine(link),
+                                            dot: linkColor(link),
+                                            centered: true,
+                                          ),
+                                        ),
                                     ],
-                                    if (greets)
-                                      Text(
-                                        'Back at it',
-                                        key: const ValueKey('home-line'),
-                                        textAlign: TextAlign.center,
-                                        // the phone's own font, like all the rest
-                                        style: TextStyle(
-                                          fontSize: 26,
-                                          fontWeight: FontWeight.w500,
-                                          height: 1.15,
-                                          color: ink,
-                                        ),
-                                      ),
-                                    // The link is said only when it is not fine, and then
-                                    // also where the greeting has no room.
-                                    if (!link.online)
-                                      Padding(
-                                        padding: EdgeInsets.only(
-                                          top: greets ? 6 : 0,
-                                        ),
-                                        child: LinkLine(
-                                          status: linkLine(link),
-                                          dot: linkColor(link),
-                                          centered: true,
-                                        ),
-                                      ),
-                                  ],
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
-              ),
-              const PushesLine(),
-              if (waiting.isNotEmpty)
-                // The one thing that waits: never more than half the page; it scrolls in itself
-                // when there is more of it (answers with long descriptions, very large words),
-                // and its lower edge then fades to say so.
-                MoreBelow(
-                  // by request, as the card in it: the next one starts at its top, not where
-                  // the one before was scrolled to (its answers would be live with its
-                  // question above the edge)
-                  key: ValueKey('more-${_waitId(store, waiting.first)}'),
-                  maxHeight: page.maxHeight * 0.5,
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                  child: _card(f, org, waiting),
-                ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: AskBox(
-                  hint: who == null ? 'Ask' : 'Ask ${who.title}',
-                  controller: _words,
-                  focus: _focus,
-                  // not while the managers are still being read: the words would start a
-                  // chat of nobody's when they were meant for one of them
-                  enabled: link.online && known,
-                  open: widget.boxOpen,
-                  onSend: (text) => _send(text, who),
-                  onPlus: _plus,
-                  above: _files!.files.isEmpty ? null : FileChips(_files!),
-                  chips: [
-                    // who gets the words, and with which model: one chip; a tap changes who
-                    if (who != null)
-                      Builder(
-                        builder: (anchor) => Pill(
-                          // of two leads the name alone would mean both: say which one
-                          who.seats.length > 1 && seat != null
-                              ? '${who.title} · ${seat.name}'
-                              : who.title,
-                          key: const ValueKey('ask-who'),
-                          note: model,
-                          // the model alone where it and the effort do not both fit
-                          shortNote: seat == null
-                              ? null
-                              : modelBesideEffort(seat.model, seat.effort),
-                          chevron: people.length > 1,
-                          leading: Figure(
-                            look: seat?.look,
-                            color: seat?.color,
-                            size: 20,
-                          ),
-                          onPressed: people.length > 1
-                              ? () => _pickWho(anchor, org!, who)
-                              : null,
+                          ],
                         ),
-                      ),
-                  ],
+                      );
+                    },
+                  ),
                 ),
-              ),
-            ],
+                const PushesLine(),
+                if (waiting.isNotEmpty)
+                  // The one thing that waits: never more than half the page; it scrolls in itself
+                  // when there is more of it (answers with long descriptions, very large words),
+                  // and its lower edge then fades to say so.
+                  MoreBelow(
+                    // by request, as the card in it: the next one starts at its top, not where
+                    // the one before was scrolled to (its answers would be live with its
+                    // question above the edge)
+                    key: ValueKey('more-${_waitId(store, waiting.first)}'),
+                    maxHeight: page.maxHeight * 0.5,
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                    child: _card(f, org, waiting),
+                  ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: AskBox(
+                    hint: who == null ? 'Ask' : 'Ask ${who.title}',
+                    controller: _words,
+                    focus: _focus,
+                    // not while the managers are still being read: the words would start a
+                    // chat of nobody's when they were meant for one of them
+                    enabled: link.online && known,
+                    open: widget.boxOpen,
+                    onSend: (text) => _send(text, who),
+                    onPlus: _plus,
+                    above: _files!.files.isEmpty ? null : FileChips(_files!),
+                    chips: [
+                      // who gets the words, and with which model: one chip; a tap changes who
+                      if (who != null)
+                        Builder(
+                          builder: (anchor) => Pill(
+                            // of two leads the name alone would mean both: say which one
+                            who.seats.length > 1 && seat != null
+                                ? '${who.title} · ${seat.name}'
+                                : who.title,
+                            key: const ValueKey('ask-who'),
+                            note: model,
+                            // the model alone where it and the effort do not both fit
+                            shortNote: seat == null
+                                ? null
+                                : modelBesideEffort(seat.model, seat.effort),
+                            chevron: people.length > 1,
+                            leading: Figure(
+                              look: seat?.look,
+                              color: seat?.color,
+                              size: 20,
+                            ),
+                            onPressed: people.length > 1
+                                ? () => _pickWho(anchor, org!, who)
+                                : null,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
