@@ -13,9 +13,12 @@ pub(crate) mod comments;
 pub(crate) mod diff;
 pub(crate) mod model;
 pub(crate) mod panel;
+#[cfg(test)]
+mod panel_tests;
 mod rows;
 pub(crate) mod text;
 pub(crate) mod versions;
+mod view;
 pub(crate) mod wire;
 pub(crate) mod words;
 
