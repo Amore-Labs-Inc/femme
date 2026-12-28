@@ -13,6 +13,8 @@ pub(crate) mod disk;
 mod draft;
 mod esc;
 mod files;
+#[cfg(test)]
+mod heard_tests;
 mod history;
 pub(crate) mod limits;
 #[cfg(test)]
@@ -741,7 +743,8 @@ impl Composer {
         .detach();
     }
 
-    /// What the speech model heard goes in at the caret of the session it was said in.
+    /// What the speech model heard goes in at the caret of the session it was said in, or at the
+    /// end of that session's draft when another one is on show by now.
     fn heard(
         &mut self,
         sid: Sid,
@@ -754,10 +757,22 @@ impl Composer {
             Ok(text) => text,
             Err(why) => return self.notice(sid, format!("dictation: {why}"), cx),
         };
-        if let Some(input) = self.input.clone().filter(|_| self.session == Some(sid)) {
-            if !text.is_empty() {
+        let here = self.session == Some(sid) && !self.reload;
+        match self.input.clone().filter(|_| here) {
+            _ if text.is_empty() => {}
+            Some(input) => {
                 input.update(cx, |i, cx| i.insert(format!("{text} "), window, cx));
                 self.input_empty = false;
+            }
+            None => {
+                let before = self.drafts.text(sid);
+                let gap = match before.chars().last() {
+                    Some(c) if !c.is_whitespace() => " ",
+                    _ => "",
+                };
+                let whole = format!("{before}{gap}{text} ");
+                self.keep(sid, &whole);
+                self.drafts.park(sid, whole);
             }
         }
         cx.notify();
