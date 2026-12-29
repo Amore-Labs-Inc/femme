@@ -35,7 +35,7 @@ is wrong during the call (a dead microphone, no sound from the others, no names)
    that on speakers the others' words are not taken for yours. It is the one that is transcribed;
    without it the raw microphone is, and lines that repeat what someone else just said are left out.
 2. **Who spoke** (`names.rs`): the add-on (`browser/meet`) says which participant is heard
-   when, in Google Meet and, new and not yet seen in a real call, in Teams in the browser. Where it cannot say, or there is no add-on, the line says `unknown`: never a guess. Another
+   when, in Google Meet and, not yet proven in a real call, in Teams in the browser (below). Where it cannot say, or there is no add-on, the line says `unknown`: never a guess. Another
    source of names only has to fill `names.jsonl` its own way.
 3. **Cutting** (`cut.rs`): each stretch of speech of one speaker is one piece, at most 25 s.
 4. **Transcribing**: the pieces go through the daemon (`POST /api/meetings/stt`, it has the
@@ -61,7 +61,11 @@ names above are handed over only while FEMME records.
 - **Teams in the browser** (`teams.js`) works by what other open-source recorders found in its page. When the
   page is not like that, FEMME says during the call that Teams cannot be read, `names.jsonl` keeps why
   (`health.blind`), and everybody is `unknown`. A voice number that goes to somebody else follows the same
-  60 s rule as in Meet.
+  60 s rule as in Meet. In the first real call no voice number came at all, so everybody was `unknown`; from
+  the add-on 0.4.0 on every connection of the page is watched, which has not been seen in a real call yet.
+  Teams also says who is loudest, one person at a time and seconds late. The add-on keeps that in
+  `names.jsonl` (`loud`, beside `sound`: when the call itself was heard), but it names nobody: a wrong name is
+  worse than none, and how late it can be is not known yet.
 - **The Teams and Zoom apps, Zoom in the browser and everything else** are recorded and written up the same
   way, but no names come from them: the others are `unknown`.
 - **A headset is unplugged, or the device is changed**: both tracks go on with the system's new default
