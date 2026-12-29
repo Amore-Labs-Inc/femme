@@ -201,7 +201,8 @@ Keep it current: when your module's public API changes, edit your section in the
   those that a chat of the server started, never the ones you opened on the laptop yourself. The
   laptop is asked only while such a chat may be open (a note in the server's state folder,
   `laptop-chats`), for 5 seconds at most; when it does not answer, the server's own chats are listed
-  at once and one line says that the laptop's are not shown. When
+  at once and one line says that the laptop's are not shown (what `ssh` itself said of the link:
+  `FEMME_LINK_DEBUG=1 femmed chats`). When
   the link drops, a message is sent again under the same number, which the laptop runs once; if the
   link stays away the command says that it is not known whether it arrived. A chat there reports
   back with `femmed send`, over the ssh name the desktop app has for the server (`FEMME_SSH` in

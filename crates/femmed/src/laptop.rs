@@ -55,8 +55,14 @@ const PROXY: &str = "exec env FEMME_SOCK=$s \"$f\" proxy 2>/dev/null";
 
 /// `script` on `host`, with `$s` set to `sock` and `$f` to its `femmed`. The connection is its own:
 /// a shared one left from before a machine slept hangs.
+///
+/// What ssh itself says of a link that is down is dropped: a plain sentence of ours follows, and an
+/// agent that reads both takes the first for a fault of its own. `FEMME_LINK_DEBUG=1` shows it. The
+/// shell in between is for that alone, as the client gives its command the terminal's stderr.
 fn ssh(host: &str, sock: &str, script: &str) -> Command {
-    let mut cmd = Command::new("ssh");
+    let quiet = if shows_errors() { "" } else { " 2>/dev/null" };
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", &format!("exec ssh \"$@\"{quiet}"), "ssh"]);
     cmd.args(["-T", "-q"]);
     for o in [
         "BatchMode=yes",
@@ -77,12 +83,17 @@ fn ssh(host: &str, sock: &str, script: &str) -> Command {
     cmd
 }
 
+/// Whether ssh's own words are shown.
+fn shows_errors() -> bool {
+    std::env::var("FEMME_LINK_DEBUG").is_ok_and(|v| v == "1")
+}
+
 /// What `cmd` prints, given `line` on its stdin; `None` when it failed or took longer than [`LOOK`].
 async fn ask(mut cmd: Command, line: &str) -> Option<String> {
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::inherit())
         .kill_on_drop(true)
         .spawn()
         .ok()?;

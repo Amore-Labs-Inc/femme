@@ -25,8 +25,9 @@ if [ "$1" = -G ]; then
   echo "hostname pc"; [ -e $D/unlinked ] || [ $HOME = $D/laptop ] || echo "proxycommand nc -U /x"; exit 0
 fi
 to=laptop; case " $* " in *" -- srv "*) to=box;; esac
-[ $to = laptop ] && [ -e $D/away ] && exit 255
-[ $to = box ] && [ -e $D/no-server ] && exit 255
+down() { echo "nc: /x/pc.ssh: Connection refused" >&2; exit 255; }
+[ $to = laptop ] && [ -e $D/away ] && down
+[ $to = box ] && [ -e $D/no-server ] && down
 for last; do :; done
 [ $to = laptop ] && [ -e $D/hangs ] && exec sleep 30
 run="env -i HOME=$D/$to PATH=/usr/bin:/bin sh -c"
@@ -419,9 +420,22 @@ fn a_laptop_that_cannot_be_reached_is_an_error_and_nothing_starts_here() {
         !o.status.success() && why.contains("does not answer"),
         "{why}"
     );
-    refuses(&two, "the laptop does not answer", &["read", &id]);
-    refuses(&two, "the laptop does not answer", &["wait", &id]);
-    let list = two.ok("box", &["chats"]);
+    for args in [
+        &["read", &id][..],
+        &["wait", &id],
+        &["send", &id, "x"],
+        &["stop", &id],
+        &["close", &id],
+    ] {
+        refuses(&two, "the laptop does not answer", args);
+    }
+    // what ssh itself says is not shown, unless it is asked for
+    let o = two.run("box", &["chats"]);
+    assert!(o.status.success() && o.stderr.is_empty(), "{o:?}");
+    let list = String::from_utf8_lossy(&o.stdout).into_owned();
+    let mut shown = two.command("box", &two.manager.0, &["chats"]);
+    let shown = shown.env("FEMME_LINK_DEBUG", "1").output().unwrap().stderr;
+    assert!(String::from_utf8_lossy(&shown).contains("Connection refused"));
     assert!(
         list.contains(&two.manager.0),
         "its own chats are listed all the same: {list}"
@@ -586,6 +600,7 @@ fn a_worker_on_the_laptop_reports_to_the_chat_that_started_it_and_to_no_other() 
         no.contains("not sent: the server cannot be reached"),
         "{no}"
     );
+    assert_eq!(no.trim().lines().count(), 1, "one plain line: {no}");
     std::fs::remove_file(two.flag("no-server")).unwrap();
     assert!(!got().contains("the-lost-report"));
 
