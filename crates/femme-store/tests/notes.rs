@@ -30,9 +30,10 @@ fn a_database_from_before_notes_gets_the_table_and_keeps_what_it_has() {
         s.epoch()
     };
     {
-        // as a daemon from before notes left it
+        // as a daemon from before notes and `items_user` left it
         let c = Connection::open(&path).unwrap();
-        c.execute_batch("DROP TABLE notes").unwrap();
+        c.execute_batch("DROP TABLE notes; DROP INDEX items_user")
+            .unwrap();
     }
     let s = Store::open(&path).unwrap();
     assert_eq!((s.epoch(), s.rev().unwrap()), (epoch, 1));
@@ -42,7 +43,12 @@ fn a_database_from_before_notes_gets_the_table_and_keeps_what_it_has() {
     drop(s);
     let s = Store::open(&path).unwrap();
     assert_eq!(get(&s, A), made);
-    // One from before notes refuses a version above 11, and must open this file.
+    let index = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'items_user'";
+    let made: i64 = s
+        .read(|c| Ok(c.query_row(index, [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(made, 1);
+    // One from before both refuses a version above 11, and must open this file.
     let version: i64 = s
         .read(|c| Ok(c.pragma_query_value(None, "user_version", |r| r.get(0))?))
         .unwrap();

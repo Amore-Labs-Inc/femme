@@ -170,6 +170,41 @@ pub fn page_items(
     )
 }
 
+/// The items of one session of the given `kinds` that are `also`, in the order of `seq`, then `tail`.
+/// The user's messages alone are read by `items_user`, named here: the planner, which knows nothing
+/// of how few they are, takes `items_seq` for most of these. `Store::open` has always made it.
+fn of_kinds(kinds: &[ItemKind], also: &str, tail: &str) -> String {
+    let (by, kinds) = match kinds {
+        [ItemKind::UserMessage] => (" INDEXED BY items_user", "= 'user_message'".to_owned()),
+        more => ("", format!("IN ({})", list(more, item_kind_str))),
+    };
+    format!(
+        concat!(
+            "SELECT ",
+            item_cols!(),
+            " FROM items{} WHERE session_id = ?1 AND kind {}{} ORDER BY seq{}"
+        ),
+        by, kinds, also, tail
+    )
+}
+
+/// The names in one of SQL's lists.
+fn list<T: Copy>(of: &[T], name: fn(T) -> &'static str) -> String {
+    let names: Vec<String> = of.iter().map(|v| format!("'{}'", name(*v))).collect();
+    names.join(", ")
+}
+
+/// [`newest_of`]'s text.
+fn newest_sql(kinds: &[ItemKind]) -> String {
+    of_kinds(kinds, "", " DESC LIMIT ?2")
+}
+
+/// [`items_with_status`]'s text.
+fn status_sql(kind: ItemKind, statuses: &[ItemStatus]) -> String {
+    let also = format!(" AND status IN ({})", list(statuses, item_status_str));
+    of_kinds(&[kind], &also, "")
+}
+
 /// A session's newest `limit` items of the given `kinds`, newest first. For the few kinds a turn has
 /// one or two of: the rest of a long turn, its tool calls, is passed over.
 pub fn newest_of(
@@ -178,18 +213,7 @@ pub fn newest_of(
     kinds: &[ItemKind],
     limit: usize,
 ) -> Result<Vec<Item>> {
-    let kinds: Vec<String> = kinds
-        .iter()
-        .map(|k| format!("'{}'", item_kind_str(*k)))
-        .collect();
-    let sql = format!(
-        concat!(
-            "SELECT ",
-            item_cols!(),
-            " FROM items WHERE session_id = ?1 AND kind IN ({}) ORDER BY seq DESC LIMIT ?2"
-        ),
-        kinds.join(", ")
-    );
+    let sql = newest_sql(kinds);
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
     all(conn, &sql, params![id_blob(sid), limit], item_from_row)
 }
@@ -205,29 +229,17 @@ pub fn oldest_item(conn: &Connection, sid: Sid) -> Result<Option<String>> {
     )
 }
 
-/// The items of a session of one kind in one of `statuses`, oldest first (by `seq`). For the few
-/// rows a session has in such a state (prompts waiting for the agent's echo); it reads through the
-/// whole session, so it is not for kinds and statuses most items have.
-// ponytail: no index on (session_id, kind, status); a partial index when sessions grow past a
-// few thousand items and this shows.
+/// The items of a session of one kind in one of `statuses`, oldest first (by `seq`). The user's
+/// messages have an index of their own with the status in it (`items_user`), so only the rows asked
+/// for are read; for another kind it reads through the whole session.
 pub fn items_with_status(
     conn: &Connection,
     sid: Sid,
     kind: ItemKind,
     statuses: &[ItemStatus],
 ) -> Result<Vec<Item>> {
-    let mut out = all(
-        conn,
-        concat!(
-            "SELECT ",
-            item_cols!(),
-            " FROM items WHERE session_id = ?1 AND kind = ?2 ORDER BY seq"
-        ),
-        params![id_blob(sid), item_kind_str(kind)],
-        item_from_row,
-    )?;
-    out.retain(|i| statuses.contains(&i.status));
-    Ok(out)
+    let sql = status_sql(kind, statuses);
+    all(conn, &sql, [id_blob(sid)], item_from_row)
 }
 
 /// Items of a session with `rev > after_rev`, oldest change first, stopping before the
@@ -586,5 +598,29 @@ mod tests {
     fn zstd_magic_cannot_start_a_utf8_string() {
         assert!(String::from_utf8(ZSTD_MAGIC.to_vec()).is_err());
         assert!(String::from_utf8(ZSTD_MAGIC[..2].to_vec()).is_err());
+    }
+
+    #[test]
+    fn the_users_messages_are_found_by_their_own_index() {
+        let s = crate::Store::open_memory().unwrap();
+        let plan = |sql: String| -> String {
+            let sql = format!("EXPLAIN QUERY PLAN {sql}");
+            let step = |r: &rusqlite::Row<'_>| Ok(r.get::<_, String>("detail")?);
+            // the bound values do not change the plan
+            let some = [Some(1), Some(1)];
+            let some = &some[..1 + usize::from(sql.contains("?2"))];
+            let steps = s.read(|c| all(c, &sql, rusqlite::params_from_iter(some), step));
+            steps.unwrap().join("; ")
+        };
+        let own = "SEARCH items USING INDEX items_user (session_id=?)";
+        let user = ItemKind::UserMessage;
+        let failed = [ItemStatus::Failed];
+        let both = [ItemStatus::Pending, ItemStatus::Failed];
+        assert_eq!(plan(status_sql(user, &failed)), own);
+        assert_eq!(plan(status_sql(user, &both)), own);
+        assert_eq!(plan(newest_sql(&[user])), own);
+        // it holds nothing else, so nothing else may be looked for in it
+        let two = newest_sql(&[user, ItemKind::TurnEnd]);
+        assert!(plan(two).contains("items_seq"));
     }
 }

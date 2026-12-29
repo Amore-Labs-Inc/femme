@@ -223,6 +223,18 @@ CREATE INDEX notes_scope ON notes(scope);
 
 const HAS_NOTES: &str = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notes'";
 
+/// The user's messages of a session. A daemon looks for the unsent ones of every session when it
+/// starts; without this it reads all items there are for them, which on a cold disk takes long. The
+/// status is in it so that a message which is not asked for is passed over without reading its row.
+///
+/// Not a migration, for the reason given at [`NOTES`]: an older daemon keeps the index up to date
+/// without knowing it.
+const ITEMS_USER: &str =
+    "CREATE INDEX items_user ON items(session_id, seq, status) WHERE kind = 'user_message'";
+
+const HAS_ITEMS_USER: &str =
+    "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'items_user'";
+
 /// Brings the database up to [`MIGRATIONS`]'s last version. Safe to run from two processes at
 /// once: each script runs inside `BEGIN IMMEDIATE` after re-reading the version.
 pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
@@ -242,11 +254,14 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
         tx.pragma_update(None, "user_version", (i + 1) as i64)?;
         tx.commit()?;
     }
-    if !crate::exists(conn, HAS_NOTES, [])? {
+    for (has, make) in [(HAS_NOTES, NOTES), (HAS_ITEMS_USER, ITEMS_USER)] {
+        if crate::exists(conn, has, [])? {
+            continue;
+        }
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // asked again: another process may have made it in between
-        if !crate::exists(&tx, HAS_NOTES, [])? {
-            tx.execute_batch(NOTES)?;
+        if !crate::exists(&tx, has, [])? {
+            tx.execute_batch(make)?;
         }
         tx.commit()?;
     }
