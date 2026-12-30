@@ -914,6 +914,7 @@ impl Actor {
             fold: FoldState {
                 // until the agent says which model it runs on, the row's
                 model: s.model.clone(),
+                engine: Some(s.agent),
                 run: saved_run,
                 compacting,
                 ..FoldState::default()
@@ -1724,6 +1725,7 @@ impl Actor {
             tracing::warn!(%sid, %e, "move: waiting messages keep their echo ids");
         }
         self.agent = to;
+        self.fold.engine = Some(to);
         self.failed = false;
         self.restarted_at = None;
         self.goal = None;
@@ -3830,6 +3832,8 @@ struct FoldState {
     last_end: Option<String>,
     /// The model the agent said it runs on (`Started`, `ModelChanged`): each turn's end names it.
     model: Option<String>,
+    /// The engine that runs: each turn's end names it.
+    engine: Option<Agent>,
     /// [`Saved::run`]: each turn's end names it.
     run: Option<String>,
     /// The "Compacting" row of a compaction that has not ended ([`Saved::compacting`]).
@@ -4035,6 +4039,7 @@ fn fold(st: &mut FoldState, sid: Sid, base: &str, events: Vec<AgentEvent>, now: 
                     usage,
                     duration_ms,
                     model: st.model.clone(),
+                    engine: st.engine,
                     run: st.run.clone(),
                 });
                 let id = next_id();

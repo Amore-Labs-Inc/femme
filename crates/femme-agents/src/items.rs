@@ -4,7 +4,7 @@
 //! new ones are optional with `#[serde(default)]`.
 
 use femme_proto::rpc::Answer;
-use femme_proto::state::Usage;
+use femme_proto::state::{Agent, Usage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -169,6 +169,10 @@ pub struct TurnEnd {
     /// The model the turn ran on, when the daemon knew it (since 2026-12-20; older turns have none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The engine that ran the turn (since 2026-12-30): a chat can change engines, and its row only
+    /// says the one it is on now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<Agent>,
     /// Which of the chat's agent processes the turn ran in, by the daemon's own name for it (since
     /// 2026-12-26). A message's read mark carries it too.
     #[serde(default, skip_serializing_if = "Option::is_none")]

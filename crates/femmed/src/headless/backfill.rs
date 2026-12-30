@@ -162,7 +162,10 @@ impl Reader {
             committed,
             skip: false,
             driver: Box::new(femme_agents::claude::ClaudeDriver::mirror()),
-            fold: FoldState::default(),
+            fold: FoldState {
+                engine: Some(femme_proto::state::Agent::Claude),
+                ..FoldState::default()
+            },
             model: None,
             permission: None,
             goal: None,
