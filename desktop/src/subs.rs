@@ -150,6 +150,7 @@ impl SubsPanel {
             ui::button("subs-refresh", "refresh").on_click(cx.listener(|t, _, _, cx| t.refresh(cx)))
         };
         div()
+            .flex_none()
             .flex()
             .items_center()
             .gap(px(8.))
@@ -234,7 +235,9 @@ impl SubsPanel {
                         .child(date),
                 )
             });
+        // Not shrunk: a full panel scrolls instead of squeezing its rows to `ui::row`'s least height.
         ui::row(("sub", i), false)
+            .flex_none()
             .gap(px(10.))
             .py(px(6.))
             .when(soon, |r| r.bg(accent_soft()))
@@ -284,6 +287,7 @@ fn aws_block(aws: &model::Aws) -> Option<impl IntoElement> {
     });
     Some(
         div()
+            .flex_none()
             .flex()
             .flex_col()
             .gap(px(4.))
@@ -312,6 +316,7 @@ impl Render for SubsPanel {
         let today = model::today(now, clock::local_offset(now));
         let quiet = |text: String| {
             div()
+                .flex_none()
                 .px(px(10.))
                 .py(px(6.))
                 .font_family(FONT_UI)
