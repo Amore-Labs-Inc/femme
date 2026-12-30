@@ -1,29 +1,39 @@
 //! The right-hand panel's `throughput` tab: a leaderboard of the models FEMME's chats ran on, fastest
-//! first by median output tokens per model second, read by the daemon from its own transcripts
-//! (`GET /api/throughput/<days>` through `Req::BoardApi`). A click on a row opens where its time went
-//! and its tokens. Under it, when the daemon could read them, Exposure Inference's servers. The
-//! words are made in [`model`].
+//! first by output tokens a second while they write (the median over their model calls), counted by
+//! the daemon (`GET /api/throughput/<days>` through `Req::BoardApi`). A model with too few timed
+//! calls stands grey at the end, with no rank and no bar. A click on a row opens what its numbers
+//! rest on, where its time went and its tokens. Under it, when the daemon could read them, Exposure
+//! Inference's servers. The words are made in [`model`].
 //!
 //! The board is asked for when the tab opens (unless it came in under a minute ago), when the period
 //! changes, and every two minutes while the tab stays on show.
+//!
+//! # `FEMME_SPEED_FIXTURE=<path>`
+//!
+//! With this variable set the panel shows that JSON file, an answer of the route, for every period
+//! instead of asking the daemon: for a screenshot or a try-out. The file is read again at every
+//! call, and one that cannot be read shows its error. `desktop/src/throughput/fixture.json` is the
+//! one the tests use.
 
 pub mod model;
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::time::{Duration, Instant};
 
-use femme_proto::rpc::Req;
+use femme_proto::rpc::{Req, Resp};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, relative, AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    div, px, relative, AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Task, Window,
 };
 
 use crate::accounts::clock;
 use crate::net::Net;
 use crate::theme::{
-    accent, border, ink, muted, surface, surface_muted, BODY_SIZE, FONT_UI, META_SIZE, RULE,
+    accent, border, ink, muted, surface, surface_muted, BODY_SIZE, FONT_MONO, FONT_UI, META_SIZE,
+    RULE,
 };
 use crate::ui;
 use model::{Fetched, Period, Throughput};
@@ -32,6 +42,18 @@ use model::{Fetched, Period, Throughput};
 const POLL: Duration = Duration::from_secs(2 * 60);
 /// Opening the tab again within this asks for nothing: the pointer passing over the strip opens it.
 const FRESH: Duration = Duration::from_secs(60);
+
+/// The environment variable that points the panel at a file instead of the daemon.
+pub const FIXTURE_ENV: &str = "FEMME_SPEED_FIXTURE";
+
+/// The answer in the file `path` names, when one is named.
+fn fixture(path: Option<&OsStr>) -> Option<Fetched> {
+    let path = path.filter(|p| !p.is_empty())?;
+    let body = std::fs::read_to_string(path)
+        .map(|body| Resp::BoardApi { status: 200, body })
+        .map_err(|e| format!("{}: {e}", path.to_string_lossy()));
+    Some(model::fetched(body))
+}
 
 /// The throughput tab.
 pub struct ThroughputPanel {
@@ -104,6 +126,10 @@ impl ThroughputPanel {
 
     /// One call for the current period; its answer replaces the board, a failure keeps it.
     fn call(&mut self, cx: &mut Context<Self>) {
+        if let Some(answer) = fixture(std::env::var_os(FIXTURE_ENV).as_deref()) {
+            self.take(answer);
+            return cx.notify();
+        }
         let Some(net) = self.net.clone() else {
             self.problem = Some(Fetched::Failed("no daemon connection".into()));
             return;
@@ -124,20 +150,25 @@ impl ThroughputPanel {
                     return;
                 }
                 t.pending = None;
-                match answer {
-                    Fetched::Data(data) => {
-                        t.data = Some(data);
-                        t.problem = None;
-                        t.loaded = Some(Instant::now());
-                    }
-                    other => t.problem = Some(other),
-                }
+                t.take(answer);
                 cx.notify();
             })
             .ok();
         })
         .detach();
         cx.notify();
+    }
+
+    /// An answer came in: a board replaces the one on show, a failure stands under it.
+    fn take(&mut self, answer: Fetched) {
+        match answer {
+            Fetched::Data(data) => {
+                self.data = Some(data);
+                self.problem = None;
+                self.loaded = Some(Instant::now());
+            }
+            other => self.problem = Some(other),
+        }
     }
 
     /// Another period: the old board goes, the new one is asked for at once.
@@ -159,7 +190,7 @@ impl ThroughputPanel {
         cx.notify();
     }
 
-    /// The title, the period switch, and when the board was counted.
+    /// The title, the period switch, when the board was counted, and what its bars are.
     fn header(&self, now: i64, cx: &mut Context<Self>) -> impl IntoElement {
         let updated = self
             .data
@@ -175,6 +206,7 @@ impl ThroughputPanel {
             }
         });
         div()
+            .flex_none()
             .flex()
             .flex_col()
             .gap(px(4.))
@@ -197,19 +229,22 @@ impl ThroughputPanel {
                     .children(switch),
             )
             .when_some(updated, |d, u| d.child(ui::meta(u)))
+            .children(self.data.as_ref().and_then(model::legend).map(line))
     }
 
-    /// One model: rank, name, engine, the speed bar and its numbers; open, its details under it.
+    /// One model, the `i`th row: rank, name, engine, the speed bar and its caption; open, its details
+    /// under it. With too few samples it has no rank and no bar, and is grey.
     fn row(
         &self,
-        rank: usize,
+        i: usize,
+        rank: Option<usize>,
         m: &model::ModelRow,
         max: f64,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = m.key();
         let open = self.open.contains(&key);
-        let share = model::bar(m.tok_s.and_then(|s| s.median), max);
+        let share = model::bar(m.median(), max);
         let top = div()
             .flex()
             .items_center()
@@ -221,7 +256,7 @@ impl ThroughputPanel {
                     .font_family(FONT_UI)
                     .text_size(META_SIZE)
                     .text_color(muted())
-                    .child(format!("{rank}")),
+                    .children(rank.map(|r| r.to_string())),
             )
             .child(
                 div()
@@ -229,11 +264,12 @@ impl ThroughputPanel {
                     .min_w_0()
                     .font_family(FONT_UI)
                     .text_size(BODY_SIZE)
-                    .font_weight(if rank == 1 {
+                    .font_weight(if rank == Some(1) {
                         FontWeight::BOLD
                     } else {
                         FontWeight::NORMAL
                     })
+                    .when(m.few, |d| d.text_color(muted()))
                     .truncate()
                     .child(m.name().to_owned()),
             )
@@ -251,21 +287,52 @@ impl ThroughputPanel {
                 .flex_col()
                 .gap(px(2.))
                 .pl(px(24.))
-                .children(model::details(m).into_iter().map(ui::meta))
+                .children(model::details(m).into_iter().map(line))
         });
-        ui::row(("tp-model", rank), false)
+        // Not shrunk: `ui::row` has a least height, so a full panel would squeeze its rows down to
+        // it (and cut the caption) instead of scrolling.
+        ui::row(("tp-model", i), false)
+            .flex_none()
+            .debug_selector(move || format!("tp-row-{i}"))
             .flex_col()
             .items_stretch()
             .gap(px(3.))
             .py(px(6.))
             .when(open, |r| r.bg(surface_muted()))
             .child(top)
-            .child(bar_line(share, accent()))
-            .child(div().pl(px(24.)).child(ui::meta(model::summary(m))))
+            .when(!m.few, |r| r.child(bar_line(share, accent())))
+            .child(caption(model::caption(m)))
             .when_some(details, |r, d| r.child(d))
             .on_click(cx.listener(move |t, _, _, cx| t.toggle(key.clone(), cx)))
             .into_any_element()
     }
+}
+
+/// Small muted mono text that goes on to a second line in a narrow panel, where [`ui::meta`] would
+/// cut it.
+fn line(text: impl Into<SharedString>) -> Div {
+    div()
+        .font_family(FONT_MONO)
+        .text_size(META_SIZE)
+        .text_color(muted())
+        .child(text.into())
+}
+
+/// The numbers under a bar, on one line with dots between them; in a narrow panel a number that no
+/// longer fits goes to the next line whole.
+fn caption(parts: Vec<String>) -> impl IntoElement {
+    let last = parts.len().saturating_sub(1);
+    let parts = parts.into_iter().enumerate().map(move |(i, part)| {
+        let dot = if i < last { " ·" } else { "" };
+        line(format!("{part}{dot}")).flex_none()
+    });
+    // the gap is one character of the mono
+    div()
+        .pl(px(24.))
+        .flex()
+        .flex_wrap()
+        .gap_x(px(7.2))
+        .children(parts)
 }
 
 /// A bar `share` of the row wide, indented under the name.
@@ -313,6 +380,7 @@ fn exposure_block(e: &model::Exposure) -> impl IntoElement {
             .child(ui::meta(model::server_line(s)))
     });
     div()
+        .flex_none()
         .flex()
         .flex_col()
         .gap(px(2.))
@@ -338,6 +406,7 @@ impl Render for ThroughputPanel {
         let now = clock::now();
         let quiet = |text: String| {
             div()
+                .flex_none()
                 .px(px(10.))
                 .py(px(6.))
                 .font_family(FONT_UI)
@@ -357,10 +426,11 @@ impl Render for ThroughputPanel {
                 vec![quiet("no turns measured in this period".into()).into_any_element()]
             }
             Some(d) => {
-                let max = model::fastest(d.models.iter().map(|m| m.tok_s.and_then(|s| s.median)));
+                let max = model::fastest(d.models.iter().map(|m| m.median()));
                 model::ranked(&d.models)
                     .into_iter()
-                    .map(|(rank, m)| self.row(rank, m, max, cx))
+                    .enumerate()
+                    .map(|(i, (rank, m))| self.row(i, rank, m, max, cx))
                     .collect()
             }
         };
@@ -390,5 +460,56 @@ impl Render for ThroughputPanel {
 impl Focusable for ThroughputPanel {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{size, AppContext as _, TestAppContext};
+
+    use super::*;
+
+    const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/throughput/fixture.json");
+
+    struct Shell(Entity<ThroughputPanel>);
+
+    impl Render for Shell {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.0.clone())
+        }
+    }
+
+    /// The height of the first row when the panel is `tall`.
+    fn first_row(cx: &mut TestAppContext, tall: f32) -> f32 {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::theme::apply(cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            Shell(cx.new(|cx| {
+                let mut panel = ThroughputPanel::new(None, cx);
+                panel.take(fixture(Some(OsStr::new(FIXTURE))).unwrap());
+                panel
+            }))
+        });
+        cx.simulate_resize(size(px(376.), px(tall)));
+        cx.run_until_parked();
+        f32::from(cx.debug_bounds("tp-row-0").unwrap().size.height)
+    }
+
+    #[gpui::test]
+    fn a_full_panel_scrolls_and_leaves_its_rows_whole(cx: &mut TestAppContext) {
+        let whole = first_row(cx, 4000.);
+        assert_eq!(first_row(cx, 400.), whole, "a row gave way to the others");
+    }
+
+    #[test]
+    fn a_file_stands_in_for_the_daemon() {
+        assert!(fixture(None).is_none());
+        assert!(fixture(Some(OsStr::new(""))).is_none());
+        let read = fixture(Some(OsStr::new(FIXTURE)));
+        assert!(matches!(read, Some(Fetched::Data(d)) if d.models.len() == 23));
+        let gone = fixture(Some(OsStr::new("/nowhere/speed.json")));
+        assert!(matches!(gone, Some(Fetched::Failed(why)) if why.starts_with("/nowhere")));
     }
 }
