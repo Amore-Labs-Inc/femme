@@ -1,7 +1,8 @@
 /// The box's throughput leaderboard (`GET /api/throughput/<days>` over `Req::BoardApi`): how fast
 /// each model wrote in FEMME's own chats, and Exposure Inference's servers, with the text the
 /// Throughput page shows for them. Parsing never throws on a missing field; only a body that is
-/// not a JSON object is a [FormatException].
+/// not a JSON object is a [FormatException]. A box from before the count per model call sends no
+/// `calls`, `few`, `estimated` or `effective`: its rows are ranked and drawn as they always were.
 library;
 
 import 'dart:convert';
@@ -45,7 +46,12 @@ class ModelSpeed {
     required this.model,
     required this.label,
     this.turns = 0,
+    this.calls,
+    this.timed,
+    this.few = false,
+    this.estimated = false,
     this.tokS,
+    this.effective,
     this.ttftMs,
     this.wallMs = 0,
     this.modelMs = 0,
@@ -62,10 +68,27 @@ class ModelSpeed {
   final String label;
   final int turns;
 
-  /// Output tokens per model second; null when no turn could be measured.
+  /// Model calls in the period; null from a box that counted per turn.
+  final int? calls;
+
+  /// The model calls [tokS] rests on.
+  final int? timed;
+
+  /// Too few timed calls for a speed: not ranked, no bar.
+  final bool few;
+
+  /// [tokS] and [ttftMs] were worked out from the CLI's transcripts, which do not say when the
+  /// first token came.
+  final bool estimated;
+
+  /// Output tokens a second while the model writes, first token to last: a median over model
+  /// calls (over turns from an older box). Null when nothing could be measured.
   final Spread? tokS;
 
-  /// Time to the first output; null when unknown.
+  /// Output tokens a second from the request on, the wait for the first token included.
+  final Spread? effective;
+
+  /// Request to first token; null when unknown.
   final Spread? ttftMs;
   final int wallMs;
   final int modelMs;
@@ -76,6 +99,12 @@ class ModelSpeed {
   final double? costUsd;
 
   String get key => '$engine/$model';
+
+  /// The speed the bar shows; null with too few samples.
+  double? get median => few ? null : tokS?.median;
+
+  /// `≈` before a number that was worked out, not measured.
+  String get _about => estimated ? '≈' : '';
 }
 
 /// One Exposure Inference server.
@@ -123,7 +152,7 @@ class Throughput {
   final int days;
   final DateTime? updatedAt;
 
-  /// Fastest first, in the daemon's order.
+  /// Fastest first, in the daemon's order; those with too few samples last.
   final List<ModelSpeed> models;
 
   /// Null when unknown.
@@ -142,6 +171,8 @@ int _int(Map m, String key) {
   final v = m[key];
   return v is num ? v.round() : 0;
 }
+
+int? _intOrNull(Object? v) => v is num ? v.round() : null;
 
 double? _dbl(Object? v) => v is num ? v.toDouble() : null;
 
@@ -163,7 +194,12 @@ ModelSpeed? _model(Object? v) {
     model: model.isEmpty ? '?' : model,
     label: label.isNotEmpty ? label : (model.isEmpty ? '?' : model),
     turns: _int(v, 'turns'),
+    calls: _intOrNull(v['calls']),
+    timed: _intOrNull(v['timed']),
+    few: v['few'] == true,
+    estimated: v['estimated'] == true,
     tokS: _spread(v['tok_s']),
+    effective: _spread(v['effective']),
     ttftMs: _spread(v['ttft_ms']),
     wallMs: _int(v, 'wall_ms'),
     modelMs: _int(v, 'model_ms'),
@@ -231,11 +267,12 @@ String _round(double v) => v >= 10 || v == v.roundToDouble()
     ? v.round().toString()
     : v.toStringAsFixed(1);
 
-/// `31 tok/s · p90 55`; `tok/s unknown` when nothing was measured.
-String tokSText(Spread? s) {
-  if (s == null) return 'tok/s unknown';
-  final p = s.p90;
-  return '${_round(s.median)} tok/s${p == null ? '' : ' · p90 ${_round(p)}'}';
+/// The speed under a bar: `140 tok/s`, `≈140 tok/s` when it was worked out, `few samples`;
+/// `tok/s unknown` when nothing was measured.
+String speedText(ModelSpeed m) {
+  if (m.few) return 'few samples';
+  final v = m.median;
+  return v == null ? 'tok/s unknown' : '${m._about}${_round(v)} tok/s';
 }
 
 /// `850 ms`, `2.1 s`, `16 s`.
@@ -244,9 +281,15 @@ String secondsText(double ms) {
   return '${_round(ms / 1000)} s';
 }
 
-/// `first token 2.1 s`; null when unknown.
-String? ttftText(Spread? s) =>
-    s == null ? null : 'first token ${secondsText(s.median)}';
+/// The row's last line: `first token 1.3 s · effective 109 tok/s`; null when neither is known.
+String? waitText(ModelSpeed m) {
+  final parts = [
+    if (m.ttftMs case final t?)
+      'first token ${m._about}${secondsText(t.median)}',
+    if (m.effective case final e?) 'effective ${_round(e.median)} tok/s',
+  ];
+  return parts.isEmpty ? null : parts.join(' · ');
+}
 
 /// A total duration: `45 s`, `12 min`, `2 h 5 min`.
 String durationText(int ms) {
@@ -270,23 +313,54 @@ String countText(int n) {
   return m < 100 ? '${m.toStringAsFixed(1)}M' : '${m.round()}M';
 }
 
-/// `1 turn`, `120 turns`.
-String turnsText(int n) => n == 1 ? '1 turn' : '$n turns';
+String _whole(int n) => NumberFormat('#,##0', 'en_US').format(n);
 
-/// The row's last line: `120 turns · 340k out`.
-String modelCountsText(ModelSpeed m) =>
-    '${turnsText(m.turns)} · ${countText(m.tokens.output)} out';
+/// `1 turn`, `3,445 turns`.
+String turnsText(int n) => n == 1 ? '1 turn' : '${_whole(n)} turns';
 
-/// The detail lines a tapped row shows.
+/// `1 model call`, `15,390 model calls, 12,926 of them timed`.
+String callsText(int calls, int? timed) =>
+    '${_whole(calls)} model call${calls == 1 ? '' : 's'}'
+    '${timed == null ? '' : ', ${_whole(timed)} of them timed'}';
+
+/// What the bars are; null over an older box's rows, whose speed was per turn.
+String? legendText(List<ModelSpeed> models) =>
+    models.any((m) => m.calls != null)
+    ? 'speed while writing, median per model call'
+    : null;
+
+/// Each model's rank from 1, in the daemon's order; null for one with too few samples.
+List<int?> modelRanks(List<ModelSpeed> models) {
+  var rank = 0;
+  return [for (final m in models) m.few ? null : ++rank];
+}
+
+/// The detail lines a tapped row shows: the slow and fast ends of its numbers, what they rest on,
+/// where the time went, the tokens, and why a number is marked or missing.
 List<String> modelDetailLines(ModelSpeed m) {
   final t = m.tokens;
+  final about = m._about;
+  final of = m.calls == null ? 'turns' : 'calls';
   return [
+    if (m.tokS?.p90 case final v? when !m.few)
+      'fastest 10% of $of: $about${_round(v)} tok/s and up',
+    if (m.effective case final e?)
+      'effective: ${_round(e.median)} tok/s, waiting included',
+    if (m.effective?.p90 case final v?)
+      'effective, fastest 10%: ${_round(v)} tok/s and up',
+    if (m.ttftMs?.p90 case final v?)
+      'slowest 10% of first tokens: $about${secondsText(v)} and up',
+    if (m.calls case final c?) callsText(c, m.timed),
+    turnsText(m.turns),
     'model ${durationText(m.modelMs)} · tools ${durationText(m.toolMs)} · '
-        'wall ${durationText(m.wallMs)}',
-    'tokens in ${countText(t.input)} · out ${countText(t.output)} · '
-        'cache read ${countText(t.cacheRead)} · write ${countText(t.cacheWrite)}',
+        'total ${durationText(m.wallMs)}',
+    'tokens in ${countText(t.input)} · out ${countText(t.output)}',
+    'cached tokens read ${countText(t.cacheRead)} · '
+        'written ${countText(t.cacheWrite)}',
     if (m.costUsd case final c?) 'cost ${costText(c)}',
     if (m.model != m.label) m.model,
+    if (m.few) 'not ranked: fewer than 20 timed calls',
+    if (m.estimated) '≈ estimated: the log has no first-token time',
   ];
 }
 
@@ -303,7 +377,7 @@ double speedFraction(double? v, double max) =>
 double fastestModel(List<ModelSpeed> models) {
   var max = 0.0;
   for (final m in models) {
-    final v = m.tokS?.median ?? 0;
+    final v = m.median ?? 0;
     if (v > max) max = v;
   }
   return max;

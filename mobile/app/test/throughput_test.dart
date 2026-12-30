@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:femme_mobile/net/rpc.dart';
 import 'package:femme_mobile/state/throughput.dart';
 import 'package:femme_mobile/ui/box/throughput.dart';
+import 'package:femme_mobile/ui/theme.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -36,6 +37,31 @@ const _body = '''
     ]
   },
   "errors": ["exposure: HTTP 404", ""]
+}
+''';
+
+/// What a box that counts per model call answers.
+const _new = '''
+{
+  "days": 7,
+  "models": [
+    {"engine": "claude", "model": "claude-opus-5-6", "label": "opus 5.6",
+     "turns": 3445, "calls": 15390, "timed": 12926, "few": false, "estimated": false,
+     "tok_s": {"median": 139.6, "p90": 175.0}, "effective": {"median": 109.2, "p90": 131.0},
+     "ttft_ms": {"median": 1283, "p90": null},
+     "wall_ms": 7200000, "model_ms": 5400000, "tool_ms": 1800000,
+     "tokens": {"input": 120000, "output": 340000, "cache_read": 9000000, "cache_write": 50000},
+     "cost_usd": null},
+    {"engine": "codex", "model": "astra-6.3", "label": "astra-6.3",
+     "turns": 312, "calls": 2100, "timed": 640, "few": false, "estimated": true,
+     "tok_s": {"median": 86.6, "p90": 120.0}, "effective": {"median": 24.1, "p90": null},
+     "ttft_ms": {"median": 3900, "p90": 12000}, "tokens": {}, "cost_usd": null},
+    {"engine": "codex", "model": "luna-6", "label": "luna-6",
+     "turns": 1, "calls": 1, "timed": 0, "few": true, "estimated": false,
+     "tok_s": null, "effective": null, "ttft_ms": null, "tokens": {}, "cost_usd": null}
+  ],
+  "exposure": null,
+  "errors": []
 }
 ''';
 
@@ -86,15 +112,28 @@ void main() {
   });
 
   group('text', () {
-    test('speed and first token', () {
+    test('speed, first token and effective speed', () {
+      final m = parseThroughput(_new).models;
+      expect(speedText(m[0]), '140 tok/s');
+      expect(waitText(m[0]), 'first token 1.3 s · effective 109 tok/s');
+      expect(speedText(m[1]), '≈87 tok/s');
+      expect(waitText(m[1]), 'first token ≈3.9 s · effective 24 tok/s');
+      expect(speedText(m[2]), 'few samples');
+      expect(waitText(m[2]), isNull);
+      expect(modelRanks(m), [1, 2, null]);
+      expect(legendText(m), 'speed while writing, median per model call');
+    });
+
+    test('an older box: the same words, nothing grey, nothing marked', () {
       final m = parseThroughput(_body).models;
-      expect(tokSText(m[0].tokS), '31 tok/s · p90 55');
-      expect(tokSText(m[1].tokS), '16 tok/s');
-      expect(tokSText(const Spread(4.26, 7)), '4.3 tok/s · p90 7');
-      expect(tokSText(null), 'tok/s unknown');
-      expect(ttftText(m[0].ttftMs), 'first token 2.1 s');
-      expect(ttftText(const Spread(850, null)), 'first token 850 ms');
-      expect(ttftText(null), isNull);
+      expect(m.map((m) => m.few || m.estimated), everyElement(isFalse));
+      expect(m.map((m) => m.calls), everyElement(isNull));
+      expect(speedText(m[0]), '31 tok/s');
+      expect(waitText(m[0]), 'first token 2.1 s');
+      expect(waitText(m[1]), isNull);
+      expect(speedText(m[2]), 'tok/s unknown');
+      expect(modelRanks(m), [1, 2, 3]);
+      expect(legendText(m), isNull);
     });
 
     test('durations, counts, cost', () {
@@ -109,18 +148,43 @@ void main() {
       expect(costText(0.4213), r'$0.42');
       expect(costText(1204.4), r'$1,204');
       expect(turnsText(1), '1 turn');
-      expect(turnsText(120), '120 turns');
+      expect(turnsText(3445), '3,445 turns');
+      expect(callsText(1, 0), '1 model call, 0 of them timed');
+      expect(callsText(15390, null), '15,390 model calls');
     });
 
-    test('a row and its details', () {
-      final m = parseThroughput(_body).models;
-      expect(modelCountsText(m[0]), '120 turns · 340k out');
+    test('the details of a row', () {
+      final m = parseThroughput(_new).models;
       expect(modelDetailLines(m[0]), [
-        'model 1 h 30 min · tools 30 min · wall 2 h',
-        'tokens in 120k · out 340k · cache read 9.0M · write 50k',
-        'claude-opus-5-5',
+        'fastest 10% of calls: 175 tok/s and up',
+        'effective: 109 tok/s, waiting included',
+        'effective, fastest 10%: 131 tok/s and up',
+        '15,390 model calls, 12,926 of them timed',
+        '3,445 turns',
+        'model 1 h 30 min · tools 30 min · total 2 h',
+        'tokens in 120k · out 340k',
+        'cached tokens read 9.0M · written 50k',
+        'claude-opus-5-6',
       ]);
-      expect(modelDetailLines(m[1]), contains(r'cost $0.42'));
+      expect(
+        modelDetailLines(m[1]),
+        containsAll([
+          'fastest 10% of calls: ≈120 tok/s and up',
+          'slowest 10% of first tokens: ≈12 s and up',
+          '≈ estimated: the log has no first-token time',
+        ]),
+      );
+      expect(
+        modelDetailLines(m[2]).last,
+        'not ranked: fewer than 20 timed calls',
+      );
+      final old = parseThroughput(_body).models;
+      expect(modelDetailLines(old[0]).take(3), [
+        'fastest 10% of turns: 55 tok/s and up',
+        'slowest 10% of first tokens: 6 s and up',
+        '120 turns',
+      ]);
+      expect(modelDetailLines(old[1]), contains(r'cost $0.42'));
     });
 
     test('bars scale to the fastest', () {
@@ -169,19 +233,16 @@ void main() {
       expect(box.calls, ['GET /api/throughput/7']);
       expect(find.text('opus 5.5'), findsOneWidget);
       expect(find.text('claude'), findsOneWidget);
-      expect(find.text('31 tok/s · p90 55'), findsOneWidget);
+      expect(find.text('31 tok/s'), findsOneWidget);
+      expect(find.text('first token 2.1 s'), findsOneWidget);
       expect(
-        find.text('first token 2.1 s · 120 turns · 340k out'),
-        findsOneWidget,
-      );
-      expect(
-        find.text('model 1 h 30 min · tools 30 min · wall 2 h'),
+        find.text('model 1 h 30 min · tools 30 min · total 2 h'),
         findsNothing,
       );
       await t.tap(find.text('opus 5.5'));
       await t.pump();
       expect(
-        find.text('model 1 h 30 min · tools 30 min · wall 2 h'),
+        find.text('model 1 h 30 min · tools 30 min · total 2 h'),
         findsOneWidget,
       );
       await t.scrollUntilVisible(
@@ -190,6 +251,37 @@ void main() {
       );
       expect(find.text('qwen4-burst-od-use2'), findsOneWidget);
       expect(find.text('43 tok/s · median 16 s'), findsOneWidget);
+      await closeBox(t);
+    });
+
+    testWidgets('too few samples: grey, no rank and no bar', (t) async {
+      final box = FakeBox()..answers['GET /api/throughput/7'] = (200, _new);
+      await pumpBox(t, box, const ThroughputScreen());
+      expect(
+        find.text('speed while writing, median per model call'),
+        findsOneWidget,
+      );
+      expect(find.text('≈87 tok/s'), findsOneWidget);
+      await t.scrollUntilVisible(find.text('few samples'), 200);
+      expect(find.text('2'), findsOneWidget);
+      expect(find.text('3'), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('tp-codex/luna-6')),
+          matching: find.byType(SpeedBar),
+        ),
+        findsNothing,
+      );
+      final name = t.widget<Text>(
+        find.descendant(
+          of: find.byKey(const ValueKey('tp-codex/luna-6')),
+          matching: find.text('few samples'),
+        ),
+      );
+      final muted = FemmeColors.mutedC.resolveFrom(
+        t.element(find.byType(ThroughputScreen)),
+      );
+      expect(name.style!.color, muted);
       await closeBox(t);
     });
 

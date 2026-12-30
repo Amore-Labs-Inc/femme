@@ -30,8 +30,9 @@ class ThroughputSection extends StatelessWidget {
   );
 }
 
-/// How fast each model wrote in FEMME's chats over a period (fastest first), then Exposure
-/// Inference's servers. Pull down to read again.
+/// How fast each model wrote in FEMME's chats over a period (fastest first; those with too few
+/// samples grey at the end, with no rank and no bar), then Exposure Inference's servers. Pull down
+/// to read again.
 class ThroughputScreen extends StatefulWidget {
   const ThroughputScreen({super.key});
 
@@ -85,10 +86,11 @@ class _ThroughputScreenState extends State<ThroughputScreen> with Polling {
     _read();
   }
 
-  Widget _modelRow(ModelSpeed m, int rank, double max, Color muted) {
+  Widget _modelRow(ModelSpeed m, int? rank, double max, Color muted) {
     final open = _open.contains(m.key);
     final small = TextStyle(fontSize: 13, color: muted);
-    final ttft = ttftText(m.ttftMs);
+    final wait = waitText(m);
+    final grey = m.few ? muted : null;
     return GestureDetector(
       key: ValueKey('tp-${m.key}'),
       behavior: HitTestBehavior.opaque,
@@ -104,7 +106,7 @@ class _ThroughputScreenState extends State<ThroughputScreen> with Polling {
             SizedBox(
               width: 26,
               child: Text(
-                '$rank',
+                rank == null ? '' : '$rank',
                 style: TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w700,
@@ -123,9 +125,10 @@ class _ThroughputScreenState extends State<ThroughputScreen> with Polling {
                           m.label,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.w600,
+                            color: grey,
                           ),
                         ),
                       ),
@@ -133,11 +136,16 @@ class _ThroughputScreenState extends State<ThroughputScreen> with Polling {
                       _Tag(m.engine),
                     ],
                   ),
-                  const SizedBox(height: 6),
-                  SpeedBar(speedFraction(m.tokS?.median, max)),
+                  if (!m.few) ...[
+                    const SizedBox(height: 6),
+                    SpeedBar(speedFraction(m.median, max)),
+                  ],
                   const SizedBox(height: 4),
-                  Text(tokSText(m.tokS), style: const TextStyle(fontSize: 14)),
-                  Text([?ttft, modelCountsText(m)].join(' · '), style: small),
+                  Text(
+                    speedText(m),
+                    style: TextStyle(fontSize: 14, color: grey),
+                  ),
+                  if (wait != null) Text(wait, style: small),
                   if (open)
                     Padding(
                       padding: const EdgeInsets.only(top: 6),
@@ -172,6 +180,8 @@ class _ThroughputScreenState extends State<ThroughputScreen> with Polling {
       ),
     );
     final max = fastestModel(data?.models ?? const []);
+    final ranks = modelRanks(data?.models ?? const []);
+    final legend = legendText(data?.models ?? const []);
     return CupertinoPageScaffold(
       backgroundColor: groupedBackground(context),
       child: CustomScrollView(
@@ -228,10 +238,24 @@ class _ThroughputScreenState extends State<ThroughputScreen> with Polling {
             else
               SliverToBoxAdapter(
                 child: CupertinoListSection.insetGrouped(
-                  header: const Text('Models'),
+                  header: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Models'),
+                      if (legend != null)
+                        Text(
+                          legend,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w400,
+                            color: muted,
+                          ),
+                        ),
+                    ],
+                  ),
                   children: [
                     for (final (i, m) in data.models.indexed)
-                      _modelRow(m, i + 1, max, muted),
+                      _modelRow(m, ranks[i], max, muted),
                   ],
                 ),
               ),
