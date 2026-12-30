@@ -726,6 +726,7 @@ name = "femme-agents"
 version = "0.7.0"
 dependencies = [
  "femme-proto",
+ "memchr",
  "proptest",
  "serde",
  "serde_json",

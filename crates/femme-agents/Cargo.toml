@@ -13,6 +13,8 @@ thiserror.workspace = true
 tracing.workspace = true
 # Codex hook trust hashes (hooks.rs); same version femmed already uses.
 sha2 = "0.10"
+# Looks at every stdout line once more (calls.rs); already in the tree.
+memchr = "2"
 
 [dev-dependencies]
 proptest.workspace = true

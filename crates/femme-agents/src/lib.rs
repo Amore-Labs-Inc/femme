@@ -89,6 +89,7 @@
 
 pub mod acp;
 pub mod agy;
+pub mod calls;
 pub mod claude;
 pub mod codex;
 mod common;
