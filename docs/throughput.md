@@ -32,8 +32,10 @@ each. Tools, questions, an agent that is starting and a message that waits are i
 read again after a restart of the daemon are not timed.
 
 Codex does not stream a tool's arguments: a call that ends in a tool counts for `effective`, not for the
-speed. opencode gives its tokens once a turn, so its row is a whole turn, and only turns of one call
-have a speed. A call in which Anthropic or OpenAI searched the web is left out.
+speed. Anthropic at times holds an answer back after a tool's result and then sends most of it at once:
+that call too counts for `effective` only. opencode gives its tokens once a turn, so its row is a whole
+turn, and only turns of one call have a speed. A call in which Anthropic or OpenAI searched the web is
+left out.
 
 ## Calls from before
 

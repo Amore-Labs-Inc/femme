@@ -123,6 +123,17 @@ speed!(
     [(1, 919, 74.2, Some(88.1)), (1, 429, 103.9, Some(123.0)),]
 );
 speed!(
+    claude_answers_held_back_after_a_tool,
+    Claude,
+    "claude-held",
+    [
+        // 758 tokens, most of them at once after 6 s and the rest in 0.8 s: not 970 a second
+        (2, 834, 104.0, None),
+        // held only after its first token: from there to the last is the time it took
+        (2, 879, 114.4, Some(149.0)),
+    ]
+);
+speed!(
     pi_deepseek,
     Pi,
     "pi",
