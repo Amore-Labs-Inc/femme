@@ -1,9 +1,11 @@
 //! `session/update` notifications: text chunks, tool calls, plans and the session's notices.
 
-use femme_proto::state::{ItemKind, ItemStatus};
+use femme_proto::state::{ItemKind, ItemStatus, Usage};
 use serde_json::Value;
 
-use super::wire::{done, flatten_block, num, plan_text, str_of, text_body, tool_output};
+use super::wire::{
+    done, flatten_block, num, plan_text, request_usage, str_of, text_body, tool_output,
+};
 use super::{AcpDriver, AskKind, Flavor, Text, Tool};
 use crate::common;
 use crate::items::{self, body};
@@ -12,6 +14,13 @@ use crate::AgentEvent;
 impl<F: Flavor> AcpDriver<F> {
     pub(super) fn on_update(&mut self, offset: u64, v: &Value, ev: &mut Vec<AgentEvent>) {
         let u = &v["params"]["update"];
+        if let (Some(turn), Some(used)) = (&mut self.turn, request_usage(&u["_meta"]["usage"])) {
+            let sum = turn.usage.get_or_insert_with(Usage::default);
+            sum.input += used.input;
+            sum.output += used.output;
+            sum.cache_read += used.cache_read;
+            sum.cache_write += used.cache_write;
+        }
         if self.compaction_said(offset, u, &flatten_block(&u["content"]), ev) {
             return;
         }

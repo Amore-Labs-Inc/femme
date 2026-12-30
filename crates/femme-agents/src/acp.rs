@@ -243,6 +243,8 @@ struct Turn {
     pid: String,
     /// The marker's answer has been seen (the echo is out).
     echoed: bool,
+    /// What its requests said they used, for an agent whose answer to the prompt does not (Qwen Code).
+    usage: Option<Usage>,
 }
 
 #[derive(Debug, Clone)]
@@ -474,6 +476,7 @@ impl<F: Flavor> AcpDriver<F> {
         self.turn = Some(Turn {
             pid: pid.to_owned(),
             echoed: false,
+            usage: None,
         });
         self.off.turn_begin(offset);
         ev.push(AgentEvent::TurnStarted);
@@ -621,10 +624,10 @@ impl<F: Flavor> AcpDriver<F> {
     fn end_turn(&mut self, stop: StopReason, usage: Option<Usage>, ev: &mut Vec<AgentEvent>) {
         self.compact_turn_over(ev);
         self.close_turn_items(ev);
-        if self.turn.take().is_some() {
+        if let Some(turn) = self.turn.take() {
             ev.push(AgentEvent::TurnEnded {
                 stop,
-                usage,
+                usage: usage.or(turn.usage),
                 duration_ms: None,
             });
             self.off.turn_end();

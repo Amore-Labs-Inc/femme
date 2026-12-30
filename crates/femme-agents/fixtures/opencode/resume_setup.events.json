@@ -68,7 +68,7 @@
       "stop": "EndTurn",
       "usage": {
         "input": 3442,
-        "output": 3,
+        "output": 108,
         "cache_read": 9472,
         "cache_write": 0
       },

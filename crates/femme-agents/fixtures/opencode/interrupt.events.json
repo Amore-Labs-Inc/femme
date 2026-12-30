@@ -124,7 +124,7 @@
       "stop": "Interrupted",
       "usage": {
         "input": 11828,
-        "output": 40,
+        "output": 83,
         "cache_read": 1152,
         "cache_write": 0
       },

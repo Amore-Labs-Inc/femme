@@ -160,12 +160,37 @@ pub(super) fn stop_reason(s: &str) -> StopReason {
     }
 }
 
-/// `usage` of a `session/prompt` answer: `inputTokens` is the uncached input.
+/// `usage` of a `session/prompt` answer: `inputTokens` is the uncached input. Antigravity's
+/// `outputTokens` have the thinking in them; opencode counts it beside them, which the total tells.
 pub(super) fn usage(u: &Value) -> Option<Usage> {
+    let n = |k: &str| num(&u[k]);
+    let listed: u64 = [
+        "inputTokens",
+        "outputTokens",
+        "cachedReadTokens",
+        "cachedWriteTokens",
+    ]
+    .into_iter()
+    .map(n)
+    .sum();
+    let thought = n("thoughtTokens");
+    let beside = thought > 0 && n("totalTokens") == listed + thought;
     u.is_object().then(|| Usage {
-        input: num(&u["inputTokens"]),
+        input: n("inputTokens"),
+        output: n("outputTokens") + if beside { thought } else { 0 },
+        cache_read: n("cachedReadTokens"),
+        cache_write: n("cachedWriteTokens"),
+    })
+}
+
+/// `_meta.usage` of a chunk (Qwen Code, at the end of every request): its `inputTokens` are the whole
+/// prompt, what came from the cache included.
+pub(super) fn request_usage(u: &Value) -> Option<Usage> {
+    let cached = num(&u["cachedReadTokens"]);
+    u.is_object().then(|| Usage {
+        input: num(&u["inputTokens"]).saturating_sub(cached),
         output: num(&u["outputTokens"]),
-        cache_read: num(&u["cachedReadTokens"]),
+        cache_read: cached,
         cache_write: num(&u["cachedWriteTokens"]),
     })
 }
@@ -197,6 +222,14 @@ mod tests {
                 cache_write: 0
             })
         );
+        // opencode: 12030 + 126 + 27136 + 78 thoughts = 39370
+        let beside = json!({"inputTokens": 12030, "outputTokens": 126, "totalTokens": 39370,
+            "thoughtTokens": 78, "cachedReadTokens": 27136});
+        assert_eq!(usage(&beside).unwrap().output, 204);
+        // Antigravity: 9324 + 27 = 9351, the 26 thoughts among the 27
+        let within = json!({"inputTokens": 9324, "outputTokens": 27, "totalTokens": 9351,
+            "thoughtTokens": 26, "cachedReadTokens": 0, "cachedWriteTokens": 0});
+        assert_eq!(usage(&within).unwrap().output, 27);
         assert_eq!(usage(&Value::Null), None);
         assert_eq!(
             flatten_block(&json!({"type": "image", "data": "x"})),
