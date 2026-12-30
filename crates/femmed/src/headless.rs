@@ -21,6 +21,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use bytes::Bytes;
+use femme_agents::calls::Meter;
 use femme_agents::hooks::HookEvent;
 use femme_agents::items::{body, Event, QuestionItem, TurnEnd};
 use femme_agents::{
@@ -34,6 +35,7 @@ use femme_proto::state::{
     Mode, Question, Session, SessionStatus,
 };
 use femme_proto::{Id, Sid};
+use femme_store::calls::ModelCall;
 use femme_store::{items as store_items, sessions, Store, Tx};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -686,6 +688,8 @@ struct Actor {
     agent: Agent,
     holder: Holder,
     driver: Box<dyn Driver>,
+    /// Times the process's model calls from the same lines ([`Actor::time_call`]).
+    meter: Option<Meter>,
     out: Out,
     machine: Takeover,
     t0: Instant,
@@ -895,6 +899,7 @@ impl Actor {
             agent: s.agent,
             holder,
             driver: driver_for(s.agent),
+            meter: Meter::new(s.agent, &s.id.to_string()),
             out: Out::default(),
             machine: Takeover::new(s.mode, EXIT_CMD),
             t0: Instant::now(),
@@ -2124,13 +2129,56 @@ impl Actor {
     async fn ingest(&mut self, d: &Daemon, offset: u64, data: Bytes) {
         self.lines.push(offset, &data);
         self.recv_end = self.recv_end.max(offset + data.len() as u64);
+        // when the chunk came, for all its lines: each one's writes to the store take a moment
+        let now = now_ms();
         while let Some((at, line)) = self.lines.next_line() {
             let events = self.driver.on_line(at, &line, &mut self.out);
+            self.time_call(d, now, at, &line);
             if !events.is_empty() {
                 self.quiet_since = Instant::now();
             }
             self.flush().await;
             self.apply(d, Src::Line(at), events).await;
+        }
+    }
+
+    /// Stores how long the model call took that `line` ends, if it ends one. A replayed line says when
+    /// it is read again, not when it came.
+    fn time_call(&mut self, d: &Daemon, now: i64, at: u64, line: &[u8]) {
+        if self.replay_until.is_some() {
+            return;
+        }
+        let main = self.driver.agent_session_id();
+        let Some(c) = (self.meter.as_mut()).and_then(|m| m.line(now, at, line, main)) else {
+            return;
+        };
+        let model = c.model.or_else(|| self.fold.model.clone());
+        // Antigravity's is in the model's name, whatever the row says
+        let effort = match self.agent {
+            Agent::Antigravity => None,
+            _ => d.session(self.sid).ok().and_then(|s| s.effort),
+        };
+        let row = ModelCall {
+            id: c.id,
+            sid: self.sid,
+            at: c.at,
+            live: true,
+            engine: femme_store::calls::engine(self.agent).to_owned(),
+            model: model.unwrap_or_else(|| "?".to_owned()),
+            effort,
+            calls: c.calls,
+            api_ms: c.api_ms,
+            ttft_ms: c.ttft_ms,
+            decode_ms: c.decode.map(|t| t.ms),
+            decode_tokens: c.decode.map(|t| t.tokens),
+            output: c.output,
+            thinking: c.thinking,
+            input: c.input,
+            cache_read: c.cache_read,
+            cache_write: c.cache_write,
+        };
+        if let Err(e) = d.store.write(|tx| tx.put_calls(&[row])) {
+            tracing::warn!(sid = %self.sid, %e, "a model call's times were not stored");
         }
     }
 
@@ -2954,6 +3002,7 @@ impl Actor {
             effort,
         };
         self.driver = driver_for(self.agent);
+        self.meter = Meter::new(self.agent, &self.sid.to_string());
         // what this process will run, until its `init` says so itself: asked now, not from memory
         self.version = match self.agent {
             Agent::Claude => upgrade::installed(&path, &launch.extra_env, Duration::ZERO).await,
