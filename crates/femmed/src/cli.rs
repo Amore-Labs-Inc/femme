@@ -1290,14 +1290,14 @@ pub async fn run(cli: Cli) -> ExitCode {
         }
         Command::Speed { days } => {
             let cfg = Config::load();
-            let r = crate::router::speed::print(&cfg, days);
             let since = chrono::Utc::now().timestamp_millis() - days as i64 * 86_400_000;
-            match crate::throughput::read(&cfg.state_dir.join("femme.db"), since) {
-                Ok(turns) => {
-                    println!(
-                        "\nEvery model, by median output speed over model time ({days} days):"
-                    );
-                    for l in crate::throughput::lines(&crate::throughput::board(&turns)) {
+            let db = cfg.state_dir.join("femme.db");
+            let r = crate::router::speed::print(&cfg, days);
+            match crate::throughput::read(&db, since) {
+                Ok((turns, calls)) => {
+                    println!("\nEvery model, by the tokens it writes a second from its first to its last");
+                    println!("({days} days; ~ is worked out from transcripts):");
+                    for l in crate::throughput::lines(&crate::throughput::board(&turns, &calls)) {
                         println!("{l}");
                     }
                 }

@@ -1,5 +1,5 @@
 //! `/api/throughput[/<days>]`: the speed leaderboard (`crate::throughput`): every engine's and
-//! model's finished turns over the last `days` (default 7, `0` = all) from the store, plus
+//! model's calls and turns over the last `days` (default 7, `0` = all) from the store, plus
 //! Exposure Inference's own per-request stats for the vault's `EXPOSURE_INFERENCE_KEY`.
 //! Only reads.
 
@@ -30,14 +30,16 @@ pub(super) async fn get(app: &Arc<App>, days: Option<&str>) -> Response {
     };
     let state = app.cfg().state_dir.clone();
     let db = state.join("femme.db");
-    let turns = match tokio::task::spawn_blocking(move || throughput::read(&db, since)).await {
-        Ok(Ok(t)) => t,
-        Ok(Err(e)) => return err(500, &e),
-        Err(e) => return err(500, &e.to_string()),
-    };
+    let (turns, calls) =
+        match tokio::task::spawn_blocking(move || throughput::read(&db, since)).await {
+            Ok(Ok(t)) => t,
+            Ok(Err(e)) => return err(500, &e),
+            Err(e) => return err(500, &e.to_string()),
+        };
     let mut errors = Vec::new();
     let exposure = match exposure(&state, since).await {
-        Ok(rows) => throughput::exposure(&rows),
+        Ok(Some(rows)) => throughput::exposure(&rows),
+        Ok(None) => Value::Null,
         Err(e) => {
             errors.push(json!(format!("exposure: {e}")));
             Value::Null
@@ -46,14 +48,15 @@ pub(super) async fn get(app: &Arc<App>, days: Option<&str>) -> Response {
     ok(json!({
         "days": days,
         "updated_at": now,
-        "models": throughput::board(&turns),
+        "models": throughput::board(&turns, &calls),
         "exposure": exposure,
         "errors": errors,
     }))
 }
 
-/// This token's own requests on Exposure Inference since `since` (unix ms).
-async fn exposure(state: &std::path::Path, since: i64) -> Result<Vec<Value>, String> {
+/// This token's own requests on Exposure Inference since `since` (unix ms); `None` while it does not
+/// have the endpoint (404 since 2026-12-30): nothing to show is no error.
+async fn exposure(state: &std::path::Path, since: i64) -> Result<Option<Vec<Value>>, String> {
     let key = crate::keys::get(state, "EXPOSURE_INFERENCE_KEY")
         .map_err(|e| e.to_string())?
         .ok_or("no EXPOSURE_INFERENCE_KEY in the vault")?;
@@ -73,13 +76,13 @@ async fn exposure(state: &std::path::Path, since: i64) -> Result<Vec<Value>, Str
         .send()
         .await
         .map_err(|e| e.to_string())?;
+    if r.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
     if !r.status().is_success() {
         return Err(format!("{} from Exposure", r.status().as_u16()));
     }
     let v: Value = r.json().await.map_err(|e| e.to_string())?;
-    Ok(v["rows"]
-        .as_array()
-        .or_else(|| v.as_array())
-        .cloned()
-        .unwrap_or_default())
+    let rows = v["rows"].as_array().or_else(|| v.as_array());
+    Ok(Some(rows.cloned().unwrap_or_default()))
 }

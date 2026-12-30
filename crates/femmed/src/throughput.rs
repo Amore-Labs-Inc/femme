@@ -1,28 +1,35 @@
-//! Throughput: how fast each model answers, measured the same way for every engine from FEMME's
-//! own transcripts (`GET /api/throughput?days=N`, the apps' leaderboard; contract in
-//! `docs/throughput.md`).
+//! Throughput: how fast each model writes, measured the same way for every engine
+//! (`GET /api/throughput/<days>`, the apps' leaderboard; docs/throughput.md).
 //!
-//! A turn runs from the user's message (or the agent's own turn start) to its `TurnEnd`. On the
-//! main thread (not inside a subagent), each tool call and its result share an item id: the merged
-//! spans between them are tool time, the rest of the turn is model time (thinking, writing, the
-//! call in flight). Throughput is the turn's output tokens over its model time, and the time to
-//! first token runs from the start to the first thinking, text or tool call. Exposure Inference's
-//! own per-request numbers come beside it ([`exposure`]).
+//! The speeds come from the model calls the daemon times on the live stream
+//! ([`femme_agents::calls`], stored by [`femme_store::calls`]): [`board`] ranks by what a model writes a
+//! second between its first and its last token. What a turn holds beside its calls (tools, waits,
+//! questions) is in none of them. The transcript's rows only say how many turns there were, how long
+//! they took and what they used ([`turns`]). Exposure Inference's own per-request numbers come beside
+//! it ([`exposure`]).
 
-use std::collections::BTreeMap;
+mod board;
+
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
+use femme_store::calls::ModelCall;
+use femme_store::items::decode_body;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
 
-/// One finished turn, measured.
+pub use board::{board, lines};
+
+/// One finished turn: where its time went and what it used.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Turn {
     pub engine: String,
     pub model: String,
-    pub wall_ms: i64,
+    pub start: i64,
+    pub end: i64,
     pub tool_ms: i64,
-    pub ttft_ms: Option<i64>,
+    /// The time its model calls took, when they were measured.
+    pub api_ms: Option<i64>,
     pub input: u64,
     pub output: u64,
     pub cache_read: u64,
@@ -30,14 +37,14 @@ pub struct Turn {
 }
 
 impl Turn {
-    pub fn model_ms(&self) -> i64 {
-        (self.wall_ms - self.tool_ms).max(0)
+    pub fn wall_ms(&self) -> i64 {
+        self.end - self.start
     }
 
-    /// Output tokens a second of model time; `None` for a turn too short or silent to say.
-    pub fn tok_s(&self) -> Option<f64> {
-        let ms = self.model_ms();
-        (self.output > 0 && ms >= 200).then_some(self.output as f64 * 1000.0 / ms as f64)
+    /// The model's part of it.
+    pub fn model_ms(&self) -> i64 {
+        let most = self.wall_ms();
+        self.api_ms.unwrap_or(most - self.tool_ms).clamp(0, most)
     }
 }
 
@@ -46,9 +53,41 @@ impl Turn {
 pub struct Row {
     pub kind: String,
     pub item_id: String,
+    pub seq: u64,
     pub ts: i64,
     /// The `TurnEnd`'s body.
     pub body: Option<Value>,
+}
+
+/// Whose turns a session's rows are: its engine and model now, and the engines a `/model` moved it
+/// away from, each with the seq of the last item it wrote.
+#[derive(Debug, Clone, Default)]
+pub struct Ran {
+    pub engine: String,
+    pub model: String,
+    pub before: Vec<(String, u64)>,
+}
+
+impl Ran {
+    /// The engine that wrote item `seq`.
+    fn engine_at(&self, seq: u64) -> &str {
+        let wrote = self.before.iter().filter(|(_, upto)| *upto >= seq);
+        wrote
+            .min_by_key(|(_, upto)| *upto)
+            .map_or(&self.engine, |(e, _)| e)
+    }
+}
+
+/// The engines in a session's saved state (`agent_state.json`) that it was moved away from.
+fn engines_before(state: Option<&str>) -> Vec<(String, u64)> {
+    let state: Value = state
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default();
+    let engines = state["engines"].as_array().cloned().unwrap_or_default();
+    engines
+        .iter()
+        .filter_map(|e| Some((e["agent"].as_str()?.to_lowercase(), e["upto"].as_u64()?)))
+        .collect()
 }
 
 /// Total length of the union of `spans`.
@@ -65,25 +104,29 @@ fn merged(mut spans: Vec<(i64, i64)>) -> i64 {
     total
 }
 
-/// The finished turns in one session's rows (in transcript order), on `engine`, with `model` for
-/// a turn whose end does not name one.
-pub fn turns(rows: &[Row], engine: &str, model: &str) -> Vec<Turn> {
+/// The finished turns in one session's rows (in transcript order) that wrote something. A turn's end
+/// names its engine and model; one stored before it did is `ran`'s.
+///
+/// A turn starts when the agent has read its message, not when the message was sent: one can wait for
+/// the turn before it, or for the agent to start. An agent that times its turns itself is believed.
+pub fn turns(rows: &[Row], ran: &Ran) -> Vec<Turn> {
     let mut out = Vec::new();
+    let mut last_end = i64::MIN;
     let mut start: Option<i64> = None;
-    let mut first: Option<i64> = None;
+    let mut spoke = false;
     let mut calls: BTreeMap<&str, i64> = BTreeMap::new();
     let mut spans = Vec::new();
     for r in rows {
         match r.kind.as_str() {
-            "user_message" | "turn_start" => {
-                if start.is_none() {
-                    start = Some(r.ts);
-                }
+            // saved while the turn before still ran
+            "user_message" | "turn_start" if r.ts >= last_end => {
+                start = start.or(Some(r.ts));
             }
+            // "... read your message"
+            "event" if !spoke => start = Some(r.ts),
             "thinking" | "assistant_message" | "tool_call" => {
-                if start.is_some() && first.is_none() {
-                    first = Some(r.ts);
-                }
+                start = start.or(Some(r.ts));
+                spoke = true;
                 if r.kind == "tool_call" {
                     calls.insert(&r.item_id, r.ts);
                 }
@@ -96,29 +139,35 @@ pub fn turns(rows: &[Row], engine: &str, model: &str) -> Vec<Turn> {
                 }
             }
             "turn_end" => {
-                if let Some(s) = start {
-                    let b = r.body.clone().unwrap_or(Value::Null);
-                    let u = &b["usage"];
-                    let n = |k: &str| u[k].as_u64().unwrap_or(0);
-                    let wall = (r.ts - s).max(0);
-                    // a call still open at the end ran to it
-                    spans.extend(calls.values().map(|at| (*at, r.ts)));
+                let b = r.body.clone().unwrap_or(Value::Null);
+                let n = |k: &str| b["usage"][k].as_u64().unwrap_or(0);
+                let from = match b["duration_ms"].as_i64() {
+                    Some(took) => (r.ts - took).max(last_end),
+                    None => start.unwrap_or(r.ts),
+                }
+                .min(r.ts);
+                // a call still open at the end ran to it
+                spans.extend(calls.values().map(|at| (*at, r.ts)));
+                let inside = std::mem::take(&mut spans);
+                let inside = inside.into_iter().map(|(a, b)| (a.max(from), b));
+                if n("output") > 0 {
                     out.push(Turn {
-                        engine: engine.to_string(),
-                        model: b["model"].as_str().unwrap_or(model).to_string(),
-                        wall_ms: wall,
-                        tool_ms: merged(std::mem::take(&mut spans)).min(wall),
-                        ttft_ms: first.map(|f| (f - s).max(0)),
+                        engine: b["engine"]
+                            .as_str()
+                            .map_or_else(|| ran.engine_at(r.seq).to_owned(), str::to_lowercase),
+                        model: b["model"].as_str().unwrap_or(&ran.model).to_string(),
+                        start: from,
+                        end: r.ts,
+                        tool_ms: merged(inside.collect()),
+                        api_ms: None,
                         input: n("input"),
                         output: n("output"),
                         cache_read: n("cache_read"),
                         cache_write: n("cache_write"),
                     });
                 }
-                start = None;
-                first = None;
+                (last_end, start, spoke) = (r.ts, None, false);
                 calls.clear();
-                spans.clear();
             }
             _ => {}
         }
@@ -126,14 +175,32 @@ pub fn turns(rows: &[Row], engine: &str, model: &str) -> Vec<Turn> {
     out
 }
 
-/// The `q`-quantile (0..=1) of `v` (sorted here), nearest rank.
-fn quantile(v: &mut [f64], q: f64) -> Option<f64> {
-    if v.is_empty() {
-        return None;
+/// Gives each turn the time its calls took, and the engine and model that made them: the row of a chat
+/// that has moved, or the short name it was started with, says less. Both oldest first.
+fn with_calls(turns: &mut [Turn], calls: &[&ModelCall]) {
+    let mut rest = calls;
+    for t in turns {
+        // the end is stored a moment after the last token
+        let skip = rest.partition_point(|c| c.at < t.start);
+        let n = rest[skip..].partition_point(|c| c.at <= t.end);
+        let own = &rest[skip..skip + n];
+        rest = &rest[skip + n..];
+        if let Some(c) = own.last() {
+            t.engine.clone_from(&c.engine);
+            t.model.clone_from(&c.model);
+            let known: Option<i64> = own.iter().map(|c| c.api_ms.map(|ms| ms as i64)).sum();
+            t.api_ms = known;
+        }
     }
-    v.sort_by(|a, b| a.total_cmp(b));
-    let i = ((v.len() as f64 - 1.0) * q).round() as usize;
-    Some(v[i.min(v.len() - 1)])
+}
+
+/// The `q`-quantile (0..=1) of `v` (sorted here), between the two nearest: the median of two is their
+/// middle.
+fn quantile(v: &mut [f64], q: f64) -> Option<f64> {
+    v.sort_by(f64::total_cmp);
+    let at = (v.len().checked_sub(1)?) as f64 * q;
+    let (low, high) = (v[at.floor() as usize], v[at.ceil() as usize]);
+    Some(low + (high - low) * at.fract())
 }
 
 fn spread(mut v: Vec<f64>, round: fn(f64) -> Value) -> Value {
@@ -172,95 +239,72 @@ pub fn label(model: &str) -> String {
     m.to_string()
 }
 
-/// The leaderboard rows from `turns`: one per engine and model, fastest median first.
-pub fn board(turns: &[Turn]) -> Vec<Value> {
-    let mut groups: BTreeMap<(String, String), Vec<&Turn>> = BTreeMap::new();
-    for t in turns {
-        groups
-            .entry((t.engine.clone(), t.model.clone()))
-            .or_default()
-            .push(t);
-    }
-    let mut rows: Vec<(f64, Value)> = groups
-        .into_iter()
-        .map(|((engine, model), ts)| {
-            let speeds: Vec<f64> = ts.iter().filter_map(|t| t.tok_s()).collect();
-            let ttft: Vec<f64> = ts
-                .iter()
-                .filter_map(|t| t.ttft_ms.map(|x| x as f64))
-                .collect();
-            let sum = |f: fn(&Turn) -> i64| ts.iter().map(|t| f(t)).sum::<i64>();
-            let tok = |f: fn(&Turn) -> u64| ts.iter().map(|t| f(t)).sum::<u64>();
-            let tok_s = spread(speeds, one_decimal);
-            let key = tok_s["median"].as_f64().unwrap_or(-1.0);
-            (
-                key,
-                json!({
-                    "engine": engine,
-                    "model": model,
-                    "label": label(&model),
-                    "turns": ts.len(),
-                    "tok_s": tok_s,
-                    "ttft_ms": spread(ttft, whole),
-                    "wall_ms": sum(|t| t.wall_ms),
-                    "model_ms": sum(Turn::model_ms),
-                    "tool_ms": sum(|t| t.tool_ms),
-                    "tokens": {
-                        "input": tok(|t| t.input),
-                        "output": tok(|t| t.output),
-                        "cache_read": tok(|t| t.cache_read),
-                        "cache_write": tok(|t| t.cache_write),
-                    },
-                    "cost_usd": Value::Null,
-                }),
-            )
-        })
-        .collect();
-    rows.sort_by(|a, b| b.0.total_cmp(&a.0));
-    rows.into_iter().map(|(_, v)| v).collect()
-}
-
-/// Every finished turn since `since` (unix ms) in the store at `db`, read-only.
-pub fn read(db: &Path, since: i64) -> Result<Vec<Turn>, String> {
+/// Every finished turn and every model call since `since` (unix ms) in the store at `db`, read-only.
+pub fn read(db: &Path, since: i64) -> Result<(Vec<Turn>, Vec<ModelCall>), String> {
     let c = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| e.to_string())?;
+    // a store no daemon with the table has opened yet has turns only
+    let calls = match femme_store::calls::has_calls(&c).map_err(|e| e.to_string())? {
+        true => femme_store::calls::calls_since(&c, since).map_err(|e| e.to_string())?,
+        false => Vec::new(),
+    };
+    let mut by_chat: HashMap<[u8; 16], Vec<&ModelCall>> = HashMap::new();
+    for m in &calls {
+        by_chat.entry(m.sid.0.to_be_bytes()).or_default().push(m);
+    }
     let mut sessions = c
         .prepare(
-            "SELECT DISTINCT s.id, s.agent, COALESCE(s.model, '?') FROM sessions s \
-             JOIN items i ON i.session_id = s.id WHERE i.kind = 'turn_end' AND i.ts >= ?1",
+            "SELECT DISTINCT s.id, s.agent, COALESCE(s.model, '?'), a.json FROM sessions s \
+             JOIN items i ON i.session_id = s.id LEFT JOIN agent_state a ON a.session_id = s.id \
+             WHERE i.kind = 'turn_end' AND i.ts >= ?1",
         )
         .map_err(|e| e.to_string())?;
-    let list: Vec<(Vec<u8>, String, String)> = sessions
-        .query_map([since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+    let list: Vec<([u8; 16], Ran)> = sessions
+        .query_map([since], |r| {
+            let state: Option<String> = r.get(3)?;
+            let ran = Ran {
+                engine: r.get(1)?,
+                model: r.get(2)?,
+                before: engines_before(state.as_deref()),
+            };
+            Ok((r.get(0)?, ran))
+        })
         .map_err(|e| e.to_string())?
         .filter_map(Result::ok)
         .collect();
     let mut items = c
         .prepare(
-            "SELECT kind, item_id, ts, CASE WHEN kind = 'turn_end' THEN body END FROM items \
-             WHERE session_id = ?1 AND ts >= ?2 AND parent IS NULL AND kind IN \
+            "SELECT kind, item_id, seq, ts, CASE WHEN kind = 'turn_end' THEN body END FROM items \
+             WHERE session_id = ?1 AND ts >= ?2 AND parent IS NULL AND (kind IN \
              ('user_message','turn_start','thinking','assistant_message','tool_call','tool_result','turn_end') \
-             ORDER BY seq",
+             OR (kind = 'event' AND preview LIKE '%read your message')) ORDER BY seq",
         )
         .map_err(|e| e.to_string())?;
     let mut out = Vec::new();
-    for (sid, agent, model) in list {
+    for (sid, ran) in list {
         let rows: Vec<Row> = items
             .query_map(rusqlite::params![sid, since], |r| {
-                let body: Option<Vec<u8>> = r.get(3)?;
+                let body: Option<Vec<u8>> = r.get(4)?;
                 Ok(Row {
                     kind: r.get(0)?,
                     item_id: r.get(1)?,
-                    ts: r.get(2)?,
-                    body: body.and_then(|b| serde_json::from_slice(&b).ok()),
+                    seq: r.get(2)?,
+                    ts: r.get(3)?,
+                    body: body
+                        .and_then(|b| decode_body(b).ok())
+                        .and_then(|b| serde_json::from_str(&b).ok()),
                 })
             })
             .map_err(|e| e.to_string())?
             .filter_map(Result::ok)
             .collect();
-        out.extend(turns(&rows, &agent, &model));
+        let mut own = turns(&rows, &ran);
+        if let Some(calls) = by_chat.get(&sid) {
+            with_calls(&mut own, calls);
+        }
+        out.extend(own);
     }
-    Ok(out)
+    Ok((out, calls))
 }
 
 /// Exposure Inference's own requests (`GET /api/v1/usage` rows) by server: requests, errors,
@@ -309,34 +353,6 @@ pub fn exposure(rows: &[Value]) -> Value {
     })
 }
 
-/// What `femmed speed` adds for every engine: one line per leaderboard row.
-pub fn lines(board: &[Value]) -> Vec<String> {
-    board
-        .iter()
-        .enumerate()
-        .map(|(i, r)| {
-            let tok = match r["tok_s"]["median"].as_f64() {
-                Some(m) => format!(
-                    "{m:>6.1} tok/s (p90 {:.0})",
-                    r["tok_s"]["p90"].as_f64().unwrap_or(0.0)
-                ),
-                None => "     ? tok/s".to_string(),
-            };
-            let ttft = r["ttft_ms"]["median"]
-                .as_f64()
-                .map_or("?".to_string(), |m| format!("{:.1} s", m / 1000.0));
-            format!(
-                "{:>2}. {:<28} {:<12} {tok}  first token {ttft:>7}  {:>5} turns  {:>9} out",
-                i + 1,
-                r["label"].as_str().unwrap_or("?"),
-                r["engine"].as_str().unwrap_or("?"),
-                r["turns"],
-                r["tokens"]["output"]
-            )
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -345,6 +361,7 @@ mod tests {
         Row {
             kind: kind.into(),
             item_id: id.into(),
+            seq: ts as u64,
             ts,
             body: None,
         }
@@ -359,79 +376,133 @@ mod tests {
         Row {
             kind: "turn_end".into(),
             item_id: "e".into(),
+            seq: ts as u64,
             ts,
             body: Some(b),
         }
     }
 
-    #[test]
-    fn tool_time_is_left_out_of_model_time() {
-        // 0: asked; 1000: thinks; 2000-7000 a tool; 4000-6000 another, overlapping; 10000 ends
-        let rows = vec![
-            row("user_message", "u", 0),
-            row("thinking", "t", 1000),
-            row("tool_call", "a", 2000),
-            row("tool_call", "b", 4000),
-            row("tool_result", "b:result", 6000),
-            row("tool_result", "a:result", 7000),
-            row("assistant_message", "m", 8000),
-            end(10_000, 500, None),
-        ];
-        let t = &turns(&rows, "claude", "claude-opus-5-5")[0];
-        assert_eq!((t.wall_ms, t.tool_ms, t.model_ms()), (10_000, 5000, 5000));
-        assert_eq!(t.ttft_ms, Some(1000));
-        assert_eq!(t.tok_s(), Some(100.0));
-        assert_eq!(t.model, "claude-opus-5-5");
-        assert_eq!((t.input, t.cache_read), (100, 5000));
-    }
-
-    #[test]
-    fn each_turn_is_its_own_and_names_its_model() {
-        let rows = vec![
-            row("user_message", "u1", 0),
-            row("assistant_message", "m1", 500),
-            end(1000, 50, Some("deepseek/v4")),
-            // a call left open at the end runs to it
-            row("turn_start", "s", 2000),
-            row("tool_call", "x", 2100),
-            end(3000, 10, None),
-            // no start seen: not a turn
-            end(4000, 10, None),
-        ];
-        let ts = turns(&rows, "pi", "qwen");
-        assert_eq!(ts.len(), 2);
-        assert_eq!(ts[0].model, "deepseek/v4");
-        assert_eq!(ts[1].model, "qwen");
-        assert_eq!((ts[1].tool_ms, ts[1].model_ms()), (900, 100));
-        assert_eq!(ts[1].tok_s(), None, "100 ms of model time says nothing");
-    }
-
-    #[test]
-    fn the_board_ranks_by_median_speed() {
-        let t = |engine: &str, model: &str, output: u64| Turn {
+    fn on(engine: &str, model: &str) -> Ran {
+        Ran {
             engine: engine.into(),
             model: model.into(),
-            wall_ms: 10_000,
-            tool_ms: 0,
-            ttft_ms: Some(1000),
-            input: 1,
-            output,
-            cache_read: 0,
-            cache_write: 0,
+            before: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_turn_starts_when_the_agent_read_its_message() {
+        let took = |mut r: Row, ms: u64| {
+            r.body.as_mut().unwrap()["duration_ms"] = json!(ms);
+            r
         };
-        let b = board(&[
-            t("claude", "claude-opus-5-5", 300),
-            t("claude", "claude-opus-5-5", 500),
-            t("codex", "gpt-6.3-astra", 900),
-            t("qwen", "qwen4-35b-a3b(openai)", 0),
-        ]);
-        let order: Vec<&str> = b.iter().map(|r| r["label"].as_str().unwrap()).collect();
-        assert_eq!(order, ["astra 6.3", "opus 5.5", "qwen4-35b-a3b"]);
-        assert_eq!(b[1]["turns"], 2);
-        assert_eq!(b[1]["tok_s"]["median"], json!(50.0));
-        assert_eq!(b[1]["tokens"]["output"], 800);
-        assert!(b[2]["tok_s"].is_null());
-        assert_eq!(lines(&b).len(), 3);
+        let rows = vec![
+            // sent at 0, read at 1000 once the agent was up; two tools at once from 3000 to 8000
+            row("user_message", "u1", 0),
+            row("event", "r1", 1000),
+            row("tool_call", "a", 3000),
+            row("tool_call", "b", 5000),
+            row("tool_result", "b:result", 7000),
+            // the next message is sent while the turn runs, and read after it
+            row("user_message", "u2", 7500),
+            row("tool_result", "a:result", 8000),
+            end(10_000, 500, None),
+            row("event", "r2", 10_100),
+            row("assistant_message", "m", 11_000),
+            end(12_000, 40, None),
+            // another chat's message has no row of its own
+            row("assistant_message", "m2", 13_000),
+            end(14_000, 40, None),
+            // a turn the agent timed itself
+            row("user_message", "u3", 15_000),
+            took(end(20_000, 40, None), 4500),
+            // one that wrote nothing
+            row("user_message", "u4", 21_000),
+            end(22_000, 0, None),
+        ];
+        let ts = turns(&rows, &on("claude", "claude-opus-5-5"));
+        let spans: Vec<_> = ts.iter().map(|t| (t.start, t.end)).collect();
+        let want = [
+            (1000, 10_000),
+            (10_100, 12_000),
+            (13_000, 14_000),
+            (15_500, 20_000),
+        ];
+        assert_eq!(spans, want);
+        assert_eq!((ts[0].tool_ms, ts[0].model_ms()), (5000, 4000));
+        assert_eq!((ts[0].input, ts[0].cache_read), (100, 5000));
+        assert_eq!(ts[0].model, "claude-opus-5-5");
+    }
+
+    /// The turn behind "991 tok/s" (2026-12-19): its start was not seen, a message from another chat
+    /// came near its end, and a tool from before that message was taken off what was left.
+    #[test]
+    fn a_message_that_comes_late_in_a_turn_does_not_start_it() {
+        let rows = vec![
+            end(0, 10, None),
+            row("tool_call", "a", 100_000),
+            row("tool_result", "a:result", 114_000),
+            row("user_message", "peer", 120_000),
+            row("assistant_message", "m", 121_000),
+            end(151_000, 16_623, None),
+        ];
+        let t = &turns(&rows, &on("antigravity", "gemini-4-carbon-high"))[1];
+        assert_eq!(
+            (t.start, t.tool_ms, t.model_ms()),
+            (100_000, 14_000, 37_000)
+        );
+    }
+
+    /// `/model` moves a chat to another engine; what it did before stays the old engine's.
+    #[test]
+    fn a_moved_chat_keeps_each_turn_with_the_engine_that_ran_it() {
+        let state = r#"{"run":"x","engines":[{"agent":"Claude","upto":1500},{"agent":"Antigravity","upto":3500}]}"#;
+        let ran = Ran {
+            before: engines_before(Some(state)),
+            ..on("codex", "gpt-6.3-astra")
+        };
+        let mut rows = Vec::new();
+        for t in [0, 2000, 4000, 6000] {
+            rows.push(row("user_message", "u", t));
+            rows.push(end(t + 1000, 50, None));
+        }
+        // a turn's end that names its engine is believed
+        rows[7].body.as_mut().unwrap()["engine"] = json!("Pi");
+        let engines: Vec<_> = turns(&rows, &ran).into_iter().map(|t| t.engine).collect();
+        assert_eq!(engines, ["claude", "antigravity", "codex", "pi"]);
+        assert_eq!(engines_before(None), []);
+        assert_eq!(engines_before(Some("{}")), []);
+    }
+
+    #[test]
+    fn a_turn_is_of_the_engine_and_model_its_calls_ran_on() {
+        let rows = vec![
+            row("user_message", "u", 0),
+            end(9000, 500, Some("haiku")),
+            row("user_message", "u", 10_000),
+            end(20_000, 500, Some("haiku")),
+        ];
+        let mut ts = turns(&rows, &on("claude", "haiku"));
+        let call = |at: i64, api_ms: u64| ModelCall {
+            at,
+            api_ms: Some(api_ms),
+            ..board::tests::call("claude", "claude-haiku-5-5", 500)
+        };
+        let (a, b) = (call(4000, 3000), call(8900, 2000));
+        with_calls(&mut ts, &[&a, &b]);
+        assert_eq!(
+            (ts[0].model.as_str(), ts[0].model_ms()),
+            ("claude-haiku-5-5", 5000)
+        );
+        assert_eq!((ts[1].model.as_str(), ts[1].model_ms()), ("haiku", 10_000));
+    }
+
+    #[test]
+    fn the_median_of_two_is_their_middle() {
+        assert_eq!(quantile(&mut [991.0, 82.0], 0.5), Some(536.5));
+        assert_eq!(quantile(&mut [3.0, 1.0, 2.0], 0.5), Some(2.0));
+        assert_eq!(quantile(&mut [7.0], 0.9), Some(7.0));
+        assert_eq!(quantile(&mut [], 0.5), None);
     }
 
     #[test]
