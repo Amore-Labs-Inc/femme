@@ -232,6 +232,10 @@ pub enum Command {
         /// How many days back the table goes.
         #[arg(long, default_value_t = 30)]
         days: u64,
+        /// First reads those days' model calls from the transcripts Claude Code, Codex and pi keep,
+        /// for chats from before FEMME timed them. Running it again adds nothing.
+        #[arg(long)]
+        backfill: bool,
     },
     /// What the ratings say about the router's picks: labels the turns that can be labelled,
     /// moves a kind's effort when enough of them say so, and prints what it found. The daemon
@@ -1288,10 +1292,23 @@ pub async fn run(cli: Cli) -> ExitCode {
                 }
             }
         }
-        Command::Speed { days } => {
+        Command::Speed { days, backfill } => {
             let cfg = Config::load();
             let since = chrono::Utc::now().timestamp_millis() - days as i64 * 86_400_000;
             let db = cfg.state_dir.join("femme.db");
+            if backfill {
+                match crate::throughput::backfill::run(&db, &cfg.home, since) {
+                    Ok(found) => {
+                        for (engine, (calls, new)) in found {
+                            println!("{engine}: {calls} calls in its transcripts, {new} new");
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("femmed speed: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
             let r = crate::router::speed::print(&cfg, days);
             match crate::throughput::read(&db, since) {
                 Ok((turns, calls)) => {

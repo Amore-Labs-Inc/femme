@@ -857,6 +857,7 @@ dependencies = [
  "femme-transport",
  "futures",
  "hdrhistogram",
+ "memchr",
  "qrcode",
  "reqwest",
  "ring",

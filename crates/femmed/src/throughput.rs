@@ -8,6 +8,7 @@
 //! they took and what they used ([`turns`]). Exposure Inference's own per-request numbers come beside
 //! it ([`exposure`]).
 
+pub mod backfill;
 mod board;
 
 use std::collections::{BTreeMap, HashMap};
