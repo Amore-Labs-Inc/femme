@@ -235,6 +235,36 @@ const ITEMS_USER: &str =
 const HAS_ITEMS_USER: &str =
     "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'items_user'";
 
+/// Every model call's times and tokens ([`crate::calls`]). About 100 bytes a row.
+///
+/// Not a migration, for the reason given at [`NOTES`].
+const MODEL_CALLS: &str = r#"
+CREATE TABLE model_calls (
+    id            TEXT NOT NULL PRIMARY KEY,
+    session_id    BLOB NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    at            INTEGER NOT NULL,
+    live          INTEGER NOT NULL,
+    engine        TEXT NOT NULL,
+    model         TEXT NOT NULL,
+    effort        TEXT,
+    calls         INTEGER NOT NULL,
+    api_ms        INTEGER,
+    ttft_ms       INTEGER,
+    decode_ms     INTEGER,
+    decode_tokens INTEGER,
+    output        INTEGER NOT NULL,
+    thinking      INTEGER,
+    input         INTEGER NOT NULL,
+    cache_read    INTEGER NOT NULL,
+    cache_write   INTEGER NOT NULL
+) STRICT;
+CREATE INDEX model_calls_at ON model_calls(at);
+CREATE INDEX model_calls_session ON model_calls(session_id);
+"#;
+
+pub(crate) const HAS_MODEL_CALLS: &str =
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'model_calls'";
+
 /// Brings the database up to [`MIGRATIONS`]'s last version. Safe to run from two processes at
 /// once: each script runs inside `BEGIN IMMEDIATE` after re-reading the version.
 pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
@@ -254,7 +284,12 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
         tx.pragma_update(None, "user_version", (i + 1) as i64)?;
         tx.commit()?;
     }
-    for (has, make) in [(HAS_NOTES, NOTES), (HAS_ITEMS_USER, ITEMS_USER)] {
+    let extra = [
+        (HAS_NOTES, NOTES),
+        (HAS_ITEMS_USER, ITEMS_USER),
+        (HAS_MODEL_CALLS, MODEL_CALLS),
+    ];
+    for (has, make) in extra {
         if crate::exists(conn, has, [])? {
             continue;
         }

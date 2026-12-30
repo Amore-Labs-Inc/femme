@@ -91,7 +91,8 @@ pub(crate) fn item_from_row(r: &Row<'_>) -> Result<Item> {
     })
 }
 
-fn decode_body(stored: Vec<u8>) -> Result<String> {
+/// The text of an `items.body` as it is stored, for a reader with a query of its own.
+pub fn decode_body(stored: Vec<u8>) -> Result<String> {
     let raw = if stored.starts_with(&ZSTD_MAGIC) {
         zstd::bulk::decompress(&stored, INLINE_DECODE_MAX)
             .map_err(|e| Error::Corrupt(format!("item body: {e}")))?

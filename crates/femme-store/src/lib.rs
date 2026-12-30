@@ -52,6 +52,7 @@ mod enums;
 mod schema;
 
 pub mod auth;
+pub mod calls;
 pub mod import;
 pub mod issues;
 pub mod items;
