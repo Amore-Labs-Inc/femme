@@ -654,7 +654,7 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         deadTold = true
         // iOS may have ended only the tasks: end this session too (letting the rest finish, not
         // cancelling), so the next uploader is the only session of that identifier here
-        if first { session.finishTasksAndInvalidate() }
+        if first { session?.finishTasksAndInvalidate() }
         lock.unlock()
         NSLog("femme share: a share's session is held elsewhere, looking again later")
         tell?()
