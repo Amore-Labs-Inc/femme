@@ -61,18 +61,19 @@ sharing" and offers only Cancel.
   answers there, without Flutter.
 - `error` is one of: `not paired` (401, or the phone was paired with another box since), `chat
   closed` (403), `too big` (413), `box disk full` (507), `box too old` (404, or 415 from an older
-  box), `no connection`, `box busy` (429 thirty times), `not sent`, `expired` (not sent within 7
-  days of `created`: its pieces are gone, state `refused`).
+  box), `no connection`, `box busy` (429 thirty times), `not sent`, `expired` (not sent within 14
+  days of `created`: its pieces are gone, state `refused`; the row says "too old, share it
+  again").
 - While pieces are still in flight a share stays `sending`, also when one of them failed; when
   none is in flight and nothing is left to send without `done`, it becomes `failed` with the last
   reason heard. A `done` that comes after that still makes it `sent`.
 - A share folder without status.json is a sheet that ended while cutting pieces: skip it; the
   native side removes it after an hour.
 - At every start of the app, and each time it comes to the front, the native side looks at each
-  `sending` share: what the box does not have and iOS does not carry goes again (at most 3 pieces
-  of a share in flight at once), else the share becomes `failed`. A share the sheet saw arrive
+  `sending` share: what the box does not have and iOS does not carry goes again (at most 4 pieces
+  of a share in flight at once, as many as the box takes), else the share becomes `failed`. A share the sheet saw arrive
   (its process heard the box's last answer and may not write) goes once more and comes back
-  `done` (`dup`). `sending` and `failed` shares older than 7 days from `created` are `expired`.
+  `done` (`dup`). `sending` and `failed` shares older than 14 days from `created` are `expired`.
 
 ## Who deletes
 
@@ -80,7 +81,7 @@ sharing" and offers only Cancel.
   an idle hour, needs them all again; its answers' `missing` says which).
 - When the share is `sent`, nothing but `status.json` is left; the native side deletes the whole
   `out/<id>/` 7 days after `sent`, or when Dart calls `forget`.
-- `failed` keeps its piece files for Retry until 7 days after `created`; then they go and the share
+- `failed` keeps its piece files for Retry until 14 days after `created`; then they go and the share
   becomes `refused` / `expired`. `refused` deletes them at once; its status goes 7 days later.
 - `reset` (unpair, box removed) cancels every transfer first, then deletes `targets.json`, all of
   `out/` and the shared token copy.
@@ -89,7 +90,7 @@ sharing" and offers only Cancel.
 
 The channel's `retry(id)` sends again, through the same background session and the same route,
 every piece the box does not have yet, under the same id. The box remembers a delivered id for 30
-days, and the phone sends a share only within 7 days of `created`: a share that did arrive answers
+days, and the phone sends a share only within 14 days of `created`: a share that did arrive answers
 `done` (`dup`) and is never delivered twice. A 429 (the box busy) is not a try: the piece waits
 30 s, then twice as long each time, up to 15 minutes. Not through BlobPut + Prompt: a
 share may be up to 1 GiB, and a BlobPut is at most 64 MiB, held in memory several times over; and
@@ -100,7 +101,7 @@ the box would not know the two were one share.
 | Method | Arguments | Answer |
 |---|---|---|
 | `folder` | none | the path of `<group>/share/` (made if missing), or `null` without the App Group |
-| `retry` | `{"id": "<ULID>"}` | `true` when pieces were queued again, `false` when there is nothing left to send or the share is past its 7 days (then `expired`) |
+| `retry` | `{"id": "<ULID>"}` | `true` when pieces were queued again, `false` when there is nothing left to send or the share is past its 14 days (then `expired`) |
 | `forget` | `{"id": "<ULID>"}` | `null`; the share's folder is gone (a share still `sending` is cancelled first) |
 | `reset` | none | `null`; targets, outbox and the shared token copy are gone |
 

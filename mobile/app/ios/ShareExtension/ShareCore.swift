@@ -20,13 +20,13 @@ enum ShareCore {
     /// How long a sent share's status is kept.
     static let keepSent: TimeInterval = 7 * 24 * 3600
     /// How long after it was made a share may still go up (Retry, or the app's look at the
-    /// 'sending' ones); then its pieces go and it is 'expired'. Counted from `created`, which no
-    /// retry moves, and well under the 30 days the box remembers a delivered id: a share can
-    /// never reach the chat twice.
-    static let keepTrying: TimeInterval = 7 * 24 * 3600
-    /// Pieces of one share in flight at once: more would share the line, each with the box's
-    /// 5 minutes for a body, and the box takes 4 at a time.
-    static let window = 3
+    /// 'sending' ones); then its pieces go and it is 'expired' ("too old, share it again").
+    /// Counted from `created`, which no retry moves, and well under the 30 days the box remembers
+    /// a delivered id: a share can never reach the chat twice.
+    static let keepTrying: TimeInterval = 14 * 24 * 3600
+    /// Pieces of one share in flight at once: as many as the box takes (its AT_ONCE); more
+    /// would share the line, each with the box's 5 minutes for a body, and be answered 429.
+    static let window = 4
     /// The background sessions' identifiers start with this; the rest is the share's id.
     static let sessionPrefix = "org.exposureai.femmeMobile.share."
 
@@ -269,24 +269,48 @@ enum ShareCore {
         var handles: [Int: FileHandle] = [:]
         defer { handles.values.forEach { try? $0.close() } }
         for (k, c) in cuts.enumerated() {
-            // One pool a turn: the extension is killed at about 120 MB, so no turn's 16 MiB may
-            // stay until the loop ends.
-            try autoreleasepool {
-                var body = frame(try meta(["k": k, "file": c.file, "at": c.at]))
+            // Copied from the file in steps of `step`, each in its own pool: never a whole piece
+            // in memory (the extension is killed at about 120 MB).
+            let url = dir.appendingPathComponent("p-\(k)")
+            let tmp = url.appendingPathExtension("tmp")
+            let head = frame(try meta(["k": k, "file": c.file, "at": c.at]))
+            guard
+                FileManager.default.createFile(
+                    atPath: tmp.path, contents: head,
+                    attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+            else { throw CocoaError(.fileWriteUnknown) }
+            let out = try FileHandle(forWritingTo: tmp)
+            do {
+                _ = try out.seekToEnd()
                 if c.len > 0 {
                     let h = try handles[c.file] ?? FileHandle(forReadingFrom: files[c.file].url)
                     handles[c.file] = h
                     try h.seek(toOffset: UInt64(c.at))
-                    guard let bytes = try h.read(upToCount: c.len), bytes.count == c.len else {
-                        throw CocoaError(.fileReadCorruptFile)
+                    var left = c.len
+                    while left > 0 {
+                        try autoreleasepool {
+                            guard let bytes = try h.read(upToCount: min(step, left)), !bytes.isEmpty
+                            else { throw CocoaError(.fileReadCorruptFile) }
+                            try out.write(contentsOf: bytes)
+                            left -= bytes.count
+                        }
                     }
-                    body.append(bytes)
                 }
-                try writeWhole(body, to: dir.appendingPathComponent("p-\(k)"))
+                try out.synchronize()
+                try out.close()
+            } catch {
+                try? out.close()
+                try? FileManager.default.removeItem(at: tmp)
+                throw error
             }
+            try? FileManager.default.removeItem(at: url)
+            try FileManager.default.moveItem(at: tmp, to: url)
         }
         return cuts.count
     }
+
+    /// The bytes one step of cutting reads and writes.
+    static let step = 1 << 20
 
     /// The piece files still in a share's folder, by number.
     static func pieceFiles(_ id: String) -> [Int: URL] {
