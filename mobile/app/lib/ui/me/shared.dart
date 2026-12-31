@@ -19,13 +19,14 @@ String sharedLine(Shared s) => switch (s.state) {
 };
 
 String _why(String? error) => switch (error) {
-  'not paired' => 'this phone is not paired any more',
+  'not paired' => 'this phone is no longer paired with that box',
   'chat closed' => 'the chat is closed',
   'too big' => 'it is too big',
   'box disk full' => 'the box has no room left',
   'box too old' => 'the box has to be updated first',
   'no connection' => 'no connection',
-  'expired' => 'it waited 7 days and was cleared',
+  'box busy' => 'the box was busy',
+  'expired' => 'too old, share it again',
   _ => 'it did not get through',
 };
 

@@ -166,6 +166,14 @@ void main() {
       sharedLine(s(ShareState.refused, error: 'a word of tomorrow')),
       'not sent: it did not get through',
     );
+    expect(
+      sharedLine(s(ShareState.refused, error: 'expired')),
+      'not sent: too old, share it again',
+    );
+    expect(
+      sharedLine(s(ShareState.failed, error: 'box busy')),
+      'not sent: the box was busy',
+    );
   });
 
   testWidgets('the page is left: what is on its way is still asked after', (
