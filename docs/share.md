@@ -17,7 +17,8 @@ over a restart).
 - Words up to 32 KiB.
 - The box takes nothing when it would have less than 20 GiB of disk free afterwards.
 - Two shares at a time on the box; a third waits for the phone's retry.
-- A body that stops for 2 minutes, or takes over 3 hours, is dropped.
+- A body that stops for 2 minutes is dropped. Caddy in front allows 5 minutes for a whole body
+  (`read_body`), so a 560 MiB video needs about 16 Mbit/s of upload until that limit changes.
 
 ## The route (`POST /api/share`)
 
@@ -40,19 +41,23 @@ Content-Length: <the files' sizes added up>
 The token is the one `/femme/ws` takes; a revoked phone gets 401. Everything is checked from the
 head before the body is read. Files are written in pieces to `<state>/share-tmp/<id>/` and then
 moved into `<state>/uploads/<chat>/` under cleaned names (no path leaves that folder); a broken-off
-upload leaves nothing, and what a crash left is removed at the next start.
+upload leaves nothing, and what a crash left is removed at the next start. Once the body is in,
+the delivery runs to its end even when the phone's connection breaks; a retry then gets 409 while
+it runs and `dup:true` after. When the chat takes nothing (closed, busy), the files go again.
 
 | Answer | Meaning |
 |---|---|
 | 200 `{"ok":true,"id":..,"dup":false}` | delivered (`dup:true`: it was delivered before) |
 | 400 | the description is wrong, the sizes do not add up, or the id belongs to another share |
 | 401 | no token, or this phone is no longer paired |
-| 403 | not a chat of this box, or it takes no messages |
+| 403 | not a chat of this box, closed, a shell, or it takes no messages |
 | 409 | this share is being received right now |
 | 413 | over a limit |
 | 429 | two shares are being received already |
+| 500 | the box could not write the files: try again |
 | 503 | the chat is busy or the box is stopping: try again |
 | 507 | the box's disk is short |
 
-The box logs a share's id, its file count and bytes, never the token, the words or a file name.
+femmed logs a share's id, its file count and bytes, never the token, the words or a file name.
+Caddy drops the `X-Femme-Share` header from its own logs (`log` filter in the global block).
 The route reads nothing out: no chat list, no transcript.
