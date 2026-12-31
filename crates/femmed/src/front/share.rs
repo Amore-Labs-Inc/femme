@@ -1,47 +1,57 @@
 //! `POST /api/share`: the phone's share sheet (iOS's "Share > FEMME") sends photos, files, a link
-//! or words into a chat while the app itself is closed. The phone's share extension hands one
-//! request to the system's background upload, so this is plain HTTP, not the `/femme/ws`
-//! connection.
+//! or words into a chat while the app itself is closed. The phone's share extension cuts a share
+//! into pieces of at most [`PIECE_MAX`] and hands each to the system's background upload as a
+//! request of its own, so this is plain HTTP, not the `/femme/ws` connection. Pieces may come in
+//! any order and more than once; the chat is handed the message once, when the last is in.
 //!
-//! The request:
+//! One piece:
 //!
 //! ```text
 //! POST /api/share
 //! Authorization: Bearer <the device's token>         (the one `/femme/ws` takes)
-//! X-Femme-Share: <base64url JSON, no padding>         {"v":1,"id":"<ULID>","sid":"<chat>",
-//!                                                      "text":"..","files":[{"name":"a.jpg","size":123}]}
-//! Content-Length: <the files' sizes added up>
-//! <the files' bytes, one after another, in the order of "files">
+//! Content-Length: 4 + <JSON length> + <the piece's length>
+//!
+//! <JSON length, u32 big-endian> <JSON> <the piece's bytes>
 //! ```
 //!
-//! Everything is checked from the head before a byte of the body is read: the token (same lookup
-//! and revoking as `/femme/ws`), the description, the limits, the chat, the free disk. The body is
-//! then written in pieces to `<state>/share-tmp/<id>/` (never held whole), the files are moved
-//! into the chat's uploads folder under cleaned names (`uploads::file_name`), and the text with
-//! one `Attached:` line per file goes to the chat as a message from the app does. A half upload
-//! leaves nothing: its folder goes when the request ends, and what a crash left goes at start.
+//! ```json
+//! {"v":2, "id":"<ULID>", "sid":"<chat>", "text":"..", "files":[{"name":"a.jpg","size":123}],
+//!  "pieces":3, "piece":{"k":0, "file":0, "at":0}}
+//! ```
 //!
-//! Answers (JSON): `200 {"ok":true,"id":..,"dup":false}`; `dup:true` when that id was taken
-//! before (for 24 h, also over a restart: the `ops` table the app's requests use); 400 a bad
-//! description, 401 no or a revoked token, 403 not a chat of this box, 409 the same id is being
-//! received right now, 413 over a limit, 429 too many at once, 507 the box's disk is short. No
-//! token, text or file name goes to a log: only the id's outcome and the sizes.
+//! Nothing but the token stands in the head, so no proxy's log can write the words or the names.
+//! `pieces` is how many there are in all (0 for words alone, then without `piece`); `k` is this
+//! one's number, `file` and `at` where its bytes go; its length is what follows the JSON. Every
+//! file has at least one piece, and a file's pieces cover it exactly.
 //!
+//! The token (same lookup and revoking as `/femme/ws`), the length and the chat are checked before
+//! a piece's bytes are read. Pieces are written to `<state>/share-tmp/<device>-<id>/`; when the
+//! last is in, the files are put together, moved into the chat's uploads folder under cleaned
+//! names (`uploads::file_name`), and the text with one `Attached:` line per file goes to the chat
+//! as a message from the app does. That runs to its end even when the phone's connection breaks.
+//!
+//! Answers (JSON): `200 {"ok":true,"id":..,"done":false,"have":n}` for a piece kept, `"done":true`
+//! once the chat has the message (also to any piece of a share delivered before, for 24 h and over
+//! a restart: the `ops` table the app's requests use); 400 a bad piece or one that does not fit the
+//! share's first, 401 no or a revoked token, 403 not a chat that takes messages, 413 over a limit,
+//! 429 too many pieces at once, 500 the box could not write, 503 the chat is busy (send the piece
+//! again), 507 the box's disk is short. An unfinished share is cleared after [`STALE`].
+//!
+//! No token, text or file name goes to a log: only the id, the piece's number and the sizes.
 //! Every enrolled device is the owner's (`femmed pair`), so it may write to any of the owner's
 //! chats, as the app may. This route reads nothing out: no list, no transcript.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-use axum::body::Body;
+use axum::body::{Body, BodyDataStream, Bytes};
 use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use base64::Engine;
 use femme_proto::rpc::PromptHow;
 use femme_proto::state::Agent;
 use femme_proto::{DeviceId, OpId, Sid};
@@ -52,58 +62,94 @@ use serde_json::json;
 use tokio::io::AsyncWriteExt;
 
 use super::WsGate;
-use crate::core::PaneRef;
+use crate::core::{CoreError, PaneRef};
 use crate::daemon::{now_ms, Daemon};
 use crate::session::MAIN;
 
 /// The route.
 pub const PATH: &str = "/api/share";
-/// The header that describes the share.
-pub const HEADER: &str = "x-femme-share";
 /// Most files one share carries: what a prompt may carry.
 pub const FILES_MAX: usize = crate::uploads::ATTACHMENTS_MAX;
-/// Most bytes one share carries, all files together (Caddy's cap for this route is a little more).
-pub const BYTES_MAX: u64 = 560 << 20;
+/// Most bytes one share carries, all files together.
+pub const BYTES_MAX: u64 = 1 << 30;
+/// Most bytes one piece carries: well under Caddy's 100 MB for a body, and sent in Caddy's five
+/// minutes for a body on a line of under 1 Mbit/s.
+pub const PIECE_MAX: u64 = 32 << 20;
+/// Most pieces one share has.
+pub const PIECES_MAX: u32 = 1024;
 /// Longest text, in bytes.
 pub const TEXT_MAX: usize = 32 << 10;
-/// The longest the description header may be (base64 of the JSON).
-const HEADER_MAX: usize = 64 << 10;
-/// Shares received at the same time, the whole box.
-const AT_ONCE: usize = 2;
-/// Free disk that must stay after the share is written.
+/// The longest a piece's JSON may be.
+const JSON_MAX: u32 = 64 << 10;
+/// Pieces received at the same time, the whole box.
+const AT_ONCE: usize = 4;
+/// Free disk that must stay after a piece, or a share put together, is written.
 const KEEP_FREE: u64 = 20 << 30;
-/// How long the body may pause before the share is dropped.
+/// How long a piece's body may pause before it is dropped.
 const IDLE: Duration = Duration::from_secs(120);
-/// How long one share may take in all.
-const WHOLE: Duration = Duration::from_secs(3 * 3600);
-/// The answer when the box cannot write a share's files: a retry may work.
-const WRITE: (StatusCode, &str) = (
-    StatusCode::INTERNAL_SERVER_ERROR,
-    "the box cannot write the files",
-);
-/// What an id taken before is bound to in the `ops` table after its digest.
+/// How long an unfinished share is kept since its last piece.
+pub const STALE: Duration = Duration::from_secs(3 * 24 * 3600);
+/// How often unfinished shares are looked for.
+const SWEEP_EVERY: Duration = Duration::from_secs(3600);
+/// What a delivered id is bound to in the `ops` table after its digest.
 const DONE: &[u8] = b"shared";
+/// The share's digest, in its folder: what its first piece said.
+const META: &str = "meta";
+/// A piece being written ends in this until it is whole.
+const PART: &str = ".part";
+
+/// The lock of one share being received.
+type ShareLock = Arc<tokio::sync::Mutex<()>>;
 
 /// What every share request shares.
 pub struct Shares {
     gate: Arc<WsGate>,
-    /// `(device, id)` being received now.
-    busy: Mutex<HashSet<(DeviceId, OpId)>>,
-    /// Shares received at the same time.
+    /// One lock per share being received: held while a piece is filed and while the share is
+    /// put together and handed over.
+    locks: Mutex<HashMap<(DeviceId, OpId), ShareLock>>,
+    /// Pieces received at the same time.
     slots: Arc<tokio::sync::Semaphore>,
+    /// When unfinished shares were last looked for.
+    swept: Mutex<Instant>,
 }
 
 impl Shares {
-    /// The route's state; clears what interrupted shares left before this start.
+    /// The route's state; drops what was being written when the daemon stopped, and stale shares.
     pub fn new(gate: Arc<WsGate>) -> Arc<Shares> {
         if let Some(d) = gate.front().and_then(|f| f.daemon.upgrade()) {
-            sweep(&d);
+            sweep(&tmp_root(&d), true);
         }
         Arc::new(Shares {
             gate,
-            busy: Mutex::default(),
+            locks: Mutex::default(),
             slots: Arc::new(tokio::sync::Semaphore::new(AT_ONCE)),
+            swept: Mutex::new(Instant::now()),
         })
+    }
+
+    fn lock(&self, key: (DeviceId, OpId)) -> ShareLock {
+        let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
+        locks.entry(key).or_default().clone()
+    }
+
+    fn unlock(&self, key: (DeviceId, OpId)) {
+        let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
+        if locks.get(&key).is_some_and(|l| Arc::strong_count(l) == 1) {
+            locks.remove(&key);
+        }
+    }
+
+    /// Looks for stale shares when it has not for [`SWEEP_EVERY`].
+    fn maybe_sweep(&self, root: &Path) {
+        {
+            let mut swept = self.swept.lock().unwrap_or_else(PoisonError::into_inner);
+            if swept.elapsed() < SWEEP_EVERY {
+                return;
+            }
+            *swept = Instant::now();
+        }
+        let root = root.to_owned();
+        tokio::task::spawn_blocking(move || sweep(&root, false));
     }
 }
 
@@ -117,6 +163,9 @@ struct Meta {
     text: String,
     #[serde(default)]
     files: Vec<FileMeta>,
+    pieces: u32,
+    #[serde(default)]
+    piece: Option<Piece>,
 }
 
 #[derive(Deserialize)]
@@ -126,41 +175,44 @@ struct FileMeta {
     size: u64,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Piece {
+    k: u32,
+    file: u32,
+    at: u64,
+}
+
 fn no(code: StatusCode, why: &str) -> Response {
     (code, axum::Json(json!({ "ok": false, "error": why }))).into_response()
 }
 
-fn yes(id: OpId, dup: bool) -> Response {
-    let body = json!({ "ok": true, "id": id.to_string(), "dup": dup });
+fn kept(id: OpId, have: usize) -> Response {
+    let body = json!({ "ok": true, "id": id.to_string(), "done": false, "have": have });
     (StatusCode::OK, axum::Json(body)).into_response()
 }
 
-/// What an id is bound to: the chat, the text and the files' names and sizes. Another share under
-/// the same id is refused.
+fn done(id: OpId, dup: bool) -> Response {
+    let body = json!({ "ok": true, "id": id.to_string(), "done": true, "dup": dup });
+    (StatusCode::OK, axum::Json(body)).into_response()
+}
+
+/// What an id is bound to: the chat, the text, the files' names and sizes and the number of
+/// pieces. A piece that says otherwise is not of this share.
 fn digest(m: &Meta) -> [u8; 32] {
-    let mut s = format!("femme-share/1\0{}\0{}\0", m.sid, m.text).into_bytes();
+    let mut s = format!("femme-share/2\0{}\0{}\0{}\0", m.sid, m.text, m.pieces).into_bytes();
     for f in &m.files {
         s.extend_from_slice(format!("{}\0{}\0", f.name, f.size).as_bytes());
     }
     sha256(&s)
 }
 
-/// The description, checked. `Err` is the answer's code and words.
-fn meta(headers: &HeaderMap) -> Result<(Meta, u64), (StatusCode, &'static str)> {
+/// The piece's description checked against itself, given the piece's length. `Err` is the
+/// answer's code and words.
+fn check(m: &Meta, len: u64) -> Result<u64, (StatusCode, &'static str)> {
     let bad = |why: &'static str| Err((StatusCode::BAD_REQUEST, why));
-    let Some(raw) = headers.get(HEADER).map(|v| v.as_bytes()) else {
-        return bad("no X-Femme-Share header");
-    };
-    if raw.len() > HEADER_MAX {
-        return Err((StatusCode::PAYLOAD_TOO_LARGE, "the text is too long"));
-    }
-    let Ok(json) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(raw) else {
-        return bad("X-Femme-Share is not base64url");
-    };
-    let Ok(m) = serde_json::from_slice::<Meta>(&json) else {
-        return bad("X-Femme-Share does not describe a share");
-    };
-    if m.v != 1 {
+    let big = |why: &'static str| Err((StatusCode::PAYLOAD_TOO_LARGE, why));
+    if m.v != 2 {
         return bad("unknown share version");
     }
     if m.id.is_nil() || m.sid.is_nil() {
@@ -170,30 +222,40 @@ fn meta(headers: &HeaderMap) -> Result<(Meta, u64), (StatusCode, &'static str)> 
         return bad("nothing to share");
     }
     if m.text.len() > TEXT_MAX {
-        return Err((StatusCode::PAYLOAD_TOO_LARGE, "the text is too long"));
+        return big("the text is too long");
     }
     if m.files.len() > FILES_MAX {
-        return Err((StatusCode::PAYLOAD_TOO_LARGE, "too many files"));
+        return big("too many files");
     }
-    let mut total = 0u64;
-    for f in &m.files {
-        if f.name.len() > 1024 {
-            return bad("a file name is too long");
-        }
-        total = total.saturating_add(f.size);
+    if m.pieces > PIECES_MAX {
+        return big("too many pieces");
     }
+    if m.files.iter().any(|f| f.name.len() > 1024) {
+        return bad("a file name is too long");
+    }
+    let total = m.files.iter().fold(0u64, |t, f| t.saturating_add(f.size));
     if total > BYTES_MAX {
-        return Err((StatusCode::PAYLOAD_TOO_LARGE, "too big"));
+        return big("too big");
     }
-    let length = headers
-        .get(header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u64>().ok());
-    // An empty body may come without a length.
-    if length != Some(total) && !(length.is_none() && total == 0) {
-        return bad("Content-Length must be the files' sizes added up");
+    if (m.pieces as usize) < m.files.len() {
+        return bad("every file needs a piece");
     }
-    Ok((m, total))
+    if len > PIECE_MAX {
+        return big("a piece is too big");
+    }
+    match m.piece {
+        None if m.pieces == 0 && len == 0 => Ok(total),
+        None => bad("which piece is this?"),
+        Some(p) => {
+            let Some(f) = m.files.get(p.file as usize) else {
+                return bad("no such file");
+            };
+            if p.k >= m.pieces || p.at.saturating_add(len) > f.size || (len == 0 && f.size > 0) {
+                return bad("the piece does not fit its file");
+            }
+            Ok(total)
+        }
+    }
 }
 
 /// Free bytes on the filesystem that holds `dir`.
@@ -202,45 +264,143 @@ fn free_bytes(dir: &Path) -> io::Result<u64> {
     Ok(st.f_bavail.saturating_mul(st.f_frsize))
 }
 
-/// Where shares are written while they arrive.
+/// Where shares are kept while their pieces arrive.
 fn tmp_root(d: &Daemon) -> PathBuf {
     d.cfg.state_path("share-tmp")
 }
 
-/// Drops what an interrupted share left (a crash, a restart mid-upload). Run once at start.
-fn sweep(d: &Daemon) {
-    let root = tmp_root(d);
-    match std::fs::remove_dir_all(&root) {
-        Ok(()) => tracing::info!("share: cleared half uploads from before the start"),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => tracing::warn!(%e, "share: cannot clear the half-upload folder"),
+/// Removes shares untouched for [`STALE`], and at `start` every piece half written (no request
+/// runs then).
+fn sweep(root: &Path, start: bool) {
+    let Ok(dirs) = std::fs::read_dir(root) else {
+        return;
+    };
+    let now = SystemTime::now();
+    for dir in dirs.flatten() {
+        let path = dir.path();
+        let old = dir
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|age| age > STALE);
+        if old {
+            let _ = std::fs::remove_dir_all(&path);
+            tracing::info!(
+                "share: an unfinished share was cleared after {} days",
+                STALE.as_secs() / 86400
+            );
+            continue;
+        }
+        if start {
+            for f in std::fs::read_dir(&path).into_iter().flatten().flatten() {
+                if f.file_name().to_string_lossy().ends_with(PART) {
+                    let _ = std::fs::remove_file(f.path());
+                }
+            }
+        }
     }
 }
 
-/// A share's folder in `share-tmp` and its place in `busy`, both given back when it ends however
-/// it ends.
-struct Claim {
-    shares: Arc<Shares>,
-    key: (DeviceId, OpId),
-    dir: PathBuf,
+/// A piece's file name: its number and where it goes, so the folder alone says what is in.
+fn piece_name(p: Piece, len: u64) -> String {
+    format!("p-{}-{}-{}-{}", p.k, p.file, p.at, len)
 }
 
-impl Drop for Claim {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-        self.shares
-            .busy
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.key);
+/// The pieces in a share's folder: number -> (file, at, len).
+fn pieces_in(dir: &Path) -> io::Result<BTreeMap<u32, (u32, u64, u64)>> {
+    let mut found = BTreeMap::new();
+    for e in std::fs::read_dir(dir)? {
+        let name = e?.file_name();
+        let name = name.to_string_lossy();
+        let Some(rest) = name.strip_prefix("p-") else {
+            continue;
+        };
+        if rest.ends_with(PART) {
+            continue;
+        }
+        let n: Vec<&str> = rest.split('-').collect();
+        if let [k, file, at, len] = n[..] {
+            if let (Ok(k), Ok(file), Ok(at), Ok(len)) =
+                (k.parse(), file.parse(), at.parse(), len.parse())
+            {
+                found.insert(k, (file, at, len));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// A request body read in order: the JSON's length and the JSON, then the piece.
+struct Reader {
+    stream: BodyDataStream,
+    pending: Bytes,
+}
+
+impl Reader {
+    async fn fill(&mut self) -> Result<(), (StatusCode, &'static str)> {
+        while self.pending.is_empty() {
+            self.pending = match tokio::time::timeout(IDLE, self.stream.next()).await {
+                Err(_) => return Err((StatusCode::BAD_REQUEST, "the upload stalled")),
+                Ok(None) => return Err((StatusCode::BAD_REQUEST, "the upload ended early")),
+                Ok(Some(Err(_))) => return Err((StatusCode::BAD_REQUEST, "the upload broke off")),
+                Ok(Some(Ok(chunk))) => chunk,
+            };
+        }
+        Ok(())
+    }
+
+    async fn exact(&mut self, n: usize) -> Result<Vec<u8>, (StatusCode, &'static str)> {
+        let mut out = Vec::with_capacity(n);
+        while out.len() < n {
+            self.fill().await?;
+            let take = (n - out.len()).min(self.pending.len());
+            out.extend_from_slice(&self.pending.split_to(take));
+        }
+        Ok(out)
+    }
+
+    /// Reads past the next `len` bytes.
+    async fn skip(&mut self, len: u64) -> Result<(), (StatusCode, &'static str)> {
+        let mut left = len;
+        while left > 0 {
+            self.fill().await?;
+            let take = left.min(self.pending.len() as u64) as usize;
+            let _ = self.pending.split_to(take);
+            left -= take as u64;
+        }
+        Ok(())
+    }
+
+    /// Writes the next `len` bytes to `out`, in pieces as they come.
+    async fn copy(
+        &mut self,
+        out: &mut tokio::fs::File,
+        len: u64,
+    ) -> Result<(), (StatusCode, &'static str)> {
+        let mut left = len;
+        while left > 0 {
+            self.fill().await?;
+            let take = left.min(self.pending.len() as u64) as usize;
+            let chunk = self.pending.split_to(take);
+            out.write_all(&chunk).await.map_err(|_| WRITE)?;
+            left -= take as u64;
+        }
+        Ok(())
     }
 }
 
-/// Whether `id` was taken before: `Some(answer)` when it was (or belongs to another share).
+/// The answer when the box cannot write a share's files: a retry may work.
+const WRITE: (StatusCode, &str) = (
+    StatusCode::INTERNAL_SERVER_ERROR,
+    "the box cannot write the files",
+);
+
+/// Whether `id` was delivered before: `Some(answer)` when it was (or belongs to another share).
 fn taken(d: &Daemon, device: DeviceId, id: OpId, bound: &[u8; 32]) -> Option<Response> {
     match d.store.read(|c| auth::op_lookup(c, device, id)) {
         Ok(Some(row)) => Some(match row.split_at_checked(32) {
-            Some((b, DONE)) if b == bound => yes(id, true),
+            Some((b, DONE)) if b == bound => done(id, true),
             _ => no(StatusCode::BAD_REQUEST, "that id belongs to another share"),
         }),
         Ok(None) => None,
@@ -251,13 +411,13 @@ fn taken(d: &Daemon, device: DeviceId, id: OpId, bound: &[u8; 32]) -> Option<Res
     }
 }
 
-/// The route's handler.
+/// The route's handler: one piece.
 pub async fn receive(
     State(shares): State<Arc<Shares>>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    // Who, from the head alone.
+    // Who, and how long, from the head alone.
     let (front, device) = match super::ws::device(&shares.gate, &headers, &Default::default()) {
         Ok(found) => found,
         Err((code, why)) => return no(code, why),
@@ -265,8 +425,49 @@ pub async fn receive(
     let Some(d) = front.daemon.upgrade() else {
         return no(StatusCode::SERVICE_UNAVAILABLE, "the daemon is stopping");
     };
-    let (m, total) = match meta(&headers) {
-        Ok(found) => found,
+    let length = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok());
+    let Some(length) = length else {
+        return no(
+            StatusCode::LENGTH_REQUIRED,
+            "a piece needs its Content-Length",
+        );
+    };
+    if length > 4 + u64::from(JSON_MAX) + PIECE_MAX {
+        return no(StatusCode::PAYLOAD_TOO_LARGE, "a piece is too big");
+    }
+    let root = tmp_root(&d);
+    shares.maybe_sweep(&root);
+    let Ok(slot) = shares.slots.clone().try_acquire_owned() else {
+        return no(StatusCode::TOO_MANY_REQUESTS, "too many pieces at once");
+    };
+    // The piece's description, from the front of the body.
+    let mut body = Reader {
+        stream: body.into_data_stream(),
+        pending: Bytes::new(),
+    };
+    let size = match body.exact(4).await {
+        Ok(b) => u32::from_be_bytes([b[0], b[1], b[2], b[3]]),
+        Err((code, why)) => return no(code, why),
+    };
+    if size > JSON_MAX || u64::from(size) + 4 > length {
+        return no(
+            StatusCode::BAD_REQUEST,
+            "the piece's description does not fit",
+        );
+    }
+    let m: Meta = match body.exact(size as usize).await {
+        Ok(json) => match serde_json::from_slice(&json) {
+            Ok(m) => m,
+            Err(_) => return no(StatusCode::BAD_REQUEST, "this does not describe a share"),
+        },
+        Err((code, why)) => return no(code, why),
+    };
+    let len = length - 4 - u64::from(size);
+    let total = match check(&m, len) {
+        Ok(total) => total,
         Err((code, why)) => return no(code, why),
     };
     let id = m.id;
@@ -285,71 +486,113 @@ pub async fn receive(
         handle: session.handle,
         no: MAIN,
     };
-    let Ok(slot) = shares.slots.clone().try_acquire_owned() else {
-        return no(
-            StatusCode::TOO_MANY_REQUESTS,
-            "another share is being received",
-        );
-    };
-    if !shares
-        .busy
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert((device, id))
-    {
-        return no(StatusCode::CONFLICT, "this share is being received");
-    }
-    let claim = Claim {
-        shares: shares.clone(),
-        key: (device, id),
-        dir: tmp_root(&d).join(id.to_string()),
-    };
-    // A share that finished between the look above and the claim.
-    if let Some(answer) = taken(&d, device, id, &bound) {
-        return answer;
-    }
+    let dir = root.join(format!("{device}-{id}"));
     if let Err(e) = std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(&claim.dir)
+        .create(&dir)
     {
         tracing::warn!(%e, "share: cannot make its folder");
-        return no(StatusCode::INTERNAL_SERVER_ERROR, "not received, try again");
+        return no(WRITE.0, WRITE.1);
     }
-    match free_bytes(&claim.dir) {
-        Ok(free) if free >= total.saturating_add(KEEP_FREE) => {}
-        Ok(_) => return no(StatusCode::INSUFFICIENT_STORAGE, "the box's disk is full"),
-        Err(e) => {
-            tracing::warn!(%e, "share: cannot read the free disk");
-            return no(StatusCode::INSUFFICIENT_STORAGE, "the box's disk is full");
+    // The share's first piece fixes what it is; a piece that says otherwise is not of it.
+    let key = (device, id);
+    {
+        let lock = shares.lock(key);
+        let _held = lock.lock().await;
+        let meta = dir.join(META);
+        match std::fs::read(&meta) {
+            Ok(first) if first != bound => {
+                drop(_held);
+                shares.unlock(key);
+                return no(StatusCode::BAD_REQUEST, "that id belongs to another share");
+            }
+            Ok(_) => {}
+            Err(_) => {
+                if std::fs::write(&meta, bound).is_err() {
+                    drop(_held);
+                    shares.unlock(key);
+                    return no(WRITE.0, WRITE.1);
+                }
+            }
         }
     }
-    // The body, in pieces, to one file per entry. A connection that breaks here drops the claim,
-    // and its folder with it.
-    let started = Instant::now();
-    let parts = match write_parts(&claim.dir, &m.files, body, started).await {
-        Ok(parts) => parts,
-        Err((code, why)) => {
-            tracing::info!(%id, "share: not received ({why})");
-            return no(code, why);
+    shares.unlock(key);
+    // The piece, written in pieces, under a name it only takes once it is whole.
+    if let Some(p) = m.piece {
+        let name = piece_name(p, len);
+        let path = dir.join(&name);
+        let have = pieces_in(&dir).unwrap_or_default();
+        match have.get(&p.k) {
+            // A piece twice: kept once, its bytes read through.
+            Some(&was) if was == (p.file, p.at, len) => {
+                if let Err((code, why)) = body.skip(len).await {
+                    return no(code, why);
+                }
+            }
+            Some(_) => {
+                return no(
+                    StatusCode::BAD_REQUEST,
+                    "that piece came before with other bytes",
+                )
+            }
+            None => {
+                match free_bytes(&dir) {
+                    Ok(free) if free >= len.saturating_add(KEEP_FREE) => {}
+                    Ok(_) => return no(StatusCode::INSUFFICIENT_STORAGE, "the box's disk is full"),
+                    Err(e) => {
+                        tracing::warn!(%e, "share: cannot read the free disk");
+                        return no(StatusCode::INSUFFICIENT_STORAGE, "the box's disk is full");
+                    }
+                }
+                let part = dir.join(format!("{name}-{}{PART}", femme_proto::Id::new()));
+                let written = async {
+                    let mut out = tokio::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .mode(0o600)
+                        .open(&part)
+                        .await
+                        .map_err(|_| WRITE)?;
+                    body.copy(&mut out, len).await?;
+                    out.sync_all().await.map_err(|_| WRITE)?;
+                    tokio::fs::rename(&part, &path).await.map_err(|_| WRITE)
+                };
+                // A connection that breaks mid-piece drops this future: the half piece goes.
+                let guard = RemoveOnDrop(Some(part.clone()));
+                let result = written.await;
+                drop(guard);
+                if let Err((code, why)) = result {
+                    tracing::info!(%id, k = p.k, "share: piece not received ({why})");
+                    return no(code, why);
+                }
+            }
         }
-    };
+    }
+    // Nothing may follow the piece.
+    loop {
+        match body.fill().await {
+            Err((_, "the upload ended early")) => break,
+            Ok(()) if body.pending.is_empty() => {}
+            _ => return no(StatusCode::BAD_REQUEST, "more bytes than the piece"),
+        }
+    }
     // A phone revoked while it uploaded delivers nothing.
     if let Err((code, why)) = super::ws::device(&shares.gate, &headers, &Default::default()) {
         return no(code, why);
     }
-    // The body is in: the rest runs to its end on its own, so a connection that breaks now does not
-    // stop it half way (a retry then finds it busy, and after it the recorded answer).
-    let job = Delivery {
+    // The rest runs to its end on its own: a connection that breaks now does not stop a hand-over
+    // half way.
+    let job = Finish {
         d,
+        shares: shares.clone(),
+        key,
         device,
         pane,
         m,
         bound,
         total,
-        parts,
-        started,
-        _claim: claim,
+        dir,
         _slot: slot,
     };
     match tokio::spawn(job.run()).await {
@@ -361,34 +604,101 @@ pub async fn receive(
     }
 }
 
-/// A share whose body is in: what is left to do, with the claim and the slot held to its end.
-struct Delivery {
+/// Removes a half-written piece when the request ends before it is whole.
+struct RemoveOnDrop(Option<PathBuf>);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// After a piece is kept: when all are in, put the share together and hand it to the chat, once.
+struct Finish {
     d: Arc<Daemon>,
+    shares: Arc<Shares>,
+    key: (DeviceId, OpId),
     device: DeviceId,
     pane: PaneRef,
     m: Meta,
     bound: [u8; 32],
     total: u64,
-    parts: Vec<PathBuf>,
-    started: Instant,
-    _claim: Claim,
+    dir: PathBuf,
     _slot: tokio::sync::OwnedSemaphorePermit,
 }
 
-impl Delivery {
+impl Finish {
     async fn run(self) -> Response {
+        let lock = self.shares.lock(self.key);
+        let held = lock.lock().await;
+        let answer = self.locked().await;
+        drop(held);
+        drop(lock);
+        self.shares.unlock(self.key);
+        answer
+    }
+
+    async fn locked(&self) -> Response {
         let (d, m, id) = (&self.d, &self.m, self.m.id);
-        // Into the chat's uploads folder, under cleaned names.
-        let dir = d.cfg.state_path("uploads").join(m.sid.to_string());
+        // Another piece's hand-over may have been first.
+        if let Some(answer) = taken(d, self.device, id, &self.bound) {
+            return answer;
+        }
+        let have = match pieces_in(&self.dir) {
+            Ok(have) => have,
+            Err(e) => {
+                tracing::warn!(%e, "share: cannot read its folder");
+                return no(WRITE.0, WRITE.1);
+            }
+        };
+        if have.len() < m.pieces as usize {
+            return kept(id, have.len());
+        }
+        // Every file covered exactly by its pieces.
+        let mut by_file: Vec<Vec<(u64, u64, u32)>> = vec![Vec::new(); m.files.len()];
+        for (&k, &(file, at, len)) in &have {
+            by_file[file as usize].push((at, len, k));
+        }
+        for (f, list) in m.files.iter().zip(&mut by_file) {
+            list.sort();
+            let mut end = 0;
+            for &(at, len, _) in list.iter() {
+                if at != end {
+                    end = u64::MAX;
+                    break;
+                }
+                end += len;
+            }
+            if end != f.size {
+                let _ = std::fs::remove_dir_all(&self.dir);
+                return no(
+                    StatusCode::BAD_REQUEST,
+                    "the pieces do not make up the files",
+                );
+            }
+        }
+        match free_bytes(&self.dir) {
+            Ok(free) if free >= self.total.saturating_add(KEEP_FREE) => {}
+            _ => return no(StatusCode::INSUFFICIENT_STORAGE, "the box's disk is full"),
+        }
+        // Put together and moved into the chat's uploads folder, under cleaned names.
+        let uploads = d.cfg.state_path("uploads").join(m.sid.to_string());
         let names: Vec<String> = m.files.iter().map(|f| f.name.clone()).collect();
-        let parts = self.parts.clone();
+        let dir = self.dir.clone();
         let moved = tokio::task::spawn_blocking(move || {
-            let dir = std::path::absolute(&dir)?;
-            let mut paths = Vec::with_capacity(parts.len());
-            for (part, name) in parts.iter().zip(&names) {
-                match crate::uploads::adopt(&dir, &crate::uploads::file_name(name), part) {
+            let uploads = std::path::absolute(&uploads)?;
+            let mut paths = Vec::with_capacity(names.len());
+            for (n, (name, list)) in names.iter().zip(&by_file).enumerate() {
+                let whole = dir.join(format!("f-{n}"));
+                let made = join(&dir, &whole, n as u32, list).and_then(|()| {
+                    crate::uploads::adopt(&uploads, &crate::uploads::file_name(name), &whole)
+                });
+                match made {
                     Ok(path) => paths.push(path),
                     Err(e) => {
+                        let _ = std::fs::remove_file(&whole);
                         remove(&paths);
                         return Err(e);
                     }
@@ -400,12 +710,12 @@ impl Delivery {
         let paths = match moved {
             Ok(Ok(paths)) => paths,
             Ok(Err(e)) => {
-                tracing::warn!(%e, "share: cannot move the files into the chat's folder");
-                return no(StatusCode::INTERNAL_SERVER_ERROR, "not received, try again");
+                tracing::warn!(%e, "share: cannot put the files into the chat's folder");
+                return no(WRITE.0, WRITE.1);
             }
             Err(e) => {
-                tracing::warn!(%e, "share: moving the files failed");
-                return no(StatusCode::INTERNAL_SERVER_ERROR, "not received, try again");
+                tracing::warn!(%e, "share: putting the files together failed");
+                return no(WRITE.0, WRITE.1);
             }
         };
         let text = match paths.is_empty() {
@@ -416,16 +726,9 @@ impl Delivery {
             .pane_prompt_after(&self.pane, &text, PromptHow::Queue, Some(id), None)
             .await
         {
-            use crate::core::CoreError;
-            // Where the agent was handed nothing, the files go again: a retry must not pile up
-            // copies. Other failures may have half delivered: the files stay, as for a prompt.
-            let handed_nothing = matches!(
-                e,
-                CoreError::NotFound | CoreError::Bad(_) | CoreError::Busy | CoreError::Conflict(_)
-            );
-            if handed_nothing {
-                remove(&paths);
-            }
+            // Where the agent was handed nothing, the files go again: a retry puts them together
+            // anew from the pieces, which stay, so copies never pile up. A chat that is gone or
+            // takes nothing will not take it later: its pieces go too.
             let (code, why, kind) = match e {
                 CoreError::NotFound => {
                     (StatusCode::FORBIDDEN, "not a chat you can write to", "gone")
@@ -442,6 +745,15 @@ impl Delivery {
                     "failed",
                 ),
             };
+            match kind {
+                "gone" | "bad" => {
+                    remove(&paths);
+                    let _ = std::fs::remove_dir_all(&self.dir);
+                }
+                "busy" => remove(&paths),
+                // It may have been half delivered: the files stay, as for a prompt.
+                _ => {}
+            }
             tracing::info!(%id, kind, "share: the chat did not take it");
             return no(code, why);
         }
@@ -454,11 +766,27 @@ impl Delivery {
         {
             tracing::warn!(%e, "share: delivered but not recorded");
         }
-        let (files, bytes) = (m.files.len(), self.total);
-        let secs = self.started.elapsed().as_secs();
-        tracing::info!(%id, files, bytes, secs, "share: delivered");
-        yes(id, false)
+        let _ = std::fs::remove_dir_all(&self.dir);
+        let (files, bytes, pieces) = (m.files.len(), self.total, m.pieces);
+        tracing::info!(%id, files, pieces, bytes, "share: delivered");
+        done(id, false)
     }
+}
+
+/// Writes a file's pieces, in order, into `whole`.
+fn join(dir: &Path, whole: &Path, file: u32, list: &[(u64, u64, u32)]) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(whole)?;
+    for &(at, len, k) in list {
+        let mut from = std::fs::File::open(dir.join(piece_name(Piece { k, file, at }, len)))?;
+        io::copy(&mut from, &mut out)?;
+    }
+    out.sync_all()
 }
 
 /// Removes files a share put in a chat's folder.
@@ -468,58 +796,40 @@ fn remove(paths: &[PathBuf]) {
     }
 }
 
-/// Writes `body` to one file per entry of `files` in `dir` (`0`, `1`, ..), each exactly its size.
-/// `Err` says why in words that name no file: 400 for the phone's body, 500 for the box's disk.
-async fn write_parts(
-    dir: &Path,
-    files: &[FileMeta],
-    body: Body,
-    started: Instant,
-) -> Result<Vec<PathBuf>, (StatusCode, &'static str)> {
-    let mut stream = body.into_data_stream();
-    let mut parts = Vec::with_capacity(files.len());
-    let mut pending: bytes::Bytes = bytes::Bytes::new();
-    for (n, f) in files.iter().enumerate() {
-        let path = dir.join(n.to_string());
-        let mut out = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-            .await
-            .map_err(|_| WRITE)?;
-        let mut left = f.size;
-        while left > 0 {
-            if pending.is_empty() {
-                let wait = IDLE.min(WHOLE.saturating_sub(started.elapsed()));
-                pending = match tokio::time::timeout(wait, stream.next()).await {
-                    Err(_) => return Err((StatusCode::BAD_REQUEST, "the upload stalled")),
-                    Ok(None) => return Err((StatusCode::BAD_REQUEST, "the upload ended early")),
-                    Ok(Some(Err(_))) => {
-                        return Err((StatusCode::BAD_REQUEST, "the upload broke off"))
-                    }
-                    Ok(Some(Ok(chunk))) => chunk,
-                };
-                continue;
-            }
-            let take = (left.min(pending.len() as u64)) as usize;
-            let chunk = pending.split_to(take);
-            out.write_all(&chunk).await.map_err(|_| WRITE)?;
-            left -= take as u64;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_shares_and_half_pieces_go() {
+        let root = tempfile::tempdir().unwrap();
+        let (old, new) = (root.path().join("old"), root.path().join("new"));
+        for d in [&old, &new] {
+            std::fs::create_dir(d).unwrap();
+            std::fs::write(d.join("p-0-0-0-1"), b"a").unwrap();
+            std::fs::write(d.join(format!("p-1-0-1-1-x{PART}")), b"b").unwrap();
         }
-        out.flush().await.map_err(|_| WRITE)?;
-        out.sync_all().await.map_err(|_| WRITE)?;
-        parts.push(path);
-    }
-    // Nothing may follow the last file.
-    if !pending.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "more bytes than the files' sizes"));
-    }
-    loop {
-        match tokio::time::timeout(IDLE, stream.next()).await {
-            Ok(None) => return Ok(parts),
-            Ok(Some(Ok(c))) if c.is_empty() => {}
-            _ => return Err((StatusCode::BAD_REQUEST, "more bytes than the files' sizes")),
-        }
+        let long_ago = SystemTime::now() - STALE - Duration::from_secs(60);
+        std::fs::File::open(&old)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+        sweep(root.path(), false);
+        assert!(!old.exists(), "a share untouched for days goes");
+        assert!(
+            new.join(format!("p-1-0-1-1-x{PART}")).exists(),
+            "a piece being written stays"
+        );
+        sweep(root.path(), true);
+        assert!(
+            new.join("p-0-0-0-1").exists(),
+            "whole pieces stay over a restart"
+        );
+        assert!(
+            !new.join(format!("p-1-0-1-1-x{PART}")).exists(),
+            "a half piece goes at start"
+        );
+        let found = pieces_in(&new).unwrap();
+        assert_eq!(found.get(&0), Some(&(0, 0, 1)));
     }
 }

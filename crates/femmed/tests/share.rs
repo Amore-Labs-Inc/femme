@@ -6,7 +6,6 @@ mod common;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use base64::Engine;
 use common::Box_;
 use femme_proto::Id;
 use femme_store::sha256;
@@ -124,13 +123,11 @@ impl Rig {
         self.d.cfg.state_path(name)
     }
 
-    /// Sends a share; `files` are (name, bytes). `length` overrides Content-Length's body.
-    async fn send(&self, token: Option<&str>, meta: Value, body: Vec<u8>) -> (u16, Value) {
-        let head = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(meta.to_string());
+    /// Sends one piece: `meta` and its bytes after it.
+    async fn piece(&self, token: Option<&str>, meta: &Value, bytes: &[u8]) -> (u16, Value) {
         let mut req = reqwest::Client::new()
             .post(format!("http://{}/api/share", self.http))
-            .header("x-femme-share", head)
-            .body(body);
+            .body(body(meta, bytes));
         if let Some(t) = token {
             req = req.header("authorization", format!("Bearer {t}"));
         }
@@ -138,17 +135,62 @@ impl Rig {
         let code = resp.status().as_u16();
         (code, resp.json().await.unwrap_or(Value::Null))
     }
+
+    /// Sends every piece in order; the last answer.
+    async fn send(&self, pieces: &[(Value, Vec<u8>)]) -> (u16, Value) {
+        let mut last = (0, Value::Null);
+        for (m, b) in pieces {
+            last = self.piece(Some(TOKEN), m, b).await;
+            assert_eq!(last.0, 200, "{}", last.1);
+        }
+        last
+    }
 }
 
-fn share(sid: femme_proto::Sid, id: Id, files: &[(&str, &[u8])]) -> (Value, Vec<u8>) {
+/// A piece's body: the JSON's length, the JSON, the bytes.
+fn body(meta: &Value, bytes: &[u8]) -> Vec<u8> {
+    let json = meta.to_string().into_bytes();
+    let mut out = (json.len() as u32).to_be_bytes().to_vec();
+    out.extend_from_slice(&json);
+    out.extend_from_slice(bytes);
+    out
+}
+
+/// A share of `files` cut into pieces of at most `cut` bytes, with `text`.
+fn share(
+    sid: femme_proto::Sid,
+    id: Id,
+    text: &str,
+    files: &[(&str, &[u8])],
+    cut: usize,
+) -> Vec<(Value, Vec<u8>)> {
     let list: Vec<Value> = files
         .iter()
         .map(|(n, b)| json!({"name": n, "size": b.len()}))
         .collect();
-    let body = files.iter().flat_map(|(_, b)| b.to_vec()).collect();
-    let meta = json!({"v": 1, "id": id.to_string(), "sid": sid.to_string(),
-        "text": "look at these", "files": list});
-    (meta, body)
+    let mut cuts = vec![];
+    for (f, (_, b)) in files.iter().enumerate() {
+        if b.is_empty() {
+            cuts.push((f, 0, vec![]));
+        }
+        for (n, c) in b.chunks(cut).enumerate() {
+            cuts.push((f, n * cut, c.to_vec()));
+        }
+    }
+    let n = cuts.len();
+    let base = json!({"v": 2, "id": id.to_string(), "sid": sid.to_string(), "text": text,
+        "files": list, "pieces": n});
+    if n == 0 {
+        return vec![(base, vec![])];
+    }
+    cuts.into_iter()
+        .enumerate()
+        .map(|(k, (f, at, b))| {
+            let mut m = base.clone();
+            m["piece"] = json!({"k": k, "file": f, "at": at});
+            (m, b)
+        })
+        .collect()
 }
 
 fn uploads(r: &Rig, sid: femme_proto::Sid) -> Vec<String> {
@@ -169,21 +211,49 @@ fn tmp_empty(r: &Rig) -> bool {
     }
 }
 
+fn messages(r: &Rig, sid: femme_proto::Sid) -> usize {
+    r.d.store
+        .read(|c| femme_store::items::page_items(c, sid, None, 100))
+        .unwrap()
+        .iter()
+        .filter(|i| i.kind == femme_proto::state::ItemKind::UserMessage)
+        .count()
+}
+
+/// Pieces out of order, one of them twice: the chat gets the message once, when the last is in.
 #[tokio::test]
-async fn a_share_lands_in_the_chat_once() {
+async fn a_share_in_pieces_lands_in_the_chat_once() {
     let r = rig().await;
     let sid = r.chat().await;
     let id = Id::new();
-    let files: &[(&str, &[u8])] = &[("photo.jpg", b"jpeg bytes"), ("../../etc/x.txt", b"words")];
-    let (meta, body) = share(sid, id, files);
-    let (code, out) = r.send(Some(TOKEN), meta.clone(), body.clone()).await;
+    let files: &[(&str, &[u8])] = &[("photo.jpg", b"0123456789"), ("../../etc/x.txt", b"words")];
+    let mut pieces = share(sid, id, "look at these", files, 4);
+    assert_eq!(pieces.len(), 5);
+    pieces.swap(0, 2);
+    let last = pieces.pop().unwrap();
+    for (n, (m, b)) in pieces.iter().enumerate() {
+        let (code, out) = r.piece(Some(TOKEN), m, b).await;
+        assert_eq!(code, 200, "{out}");
+        assert_eq!(out["done"], false);
+        assert_eq!(out["have"], n + 1);
+    }
+    // the same piece again: kept once
+    let (code, out) = r.piece(Some(TOKEN), &pieces[0].0, &pieces[0].1).await;
+    assert_eq!((code, &out["have"]), (200, &json!(4)), "{out}");
+    assert!(
+        uploads(&r, sid).is_empty(),
+        "nothing in the chat before the last"
+    );
+    let (code, out) = r.piece(Some(TOKEN), &last.0, &last.1).await;
     assert_eq!(code, 200, "{out}");
-    assert_eq!(out["ok"], true);
-    assert_eq!(out["dup"], false);
+    assert_eq!(
+        (out["done"].clone(), out["dup"].clone()),
+        (json!(true), json!(false))
+    );
     // the path is cut to its last part, nothing leaves the chat's folder
     assert_eq!(uploads(&r, sid), ["photo.jpg", "x.txt"]);
     let dir = std::path::absolute(r.state("uploads").join(sid.to_string())).unwrap();
-    assert_eq!(std::fs::read(dir.join("photo.jpg")).unwrap(), b"jpeg bytes");
+    assert_eq!(std::fs::read(dir.join("photo.jpg")).unwrap(), b"0123456789");
     let want = format!(
         "look at these\n\nAttached: {}\nAttached: {}",
         dir.join("photo.jpg").display(),
@@ -191,29 +261,24 @@ async fn a_share_lands_in_the_chat_once() {
     );
     assert!(r.said(sid, &want).await, "the message reaches the chat");
     assert!(tmp_empty(&r));
-
-    // the same share again (the phone retried): taken once
-    let (code, out) = r.send(Some(TOKEN), meta.clone(), body).await;
+    // any piece again (the phone never heard): done, no second copy
+    let (code, out) = r.piece(Some(TOKEN), &pieces[1].0, &pieces[1].1).await;
     assert_eq!(code, 200, "{out}");
-    assert_eq!(out["dup"], true);
-    assert_eq!(uploads(&r, sid).len(), 2, "no second copy");
-
-    // another share under that id is refused
-    let (meta2, body2) = share(sid, id, &[("other.jpg", b"other")]);
-    let (code, _) = r.send(Some(TOKEN), meta2, body2).await;
-    assert_eq!(code, 400);
+    assert_eq!(
+        (out["done"].clone(), out["dup"].clone()),
+        (json!(true), json!(true))
+    );
+    assert_eq!(uploads(&r, sid).len(), 2);
+    assert_eq!(messages(&r, sid), 1);
 }
 
 #[tokio::test]
 async fn no_token_or_a_revoked_one_is_401() {
     let r = rig().await;
     let sid = r.chat().await;
-    let (meta, body) = share(sid, Id::new(), &[("a.txt", b"a")]);
-    assert_eq!(r.send(None, meta.clone(), body.clone()).await.0, 401);
-    assert_eq!(
-        r.send(Some("guess"), meta.clone(), body.clone()).await.0,
-        401
-    );
+    let p = share(sid, Id::new(), "", &[("a.txt", b"a")], 4).remove(0);
+    assert_eq!(r.piece(None, &p.0, &p.1).await.0, 401);
+    assert_eq!(r.piece(Some("guess"), &p.0, &p.1).await.0, 401);
     let phone =
         r.d.store
             .read(femme_store::auth::list_devices)
@@ -222,147 +287,15 @@ async fn no_token_or_a_revoked_one_is_401() {
             .find(|d| d.name == "phone")
             .unwrap();
     r.d.store.write(|tx| tx.revoke_device(phone.id)).unwrap();
-    assert_eq!(r.send(Some(TOKEN), meta, body).await.0, 401);
+    assert_eq!(r.piece(Some(TOKEN), &p.0, &p.1).await.0, 401);
     assert!(uploads(&r, sid).is_empty());
 }
 
 #[tokio::test]
-async fn an_unknown_chat_is_403() {
+async fn an_unknown_a_closed_chat_or_a_shell_is_403() {
     let r = rig().await;
-    let (meta, body) = share(Id::new(), Id::new(), &[("a.txt", b"a")]);
-    assert_eq!(r.send(Some(TOKEN), meta, body).await.0, 403);
-}
-
-#[tokio::test]
-async fn sizes_that_do_not_add_up_leave_nothing() {
-    let r = rig().await;
-    let sid = r.chat().await;
-    // says 10 bytes, sends 4
-    let meta = json!({"v": 1, "id": Id::new().to_string(), "sid": sid.to_string(),
-        "files": [{"name": "a.bin", "size": 10}]});
-    assert_eq!(r.send(Some(TOKEN), meta, b"abcd".to_vec()).await.0, 400);
-    assert!(uploads(&r, sid).is_empty());
-    assert!(tmp_empty(&r));
-}
-
-#[tokio::test]
-async fn limits_are_checked_from_the_head() {
-    let r = rig().await;
-    let sid = r.chat().await;
-    let many: Vec<Value> = (0..17)
-        .map(|n| json!({"name": format!("{n}"), "size": 0}))
-        .collect();
-    let meta = json!({"v": 1, "id": Id::new().to_string(), "sid": sid.to_string(), "files": many});
-    assert_eq!(r.send(Some(TOKEN), meta, vec![]).await.0, 413);
-    let huge = json!({"v": 1, "id": Id::new().to_string(), "sid": sid.to_string(),
-        "files": [{"name": "v.mov", "size": 600u64 << 20}]});
-    assert_eq!(r.send(Some(TOKEN), huge, vec![]).await.0, 413);
-    let empty = json!({"v": 1, "id": Id::new().to_string(), "sid": sid.to_string(), "text": " "});
-    assert_eq!(r.send(Some(TOKEN), empty, vec![]).await.0, 400);
-}
-
-#[tokio::test]
-async fn words_alone_are_a_share() {
-    let r = rig().await;
-    let sid = r.chat().await;
-    let meta = json!({"v": 1, "id": Id::new().to_string(), "sid": sid.to_string(),
-        "text": "https://example.com/a-page"});
-    let (code, out) = r.send(Some(TOKEN), meta, vec![]).await;
-    assert_eq!(code, 200, "{out}");
-    assert!(uploads(&r, sid).is_empty());
-    assert!(r.said(sid, "https://example.com/a-page").await);
-}
-
-#[tokio::test]
-async fn an_upload_that_breaks_off_leaves_nothing() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let r = rig().await;
-    let sid = r.chat().await;
-    let meta = json!({"v": 1, "id": Id::new().to_string(), "sid": sid.to_string(),
-        "files": [{"name": "big.mov", "size": 1000}]});
-    let head = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(meta.to_string());
-    let mut s = tokio::net::TcpStream::connect(r.http).await.unwrap();
-    let req = format!(
-        "POST /api/share HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {TOKEN}\r\n\
-         X-Femme-Share: {head}\r\nContent-Length: 1000\r\n\r\n"
-    );
-    s.write_all(req.as_bytes()).await.unwrap();
-    s.write_all(&[7u8; 300]).await.unwrap();
-    s.flush().await.unwrap();
-    // the part written so far is on disk while it arrives
-    let mut seen = false;
-    for _ in 0..50 {
-        if !tmp_empty(&r) {
-            seen = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    assert!(seen, "the share is written to its folder as it comes");
-    s.shutdown().await.unwrap();
-    let mut answer = String::new();
-    let _ = s.read_to_string(&mut answer).await;
-    for _ in 0..50 {
-        if tmp_empty(&r) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    assert!(tmp_empty(&r), "the half upload is gone");
-    assert!(uploads(&r, sid).is_empty());
-}
-
-/// The phone's connection breaks once the body is in, while the chat is being handed the message;
-/// the phone sends the same share again. One message, one file.
-#[tokio::test]
-async fn a_share_whose_connection_breaks_after_the_body_arrives_once() {
-    use tokio::io::AsyncWriteExt;
-    let r = rig().await;
-    let sid = r.chat().await;
-    let id = Id::new();
-    let (meta, body) = share(sid, id, &[("photo.jpg", b"jpeg bytes")]);
-    let head = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(meta.to_string());
-    let mut s = tokio::net::TcpStream::connect(r.http).await.unwrap();
-    let req = format!(
-        "POST /api/share HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {TOKEN}\r\n\
-         X-Femme-Share: {head}\r\nContent-Length: {}\r\n\r\n",
-        body.len()
-    );
-    s.write_all(req.as_bytes()).await.unwrap();
-    s.write_all(&body).await.unwrap();
-    s.flush().await.unwrap();
-    drop(s);
-    // the retry: busy while the first runs, then the recorded answer
-    let mut last = (0, Value::Null);
-    for _ in 0..100 {
-        last = r.send(Some(TOKEN), meta.clone(), body.clone()).await;
-        if last.0 != 409 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    assert_eq!(last.0, 200, "{}", last.1);
-    assert_eq!(uploads(&r, sid), ["photo.jpg"], "one file");
-    let dir = std::path::absolute(r.state("uploads").join(sid.to_string())).unwrap();
-    let want = format!(
-        "look at these\n\nAttached: {}",
-        dir.join("photo.jpg").display()
-    );
-    assert!(r.said(sid, &want).await);
-    let items =
-        r.d.store
-            .read(|c| femme_store::items::page_items(c, sid, None, 100))
-            .unwrap();
-    let mine = items
-        .iter()
-        .filter(|i| i.kind == femme_proto::state::ItemKind::UserMessage)
-        .count();
-    assert_eq!(mine, 1, "one message");
-}
-
-#[tokio::test]
-async fn a_shell_or_a_closed_chat_is_refused_from_the_head() {
-    let r = rig().await;
+    let p = share(Id::new(), Id::new(), "", &[("a.txt", b"a")], 4).remove(0);
+    assert_eq!(r.piece(Some(TOKEN), &p.0, &p.1).await.0, 403);
     let shell =
         r.d.create_session(femmed::core::CreateSession {
             effort: None,
@@ -380,13 +313,159 @@ async fn a_shell_or_a_closed_chat_is_refused_from_the_head() {
         .await
         .expect("a shell opens")
         .sid;
-    let (meta, body) = share(shell, Id::new(), &[("a.txt", b"a")]);
-    assert_eq!(r.send(Some(TOKEN), meta, body).await.0, 403);
-    assert!(uploads(&r, shell).is_empty());
-
+    let p = share(shell, Id::new(), "", &[("a.txt", b"a")], 4).remove(0);
+    assert_eq!(r.piece(Some(TOKEN), &p.0, &p.1).await.0, 403);
     let chat = r.chat().await;
     r.d.close_session(chat).await.expect("closes");
-    let (meta, body) = share(chat, Id::new(), &[("a.txt", b"a")]);
-    assert_eq!(r.send(Some(TOKEN), meta, body).await.0, 403);
-    assert!(uploads(&r, chat).is_empty());
+    let p = share(chat, Id::new(), "", &[("a.txt", b"a")], 4).remove(0);
+    assert_eq!(r.piece(Some(TOKEN), &p.0, &p.1).await.0, 403);
+    assert!(uploads(&r, shell).is_empty() && uploads(&r, chat).is_empty());
+    assert!(tmp_empty(&r));
+}
+
+#[tokio::test]
+async fn limits_and_pieces_that_do_not_fit_are_refused() {
+    let r = rig().await;
+    let sid = r.chat().await;
+    let id = Id::new();
+    // a piece over 32 MiB, from its length alone
+    let resp = reqwest::Client::new()
+        .post(format!("http://{}/api/share", r.http))
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .header("content-length", (40u64 << 20).to_string())
+        .body(vec![])
+        .send()
+        .await;
+    if let Ok(resp) = resp {
+        assert_eq!(resp.status().as_u16(), 413);
+    }
+    let many: Vec<Value> = (0..17)
+        .map(|n| json!({"name": format!("{n}"), "size": 1}))
+        .collect();
+    let m = json!({"v": 2, "id": id.to_string(), "sid": sid.to_string(), "files": many,
+        "pieces": 17, "piece": {"k": 0, "file": 0, "at": 0}});
+    assert_eq!(r.piece(Some(TOKEN), &m, b"a").await.0, 413);
+    let huge = json!({"v": 2, "id": id.to_string(), "sid": sid.to_string(),
+        "files": [{"name": "v.mov", "size": 2u64 << 30}], "pieces": 64,
+        "piece": {"k": 0, "file": 0, "at": 0}});
+    assert_eq!(r.piece(Some(TOKEN), &huge, b"a").await.0, 413);
+    // past its file's end
+    let over = json!({"v": 2, "id": id.to_string(), "sid": sid.to_string(),
+        "files": [{"name": "a", "size": 2}], "pieces": 1, "piece": {"k": 0, "file": 0, "at": 1}});
+    assert_eq!(r.piece(Some(TOKEN), &over, b"ab").await.0, 400);
+    let empty =
+        json!({"v": 2, "id": id.to_string(), "sid": sid.to_string(), "text": " ", "pieces": 0});
+    assert_eq!(r.piece(Some(TOKEN), &empty, b"").await.0, 400);
+    // a piece that says another share under the same id
+    let first = share(sid, id, "one", &[("a.txt", b"abcdefgh")], 4);
+    assert_eq!(r.piece(Some(TOKEN), &first[0].0, &first[0].1).await.0, 200);
+    let other = share(sid, id, "two", &[("a.txt", b"abcdefgh")], 4);
+    assert_eq!(r.piece(Some(TOKEN), &other[1].0, &other[1].1).await.0, 400);
+    // pieces that leave a gap: refused when the last is in, nothing kept
+    let gap = Id::new();
+    let base = json!({"v": 2, "id": gap.to_string(), "sid": sid.to_string(),
+        "files": [{"name": "g", "size": 8}], "pieces": 2});
+    let mut a = base.clone();
+    a["piece"] = json!({"k": 0, "file": 0, "at": 0});
+    let mut b = base.clone();
+    b["piece"] = json!({"k": 1, "file": 0, "at": 5});
+    assert_eq!(r.piece(Some(TOKEN), &a, b"abc").await.0, 200);
+    assert_eq!(r.piece(Some(TOKEN), &b, b"fgh").await.0, 400);
+    assert!(uploads(&r, sid).is_empty());
+    assert_eq!(messages(&r, sid), 0);
+}
+
+#[tokio::test]
+async fn words_alone_are_a_share() {
+    let r = rig().await;
+    let sid = r.chat().await;
+    let p = share(sid, Id::new(), "https://example.com/a-page", &[], 4);
+    let (code, out) = r.send(&p).await;
+    assert_eq!(code, 200, "{out}");
+    assert_eq!(out["done"], true);
+    assert!(uploads(&r, sid).is_empty());
+    assert!(r.said(sid, "https://example.com/a-page").await);
+}
+
+/// Raw HTTP: the head and `part` of a piece's body, then the socket closed.
+async fn cut_off(r: &Rig, meta: &Value, bytes: &[u8], part: usize) {
+    use tokio::io::AsyncWriteExt;
+    let whole = body(meta, bytes);
+    let mut s = tokio::net::TcpStream::connect(r.http).await.unwrap();
+    let head = format!(
+        "POST /api/share HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {TOKEN}\r\n\
+         Content-Length: {}\r\n\r\n",
+        whole.len()
+    );
+    s.write_all(head.as_bytes()).await.unwrap();
+    s.write_all(&whole[..part.min(whole.len())]).await.unwrap();
+    s.flush().await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    drop(s);
+}
+
+#[tokio::test]
+async fn a_piece_that_breaks_off_is_not_kept_and_comes_again() {
+    let r = rig().await;
+    let sid = r.chat().await;
+    let p = share(sid, Id::new(), "", &[("big.mov", &[7u8; 1000][..])], 1000);
+    cut_off(&r, &p[0].0, &p[0].1, 300).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let dirs: Vec<_> = std::fs::read_dir(r.state("share-tmp"))
+        .unwrap()
+        .flatten()
+        .collect();
+    for d in &dirs {
+        for f in std::fs::read_dir(d.path()).unwrap().flatten() {
+            let name = f.file_name().to_string_lossy().into_owned();
+            assert_eq!(name, "meta", "no piece, whole or half, is kept");
+        }
+    }
+    let (code, out) = r.send(&p).await;
+    assert_eq!((code, out["done"].clone()), (200, json!(true)), "{out}");
+    assert_eq!(uploads(&r, sid), ["big.mov"]);
+    assert_eq!(
+        std::fs::metadata(r.state("uploads").join(sid.to_string()).join("big.mov"))
+            .unwrap()
+            .len(),
+        1000
+    );
+}
+
+/// The phone's connection breaks once the last piece is in, while the chat is handed the message;
+/// the phone sends that piece again. One message, one file.
+#[tokio::test]
+async fn a_last_piece_whose_connection_breaks_arrives_once() {
+    let r = rig().await;
+    let sid = r.chat().await;
+    let p = share(sid, Id::new(), "look", &[("photo.jpg", b"jpeg bytes")], 64);
+    cut_off(&r, &p[0].0, &p[0].1, usize::MAX).await;
+    let mut last = (0, Value::Null);
+    for _ in 0..100 {
+        last = r.piece(Some(TOKEN), &p[0].0, &p[0].1).await;
+        if last.1["done"] == true {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        (last.0, last.1["done"].clone()),
+        (200, json!(true)),
+        "{}",
+        last.1
+    );
+    assert_eq!(uploads(&r, sid), ["photo.jpg"], "one file");
+    assert!(
+        r.said(
+            sid,
+            &format!(
+                "look\n\nAttached: {}",
+                std::path::absolute(r.state("uploads").join(sid.to_string()).join("photo.jpg"))
+                    .unwrap()
+                    .display()
+            )
+        )
+        .await
+    );
+    assert_eq!(messages(&r, sid), 1, "one message");
 }
