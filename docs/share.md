@@ -6,9 +6,9 @@ and newest chats to pick from, and a line for words. After Send the sheet closes
 the upload in the background, even with the FEMME app closed. The message reaches the chat as one
 written in the app: the words, then one `Attached: <path>` line per file.
 
-A share goes up in pieces of at most 32 MiB, each its own background upload. A broken line costs
-one piece, not the whole video, and no piece meets Caddy's 100 MB or 5 minutes for a body (32 MiB
-in 5 minutes is under 1 Mbit/s), so nothing in Caddy changes for it. Pieces may arrive in any
+A share goes up in pieces of at most 16 MiB, each its own background upload. A broken line costs
+one piece, not the whole video, and no piece meets Caddy's 100 MB or 5 minutes for a body (16 MiB
+in 5 minutes is about 0.45 Mbit/s), so nothing in Caddy changes for it. Pieces may arrive in any
 order and more than once; the box hands the message to the chat once, when the last piece is in.
 
 The app's "Shared" list shows each share as sending, sent or failed, with Retry. A share counts as
@@ -18,9 +18,11 @@ back without a second copy (the box remembers it for 24 hours, also over a resta
 
 ## Limits
 
-- At most 16 files, 1 GiB together, in at most 1024 pieces of at most 32 MiB.
+- At most 16 files, 1 GiB together, in at most 2048 pieces of at most 16 MiB.
 - Words up to 32 KiB.
-- The box takes no piece when it would have less than 20 GiB of disk free afterwards.
+- The box takes no piece when it would have less than 20 GiB of disk free afterwards, counting
+  what every open share has announced and not yet sent.
+- A phone has at most 4 shares open (begun, not delivered); a fifth gets 429.
 - Four pieces at a time on the box; a fifth gets 429 and is sent again.
 - A piece whose body stops for 2 minutes is dropped (and sent again).
 - A share whose pieces stop coming is cleared after 3 days.
@@ -54,19 +56,20 @@ chat are checked before a piece's bytes are read. Pieces are kept in
 `<state>/share-tmp/<device>-<id>/`, written whole under their name or not at all. When the last is
 in, the files are put together, moved into `<state>/uploads/<chat>/` under cleaned names (no path
 leaves that folder) and handed to the chat; that runs to its end even when the phone's
-connection breaks. When the chat is busy, nothing stays in the chat's folder and the pieces wait
+connection breaks. The chat is checked again before that; one closed meanwhile clears the share.
+When the chat is busy, nothing stays in the chat's folder and the pieces wait
 for the phone to send the last one again.
 
 | Answer | Meaning |
 |---|---|
-| 200 `{"ok":true,"done":false,"have":n}` | piece kept; `n` of the share's pieces are in |
+| 200 `{"ok":true,"done":false,"have":n,"missing":[..]}` | piece kept; `n` of the share's pieces are in, the first 64 missing named |
 | 200 `{"ok":true,"done":true,"dup":false}` | the chat has the message (`dup:true`: it had it before) |
 | 400 | a bad piece, one that does not fit the share's first, or pieces that do not make up the files |
 | 401 | no token, or this phone is no longer paired |
 | 403 | not a chat of this box, closed, a shell, or it takes no messages |
 | 411 | no Content-Length |
 | 413 | over a limit |
-| 429 | four pieces are being received already: send again |
+| 429 | four pieces are being received already, or the phone has 4 shares open: send again |
 | 500 | the box could not write: send again |
 | 503 | the chat is busy or the box is stopping: send again |
 | 507 | the box's disk is short |
