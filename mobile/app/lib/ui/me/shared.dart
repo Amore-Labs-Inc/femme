@@ -4,7 +4,7 @@ library;
 import 'package:flutter/cupertino.dart';
 
 import '../../state/share_in.dart';
-import '../chat/look.dart' show badText;
+import '../chat/look.dart' show badText, toast;
 import '../desk.dart';
 import '../femme.dart';
 import '../theme.dart';
@@ -136,7 +136,11 @@ class _SharedPageState extends State<SharedPage> {
     if (!_again.add(s.id)) return;
     setState(() {});
     try {
-      await widget.share.retry(s.id);
+      final did = await widget.share.retry(s.id);
+      final now = widget.share.rows.where((r) => r.id == s.id).firstOrNull;
+      if (!did && mounted && now != null && _isStuck(now)) {
+        toast(context, 'It cannot be sent again from here: share it once more');
+      }
     } on Object catch (e) {
       if (mounted) await showProblem(context, 'Not sent', e);
     } finally {

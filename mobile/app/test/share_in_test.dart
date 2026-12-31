@@ -20,11 +20,13 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel('femme/share');
   final calls = <(String, Object?)>[];
+  var again = true;
   late Directory dir;
   String? folder;
 
   setUp(() {
     calls.clear();
+    again = true;
     dir = Directory.systemTemp.createTempSync('share_in');
     folder = dir.path;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -32,7 +34,7 @@ void main() {
           calls.add((call.method, call.arguments));
           return switch (call.method) {
             'folder' => folder,
-            'retry' => true,
+            'retry' => again,
             _ => null,
           };
         });
@@ -166,6 +168,31 @@ void main() {
     );
   });
 
+  testWidgets('the page is left: what is on its way is still asked after', (
+    t,
+  ) async {
+    Future<void> read() async {
+      for (var i = 0; i < 12; i++) {
+        await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await t.pump();
+      }
+    }
+
+    put('01A', {'state': 'sending', 'have': 1});
+    final share = ShareIn();
+    addTearDown(share.dispose);
+    share.watch(true);
+    await read();
+    share.watch(false);
+    await read();
+    put('01A', {'state': 'sent', 'have': 4});
+    await t.pump(const Duration(seconds: 5));
+    await read();
+    expect(share.rows.single.state, ShareState.sent);
+  });
+
   testWidgets('the list: again, off the list', (t) async {
     final m = made(quiet: true);
     final share = ShareIn();
@@ -208,6 +235,17 @@ void main() {
     });
     await t.pump();
     expect(calls.singleWhere((c) => c.$1 == 'retry').$2, {'id': '01A'});
+    // the phone has nothing left of it: it says so instead of doing nothing
+    expect(find.textContaining('share it once more'), findsNothing);
+    again = false;
+    await t.runAsync(() async {
+      await t.tap(find.byKey(const ValueKey('again-01A')));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await t.pump();
+    expect(find.textContaining('share it once more'), findsOne);
+    await t.pump(const Duration(seconds: 5));
+    await t.pumpAndSettle();
     // one that did not arrive asks first
     await t.tap(find.byKey(const ValueKey('off-01B')));
     await t.pumpAndSettle();

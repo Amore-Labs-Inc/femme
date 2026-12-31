@@ -245,7 +245,8 @@ class ShareIn extends ChangeNotifier {
     _tick = on
         ? Timer.periodic(const Duration(seconds: 2), (_) => look())
         : null;
-    if (on) look();
+    // off the page too: what is still on its way is then asked after less often (_show)
+    look();
   }
 
   /// Sends again what the box does not have yet. False: there was nothing left to send.
