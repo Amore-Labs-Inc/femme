@@ -399,6 +399,8 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
     private var narrowHere = false
     /// Set before the session is invalidated: a task made after that would be a crash.
     private var closed = false
+    /// 'dead' was called already (once per uploader).
+    private var deadTold = false
     /// Called when iOS ends this process's session because another process holds the same
     /// identifier (-996, the sheet's process still alive): the app throws this uploader away and
     /// looks again a little later.
@@ -607,6 +609,8 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         if (error as NSError?)?.domain == NSURLErrorDomain,
             failure == NSURLErrorBackgroundSessionInUseByAnotherProcess
         {
+            // iOS may end only the tasks and not the session: the same as a session held elsewhere
+            heldElsewhere()
             return
         }
         // one task dropped while the session lives on (-997): not a try; the piece goes again
@@ -637,11 +641,22 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         guard (error as NSError?)?.domain == NSURLErrorDomain,
             code == NSURLErrorBackgroundSessionInUseByAnotherProcess
         else { return }
+        heldElsewhere()
+    }
+
+    /// Another process holds this share's session (-996, of the session or of a task): this
+    /// uploader is done for; the app hears it once through `dead` and looks again later.
+    private func heldElsewhere() {
         lock.lock()
         closed = true
-        let tell = dead
+        let first = !deadTold
+        let tell = first ? dead : nil
+        deadTold = true
+        // iOS may have ended only the tasks: end this session too (letting the rest finish, not
+        // cancelling), so the next uploader is the only session of that identifier here
+        if first { session?.finishTasksAndInvalidate() }
         lock.unlock()
-        NSLog("femme share: a share's session is held elsewhere (%ld), looking again later", code ?? 0)
+        NSLog("femme share: a share's session is held elsewhere, looking again later")
         tell?()
     }
 
@@ -659,11 +674,18 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         guard writes else {
             // the sheet's process: remembers what the box has and puts up the next, writes nothing
             guard code == 200, ok else {
-                // cut, busy or the box's own trouble: the same piece again in 30 s, so it is in
-                // flight when the sheet is gone and the app hears its answer (401, 403, 413:
-                // the app finds out at its next look)
-                // through pump, so the window and 'narrow' hold for it too; after a cut one at a
-                // time here as well
+                // refused (not paired, chat closed, too big, box too old): put nothing more up and
+                // let go of the session, so the app can ask and hear the reason itself
+                if [401, 403, 404, 413, 415].contains(code) {
+                    lock.lock()
+                    overHere = true
+                    lock.unlock()
+                    pump()
+                    return
+                }
+                // cut, busy or the box's own trouble: the same piece again in 30 s, through pump,
+                // so the window and 'narrow' hold for it too (after a cut one at a time here as
+                // well) and it is in flight when the sheet is gone and the app hears its answer
                 if [0, 408, 502].contains(code) {
                     lock.lock()
                     narrowHere = true

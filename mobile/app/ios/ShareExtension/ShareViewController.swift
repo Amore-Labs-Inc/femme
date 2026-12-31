@@ -3,6 +3,7 @@
 // pieces in the App Group and hands them to a background upload; the sheet closes at once and iOS
 // carries the upload on, also with FEMME closed (ShareCore.swift).
 
+import QuickLookThumbnailing
 import UIKit
 import UniformTypeIdentifiers
 
@@ -220,20 +221,35 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
             let thumb = UIImage(contentsOfFile: dest.path)?.preparingThumbnail(of: CGSize(width: 112, height: 112))
             DispatchQueue.main.async {
                 self.files.append(ShareCore.FileIn(url: dest, name: name, size: size))
-                if let thumb, self.thumbs.arrangedSubviews.count < 7 {
-                    let v = UIImageView(image: thumb)
-                    v.contentMode = .scaleAspectFill
-                    v.clipsToBounds = true
-                    v.layer.cornerRadius = 6
-                    v.widthAnchor.constraint(equalToConstant: 56).isActive = true
-                    v.heightAnchor.constraint(equalToConstant: 56).isActive = true
-                    self.thumbs.insertArrangedSubview(v, at: self.thumbs.arrangedSubviews.count - 1)
+                if let thumb { self.addThumb(thumb) }
+            }
+            if thumb == nil, UTType(filenameExtension: dest.pathExtension)?.conforms(to: .movie) == true {
+                // a video: its picture comes from Quick Look, a little later
+                let ask = QLThumbnailGenerator.Request(
+                    fileAt: dest, size: CGSize(width: 56, height: 56),
+                    scale: 3, representationTypes: .thumbnail)
+                QLThumbnailGenerator.shared.generateBestRepresentation(for: ask) { rep, _ in
+                    guard let image = rep?.uiImage else { return }
+                    DispatchQueue.main.async { self.addThumb(image) }
                 }
             }
         } catch {
             NSLog("femme share: an attachment could not be read")
             couldNotRead()
         }
+    }
+
+    /// One square picture in the row, at most 6 (the spacer stays last).
+    private func addThumb(_ image: UIImage) {
+        guard thumbs.arrangedSubviews.count < 7 else { return }
+        let v = UIImageView(image: image)
+        v.contentMode = .scaleAspectFill
+        v.clipsToBounds = true
+        v.layer.cornerRadius = 6
+        v.widthAnchor.constraint(equalToConstant: 56).isActive = true
+        v.heightAnchor.constraint(equalToConstant: 56).isActive = true
+        thumbs.insertArrangedSubview(v, at: thumbs.arrangedSubviews.count - 1)
+        thumbs.isHidden = false
     }
 
     private func couldNotRead() {

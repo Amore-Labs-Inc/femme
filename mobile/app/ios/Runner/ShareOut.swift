@@ -19,6 +19,8 @@ enum ShareOut {
     private static var held: [String: Int] = [:]
     /// One pending look for all held shares: each look goes over every share.
     private static var lookPending = false
+    /// The look every 30 s while FEMME is in front and a share is 'sending' is planned.
+    private static var ticking = false
 
     static func register(with messenger: FlutterBinaryMessenger) {
         let channel = FlutterMethodChannel(name: "femme/share", binaryMessenger: messenger)
@@ -51,6 +53,34 @@ enum ShareOut {
             held.removeAll()
             lock.unlock()
             DispatchQueue.global(qos: .utility).async { resume() }
+            tick()
+        }
+        tick()
+    }
+
+    /// While FEMME is in front and any share is 'sending': a look every 30 s, whatever keeps it
+    /// there (an answer only the sheet's process heard, a session it still holds, a lost wake-up).
+    /// One timer for all shares; it stops when FEMME leaves the front or nothing is 'sending', and
+    /// starts again when FEMME comes to the front.
+    private static func tick() {
+        lock.lock()
+        let already = ticking
+        ticking = true
+        lock.unlock()
+        guard !already else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
+            let front = UIApplication.shared.applicationState == .active
+            DispatchQueue.global(qos: .utility).async {
+                let sending = front && ShareCore.allIds().contains {
+                    ShareCore.readStatus($0)?.state == "sending"
+                }
+                lock.lock()
+                ticking = false
+                lock.unlock()
+                guard sending else { return }
+                resume()
+                tick()
+            }
         }
     }
 
