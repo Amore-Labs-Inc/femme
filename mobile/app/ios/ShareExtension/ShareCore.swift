@@ -24,9 +24,23 @@ enum ShareCore {
     /// Counted from `created`, which no retry moves, and well under the 30 days the box remembers
     /// a delivered id: a share can never reach the chat twice.
     static let keepTrying: TimeInterval = 14 * 24 * 3600
-    /// Pieces of one share in flight at once: as many as the box takes (its AT_ONCE); more
-    /// would share the line, each with the box's 5 minutes for a body, and be answered 429.
-    static let window = 4
+    /// What one share has in flight at once, in bytes and pieces: under what the box takes per
+    /// phone (its DEVICE_BYTES 80 MiB, DEVICE_PIECES 48). Ten photos go in one go, also with the
+    /// app closed; a big video goes 64 MiB at a time (iOS wakes the app for the next when all
+    /// in flight have ended). More at once would share the line, each with the box's 5 minutes
+    /// for a body.
+    static let windowBytes: Int64 = 64 << 20
+    static let windowPieces = 40
+    /// Connections to the box per share.
+    static let connections = 4
+
+    /// A measuring switch (zmv3bj): with the file `<group>/share/probe-all-at-once` there, a
+    /// share hands over ALL its pieces at once over 2 connections, to see how many bodies iOS
+    /// really sends at the same time. For trials only; nothing makes the file.
+    static var allAtOnce: Bool {
+        guard let f = folder()?.appendingPathComponent("probe-all-at-once") else { return false }
+        return FileManager.default.fileExists(atPath: f.path)
+    }
     /// The background sessions' identifiers start with this; the rest is the share's id.
     static let sessionPrefix = "org.exposureai.femmeMobile.share."
 
@@ -329,8 +343,9 @@ enum ShareCore {
 /// iOS carries it on after the sheet closes and wakes the app (not the extension) with its ends,
 /// where the app's native part makes a `ShareUploader` with the same identifier to hear them.
 ///
-/// At most `ShareCore.window` pieces are in flight; each answer the app hears puts the next ones
-/// up (iOS may hold back pieces queued while the app is in the background until it sees fit).
+/// At most `ShareCore.windowBytes` and `windowPieces` are in flight; each answer the app hears
+/// puts the next ones up (iOS may hold back pieces queued while the app is in the background
+/// until it sees fit).
 /// A piece's file stays until the box says `done`, so whatever the box lost can go again. When
 /// nothing is in flight and nothing is left to send without `done`, the share is `failed`.
 final class ShareUploader: NSObject, URLSessionDataDelegate {
@@ -342,6 +357,12 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
     private var answers: [Int: Data] = [:]
     /// Pieces this process queued whose answers it has not heard yet.
     private var queued: Set<Int> = []
+    /// What the sheet's process heard the box has, without writing it: so the sheet can put up
+    /// the next pieces itself while it lives (iOS wakes the app only for what it hears).
+    private var heardHere: Set<Int> = []
+    private var overHere = false
+    /// Set before the session is invalidated: a task made after that would be a crash.
+    private var closed = false
     private let lock = NSLock()
     /// One pump at a time, so two answers at once do not both fill the same room.
     private let pumpLock = NSLock()
@@ -359,7 +380,7 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         config.sharedContainerIdentifier = ShareCore.group
         config.sessionSendsLaunchEvents = true
         config.isDiscretionary = false
-        config.httpMaximumConnectionsPerHost = ShareCore.window
+        config.httpMaximumConnectionsPerHost = ShareCore.allAtOnce ? 2 : ShareCore.connections
         config.timeoutIntervalForResource = ShareCore.pieceTimeout
         session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
     }
@@ -395,13 +416,40 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
             }
             self.lock.lock()
             let busy = carried.union(self.queued)
+            let heard = self.heardHere
+            let over = self.overHere
             self.lock.unlock()
-            let skip = busy.union(s.acked ?? []).union(s.held ?? [])
+            if over {
+                done?(!busy.isEmpty)
+                return
+            }
+            let skip = busy.union(s.acked ?? []).union(s.held ?? []).union(heard)
             let left = ShareCore.pieceFiles(self.id).filter { !skip.contains($0.key) }
                 .sorted { $0.key < $1.key }
+            // what is in flight, in bytes (pieces queued by another process count as whole)
+            let files = ShareCore.pieceFiles(self.id)
+            func size(_ url: URL?) -> Int64 {
+                guard let url, let s = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                else { return Int64(ShareCore.pieceMax) }
+                return Int64(s)
+            }
+            var bytes = busy.reduce(Int64(0)) { $0 + size(files[$1]) }
+            var count = busy.count
+            let all = ShareCore.allAtOnce
             var put = 0
-            for (k, file) in left.prefix(max(0, ShareCore.window - busy.count)) {
-                if self.upload(k, file) { put += 1 }
+            for (k, file) in left {
+                let n = size(file)
+                // the first always goes when nothing is in flight
+                if !all && count > 0
+                    && (bytes + n > ShareCore.windowBytes || count + 1 > ShareCore.windowPieces)
+                {
+                    break
+                }
+                if self.upload(k, file) {
+                    put += 1
+                    bytes += n
+                    count += 1
+                }
             }
             if busy.isEmpty && put == 0 && self.writes { self.settle() }
             done?(put > 0 || !busy.isEmpty)
@@ -416,9 +464,20 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         return sem.wait(timeout: .now() + 20) == .success && ok
     }
 
+    /// Cancels everything and ends the session for good.
+    func close() {
+        lock.lock()
+        closed = true
+        lock.unlock()
+        session.invalidateAndCancel()
+    }
+
     @discardableResult
     private func upload(_ k: Int, _ file: URL, after delay: TimeInterval = 0) -> Bool {
-        guard let status = ShareCore.readStatus(id), let token = ShareCore.token(),
+        lock.lock()
+        let isClosed = closed
+        lock.unlock()
+        guard !isClosed, let status = ShareCore.readStatus(id), let token = ShareCore.token(),
             let url = URL(string: status.base + "/api/share")
         else { return false }
         var req = URLRequest(url: url)
@@ -469,14 +528,34 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         heard(k: k, code: error == nil ? code : 0, json: json)
     }
 
+    /// iOS has handed over every event: the next pieces go up first, then iOS hears we are done
+    /// (it may put the app to sleep right after).
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
-        DispatchQueue.main.async { self.finished?(); self.finished = nil }
+        pump { _ in
+            DispatchQueue.main.async { self.finished?(); self.finished = nil }
+        }
     }
 
     /// What one piece's answer means for the share.
     private func heard(k: Int, code: Int, json: [String: Any]) {
-        guard writes else { return }
         let ok = json["ok"] as? Bool == true
+        guard writes else {
+            // the sheet's process: remembers what the box has and puts up the next, writes nothing
+            guard code == 200, ok else { return }
+            lock.lock()
+            if json["done"] as? Bool == true {
+                overHere = true
+            } else if let missing = json["missing"] as? [Int],
+                let pieces = ShareCore.readStatus(id)?.pieces
+            {
+                heardHere = Set(0..<pieces).subtracting(missing)
+            } else {
+                heardHere.insert(k)
+            }
+            lock.unlock()
+            pump()
+            return
+        }
         var wait: TimeInterval = 0
         var stop = false
         let isDone = code == 200 && ok && json["done"] as? Bool == true

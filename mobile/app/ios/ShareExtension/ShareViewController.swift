@@ -305,10 +305,11 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
             try? FileManager.default.removeItem(at: dir)
             return false
         }
-        // the first window; the app puts up the rest as the box answers
+        // the first 64 MiB; while the sheet's process lives it puts up the next as the box
+        // answers, then the app does. The session is not invalidated: a task made on an
+        // invalidated session is a crash, and the session keeps its delegate alive.
         let up = ShareUploader(id: id, writes: false)
         let queued = up.pumpNow()
-        up.session.finishTasksAndInvalidate()
         if !queued {
             // nothing went: no folder left 'sending' that the app would send later too
             try? FileManager.default.removeItem(at: dir)

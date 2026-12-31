@@ -70,8 +70,9 @@ sharing" and offers only Cancel.
 - A share folder without status.json is a sheet that ended while cutting pieces: skip it; the
   native side removes it after an hour.
 - At every start of the app, and each time it comes to the front, the native side looks at each
-  `sending` share: what the box does not have and iOS does not carry goes again (at most 4 pieces
-  of a share in flight at once, as many as the box takes), else the share becomes `failed`. A share the sheet saw arrive
+  `sending` share: what the box does not have and iOS does not carry goes again (at most 64 MiB and
+  40 pieces of a share in flight at once, under the box's 80 MiB / 48 per phone: ten photos go in
+  one go, a big video 64 MiB at a time), else the share becomes `failed`. A share the sheet saw arrive
   (its process heard the box's last answer and may not write) goes once more and comes back
   `done` (`dup`). `sending` and `failed` shares older than 14 days from `created` are `expired`.
 
@@ -91,7 +92,9 @@ sharing" and offers only Cancel.
 The channel's `retry(id)` sends again, through the same background session and the same route,
 every piece the box does not have yet, under the same id. The box remembers a delivered id for 30
 days, and the phone sends a share only within 14 days of `created`: a share that did arrive answers
-`done` (`dup`) and is never delivered twice. A 429 (the box busy) is not a try: the piece waits
+`done` (`dup`) and is never delivered twice. For trials only: with a file `share/probe-all-at-once` in the
+group folder, a share hands over all its pieces at once over 2 connections (nothing in the app
+makes that file). A 429 (the box busy) is not a try: the piece waits
 30 s, then twice as long each time, up to 15 minutes. Not through BlobPut + Prompt: a
 share may be up to 1 GiB, and a BlobPut is at most 64 MiB, held in memory several times over; and
 the box would not know the two were one share.
