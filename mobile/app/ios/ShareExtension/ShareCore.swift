@@ -24,23 +24,15 @@ enum ShareCore {
     /// Counted from `created`, which no retry moves, and well under the 30 days the box remembers
     /// a delivered id: a share can never reach the chat twice.
     static let keepTrying: TimeInterval = 14 * 24 * 3600
-    /// What one share has in flight at once, in bytes and pieces: under what the box takes per
-    /// phone (its DEVICE_BYTES 80 MiB, DEVICE_PIECES 48). Ten photos go in one go, also with the
-    /// app closed; a big video goes 64 MiB at a time (iOS wakes the app for the next when all
+    /// What one share has in flight at once, in bytes, each piece counted at least `minCost`:
+    /// half of the 64 MiB the whole box receives at once. A share of photos goes in one go, also
+    /// with the app closed; a big video 32 MB at a time (iOS wakes the app for the next when all
     /// in flight have ended). More at once would share the line, each with the box's 5 minutes
     /// for a body.
-    static let windowBytes: Int64 = 64 << 20
-    static let windowPieces = 40
+    static let windowBytes: Int64 = 32 << 20
+    static let minCost: Int64 = 1 << 20
     /// Connections to the box per share.
     static let connections = 4
-
-    /// A measuring switch (zmv3bj): with the file `<group>/share/probe-all-at-once` there, a
-    /// share hands over ALL its pieces at once over 2 connections, to see how many bodies iOS
-    /// really sends at the same time. For trials only; nothing makes the file.
-    static var allAtOnce: Bool {
-        guard let f = folder()?.appendingPathComponent("probe-all-at-once") else { return false }
-        return FileManager.default.fileExists(atPath: f.path)
-    }
     /// The background sessions' identifiers start with this; the rest is the share's id.
     static let sessionPrefix = "org.exposureai.femmeMobile.share."
 
@@ -131,6 +123,8 @@ enum ShareCore {
         var held: [Int]?
         /// 429s per piece number: the box was busy; they wait longer each time and are not tries.
         var waits: [String: Int]?
+        /// A piece was cut off (no answer, 408, 502): from then on one piece at a time.
+        var narrow: Bool?
     }
 
     private static let statusLock = NSLock()
@@ -343,8 +337,8 @@ enum ShareCore {
 /// iOS carries it on after the sheet closes and wakes the app (not the extension) with its ends,
 /// where the app's native part makes a `ShareUploader` with the same identifier to hear them.
 ///
-/// At most `ShareCore.windowBytes` and `windowPieces` are in flight; each answer the app hears
-/// puts the next ones up (iOS may hold back pieces queued while the app is in the background
+/// At most `ShareCore.windowBytes` are in flight (one piece after a cut); each answer the app
+/// hears puts the next ones up (iOS may hold back pieces queued while the app is in the background
 /// until it sees fit).
 /// A piece's file stays until the box says `done`, so whatever the box lost can go again. When
 /// nothing is in flight and nothing is left to send without `done`, the share is `failed`.
@@ -380,7 +374,7 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         config.sharedContainerIdentifier = ShareCore.group
         config.sessionSendsLaunchEvents = true
         config.isDiscretionary = false
-        config.httpMaximumConnectionsPerHost = ShareCore.allAtOnce ? 2 : ShareCore.connections
+        config.httpMaximumConnectionsPerHost = ShareCore.connections
         config.timeoutIntervalForResource = ShareCore.pieceTimeout
         session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
     }
@@ -431,18 +425,17 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
             func size(_ url: URL?) -> Int64 {
                 guard let url, let s = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
                 else { return Int64(ShareCore.pieceMax) }
-                return Int64(s)
+                return max(Int64(s), ShareCore.minCost)
             }
             var bytes = busy.reduce(Int64(0)) { $0 + size(files[$1]) }
             var count = busy.count
-            let all = ShareCore.allAtOnce
+            // after a cut piece, one piece at a time
+            let narrow = s.narrow ?? false
             var put = 0
             for (k, file) in left {
                 let n = size(file)
                 // the first always goes when nothing is in flight
-                if !all && count > 0
-                    && (bytes + n > ShareCore.windowBytes || count + 1 > ShareCore.windowPieces)
-                {
+                if count > 0 && (narrow || bytes + n > ShareCore.windowBytes) {
                     break
                 }
                 if self.upload(k, file) {
@@ -467,29 +460,28 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
     /// Cancels everything and ends the session for good.
     func close() {
         lock.lock()
+        defer { lock.unlock() }
         closed = true
-        lock.unlock()
         session.invalidateAndCancel()
     }
 
     @discardableResult
     private func upload(_ k: Int, _ file: URL, after delay: TimeInterval = 0) -> Bool {
-        lock.lock()
-        let isClosed = closed
-        lock.unlock()
-        guard !isClosed, let status = ShareCore.readStatus(id), let token = ShareCore.token(),
+        guard let status = ShareCore.readStatus(id), let token = ShareCore.token(),
             let url = URL(string: status.base + "/api/share")
         else { return false }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        // made under the same lock close() invalidates under: never a task on an ended session
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed else { return false }
         let task = session.uploadTask(with: req, fromFile: file)
         task.taskDescription = "\(k)"
         if delay > 0 { task.earliestBeginDate = Date().addingTimeInterval(delay) }
-        lock.lock()
         queued.insert(k)
-        lock.unlock()
         task.resume()
         return true
     }
@@ -541,7 +533,17 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         let ok = json["ok"] as? Bool == true
         guard writes else {
             // the sheet's process: remembers what the box has and puts up the next, writes nothing
-            guard code == 200, ok else { return }
+            guard code == 200, ok else {
+                // cut, busy or the box's own trouble: the same piece again in 30 s, so it is in
+                // flight when the sheet is gone and the app hears its answer (401, 403, 413:
+                // the app finds out at its next look)
+                if [0, 408, 429].contains(code) || code >= 500,
+                    let file = ShareCore.pieceFiles(id)[k]
+                {
+                    upload(k, file, after: 30)
+                }
+                return
+            }
             lock.lock()
             if json["done"] as? Bool == true {
                 overHere = true
@@ -571,6 +573,7 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
                 s.state = "sent"
                 s.have = s.pieces
                 s.error = nil
+                s.narrow = nil
             case 200 where ok:
                 var acked = Set(s.acked ?? []).union([k])
                 if let missing = json["missing"] as? [Int] {
@@ -589,8 +592,14 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
                 s.state = "failed"; s.error = "box too old"; stop = true
             case 507:
                 s.state = "failed"; s.error = "box disk full"; stop = true
-            case 0:
-                hold("no connection")
+            case 0, 408, 502:
+                // cut off on the way: a try, and from now on one piece at a time
+                s.narrow = true
+                var tries = s.tries ?? [:]
+                let n = (tries["\(k)"] ?? 0) + 1
+                tries["\(k)"] = n
+                s.tries = tries
+                if n <= 5 { wait = 30 } else { hold("no connection") }
             case 429:
                 // the box is busy with other pieces: not a try; waits longer each time
                 var waits = s.waits ?? [:]

@@ -162,6 +162,7 @@ enum ShareOut {
             s.tries = nil
             s.held = nil
             s.waits = nil
+            s.narrow = nil
         }
         let up = uploader(id)
         up.session.getAllTasks { tasks in
