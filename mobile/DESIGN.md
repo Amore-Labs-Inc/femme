@@ -162,6 +162,14 @@ The page is like an assistant app's start: white (dark when the phone is), one t
     it is there again when the question is back after a break, and the row in the chat and the
     sheet show the same; it goes when the question is over;
   - peer messages as the `✉ from @name` card;
+  - a table's columns are as wide as their words need, no word is broken in the middle (a long
+    address or a piece of code may be), and the words stand at the top of their cells. One that is
+    wider than the phone scrolls sideways by itself: its edge fades, cuts into the next column, and
+    a line under it says how many columns there are. Of a long one the chat shows 30 rows and says
+    how many there are. While it is being written it only grows, a whole row at a time;
+  - a tap on a table opens it full screen, upright or sideways: the first row stays at the top, the
+    first column at the left where it is narrow enough, one finger moves it, two make it larger or
+    smaller, holding a word selects, "Copy" takes the whole table. X or a pull down closes it;
   - `Attached:` pictures 100 % wide, tap = lightbox; videos with ▶;
   - compaction fold row.
 - A `↓ new` pill when new items land while scrolled up. Never auto-scrolls while your finger is on it.

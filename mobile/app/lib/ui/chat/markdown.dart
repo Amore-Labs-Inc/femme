@@ -7,6 +7,8 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../table/data.dart';
+import '../table/in_chat.dart';
 import 'look.dart';
 
 /// Opens [href] outside the app; bare paths are ignored.
@@ -140,6 +142,29 @@ class _CodeBlock extends MarkdownElementBuilder {
   }
 }
 
+/// A table: [ChatTable].
+class _Table extends MarkdownElementBuilder {
+  _Table(this.look, {required this.isLive});
+  final TableLook look;
+  final bool isLive;
+
+  @override
+  bool isBlockElement() => true;
+
+  @override
+  Widget? visitElementAfterWithContext(
+    BuildContext context,
+    element,
+    TextStyle? preferredStyle,
+    TextStyle? parentStyle,
+  ) => ChatTable(
+    element.textContent,
+    look: look,
+    onLink: openLink,
+    isLive: isLive,
+  );
+}
+
 class Md extends StatelessWidget {
   const Md(this.text, {super.key, this.size = 16, this.streaming = false});
   final String text;
@@ -182,28 +207,31 @@ class Md extends StatelessWidget {
       h4: body.copyWith(fontWeight: FontWeight.w700),
       h5: body.copyWith(fontWeight: FontWeight.w700),
       h6: body.copyWith(fontWeight: FontWeight.w700),
-      tableBody: body.copyWith(fontSize: size - 2),
-      tableHead: body.copyWith(fontSize: size - 2, fontWeight: FontWeight.w700),
-      // a quiet table: a thin line between rows, no frame, no stripes, a head that starts at
-      // the left like its column (a column the text itself sets right stays right)
-      tableHeadAlign: TextAlign.left,
-      tableCellsDecoration: const BoxDecoration(),
-      tableBorder: TableBorder(
-        horizontalInside: BorderSide(
-          color: separator(context),
-          width: hairline(context),
-        ),
-      ),
       horizontalRuleDecoration: BoxDecoration(
         border: Border(
           top: BorderSide(color: separator(context), width: hairline(context)),
         ),
       ),
     );
+    final cell = body.copyWith(fontSize: size - 2);
+    final table = TableLook(
+      cell: cell,
+      head: cell.copyWith(fontWeight: FontWeight.w700),
+      code: mono(context, size: 12).copyWith(backgroundColor: fill(context)),
+      link: TextStyle(
+        color: linkText(context),
+        decoration: TextDecoration.underline,
+      ),
+      scaler: MediaQuery.textScalerOf(context),
+    );
     return MarkdownBody(
       data: streaming ? closeOpen(text) : text,
       styleSheet: sheet,
-      builders: {'pre': _CodeBlock()},
+      blockSyntaxes: const [TableBlock()],
+      builders: {
+        'pre': _CodeBlock(),
+        TableBlock.tag: _Table(table, isLive: streaming),
+      },
       onTapLink: (_, href, _) => openLink(href),
       softLineBreak: true,
     );
