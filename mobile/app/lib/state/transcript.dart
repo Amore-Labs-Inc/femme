@@ -1,6 +1,5 @@
-import 'dart:convert';
-
 import '../net/models.dart';
+import 'live_text.dart';
 
 /// One session's transcript as the store holds it: items by id, the rev cursor, streaming text
 /// buffers and the paging state.
@@ -23,10 +22,9 @@ class Transcript {
   bool olderUnknown = true;
   bool loadingOlder = false;
 
-  /// Streaming text per in-progress item id, as UTF-8 bytes: `Delta.offset` counts bytes of
-  /// the daemon's accumulated text (headless.rs: `acc.len()`), and its decoded text.
-  final _deltas = <String, List<int>>{};
-  final _deltaText = <String, String>{};
+  /// The text of the items being written, by item id: `Delta.offset` counts UTF-8 bytes of the
+  /// daemon's accumulated text (headless.rs: `acc.len()`).
+  final _live = <String, LiveText>{};
 
   List<Item>? _sorted;
 
@@ -40,63 +38,52 @@ class Transcript {
   int? get oldestSeq => byId.isEmpty ? null : sorted.first.seq;
   int get newestSeq => byId.isEmpty ? 0 : sorted.last.seq;
 
-  /// Stores [item] unless a copy with a higher rev is already held. A newer row replaces the
-  /// item's streaming buffer: its text is authoritative from here on.
+  /// Stores [item] unless a copy with a higher rev is already held. The row of a finished item has
+  /// all of its text; the row of one still being written says how it begins, and may well be
+  /// behind: the first piece can be here before the row that opens the item.
   bool put(Item item) {
     final old = byId[item.itemId];
     if (old != null && old.rev > item.rev) return false;
     byId[item.itemId] = item;
-    _deltas.remove(item.itemId);
-    _deltaText.remove(item.itemId);
+    if (item.status != ItemStatus.inProgress ||
+        !(_live[item.itemId]?.beginsWith(_begin(item)) ?? true)) {
+      _live.remove(item.itemId);
+    }
     _sorted = null;
     return true;
   }
 
+  /// The body's text, not the preview: offsets count from the start of the full text.
+  static String _begin(Item? item) => item?.bodyJson?['text'] as String? ?? '';
+
   bool remove(String itemId) {
-    _deltas.remove(itemId);
-    _deltaText.remove(itemId);
+    _live.remove(itemId);
     _sorted = null;
     return byId.remove(itemId) != null;
   }
 
   void clear() {
     byId.clear();
-    _deltas.clear();
-    _deltaText.clear();
+    _live.clear();
     _sorted = null;
     rev = null;
     nextBefore = null;
     olderUnknown = true;
   }
 
-  /// Applies a `Delta`: [offset] is the UTF-8 byte offset the daemon appended at. A resent
-  /// delta (offset inside the buffer) cuts the buffer back first; one past its end (a gap) is
-  /// dropped and the item's next row fills it in; one inside a character is ignored. One that
-  /// comes after the row said the item is done is late: the row has all of the text, and nothing
-  /// would close the buffer again. Returns whether the text changed.
+  /// Applies a `Delta`: [offset] is the UTF-8 byte offset the daemon appended at. One past what is
+  /// held shows after a `…`: the daemon does not send again what was missed. One that comes after
+  /// the row said the item is done is late: the row has all of the text, and nothing would close
+  /// it again. Returns whether the text changed.
   bool applyDelta(String itemId, int offset, String text) {
-    final status = byId[itemId]?.status;
-    if (status != null && status != ItemStatus.inProgress) return false;
-    var buf = _deltas[itemId];
-    if (buf == null) {
-      // The body's text, not the preview: offsets count from the start of the full text.
-      final seed = byId[itemId]?.bodyJson?['text'] as String? ?? '';
-      buf = utf8.encode(seed).toList();
-    }
-    if (offset > buf.length) return false;
-    if (offset < buf.length) {
-      // a continuation byte at the cut: the offset is inside a character
-      if (buf[offset] & 0xC0 == 0x80) return false;
-      buf.length = offset;
-    }
-    buf.addAll(utf8.encode(text));
-    _deltas[itemId] = buf;
-    _deltaText[itemId] = utf8.decode(buf, allowMalformed: true);
-    return true;
+    final item = byId[itemId];
+    if (item != null && item.status != ItemStatus.inProgress) return false;
+    final live = _live[itemId] ??= LiveText()..beginsWith(_begin(item));
+    return live.add(offset, text);
   }
 
-  /// The text to show for [item]: its streaming buffer while one is open, else its body's text.
-  String textOf(Item item) => _deltaText[item.itemId] ?? item.text;
+  /// The text to show for [item]: what is there of it while it is written, else its body's text.
+  String textOf(Item item) => _live[item.itemId]?.text ?? item.text;
 
-  bool streaming(String itemId) => _deltas.containsKey(itemId);
+  bool streaming(String itemId) => _live.containsKey(itemId);
 }

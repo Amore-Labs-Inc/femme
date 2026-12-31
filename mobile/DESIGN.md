@@ -199,6 +199,9 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   tasks, the permission mode (tap cycles).
 - Swipe from the right edge: Files. Swipe from the left edge: back to the list. Rotate: Terminal.
 
+An answer shows as it is written. What came while the phone was away is not sent again: the text goes
+on after a `…` in its place, and the finished answer then stands there whole.
+
 **Photos** (`+`, here and on the home): the newest photos and videos come up from below in the place
 of the keyboard, three across, with the chat and the message box still in view over them. A tap puts
 one into the message and numbers it, a second tap takes it out. It goes up about a second after the

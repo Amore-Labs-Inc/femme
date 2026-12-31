@@ -214,7 +214,32 @@ void main() {
     expect(store.streaming(item), isFalse);
   });
 
-  test('Delta: append at offset, resend cuts back, gap dropped, row replaces buffer', () {
+  test('Delta: the first piece can be here before the row that opens it', () {
+    store.subscribe(sid);
+    void row(int rev, String status, String body) => store.apply(
+      msg(
+        changes(
+          {'Session': sid},
+          rev,
+          [itemRow(id: 'm', seq: 1, rev: rev, status: status, body: body)],
+        ),
+      ),
+    );
+    store.apply(const Delta(sid, 'm', 0, 'Here '));
+    row(5, 'InProgress', '{"text":""}');
+    Item item() => store.items(sid).single;
+    store.apply(const Delta(sid, 'm', 5, 'is '));
+    store.apply(const Delta(sid, 'm', 8, 'the table'));
+    expect(store.textOf(item()), 'Here is the table');
+    // a row that knows other words has the say
+    row(6, 'InProgress', '{"text":"Hello"}');
+    expect(store.textOf(item()), 'Hello');
+    row(7, 'Completed', '{"text":"Here is the table."}');
+    expect(store.textOf(item()), 'Here is the table.');
+    expect(store.streaming(item()), isFalse);
+  });
+
+  test('Delta: append at offset, a repeat changes nothing, a gap shows, the row replaces it', () {
     store.subscribe(sid);
     store.apply(
       msg(
@@ -241,12 +266,13 @@ void main() {
     // Offsets count UTF-8 bytes: "Hello wörld" is 12 (ö is two).
     store.apply(const Delta(sid, 'm', 12, '!'));
     expect(store.textOf(item()), 'Hello wörld!');
-    // A resend from an earlier offset replaces the tail.
-    store.apply(const Delta(sid, 'm', 5, ', you'));
-    expect(store.textOf(item()), 'Hello, you');
-    // A gap is ignored.
+    // One that comes twice, whole or in part.
+    store.apply(const Delta(sid, 'm', 5, ' wörld'));
+    store.apply(const Delta(sid, 'm', 12, '! So'));
+    expect(store.textOf(item()), 'Hello wörld! So');
+    // What was missed is not sent again: it goes on after a mark.
     store.apply(const Delta(sid, 'm', 99, 'x'));
-    expect(store.textOf(item()), 'Hello, you');
+    expect(store.textOf(item()), 'Hello wörld! So…x');
     expect(store.streaming(item()), isTrue);
     // The completed row wins.
     store.apply(
