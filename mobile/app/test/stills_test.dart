@@ -14,6 +14,7 @@ import 'package:femme_mobile/state/chat.dart';
 import 'package:femme_mobile/state/files.dart';
 import 'package:femme_mobile/state/notes/notes.dart';
 import 'package:femme_mobile/state/prefs.dart';
+import 'package:femme_mobile/state/share_in.dart';
 import 'package:femme_mobile/ui/app.dart';
 import 'package:femme_mobile/ui/chat/transcript.dart';
 import 'package:femme_mobile/ui/femme.dart';
@@ -94,6 +95,7 @@ void main() {
     double? text,
     double keyboard = 0,
     Notes? notes,
+    ShareIn? share,
   }) async {
     final brightness = _dark ? Brightness.dark : Brightness.light;
     size ??= Size(_wide ?? 393, 852);
@@ -131,6 +133,7 @@ void main() {
                 prefs: prefs,
                 org: m.org,
                 notes: notes,
+                share: share,
                 child: CupertinoApp(
                   debugShowCheckedModeBanner: false,
                   theme: femmeTheme(brightness),
@@ -406,6 +409,66 @@ void main() {
         await t.pump(const Duration(milliseconds: 300));
       }
       await save(t, '$n-place-${place.toLowerCase()}');
+    });
+  }
+
+  // what was sent from other apps' share menus: the row under Me, and its page
+  for (final page in const [false, true]) {
+    testWidgets('11s shared ${page ? 'page' : 'row'}', skip: skip, (t) async {
+      final dir = Directory.systemTemp.createTempSync('stills_share');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      const channel = MethodChannel('femme/share');
+      final phone = t.binding.defaultBinaryMessenger;
+      phone.setMockMethodCallHandler(
+        channel,
+        (call) async => call.method == 'folder' ? dir.path : null,
+      );
+      addTearDown(() => phone.setMockMethodCallHandler(channel, null));
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      for (final (i, (target, files, state, have, error)) in const [
+        ('Desk', 3, 'sending', 5, null),
+        ('Harbour website', 1, 'failed', 2, 'no connection'),
+        ('Desk', 0, 'sent', 0, null),
+        ('Print the leaflets', 12, 'refused', 0, 'chat closed'),
+        ('Desk', 1, 'sent', 8, null),
+      ].indexed) {
+        File('${dir.path}/out/s$i/status.json')
+          ..createSync(recursive: true)
+          ..writeAsStringSync(
+            jsonEncode({
+              'v': 1,
+              'id': 's$i',
+              'created': now - 40 - i * i * 2400,
+              'sid': chatId(1),
+              'target': target,
+              'files': files,
+              'pieces': 8,
+              'have': have,
+              'state': state,
+              'error': error,
+            }),
+          );
+      }
+      final share = ShareIn();
+      addTearDown(share.dispose);
+      await t.runAsync(share.look);
+      await show(t, made(others: 3), share: share);
+      Future<void> settle() async {
+        for (var i = 0; i < 4; i++) {
+          await t.pump(const Duration(milliseconds: 300));
+        }
+      }
+
+      await t.tap(find.byKey(const ValueKey('place-Me')));
+      await settle();
+      final row = find.byKey(const ValueKey('me-shared'));
+      await t.ensureVisible(row);
+      await settle();
+      if (page) {
+        await t.tap(row);
+        await settle();
+      }
+      await save(t, page ? '11s2-shared-page' : '11s1-shared-row');
     });
   }
 
