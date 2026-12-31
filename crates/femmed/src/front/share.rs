@@ -326,6 +326,48 @@ fn open_of(root: &Path, device: DeviceId) -> usize {
         .count()
 }
 
+/// Ends a share under its own lock, by forget()'s rule.
+async fn forget_locked(shares: &Shares, root: &Path, device: DeviceId, id: OpId) {
+    let dir = root.join(format!("{device}-{id}"));
+    if !dir.exists() {
+        return;
+    }
+    let lock = shares.lock((device, id));
+    let held = lock.lock().await;
+    forget(&dir);
+    drop(held);
+    drop(lock);
+    shares.unlock((device, id));
+}
+
+/// At [`OPEN_MAX`]: ends the device's oldest share untouched for [`IDLE_SHARE`], if its lock is
+/// free (one being handed over is not idle). Whether a place was freed.
+fn free_place(shares: &Shares, root: &Path, device: DeviceId) -> bool {
+    let Some(old) = oldest_idle(root, device) else {
+        return false;
+    };
+    let id = old
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix(&format!("{device}-")))
+        .and_then(|n| n.parse::<OpId>().ok());
+    let Some(id) = id else {
+        return false;
+    };
+    let lock = shares.lock((device, id));
+    let freed = match lock.try_lock() {
+        Ok(_held) => {
+            forget(&old);
+            tracing::info!("share: an untouched share gave up its place");
+            true
+        }
+        Err(_) => false,
+    };
+    drop(lock);
+    shares.unlock((device, id));
+    freed
+}
+
 /// The device's open share untouched the longest, if that is longer than [`IDLE_SHARE`].
 fn oldest_idle(root: &Path, device: DeviceId) -> Option<PathBuf> {
     let prefix = format!("{device}-");
@@ -585,7 +627,7 @@ pub async fn receive(
         Ok(s) if s.closed.is_none() && s.agent != Agent::Shell => s,
         // A share to a chat that takes nothing will never be delivered: what it has here goes.
         Ok(_) => {
-            forget(&root.join(format!("{device}-{id}")));
+            forget_locked(&shares, &root, device, id).await;
             return refuse(
                 &mut body,
                 length,
@@ -595,7 +637,7 @@ pub async fn receive(
             .await;
         }
         Err(_) => {
-            forget(&root.join(format!("{device}-{id}")));
+            forget_locked(&shares, &root, device, id).await;
             return refuse(
                 &mut body,
                 length,
@@ -614,57 +656,52 @@ pub async fn receive(
     let key = (device, id);
     // The share's first piece opens it and fixes what it is; a piece that says otherwise is not of
     // it. A device has at most OPEN_MAX shares open.
-    {
+    // Decided under the opening lock, answered after it: a refusal reads the rest of its piece,
+    // which may take minutes on a slow line, and every piece waits for this lock.
+    let refused: Option<(StatusCode, &'static str)> = {
         let _opening = shares.opening.lock().await;
         let meta = dir.join(META);
         // A 'meta' of another length is one a crash cut short: taken as missing.
         match std::fs::read(&meta).ok().filter(|m| m.len() == 40) {
             Some(first) if first[..32] != bound[..] => {
-                return refuse(
-                    &mut body,
-                    length,
-                    StatusCode::BAD_REQUEST,
-                    "that id belongs to another share",
-                )
-                .await;
+                Some((StatusCode::BAD_REQUEST, "that id belongs to another share"))
             }
-            Some(_) => {}
+            Some(_) => None,
             None => {
                 // Words alone take no place. At the limit the device's oldest share untouched for
-                // IDLE_SHARE gives its place up; if it comes again, its pieces are sent anew.
-                if m.pieces > 0 && !dir.exists() && open_of(&root, device) >= OPEN_MAX {
-                    match oldest_idle(&root, device) {
-                        Some(old) => {
-                            forget(&old);
-                            tracing::info!("share: an untouched share gave up its place");
-                        }
-                        None => {
-                            return refuse(
-                                &mut body,
-                                length,
-                                StatusCode::TOO_MANY_REQUESTS,
-                                "too many shares open, wait for one",
-                            )
-                            .await;
+                // IDLE_SHARE gives its place up (under its own lock: one being handed over is not
+                // idle); if it comes again, its pieces are sent anew.
+                let full = m.pieces > 0 && !dir.exists() && open_of(&root, device) >= OPEN_MAX;
+                let freed = full && free_place(&shares, &root, device);
+                if full && !freed {
+                    Some((
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "too many shares open, wait for one",
+                    ))
+                } else {
+                    let made = std::fs::DirBuilder::new()
+                        .recursive(true)
+                        .mode(0o700)
+                        .create(&dir)
+                        .and_then(|()| {
+                            let part = dir.join(format!("{META}{PART}"));
+                            std::fs::write(&part, [&bound[..], &total.to_be_bytes()].concat())?;
+                            std::fs::rename(&part, &meta)
+                        });
+                    match made {
+                        Ok(()) => None,
+                        Err(e) => {
+                            tracing::warn!(%e, "share: cannot open it");
+                            let _ = std::fs::remove_dir_all(&dir);
+                            Some(WRITE)
                         }
                     }
                 }
-                let made = std::fs::DirBuilder::new()
-                    .recursive(true)
-                    .mode(0o700)
-                    .create(&dir)
-                    .and_then(|()| {
-                        let part = dir.join(format!("{META}{PART}"));
-                        std::fs::write(&part, [&bound[..], &total.to_be_bytes()].concat())?;
-                        std::fs::rename(&part, &meta)
-                    });
-                if let Err(e) = made {
-                    tracing::warn!(%e, "share: cannot open it");
-                    let _ = std::fs::remove_dir_all(&dir);
-                    return refuse(&mut body, length, WRITE.0, WRITE.1).await;
-                }
             }
         }
+    };
+    if let Some((code, why)) = refused {
+        return refuse(&mut body, length, code, why).await;
     }
     // The piece, written in pieces, under a name it only takes once it is whole.
     if let Some(p) = m.piece {
