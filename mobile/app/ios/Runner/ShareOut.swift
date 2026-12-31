@@ -14,6 +14,9 @@ enum ShareOut {
     private static let lock = NSLock()
     /// One look at the shares at a time.
     private static var looking = false
+    /// How often a share's session was found held by the sheet's process since the last look
+    /// from the front: the next look comes after 10 s, then 30 s, then only from the front.
+    private static var held: [String: Int] = [:]
 
     static func register(with messenger: FlutterBinaryMessenger) {
         let channel = FlutterMethodChannel(name: "femme/share", binaryMessenger: messenger)
@@ -42,6 +45,9 @@ enum ShareOut {
         NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil
         ) { _ in
+            lock.lock()
+            held.removeAll()
+            lock.unlock()
             DispatchQueue.global(qos: .utility).async { resume() }
         }
     }
@@ -71,8 +77,11 @@ enum ShareOut {
         up.dead = { [weak up] in
             lock.lock()
             if let up, uploaders[id] === up { uploaders.removeValue(forKey: id) }
+            let n = (held[id] ?? 0) + 1
+            held[id] = n
             lock.unlock()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            guard n <= 2 else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + (n == 1 ? 10 : 30)) {
                 if UIApplication.shared.applicationState == .active {
                     DispatchQueue.global(qos: .utility).async { resume() }
                 }
@@ -111,6 +120,8 @@ enum ShareOut {
                 }
                 continue
             }
+            // the sheet heard it arrive: sent, without a POST
+            if s.state == "sending" || s.state == "failed", ShareCore.takeDone(id) { continue }
             let idle = now - Double(s.updated)
             // counted from `created`: no retry moves it (the box remembers an id 30 days)
             let old = now - Double(s.created) > ShareCore.keepTrying

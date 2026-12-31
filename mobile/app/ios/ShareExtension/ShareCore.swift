@@ -125,6 +125,8 @@ enum ShareCore {
         var waits: [String: Int]?
         /// A piece was cut off (no answer, 408, 502): from then on one piece at a time.
         var narrow: Bool?
+        /// When a cut last counted as a try (unix seconds).
+        var lastCut: Int?
     }
 
     private static let statusLock = NSLock()
@@ -320,6 +322,28 @@ enum ShareCore {
     /// The bytes one step of cutting reads and writes.
     static let step = 1 << 20
 
+    /// The sheet's own mark that it heard the box say `done` (its one writer is the sheet).
+    static func doneMark(_ id: String) -> URL? {
+        shareDir(id)?.appendingPathComponent("done")
+    }
+
+    /// The app's side: a share the sheet heard arrive is `sent`, its pieces go. `true` when so.
+    @discardableResult
+    static func takeDone(_ id: String) -> Bool {
+        guard let mark = doneMark(id), FileManager.default.fileExists(atPath: mark.path) else {
+            return false
+        }
+        updateStatus(id) { s in
+            guard s.state == "sending" || s.state == "failed" else { return }
+            s.state = "sent"
+            s.have = s.pieces
+            s.error = nil
+            s.narrow = nil
+        }
+        for (_, url) in pieceFiles(id) { try? FileManager.default.removeItem(at: url) }
+        return true
+    }
+
     /// The piece files still in a share's folder, by number.
     static func pieceFiles(_ id: String) -> [Int: URL] {
         guard let dir = shareDir(id),
@@ -360,8 +384,8 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
     /// Set before the session is invalidated: a task made after that would be a crash.
     private var closed = false
     /// Called when iOS ends this process's session because another process holds the same
-    /// identifier (-996, the sheet's process still alive) or dropped it (-997): the app throws
-    /// this uploader away and looks again a little later.
+    /// identifier (-996, the sheet's process still alive): the app throws this uploader away and
+    /// looks again a little later.
     var dead: (() -> Void)?
     private let lock = NSLock()
     /// One pump at a time, so two answers at once do not both fill the same room.
@@ -405,6 +429,12 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
             let ended = self.closed
             self.lock.unlock()
             if ended {
+                done?(false)
+                return
+            }
+            // the sheet heard it arrive: sent, no upload
+            if self.writes, ShareCore.takeDone(self.id) {
+                self.session.getAllTasks { $0.forEach { $0.cancel() } }
                 done?(false)
                 return
             }
@@ -547,11 +577,11 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         if let k { queued.remove(k) }
         lock.unlock()
         guard let k else { return }
-        // another process holds this session (-996) or iOS dropped it (-997): no answer from the
-        // box, nothing was sent; never a try, never 'no connection'
+        // another process holds this session (-996): no answer from the box, nothing was sent;
+        // never a try, never 'no connection'
         let failure = (error as NSError?)?.code
-        if failure == NSURLErrorBackgroundSessionInUseByAnotherProcess
-            || failure == NSURLErrorBackgroundSessionWasDisconnected
+        if (error as NSError?)?.domain == NSURLErrorDomain,
+            failure == NSURLErrorBackgroundSessionInUseByAnotherProcess
         {
             return
         }
@@ -570,8 +600,8 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
     /// (it may put the app to sleep right after).
     func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {
         let code = (error as NSError?)?.code
-        guard code == NSURLErrorBackgroundSessionInUseByAnotherProcess
-            || code == NSURLErrorBackgroundSessionWasDisconnected
+        guard (error as NSError?)?.domain == NSURLErrorDomain,
+            code == NSURLErrorBackgroundSessionInUseByAnotherProcess
         else { return }
         lock.lock()
         closed = true
@@ -609,6 +639,9 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
             lock.lock()
             if json["done"] as? Bool == true {
                 overHere = true
+                // said for the app: the share's 'done' file, the sheet's own (status.json is the
+                // app's); the app finds it and marks the share sent without a POST
+                if let mark = ShareCore.doneMark(id) { try? ShareCore.writeWhole(Data(), to: mark) }
             } else if let missing = json["missing"] as? [Int],
                 let pieces = ShareCore.readStatus(id)?.pieces
             {
@@ -622,6 +655,7 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         }
         var wait: TimeInterval = 0
         var stop = false
+        var cut = false
         let isDone = code == 200 && ok && json["done"] as? Bool == true
         ShareCore.updateStatus(id) { s in
             // a late `done` still counts after the share was given up
@@ -655,10 +689,18 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
             case 507:
                 s.state = "failed"; s.error = "box disk full"; stop = true
             case 0, 408, 502:
-                // cut off on the way: a try, and from now on one piece at a time
+                // cut off on the way: a try (only one per 10 s, so a task that dies at once does
+                // not use them up), from now on one piece at a time, and the app itself waits
+                // 30 s before the next pump (earliestBeginDate does not hold a task that dies)
                 s.narrow = true
+                cut = true
+                let now = Int(Date().timeIntervalSince1970)
                 var tries = s.tries ?? [:]
-                let n = (tries["\(k)"] ?? 0) + 1
+                var n = tries["\(k)"] ?? 0
+                if now - (s.lastCut ?? 0) >= 10 {
+                    n += 1
+                    s.lastCut = now
+                }
                 tries["\(k)"] = n
                 s.tries = tries
                 if n <= 5 { wait = 30 } else { hold("no connection") }
@@ -690,8 +732,14 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
             }
         } else if s.state == "sending" {
             // the piece goes again through pump, which keeps to the window (one at a time when
-            // narrow); the wait goes with what it puts up
-            pump(after: wait)
+            // narrow); the wait goes with what it puts up, after a cut the app waits itself
+            if cut {
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + wait) {
+                    self.pump()
+                }
+            } else {
+                pump(after: wait)
+            }
         }
         // the piece's number and the answer only: no id, no chat, no name
         NSLog("femme share: piece %ld of a share answered %ld", k, code)
