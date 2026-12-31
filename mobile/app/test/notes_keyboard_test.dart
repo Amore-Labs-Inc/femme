@@ -292,17 +292,39 @@ void main() {
     }
   });
 
+  test(
+    'Return goes on with the list before the keyboard heard of it',
+    () async {
+      for (final answers in [true, false]) {
+        final p = Pair('P\n- a', answers: answers)
+          ..press('\n')
+          ..press('b')
+          ..press('\n')
+          ..press('c');
+        await p.settle();
+        expect(p.note.text, 'P\n- a\n- b\n- c');
+        p
+          ..press('\n')
+          ..press('\n')
+          ..press('d');
+        await p.settle();
+        // twice Return ends the list
+        expect(p.note.text, 'P\n- a\n- b\n- c\nd');
+      }
+    },
+  );
+
   testWidgets('and after a while it counts as one that has', (t) async {
     final p = Pair('Plan ', answers: false)..press('word');
     await p.settle();
     await p.undo();
     await p.settle();
-    await t.pump(const Duration(seconds: 5));
+    await t.pump(const Duration(seconds: 60));
     await t.pump(const Duration(seconds: 1));
     p.press('words');
     await p.settle();
     expect(p.note.text, 'Plan words');
-    await t.pump(const Duration(seconds: 5));
+    await t.pump(const Duration(seconds: 60));
     await t.pump(const Duration(seconds: 1));
   });
 

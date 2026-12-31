@@ -78,7 +78,12 @@ class NoteController extends TextEditingController {
 
   TextEditingValue _fromKeyboard(TextEditingValue old, TextEditingValue now) {
     final late = _keyboard.heard(old, now);
-    if (late != null) return late;
+    if (late != null) {
+      // a press like any other: Return in a list goes on with the list
+      final then = typed(old, late);
+      if (then.text != late.text) _keyboard.told(late, then);
+      return then;
+    }
     final then = typed(old, now);
     if (then.text != now.text) _keyboard.told(now, then);
     final s = old.selection;

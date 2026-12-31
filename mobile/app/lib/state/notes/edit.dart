@@ -520,7 +520,9 @@ class KeyboardText {
   int _count = 0;
   bool _isAsking = false;
 
-  static const _patience = Duration(seconds: 5), _breath = Duration(seconds: 1);
+  /// An app that is only very busy was seen to take 13 s for its answer.
+  static const _patience = Duration(seconds: 60);
+  static const _breath = Duration(seconds: 1);
 
   /// The most steps that are kept, and the most text in them.
   static const _most = 64, _mostText = 4 << 20;
