@@ -84,7 +84,9 @@
 		<key>NSCameraUsageDescription</key>
 		<string>FEMME scans the pairing QR code and takes photos to send to a chat.</string>
 		<key>NSPhotoLibraryUsageDescription</key>
-		<string>FEMME attaches photos and videos you pick to a chat.</string>
+		<string>FEMME shows your newest photos under the message box, so that you can attach them. Only the ones you pick leave the phone.</string>
+		<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>
+		<true/>
 		<key>NSPhotoLibraryAddUsageDescription</key>
 		<string>FEMME saves pictures from a chat to your library when you ask.</string>
 		<key>NSMicrophoneUsageDescription</key>
