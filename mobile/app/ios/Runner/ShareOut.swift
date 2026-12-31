@@ -60,11 +60,24 @@ enum ShareOut {
     private static func uploader(_ id: String, finished: (() -> Void)? = nil) -> ShareUploader {
         lock.lock()
         defer { lock.unlock() }
-        if let up = uploaders[id] {
+        // an uploader whose session ended (held by the sheet's process) is replaced
+        if let up = uploaders[id], !up.isClosed {
             if let finished { up.finished = finished }
             return up
         }
         let up = ShareUploader(id: id, finished: finished)
+        // the sheet's process still holds this share's session: this one is dead; throw it away
+        // and look again in a few seconds while FEMME is in front (the share stays 'sending')
+        up.dead = { [weak up] in
+            lock.lock()
+            if let up, uploaders[id] === up { uploaders.removeValue(forKey: id) }
+            lock.unlock()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+                if UIApplication.shared.applicationState == .active {
+                    DispatchQueue.global(qos: .utility).async { resume() }
+                }
+            }
+        }
         uploaders[id] = up
         return up
     }

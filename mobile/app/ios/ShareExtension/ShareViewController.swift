@@ -41,6 +41,11 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
         summary.text = "Reading what you share…"
         thumbs.axis = .horizontal
         thumbs.spacing = 6
+        // a spacer last takes the rest of the row, so each picture stays a 56 pt square (with one
+        // picture the row stretched it over the whole width)
+        let rest = UIView()
+        rest.setContentHuggingPriority(.init(1), for: .horizontal)
+        thumbs.addArrangedSubview(rest)
         words.placeholder = "Add words (optional)"
         words.borderStyle = .roundedRect
         words.clearButtonMode = .whileEditing
@@ -169,13 +174,14 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
             let thumb = UIImage(contentsOfFile: dest.path)?.preparingThumbnail(of: CGSize(width: 112, height: 112))
             DispatchQueue.main.async {
                 self.files.append(ShareCore.FileIn(url: dest, name: name, size: size))
-                if let thumb, self.thumbs.arrangedSubviews.count < 6 {
+                if let thumb, self.thumbs.arrangedSubviews.count < 7 {
                     let v = UIImageView(image: thumb)
                     v.contentMode = .scaleAspectFill
                     v.clipsToBounds = true
                     v.layer.cornerRadius = 6
                     v.widthAnchor.constraint(equalToConstant: 56).isActive = true
-                    self.thumbs.addArrangedSubview(v)
+                    v.heightAnchor.constraint(equalToConstant: 56).isActive = true
+                    self.thumbs.insertArrangedSubview(v, at: self.thumbs.arrangedSubviews.count - 1)
                 }
             }
         } catch {
@@ -207,7 +213,7 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
         }
         if !texts.isEmpty { parts.append(texts.count == 1 ? "a link or text" : "\(texts.count) links or texts") }
         if unread > 0 { parts.append("\(unread) could not be read") }
-        thumbs.isHidden = thumbs.arrangedSubviews.isEmpty
+        thumbs.isHidden = thumbs.arrangedSubviews.count <= 1
         if fullText().utf8.count > Self.textMax {
             summary.text = "Too many words: FEMME takes at most 32 KB of text at once."
             sendButton.isEnabled = false

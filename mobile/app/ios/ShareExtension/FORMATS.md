@@ -76,7 +76,11 @@ sharing" and offers only Cancel.
   a share of photos goes in one go, a big video 32 MB at a time; after a piece was cut off, one
   piece at a time until Retry or `sent`), else the share becomes `failed`. A share the sheet saw arrive
   (its process heard the box's last answer and may not write) goes once more and comes back
-  `done` (`dup`). `sending` and `failed` shares older than 14 days from `created` are `expired`.
+  `done` (`dup`). `sending` and `failed` shares older than 14 days from `created` are `expired`. While the sheet's
+  process still holds a share's background session (iOS lets one process at a time), the app's
+  session for it ends with -996: that is no answer and no try; the share stays `sending` and the
+  app looks again a few seconds later while it is in front. The sheet's process lets go of the
+  session as soon as it has nothing left to do.
 
 ## Who deletes
 

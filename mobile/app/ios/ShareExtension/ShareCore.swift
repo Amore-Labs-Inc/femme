@@ -359,6 +359,10 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
     private var narrowHere = false
     /// Set before the session is invalidated: a task made after that would be a crash.
     private var closed = false
+    /// Called when iOS ends this process's session because another process holds the same
+    /// identifier (-996, the sheet's process still alive) or dropped it (-997): the app throws
+    /// this uploader away and looks again a little later.
+    var dead: (() -> Void)?
     private let lock = NSLock()
     /// One pump at a time, so two answers at once do not both fill the same room.
     private let pumpLock = NSLock()
@@ -396,6 +400,14 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         inFlight { carried in
             self.pumpLock.lock()
             defer { self.pumpLock.unlock() }
+            // an ended session decides nothing: the share stays as it is for the next look
+            self.lock.lock()
+            let ended = self.closed
+            self.lock.unlock()
+            if ended {
+                done?(false)
+                return
+            }
             guard let s = ShareCore.readStatus(self.id), s.state == "sending" else {
                 done?(false)
                 return
@@ -417,6 +429,7 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
             let narrowed = self.narrowHere
             self.lock.unlock()
             if over {
+                if !self.writes { self.letGo() }
                 done?(!busy.isEmpty)
                 return
             }
@@ -449,7 +462,9 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
                     count += 1
                 }
             }
-            if busy.isEmpty && put == 0 && self.writes { self.settle() }
+            if busy.isEmpty && put == 0 {
+                if self.writes { self.settle() } else { self.letGo() }
+            }
             done?(put > 0 || !busy.isEmpty)
         }
     }
@@ -460,6 +475,24 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         var ok = false
         pump { ok = $0; sem.signal() }
         return sem.wait(timeout: .now() + 20) == .success && ok
+    }
+
+    /// The sheet's process lets go of the share's session as soon as it has nothing left to do
+    /// (done heard, or nothing in flight and nothing to put up), so the app can take it over:
+    /// iOS lets only one process at a time hold a background session.
+    private func letGo() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed else { return }
+        closed = true
+        session.finishTasksAndInvalidate()
+    }
+
+    /// Whether this uploader's session has ended (closed here, or iOS ended it).
+    var isClosed: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return closed
     }
 
     /// Cancels everything and ends the session for good.
@@ -514,6 +547,14 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         if let k { queued.remove(k) }
         lock.unlock()
         guard let k else { return }
+        // another process holds this session (-996) or iOS dropped it (-997): no answer from the
+        // box, nothing was sent; never a try, never 'no connection'
+        let failure = (error as NSError?)?.code
+        if failure == NSURLErrorBackgroundSessionInUseByAnotherProcess
+            || failure == NSURLErrorBackgroundSessionWasDisconnected
+        {
+            return
+        }
         // cancelled here on purpose (Retry, Forget, Reset): not an answer; after Retry the window
         // fills again (a share forgotten or ended has nothing to pump)
         if (error as NSError?)?.code == NSURLErrorCancelled {
@@ -527,6 +568,19 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
 
     /// iOS has handed over every event: the next pieces go up first, then iOS hears we are done
     /// (it may put the app to sleep right after).
+    func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {
+        let code = (error as NSError?)?.code
+        guard code == NSURLErrorBackgroundSessionInUseByAnotherProcess
+            || code == NSURLErrorBackgroundSessionWasDisconnected
+        else { return }
+        lock.lock()
+        closed = true
+        let tell = dead
+        lock.unlock()
+        NSLog("femme share: a share's session is held elsewhere (%ld), looking again later", code ?? 0)
+        tell?()
+    }
+
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         pump { _ in
             DispatchQueue.main.async { self.finished?(); self.finished = nil }
