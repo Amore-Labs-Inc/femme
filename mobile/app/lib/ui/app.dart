@@ -14,6 +14,7 @@ import '../state/pairing.dart';
 import '../state/prefs.dart';
 import '../state/store.dart';
 import 'box.dart';
+import 'chat/held.dart';
 import 'chats.dart';
 import 'femme.dart';
 import 'home/places.dart';
@@ -225,6 +226,7 @@ class _ShellState extends State<Shell> {
   @override
   void initState() {
     super.initState();
+    HeldSend.onUnsent = _onUnsent;
     widget.open?.addListener(_onOpen);
     // A link that came before the shell was built is applied after its first frame.
     WidgetsBinding.instance.addPostFrameCallback((_) => _onOpen());
@@ -242,12 +244,32 @@ class _ShellState extends State<Shell> {
 
   @override
   void dispose() {
+    if (HeldSend.onUnsent == _onUnsent) HeldSend.onUnsent = null;
     widget.open?.removeListener(_onOpen);
     _tabs.dispose();
     for (final c in _scrolls) {
       c.dispose();
     }
     super.dispose();
+  }
+
+  /// A message that waited for its files did not go, and its chat is not on screen.
+  void _onUnsent(HeldSend held, {required bool isClosed}) {
+    if (!mounted) return;
+    final name = held.store.session(held.sid)?.title ?? 'the chat';
+    if (isClosed) {
+      showUnsent(
+        context,
+        '$name was closed before the files were up.',
+        words: held.text,
+      );
+    } else {
+      showUnsent(
+        context,
+        'A file for $name did not go up. '
+        'The message waits in its chat, open it to try again.',
+      );
+    }
   }
 
   void _onOpen() {

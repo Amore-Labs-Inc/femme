@@ -406,6 +406,33 @@ Future<void> showProblem(BuildContext context, String what, Object e) {
   );
 }
 
+/// Says that a message did not go, and [why]; its [words] can be copied when they are in no box.
+Future<void> showUnsent(BuildContext context, String why, {String words = ''}) {
+  HapticFeedback.heavyImpact();
+  return showCupertinoDialog<void>(
+    context: context,
+    builder: (c) => AskDialog(
+      title: const Text('Not sent'),
+      content: Text(words.isEmpty ? why : '$why\n\n$words'),
+      actions: [
+        if (words.isNotEmpty)
+          AskAction(
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: words));
+              Navigator.pop(c);
+            },
+            child: const Text('Copy the words'),
+          ),
+        AskAction(
+          isDefaultAction: true,
+          onPressed: () => Navigator.pop(c),
+          child: const Text('OK'),
+        ),
+      ],
+    ),
+  );
+}
+
 /// A sheet page with Cancel leading and [doneLabel] trailing.
 class SheetPage extends StatelessWidget {
   const SheetPage({

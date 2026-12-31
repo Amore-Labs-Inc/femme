@@ -260,6 +260,9 @@ class _NowTabState extends State<NowTab> {
           'A file did not go up. Tap it to try again, or take it out.',
         );
       }
+      // What goes with it is settled here: a photo picked while the box starts a chat stays in the
+      // row for the next message.
+      final chosen = [...files.files];
       final String sid;
       if (who != null) {
         final chat = await chatOf(f.link, who);
@@ -277,8 +280,7 @@ class _NowTabState extends State<NowTab> {
           Req.sessionCreate(cwd: '', model: chatModels.first.$2),
         )).session;
       }
-      final sent = [...files.files];
-      files.clear();
+      final sent = files.take(chosen);
       if (mounted) PhotoHost.maybeOf(context)?.close();
       // The outbox holds it from here: it shows in the chat and goes out when the link allows.
       sendWithFiles(f.store, f.link, sid, text, sent: sent).ignore();
@@ -709,7 +711,12 @@ class _NowTabState extends State<NowTab> {
                     open: widget.boxOpen,
                     onSend: (text) => _send(text, who),
                     onPlus: _plus,
-                    onTakeBack: _back?.complete,
+                    onTakeBack: switch (_back) {
+                      final back? => () {
+                        if (!back.isCompleted) back.complete();
+                      },
+                      null => null,
+                    },
                     above: _files!.files.isEmpty ? null : FileChips(_files!),
                     chips: [
                       // who gets the words, and with which model: one chip; a tap changes who

@@ -26,20 +26,38 @@ class HeldSend {
   final String sid;
   final DraftFiles files;
 
-  /// The words, as they were when the box was left.
+  /// The words, as they stand in the box.
   String text;
 
   /// It stops the turn that runs.
   final bool isInterrupt;
 
-  /// The box it was written in, while that is there: it does the sending then.
+  /// The box that shows it, and only the last one that took it: for a moment there can be two of
+  /// one chat, the old one still sliding out. That one does the sending ([onSettled]).
+  Object? box;
   void Function()? onSettled;
+
+  /// Told when a message could not go and no box is there to show it.
+  static void Function(HeldSend held, {required bool isClosed})? onUnsent;
 
   /// False once a file did not go up: the message waits for its box, unsent.
   bool isWaiting = true;
   bool _isTakenBack = false;
 
   static final _all = <String, HeldSend>{};
+
+  /// [box] shows it from here on, and sends it when the files are there.
+  void showIn(Object box, void Function() onSettled) {
+    this.box = box;
+    this.onSettled = onSettled;
+  }
+
+  /// [box] goes. It goes on without one, unless another has taken it meanwhile.
+  void leave(Object box) {
+    if (!identical(this.box, box)) return;
+    this.box = null;
+    onSettled = null;
+  }
 
   /// What waits in the chat [sid] of [store]. A box that asks takes it over.
   static HeldSend? take(Store store, String sid) {
@@ -54,13 +72,20 @@ class HeldSend {
     await files.settled();
     if (_isTakenBack) return;
     isWaiting = false;
-    final box = onSettled;
-    if (box != null) {
+    if (onSettled case final send?) {
       _drop();
-      return box();
+      return send();
+    }
+    // A closed chat takes nothing any more, and shows no box: whoever is told has the words.
+    if (store.isClosed(sid)) {
+      _drop();
+      files.dispose();
+      return onUnsent?.call(this, isClosed: true);
     }
     final sent = [...files.files];
-    if (sent.any((f) => f.state != UploadState.ready)) return;
+    if (sent.any((f) => f.state != UploadState.ready)) {
+      return onUnsent?.call(this, isClosed: false);
+    }
     _drop();
     files.dispose();
     ChatController.saveDraft(sid, '').ignore();

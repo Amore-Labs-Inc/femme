@@ -542,6 +542,12 @@ class Link implements Requester {
     if (!p.completer.isCompleted) p.completer.completeError(error);
   }
 
+  /// Gives up the request [op]: one still waiting for the connection never leaves the phone, and
+  /// one whose answer has not come is not sent again.
+  void drop(String op) {
+    if (_pending[op] case final p?) _fail(p, const LinkLost('taken back'));
+  }
+
   void _sendReq(_Pending p) {
     p.sent = true;
     _send({'s': 1, 'm': reqMsg(p.op, p.req)});

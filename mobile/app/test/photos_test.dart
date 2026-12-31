@@ -1,7 +1,10 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:femme_mobile/net/rpc.dart';
 import 'package:femme_mobile/state/chat.dart';
+import 'package:femme_mobile/state/org.dart';
 import 'package:femme_mobile/state/prefs.dart';
 import 'package:femme_mobile/ui/app.dart';
 import 'package:femme_mobile/ui/chat.dart';
@@ -433,6 +436,8 @@ void main() {
     shelf.held['p2']!.completeError(const FemmeError('Photos', 'no network'));
     await settle(t);
     expect(out(), isEmpty);
+    await t.tap(find.text('OK'));
+    await settle(t);
     await t.tap(find.byKey(const ValueKey('home-menu')));
     await settle(t);
     await t.tap(find.byKey(const ValueKey('menu-desk')));
@@ -440,6 +445,154 @@ void main() {
     expect(find.byKey(const ValueKey('sending')), findsNothing);
     expect(find.text('look at this'), findsOne);
     expect(find.text('no network · retry'), findsOne);
+    await end(t);
+  });
+
+  /// Its chat is opened once more while the old page still slides out.
+  Future<void> openAtOnce(WidgetTester t, String sid) async {
+    final nav = Navigator.of(t.element(find.byType(ChatScreen)));
+    nav.pop();
+    nav.push(CupertinoPageRoute<void>(builder: (_) => ChatScreen(sid: sid)));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 50));
+    expect(find.byType(ChatScreen, skipOffstage: false), findsNWidgets(2));
+  }
+
+  String words(WidgetTester t) => t
+      .widget<CupertinoTextField>(find.byType(CupertinoTextField).last)
+      .controller!
+      .text;
+
+  for (final early in [true, false]) {
+    testWidgets('opened again at once it goes one time, the box is empty; '
+        'the photo comes ${early ? 'before' : 'after'} the old page is gone', (
+      t,
+    ) async {
+      await show(t);
+      final sid = t.widget<ChatScreen>(find.byType(ChatScreen)).sid;
+      await sendHeld(t, 'look at this');
+      await openAtOnce(t, sid);
+      if (early) arrive();
+      await settle(t);
+      await settle(t);
+      expect(find.byType(ChatScreen, skipOffstage: false), findsOne);
+      if (!early) {
+        expect(find.byKey(const ValueKey('sending')), findsOne);
+        arrive();
+        await settle(t);
+      }
+      expect(out(), [(sid, 'look at this')]);
+      expect(words(t), isEmpty);
+      expect(find.byKey(const ValueKey('sending')), findsNothing);
+      expect(await ChatController.loadDraft(sid), isEmpty);
+      // and the row of files still lives: a photo added now goes up
+      shelf.isHeld = false;
+      await photos(t);
+      await t.tap(photo(4));
+      await t.pump(const Duration(seconds: 2));
+      expect(files(t).files.single.state, UploadState.ready);
+      await end(t);
+    });
+  }
+
+  testWidgets('a photo picked while the box starts a chat stays for the next '
+      'message', (t) async {
+    await show(t, chat: false);
+    final open = m.link.later['/api/org/open'] = Completer<Resp>();
+    m.org.org = const Org(
+      rev: 9,
+      people: [
+        Manager(
+          id: 'desk',
+          title: 'Desk',
+          seats: [Seat(key: 'a', name: 'Desk')],
+        ),
+      ],
+    );
+    await settle(t);
+    await photos(t);
+    await t.tap(photo(2));
+    await t.pump(const Duration(seconds: 2));
+    await t.enterText(find.byType(CupertinoTextField).last, 'and this');
+    await t.pump();
+    final d = files(t);
+    await t.tap(find.byKey(const ValueKey('ask-send')));
+    await t.pump();
+    // the chat is being started: one more photo, that is not up yet
+    shelf.isHeld = true;
+    await t.tap(photo(3));
+    await t.pump();
+    expect(d.files, hasLength(2));
+    final sid = m.store.sessions.keys.first;
+    open.complete(
+      Resp('BoardApi', <String, dynamic>{
+        'status': 200,
+        'body': jsonEncode({
+          'sids': [sid],
+        }),
+      }),
+    );
+    await settle(t);
+    expect(out(), [(sid, 'and this')]);
+    expect(m.store.outbox.single.attachments.map((a) => a.name), [
+      'IMG_2.HEIC',
+    ]);
+    expect(d.files.map((f) => f.source?.id), ['p3']);
+    await end(t);
+  });
+
+  testWidgets('a file that fails while he is elsewhere is told', (t) async {
+    await show(t);
+    await sendHeld(t, 'look at this');
+    Navigator.of(t.element(find.byType(ChatScreen))).pop();
+    await settle(t);
+    shelf.held['p2']!.completeError(const FemmeError('Photos', 'no network'));
+    await settle(t);
+    expect(find.text('Not sent'), findsOne);
+    expect(out(), isEmpty);
+    await t.tap(find.text('OK'));
+    await settle(t);
+    await end(t);
+  });
+
+  testWidgets('a chat closed meanwhile gets nothing, and the words are told', (
+    t,
+  ) async {
+    await show(t);
+    final sid = t.widget<ChatScreen>(find.byType(ChatScreen)).sid;
+    await sendHeld(t, 'look at this');
+    Navigator.of(t.element(find.byType(ChatScreen))).pop();
+    await settle(t);
+    closeChat(m.store, sid);
+    arrive();
+    await settle(t);
+    expect(out(), isEmpty);
+    expect(find.textContaining('look at this'), findsOne);
+    expect(find.text('Copy the words'), findsOne);
+    await t.tap(find.text('OK'));
+    await settle(t);
+    await end(t);
+  });
+
+  testWidgets('a rough picture is asked for again, a sharp one is not', (
+    t,
+  ) async {
+    await show(t, from: FakeShelf(now: PhotoAccess.all)..isRough = true);
+    await photos(t);
+    shelf.sharpen(1);
+    await settle(t);
+    final list = find.descendant(of: tray, matching: find.byType(Scrollable));
+    final at = t.state<ScrollableState>(list.first).position;
+    at.jumpTo(4000);
+    await settle(t);
+    // what still waits for its sharp one is given up when it leaves the screen
+    expect(shelf.stopped, contains('p0'));
+    expect(shelf.stopped, isNot(contains('p1')));
+    shelf.small_.clear();
+    at.jumpTo(0);
+    await settle(t);
+    expect(shelf.small_, contains('p0'));
+    expect(shelf.small_, isNot(contains('p1')));
     await end(t);
   });
 

@@ -13,6 +13,17 @@ import 'fixtures.dart';
 
 S2C _msg(Object json) => S2C.fromJson(jsonDecode(jsonEncode(json)) as Object);
 
+/// The box says that the chat [sid] is over.
+void closeChat(Store store, String sid) => store.apply(
+  _msg(
+    changes('Global', 600, [
+      {
+        'Tombstone': {'entity': 'Session', 'id': sid, 'rev': 600},
+      },
+    ]),
+  ),
+);
+
 /// What the box says of Desk's one seat (the roster below names it by its key).
 const _deskNeon = {
   'name': 'Neon',
@@ -191,6 +202,9 @@ class QuietLink extends Link {
   /// What it answers after all, by the name of the request.
   final answers = <String, Resp>{};
 
+  /// What it answers later, by the path of a call of the box's.
+  final later = <String, Completer<Resp>>{};
+
   @override
   bool get isOnline => state.value.online;
 
@@ -203,6 +217,9 @@ class QuietLink extends Link {
     bool track = true,
   }) {
     sent.add(req);
+    if (req case {'BoardApi': {'path': final String path}}) {
+      if (later[path] case final it?) return it.future;
+    }
     final answer = answers[req is Map ? req.keys.first : req];
     return answer == null ? Completer<Resp>().future : Future.value(answer);
   }

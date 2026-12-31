@@ -13,6 +13,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:pasteboard/pasteboard.dart';
 
+import '../../net/ids.dart';
 import '../../net/link.dart';
 import '../../net/rpc.dart';
 import '../../state/chat.dart';
@@ -61,6 +62,9 @@ class DraftFile {
 
   /// Lets it go up before its time.
   void Function()? _hurry;
+
+  /// The request it goes up with.
+  String? _put;
   UploadState state = UploadState.uploading;
   List<int>? hash;
   String? error;
@@ -228,6 +232,8 @@ class DraftFiles extends ChangeNotifier {
     if (!files.remove(f)) return;
     if (f.state == UploadState.uploading) f.source?.stop();
     f._hurry?.call();
+    // One that waits for the link would still go up when it is back.
+    if ((link, f._put) case (final Link l, final op?)) l.drop(op);
     _changed();
   }
 
@@ -239,6 +245,16 @@ class DraftFiles extends ChangeNotifier {
     f.source != null && f.bytes.isEmpty ? _fetch(f) : _upload(f);
   }
 
+  /// Takes those of [chosen] that are still here out of the row, to be sent.
+  List<DraftFile> take(List<DraftFile> chosen) {
+    final got = [
+      for (final f in chosen)
+        if (f.state == UploadState.ready && files.remove(f)) f,
+    ];
+    _changed();
+    return got;
+  }
+
   void clear() {
     files.clear();
     _changed();
@@ -248,6 +264,7 @@ class DraftFiles extends ChangeNotifier {
     try {
       final r = await link.req(
         Req.blobPut(f.name, f.bytes),
+        op: f._put = Ulid.next(),
         timeout: const Duration(minutes: 2),
       );
       f

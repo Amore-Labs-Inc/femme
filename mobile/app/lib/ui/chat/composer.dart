@@ -116,12 +116,13 @@ class _ComposerState extends State<Composer> {
   @override
   void dispose() {
     _save?.cancel();
-    if (_loaded) ChatController.saveDraft(widget.sid, _text.text);
+    final held = _held;
+    // Another box of this chat has the message by now: its words and files are not ours any more.
+    final isTaken = held != null && !identical(held.box, this);
+    if (_loaded && !isTaken) ChatController.saveDraft(widget.sid, _text.text);
     // a message that waits for its files goes on without the box, and keeps them
-    if (_held case final held?) {
-      held
-        ..text = _text.text
-        ..onSettled = null;
+    if (held != null) {
+      held.leave(this);
       _files.removeListener(_rebuild);
     } else {
       _files.dispose();
@@ -133,6 +134,10 @@ class _ComposerState extends State<Composer> {
 
   void _onText() {
     setState(() {});
+    if (_held case final held?) {
+      if (!identical(held.box, this)) return;
+      held.text = _text.text;
+    }
     if (!_loaded) return;
     _save?.cancel();
     _save = Timer(const Duration(milliseconds: 400), () {
@@ -182,10 +187,10 @@ class _ComposerState extends State<Composer> {
 
   void _hold(HeldSend held) {
     _held = held;
-    held.onSettled = () {
+    held.showIn(this, () {
       setState(() => _held = null);
       _send(interrupt: held.isInterrupt);
-    };
+    });
   }
 
   void _takeBack() {
