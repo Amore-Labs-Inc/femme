@@ -14,8 +14,10 @@ enum ShareCore {
     /// Most files in one share, and most bytes (the box's FILES_MAX and BYTES_MAX).
     static let filesMax = 16
     static let bytesMax: Int64 = 1 << 30
-    /// How long iOS may take to send one piece before it counts as failed.
-    static let pieceTimeout: TimeInterval = 2 * 24 * 3600
+    /// How long iOS may take to send one piece before it counts as failed: under the 24 hours the
+    /// box remembers a delivered id, so a piece iOS sends late can never deliver a share twice.
+    /// After that only Retry sends it again.
+    static let pieceTimeout: TimeInterval = 20 * 3600
     /// How long a sent share's status is kept.
     static let keepSent: TimeInterval = 7 * 24 * 3600
     /// The background sessions' identifiers start with this; the rest is the share's id.
