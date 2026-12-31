@@ -57,8 +57,10 @@ chat are checked before a piece's bytes are read. Pieces are kept in
 in, the files are put together, moved into `<state>/uploads/<chat>/` under cleaned names (no path
 leaves that folder) and handed to the chat; that runs to its end even when the phone's
 connection breaks. The chat is checked again before that; one closed meanwhile clears the share.
-When the chat is busy, nothing stays in the chat's folder and the pieces wait
-for the phone to send the last one again.
+Once the files are in the chat's folder the pieces go, and the share remembers the files: when the
+chat does not take the message (busy, FEMME just restarted), the phone sends any piece again and
+the same files are handed over, so no copies pile up. A chat that is gone or closed ends the share
+with its files; so does a share that is never finished.
 
 | Answer | Meaning |
 |---|---|
