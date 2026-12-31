@@ -18,7 +18,7 @@ permissions:
 
 env:
   FLUTTER_VERSION: 3.47.7
-  APP_REF: ${{ inputs.app_ref || '847f3fe8f4b885b65eeb46ae7041c69ddf264d8d' }}
+  APP_REF: ${{ inputs.app_ref || '016907cebcdb573dcd0232108e0461cc07bd50ac' }}
   # '1': the simulator app only, no device build
   SIM_ONLY: '1'
 
