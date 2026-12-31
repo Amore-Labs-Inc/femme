@@ -146,6 +146,11 @@ impl Shares {
 
     /// Looks for stale shares when it has not for [`SWEEP_EVERY`].
     fn maybe_sweep(&self, root: &Path) {
+        // locks nobody holds or waits for (a request dropped while it waited leaves one)
+        self.locks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|_, l| Arc::strong_count(l) > 1);
         {
             let mut swept = self.swept.lock().unwrap_or_else(PoisonError::into_inner);
             if swept.elapsed() < SWEEP_EVERY {
@@ -382,6 +387,8 @@ fn pieces_in(dir: &Path) -> io::Result<BTreeMap<u32, (u32, u64, u64)>> {
 struct Reader {
     stream: BodyDataStream,
     pending: Bytes,
+    /// Bytes taken out of `pending` so far.
+    read: u64,
 }
 
 impl Reader {
@@ -403,6 +410,7 @@ impl Reader {
             self.fill().await?;
             let take = (n - out.len()).min(self.pending.len());
             out.extend_from_slice(&self.pending.split_to(take));
+            self.read += take as u64;
         }
         Ok(out)
     }
@@ -414,6 +422,7 @@ impl Reader {
             self.fill().await?;
             let take = left.min(self.pending.len() as u64) as usize;
             let _ = self.pending.split_to(take);
+            self.read += take as u64;
             left -= take as u64;
         }
         Ok(())
@@ -430,11 +439,20 @@ impl Reader {
             self.fill().await?;
             let take = left.min(self.pending.len() as u64) as usize;
             let chunk = self.pending.split_to(take);
+            self.read += take as u64;
             out.write_all(&chunk).await.map_err(|_| WRITE)?;
             left -= take as u64;
         }
         Ok(())
     }
+}
+
+/// A refusal to a phone with a valid token: the rest of its piece is read first, so a proxy in
+/// front passes the answer on instead of making a 502 of a request it was still sending.
+async fn refuse(body: &mut Reader, length: u64, code: StatusCode, why: &str) -> Response {
+    let left = length.saturating_sub(body.read);
+    let _ = body.skip(left).await;
+    no(code, why)
 }
 
 /// The answer when the box cannot write a share's files: a retry may work.
@@ -487,46 +505,82 @@ pub async fn receive(
     }
     let root = tmp_root(&d);
     shares.maybe_sweep(&root);
-    let Ok(slot) = shares.slots.clone().try_acquire_owned() else {
-        return no(StatusCode::TOO_MANY_REQUESTS, "too many pieces at once");
-    };
-    // The piece's description, from the front of the body.
+    // From here on the token is good and the length is small: a refusal reads the piece through.
     let mut body = Reader {
         stream: body.into_data_stream(),
         pending: Bytes::new(),
+        read: 0,
     };
+    let Ok(slot) = shares.slots.clone().try_acquire_owned() else {
+        return refuse(
+            &mut body,
+            length,
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many pieces at once",
+        )
+        .await;
+    };
+    // The piece's description, from the front of the body.
     let size = match body.exact(4).await {
         Ok(b) => u32::from_be_bytes([b[0], b[1], b[2], b[3]]),
         Err((code, why)) => return no(code, why),
     };
     if size > JSON_MAX || u64::from(size) + 4 > length {
-        return no(
+        return refuse(
+            &mut body,
+            length,
             StatusCode::BAD_REQUEST,
             "the piece's description does not fit",
-        );
+        )
+        .await;
     }
     let m: Meta = match body.exact(size as usize).await {
         Ok(json) => match serde_json::from_slice(&json) {
             Ok(m) => m,
-            Err(_) => return no(StatusCode::BAD_REQUEST, "this does not describe a share"),
+            Err(_) => {
+                return refuse(
+                    &mut body,
+                    length,
+                    StatusCode::BAD_REQUEST,
+                    "this does not describe a share",
+                )
+                .await
+            }
         },
         Err((code, why)) => return no(code, why),
     };
     let len = length - 4 - u64::from(size);
     let total = match check(&m, len) {
         Ok(total) => total,
-        Err((code, why)) => return no(code, why),
+        Err((code, why)) => return refuse(&mut body, length, code, why).await,
     };
     let id = m.id;
     let bound = digest(&m);
     if let Some(answer) = taken(&d, device, id, &bound) {
+        let _ = body.skip(length.saturating_sub(body.read)).await;
         return answer;
     }
     // The chat: one of this box's, open, with an agent to take a message.
     let session = match d.session(m.sid) {
         Ok(s) if s.closed.is_none() && s.agent != Agent::Shell => s,
-        Ok(_) => return no(StatusCode::FORBIDDEN, "that chat takes no messages"),
-        Err(_) => return no(StatusCode::FORBIDDEN, "not a chat you can write to"),
+        Ok(_) => {
+            return refuse(
+                &mut body,
+                length,
+                StatusCode::FORBIDDEN,
+                "that chat takes no messages",
+            )
+            .await
+        }
+        Err(_) => {
+            return refuse(
+                &mut body,
+                length,
+                StatusCode::FORBIDDEN,
+                "not a chat you can write to",
+            )
+            .await
+        }
     };
     let pane = PaneRef {
         machine: session.name.is_some().then(|| "instinct".to_string()),
@@ -540,29 +594,41 @@ pub async fn receive(
     {
         let _opening = shares.opening.lock().await;
         let meta = dir.join(META);
-        match std::fs::read(&meta) {
-            Ok(first) if first.get(..32) != Some(&bound[..]) => {
-                return no(StatusCode::BAD_REQUEST, "that id belongs to another share");
+        // A 'meta' of another length is one a crash cut short: taken as missing.
+        match std::fs::read(&meta).ok().filter(|m| m.len() == 40) {
+            Some(first) if first[..32] != bound[..] => {
+                return refuse(
+                    &mut body,
+                    length,
+                    StatusCode::BAD_REQUEST,
+                    "that id belongs to another share",
+                )
+                .await;
             }
-            Ok(_) => {}
-            Err(_) => {
-                if open_of(&root, device) >= OPEN_MAX {
-                    return no(
+            Some(_) => {}
+            None => {
+                if !dir.exists() && open_of(&root, device) >= OPEN_MAX {
+                    return refuse(
+                        &mut body,
+                        length,
                         StatusCode::TOO_MANY_REQUESTS,
                         "too many shares open, wait for one",
-                    );
+                    )
+                    .await;
                 }
                 let made = std::fs::DirBuilder::new()
                     .recursive(true)
                     .mode(0o700)
                     .create(&dir)
                     .and_then(|()| {
-                        std::fs::write(&meta, [&bound[..], &total.to_be_bytes()].concat())
+                        let part = dir.join(format!("{META}{PART}"));
+                        std::fs::write(&part, [&bound[..], &total.to_be_bytes()].concat())?;
+                        std::fs::rename(&part, &meta)
                     });
                 if let Err(e) = made {
                     tracing::warn!(%e, "share: cannot open it");
                     let _ = std::fs::remove_dir_all(&dir);
-                    return no(WRITE.0, WRITE.1);
+                    return refuse(&mut body, length, WRITE.0, WRITE.1).await;
                 }
             }
         }
@@ -580,20 +646,47 @@ pub async fn receive(
                 }
             }
             Some(_) => {
-                return no(
+                return refuse(
+                    &mut body,
+                    length,
                     StatusCode::BAD_REQUEST,
                     "that piece came before with other bytes",
                 )
+                .await
+            }
+            // The pieces together may not come to more than the share announced.
+            None if have.values().map(|&(_, _, l)| l).sum::<u64>() + len > total => {
+                return refuse(
+                    &mut body,
+                    length,
+                    StatusCode::BAD_REQUEST,
+                    "more bytes than the share announced",
+                )
+                .await
             }
             None => {
                 // What every open share has announced and not yet written counts as used.
                 let owed = owed(&root);
                 match free_bytes(&dir) {
                     Ok(free) if free >= owed.saturating_add(KEEP_FREE) => {}
-                    Ok(_) => return no(StatusCode::INSUFFICIENT_STORAGE, "the box's disk is full"),
+                    Ok(_) => {
+                        return refuse(
+                            &mut body,
+                            length,
+                            StatusCode::INSUFFICIENT_STORAGE,
+                            "the box's disk is full",
+                        )
+                        .await
+                    }
                     Err(e) => {
                         tracing::warn!(%e, "share: cannot read the free disk");
-                        return no(StatusCode::INSUFFICIENT_STORAGE, "the box's disk is full");
+                        return refuse(
+                            &mut body,
+                            length,
+                            StatusCode::INSUFFICIENT_STORAGE,
+                            "the box's disk is full",
+                        )
+                        .await;
                     }
                 }
                 let part = dir.join(format!("{name}-{}{PART}", femme_proto::Id::new()));
@@ -606,6 +699,8 @@ pub async fn receive(
                         .await
                         .map_err(|_| WRITE)?;
                     body.copy(&mut out, len).await?;
+                    // flush returns the error of the last write; sync_all alone does not.
+                    out.flush().await.map_err(|_| WRITE)?;
                     out.sync_all().await.map_err(|_| WRITE)?;
                     tokio::fs::rename(&part, &path).await.map_err(|_| WRITE)
                 };
@@ -693,8 +788,11 @@ impl Finish {
 
     async fn locked(&self) -> Response {
         let (d, m, id) = (&self.d, &self.m, self.m.id);
-        // Another piece's hand-over may have been first.
+        // Another piece's hand-over may have been first: then this late piece's folder goes.
         if let Some(answer) = taken(d, self.device, id, &self.bound) {
+            if answer.status() == StatusCode::OK {
+                let _ = std::fs::remove_dir_all(&self.dir);
+            }
             return answer;
         }
         // A try before may have put the files into the chat's folder already: the same ones go
@@ -883,8 +981,16 @@ fn join(dir: &Path, whole: &Path, file: u32, list: &[(u64, u64, u32)]) -> io::Re
         .mode(0o600)
         .open(whole)?;
     for &(at, len, k) in list {
-        let mut from = std::fs::File::open(dir.join(piece_name(Piece { k, file, at }, len)))?;
-        io::copy(&mut from, &mut out)?;
+        let piece = dir.join(piece_name(Piece { k, file, at }, len));
+        let mut from = std::fs::File::open(&piece)?;
+        if io::copy(&mut from, &mut out)? != len {
+            // short on disk: that piece goes, so that it can come again
+            let _ = std::fs::remove_file(&piece);
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "a piece is short",
+            ));
+        }
     }
     out.sync_all()
 }

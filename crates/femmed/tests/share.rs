@@ -561,3 +561,32 @@ async fn a_device_has_at_most_four_shares_open() {
     let p = share(sid, Id::new(), "", &[("a.bin", b"abcdefgh")], 4);
     assert_eq!(r.piece(Some(TOKEN), &p[0].0, &p[0].1).await.0, 429);
 }
+
+/// The chat's holder is gone (a crash): the hand-over fails each time, and every try hands over
+/// the same files: one copy in the chat's folder however often the phone sends the last piece.
+#[tokio::test]
+async fn a_chat_without_a_head_gets_one_copy_however_often_it_is_tried() {
+    let r = rig().await;
+    let sid = r.chat().await;
+    let holder = format!("[f]emme-holder --sid {sid}");
+    let killed = std::process::Command::new("pkill")
+        .args(["-KILL", "-f", &holder])
+        .status()
+        .unwrap();
+    assert!(killed.success(), "the holder is killed");
+    let p = share(sid, Id::new(), "look", &[("photo.jpg", b"jpeg bytes")], 64);
+    let mut codes = vec![];
+    for _ in 0..3 {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let (code, out) = r.piece(Some(TOKEN), &p[0].0, &p[0].1).await;
+        assert_ne!(out["done"], true, "nothing was handed over: {out}");
+        codes.push(code);
+    }
+    assert!(codes.iter().all(|&c| c == 503 || c == 403), "{codes:?}");
+    assert!(
+        uploads(&r, sid).len() <= 1,
+        "one copy at most: {:?}",
+        uploads(&r, sid)
+    );
+    assert_eq!(messages(&r, sid), 0);
+}
