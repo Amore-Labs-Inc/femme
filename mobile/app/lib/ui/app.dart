@@ -12,6 +12,7 @@ import '../state/org.dart';
 import '../state/push.dart';
 import '../state/pairing.dart';
 import '../state/prefs.dart';
+import '../state/share_in.dart';
 import '../state/store.dart';
 import 'box.dart';
 import 'chat/held.dart';
@@ -59,6 +60,16 @@ class _FemmeAppState extends State<FemmeApp> {
   late final BoxWatch _boxWatch = BoxWatch(_link.req, _link.state);
   late final PushSync _push = PushSync(_link.req, _link.state, widget.prefs);
   late final OrgWatch _org = OrgWatch(_link);
+  final ShareIn _share = ShareIn();
+  late final ShareOffers _offers = ShareOffers(
+    _share,
+    _store,
+    _org,
+    () => widget.prefs.paired ? widget.prefs.host : null,
+  );
+  late final AppLifecycleListener _front = AppLifecycleListener(
+    onResume: () => _share.look().ignore(),
+  );
   late final Notes _notes = Notes(
     _link,
     dir: widget.notesDir,
@@ -83,6 +94,9 @@ class _FemmeAppState extends State<FemmeApp> {
     _boxWatch;
     _push;
     _org;
+    _offers;
+    _front;
+    _share.look().ignore();
     _notes;
     PairInfo.load();
     widget.prefs.addListener(_onPrefs);
@@ -130,12 +144,14 @@ class _FemmeAppState extends State<FemmeApp> {
     final p = widget.prefs;
     final target = p.paired ? (p.host!, p.token!) : null;
     if (target != _connectedTo) {
-      if (_connectedTo case (final had, _) when had != target?.$1) {
+      final had = _connectedTo?.$1;
+      if (had != null && had != target?.$1) {
         _notes.forget();
       }
       _connectedTo = target;
       // another box, or none: its managers are not this one's
       _org.reset();
+      if (had != null) _offers.reset();
       if (target == null) {
         _link.pause();
       } else {
@@ -154,6 +170,9 @@ class _FemmeAppState extends State<FemmeApp> {
     _clock.dispose();
     _boxWatch.dispose();
     _push.dispose();
+    _front.dispose();
+    _offers.dispose();
+    _share.dispose();
     _org.dispose();
     _notes.dispose();
     _link.close();
@@ -175,6 +194,7 @@ class _FemmeAppState extends State<FemmeApp> {
       boxWatch: _boxWatch,
       push: _push,
       org: _org,
+      share: _share,
       notes: _notes,
       child: CupertinoApp(
         title: 'FEMME',

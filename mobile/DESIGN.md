@@ -342,6 +342,12 @@ The user's own notes (`docs/notes.md`), the same as on the desktop. No agent see
   (on/off), per-session mute (also from the chat header), quiet hours.
 - Appearance: system / light / dark; text size follows the OS.
 - Diagnostics: link, round-trip, last error, "send logs".
+- **Shared to FEMME**, only while there is something: what was sent from another app's share menu
+  and how it is doing (`sending 40 %`, `sent`, `not sent: ` and why). One that failed can be tried
+  again, a sent one opens its chat, the x takes one off the list (one that did not arrive asks
+  first). Sent ones go after 7 days. The sheet itself offers the managers, then the 12 chats worked
+  on last; it and the sending are native and work with FEMME closed
+  (`app/ios/ShareExtension/FORMATS.md`).
 
 ## What the neighbours do (and what FEMME takes from them)
 

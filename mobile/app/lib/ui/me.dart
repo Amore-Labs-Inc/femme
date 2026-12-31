@@ -9,6 +9,7 @@ import '../state/prefs.dart';
 import '../state/push.dart';
 import 'femme.dart';
 import 'me/pairing.dart';
+import 'me/shared.dart';
 import 'theme.dart';
 import 'widgets.dart';
 import 'desk.dart';
@@ -183,6 +184,7 @@ class _MeTabState extends State<MeTab> {
                   ),
                 ],
               ),
+              if (f.share case final share?) SharedSection(share: share),
               _PushSection(push: f.push, muted: muted),
               CupertinoListSection.insetGrouped(
                 backgroundColor: FemmeColors.paperC,

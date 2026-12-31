@@ -6,6 +6,7 @@ import '../state/notes/notes.dart';
 import '../state/org.dart';
 import '../state/prefs.dart';
 import '../state/push.dart';
+import '../state/share_in.dart';
 import '../state/store.dart';
 import '../state/usage.dart';
 
@@ -20,6 +21,7 @@ class Femme extends InheritedNotifier<Listenable> {
     this.boxWatch,
     this.push,
     this.org,
+    this.share,
     this.notes,
     required super.child,
   }) : super(
@@ -39,6 +41,10 @@ class Femme extends InheritedNotifier<Listenable> {
   /// The managers and whose each chat is; absent in tests that do not need it, and then the
   /// app shows what it shows on a box too old to know managers.
   final OrgWatch? org;
+
+  /// What was shared to FEMME from other apps; absent in tests that do not need it. What shows it
+  /// listens itself.
+  final ShareIn? share;
 
   /// The notes; absent in tests that do not need them. They change with every letter typed into
   /// one, so nobody rebuilds for them here: what shows them listens itself.
