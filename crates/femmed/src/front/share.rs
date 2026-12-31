@@ -291,7 +291,7 @@ fn sweep(root: &Path, start: bool) {
             .and_then(|t| now.duration_since(t).ok())
             .is_some_and(|age| age > STALE);
         if old {
-            let _ = std::fs::remove_dir_all(&path);
+            forget(&path);
             tracing::info!(
                 "share: an unfinished share was cleared after {} days",
                 STALE.as_secs() / 86400
@@ -323,6 +323,9 @@ fn open_of(root: &Path, device: DeviceId) -> usize {
 fn owed(root: &Path) -> u64 {
     let mut owed = 0u64;
     for dir in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        if dir.path().join(HANDED).exists() {
+            continue;
+        }
         let total = std::fs::read(dir.path().join(META))
             .ok()
             .and_then(|m| {
@@ -694,23 +697,94 @@ impl Finish {
         if let Some(answer) = taken(d, self.device, id, &self.bound) {
             return answer;
         }
+        // A try before may have put the files into the chat's folder already: the same ones go
+        // again, so no failure can pile up copies, and a half-delivered message keeps its files.
+        let paths = match handed(&self.dir) {
+            Some(paths) => {
+                if let Some(refused) = self.chat_refuses() {
+                    return refused;
+                }
+                paths
+            }
+            None => match self.put_together().await {
+                Ok(paths) => paths,
+                Err(answer) => return *answer,
+            },
+        };
+        let text = match paths.is_empty() {
+            true => m.text.trim_end().to_owned(),
+            false => crate::uploads::with_lines(&m.text, &paths),
+        };
+        if let Err(e) = d
+            .pane_prompt_after(&self.pane, &text, PromptHow::Queue, Some(id), None)
+            .await
+        {
+            let (code, why, kind) = match e {
+                CoreError::NotFound => {
+                    (StatusCode::FORBIDDEN, "not a chat you can write to", "gone")
+                }
+                CoreError::Bad(_) => (StatusCode::FORBIDDEN, "that chat takes no messages", "bad"),
+                CoreError::Busy | CoreError::Conflict(_) => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "the chat is busy, try again",
+                    "busy",
+                ),
+                _ => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "the chat did not take it, try again",
+                    "failed",
+                ),
+            };
+            // A chat that is gone or takes nothing will not take it later: the share and its
+            // files go. Any other failure keeps both: the next try hands over the same files.
+            if matches!(kind, "gone" | "bad") {
+                forget(&self.dir);
+            }
+            tracing::info!(%id, kind, "share: the chat did not take it");
+            return no(code, why);
+        }
+        crate::org::waiting::wrote(d, &m.text, m.sid);
+        d.notifier.answered(m.sid);
+        let row = [&self.bound[..], DONE].concat();
+        if let Err(e) = d
+            .store
+            .write(|tx| tx.op_record(self.device, id, &row, now_ms()))
+        {
+            tracing::warn!(%e, "share: delivered but not recorded");
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+        let (files, bytes, pieces) = (m.files.len(), self.total, m.pieces);
+        tracing::info!(%id, files, pieces, bytes, "share: delivered");
+        done(id, false)
+    }
+
+    /// `Some(403)` when the chat takes no messages now (closed, gone, a shell); the share goes.
+    fn chat_refuses(&self) -> Option<Response> {
+        match self.d.session(self.m.sid) {
+            Ok(s) if s.closed.is_none() && s.agent != Agent::Shell => None,
+            _ => {
+                forget(&self.dir);
+                Some(no(StatusCode::FORBIDDEN, "that chat takes no messages"))
+            }
+        }
+    }
+
+    /// All pieces in: the files put together and moved into the chat's uploads folder under
+    /// cleaned names. `Err` is the answer: not all in yet, or what went wrong.
+    async fn put_together(&self) -> Result<Vec<PathBuf>, Box<Response>> {
+        let (d, m, id) = (&self.d, &self.m, self.m.id);
         let have = match pieces_in(&self.dir) {
             Ok(have) => have,
             Err(e) => {
                 tracing::warn!(%e, "share: cannot read its folder");
-                return no(WRITE.0, WRITE.1);
+                return Err(Box::new(no(WRITE.0, WRITE.1)));
             }
         };
         if have.len() < m.pieces as usize {
-            return kept(id, have.len(), missing(&have, m.pieces));
+            return Err(Box::new(kept(id, have.len(), missing(&have, m.pieces))));
         }
-        // The chat again: it may have closed while the pieces came.
-        match d.session(m.sid) {
-            Ok(s) if s.closed.is_none() && s.agent != Agent::Shell => {}
-            _ => {
-                let _ = std::fs::remove_dir_all(&self.dir);
-                return no(StatusCode::FORBIDDEN, "that chat takes no messages");
-            }
+        if let Some(refused) = self.chat_refuses() {
+            return Err(Box::new(refused));
         }
         // Every file covered exactly by its pieces.
         let mut by_file: Vec<Vec<(u64, u64, u32)>> = vec![Vec::new(); m.files.len()];
@@ -729,10 +803,10 @@ impl Finish {
             }
             if end != f.size {
                 let _ = std::fs::remove_dir_all(&self.dir);
-                return no(
+                return Err(Box::new(no(
                     StatusCode::BAD_REQUEST,
                     "the pieces do not make up the files",
-                );
+                )));
             }
         }
         // Putting the files together writes the share once more.
@@ -741,7 +815,12 @@ impl Finish {
             .saturating_add(owed(self.dir.parent().unwrap_or(&self.dir)));
         match free_bytes(&self.dir) {
             Ok(free) if free >= need.saturating_add(KEEP_FREE) => {}
-            _ => return no(StatusCode::INSUFFICIENT_STORAGE, "the box's disk is full"),
+            _ => {
+                return Err(Box::new(no(
+                    StatusCode::INSUFFICIENT_STORAGE,
+                    "the box's disk is full",
+                )))
+            }
         }
         // Put together and moved into the chat's uploads folder, under cleaned names.
         let uploads = d.cfg.state_path("uploads").join(m.sid.to_string());
@@ -767,69 +846,30 @@ impl Finish {
             Ok(paths)
         })
         .await;
-        let paths = match moved {
-            Ok(Ok(paths)) => paths,
+        match moved {
+            Ok(Ok(paths)) => {
+                // Remembered with the share, then the pieces are not needed any more.
+                if let Err(e) = remember(&self.dir, &paths) {
+                    tracing::warn!(%e, "share: cannot note its files");
+                    remove(&paths);
+                    return Err(Box::new(no(WRITE.0, WRITE.1)));
+                }
+                for (k, &(file, at, len)) in &have {
+                    let _ = std::fs::remove_file(
+                        self.dir.join(piece_name(Piece { k: *k, file, at }, len)),
+                    );
+                }
+                Ok(paths)
+            }
             Ok(Err(e)) => {
                 tracing::warn!(%e, "share: cannot put the files into the chat's folder");
-                return no(WRITE.0, WRITE.1);
+                Err(Box::new(no(WRITE.0, WRITE.1)))
             }
             Err(e) => {
                 tracing::warn!(%e, "share: putting the files together failed");
-                return no(WRITE.0, WRITE.1);
+                Err(Box::new(no(WRITE.0, WRITE.1)))
             }
-        };
-        let text = match paths.is_empty() {
-            true => m.text.trim_end().to_owned(),
-            false => crate::uploads::with_lines(&m.text, &paths),
-        };
-        if let Err(e) = d
-            .pane_prompt_after(&self.pane, &text, PromptHow::Queue, Some(id), None)
-            .await
-        {
-            // Where the agent was handed nothing, the files go again: a retry puts them together
-            // anew from the pieces, which stay, so copies never pile up. A chat that is gone or
-            // takes nothing will not take it later: its pieces go too.
-            let (code, why, kind) = match e {
-                CoreError::NotFound => {
-                    (StatusCode::FORBIDDEN, "not a chat you can write to", "gone")
-                }
-                CoreError::Bad(_) => (StatusCode::FORBIDDEN, "that chat takes no messages", "bad"),
-                CoreError::Busy | CoreError::Conflict(_) => (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "the chat is busy, try again",
-                    "busy",
-                ),
-                _ => (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "the chat did not take it, try again",
-                    "failed",
-                ),
-            };
-            match kind {
-                "gone" | "bad" => {
-                    remove(&paths);
-                    let _ = std::fs::remove_dir_all(&self.dir);
-                }
-                "busy" => remove(&paths),
-                // It may have been half delivered: the files stay, as for a prompt.
-                _ => {}
-            }
-            tracing::info!(%id, kind, "share: the chat did not take it");
-            return no(code, why);
         }
-        crate::org::waiting::wrote(d, &m.text, m.sid);
-        d.notifier.answered(m.sid);
-        let row = [&self.bound[..], DONE].concat();
-        if let Err(e) = d
-            .store
-            .write(|tx| tx.op_record(self.device, id, &row, now_ms()))
-        {
-            tracing::warn!(%e, "share: delivered but not recorded");
-        }
-        let _ = std::fs::remove_dir_all(&self.dir);
-        let (files, bytes, pieces) = (m.files.len(), self.total, m.pieces);
-        tracing::info!(%id, files, pieces, bytes, "share: delivered");
-        done(id, false)
     }
 }
 
@@ -847,6 +887,38 @@ fn join(dir: &Path, whole: &Path, file: u32, list: &[(u64, u64, u32)]) -> io::Re
         io::copy(&mut from, &mut out)?;
     }
     out.sync_all()
+}
+
+/// The share's files in the chat's folder, once put there: one path a line.
+const HANDED: &str = "handed";
+
+/// Notes the files a share put in the chat's folder, with the share.
+fn remember(dir: &Path, paths: &[PathBuf]) -> io::Result<()> {
+    let list: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+    let tmp = dir.join(format!("{HANDED}{PART}"));
+    std::fs::write(&tmp, list.join("\n"))?;
+    std::fs::rename(tmp, dir.join(HANDED))
+}
+
+/// The files a try before put in the chat's folder, when all are still there.
+fn handed(dir: &Path) -> Option<Vec<PathBuf>> {
+    let list = std::fs::read_to_string(dir.join(HANDED)).ok()?;
+    let paths: Vec<PathBuf> = list
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    paths.iter().all(|p| p.exists()).then_some(paths)
+}
+
+/// Ends a share that will not be delivered: the files it put in the chat's folder and its own.
+fn forget(dir: &Path) {
+    if let Ok(list) = std::fs::read_to_string(dir.join(HANDED)) {
+        for p in list.lines().filter(|l| !l.is_empty()) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// Removes files a share put in a chat's folder.
@@ -891,5 +963,36 @@ mod tests {
         );
         let found = pieces_in(&new).unwrap();
         assert_eq!(found.get(&0), Some(&(0, 0, 1)));
+    }
+
+    #[test]
+    fn a_second_try_hands_over_the_same_files_and_a_given_up_share_takes_them_away() {
+        let root = tempfile::tempdir().unwrap();
+        let (share, chat) = (root.path().join("share"), root.path().join("chat"));
+        std::fs::create_dir(&share).unwrap();
+        std::fs::create_dir(&chat).unwrap();
+        let files = vec![chat.join("a.jpg"), chat.join("b c.pdf")];
+        for f in &files {
+            std::fs::write(f, b"x").unwrap();
+        }
+        assert_eq!(handed(&share), None, "nothing handed yet");
+        remember(&share, &files).unwrap();
+        assert_eq!(
+            handed(&share),
+            Some(files.clone()),
+            "the next try finds them"
+        );
+        assert_eq!(
+            owed(root.path()),
+            0,
+            "a share put together owes no more disk"
+        );
+        forget(&share);
+        assert!(!share.exists() && !files[0].exists() && !files[1].exists());
+        // one file gone by hand: the share is put together anew
+        std::fs::create_dir(&share).unwrap();
+        std::fs::write(&files[0], b"x").unwrap();
+        remember(&share, &files).unwrap();
+        assert_eq!(handed(&share), None);
     }
 }
