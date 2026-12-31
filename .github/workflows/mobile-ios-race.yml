@@ -20,7 +20,7 @@ env:
   FLUTTER_VERSION: 3.47.7
   APP_REF: ${{ inputs.app_ref || 'cb794285a505c1fbd5954b75a1f55cef42f1cca4' }}
   # '1': the simulator app only, no device build
-  SIM_ONLY: '0'
+  SIM_ONLY: '1'
 
 jobs:
   ios:
