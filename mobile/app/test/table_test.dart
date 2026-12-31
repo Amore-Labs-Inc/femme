@@ -87,6 +87,37 @@ void main() {
     ),
   );
 
+  testWidgets('an answer with a table draws at every letter of it', (t) async {
+    t.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(393, 1600);
+    addTearDown(t.view.reset);
+    const text =
+        'Two of them:\n\n| A | B |\n| --- | :-: |\n| c | `d` |\n\nThen this.';
+    for (var n = 1; n <= text.length; n++) {
+      await t.pumpWidget(
+        CupertinoApp(
+          home: SingleChildScrollView(
+            child: Md(text.substring(0, n), streaming: n < text.length),
+          ),
+        ),
+      );
+      expect(t.takeException(), isNull, reason: text.substring(0, n));
+    }
+    expect(find.byType(ChatTable), findsOne);
+  });
+
+  testWidgets('a table whose lines do not fit together is plain words', (
+    t,
+  ) async {
+    for (final bad in ['| A | B |\n| --- |', '| A |\n| --- | --- |\n| c |']) {
+      await t.pumpWidget(CupertinoApp(home: Md('Look:\n\n$bad\n\nEnd.')));
+      expect(t.takeException(), isNull);
+      expect(find.byType(ChatTable), findsNothing);
+      expect(find.textContaining('| A', findRichText: true), findsOne);
+    }
+  });
+
   testWidgets('a small table stands as wide as its words', (t) async {
     await show(t, small);
     expect(sideways(), findsNothing);

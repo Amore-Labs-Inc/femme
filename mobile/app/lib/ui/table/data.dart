@@ -63,6 +63,14 @@ class TableBlock extends md.TableSyntax {
   const TableBlock();
   static const tag = 'femme-table';
 
+  /// GitHub's Markdown with this in the place of the package's own table. Beside it there would
+  /// be two that refuse a table whose second line is still being written, each handing it to the
+  /// other until the parser gives up with an error.
+  static final github = md.ExtensionSet([
+    for (final s in md.ExtensionSet.gitHubFlavored.blockSyntaxes)
+      s is md.TableSyntax ? const TableBlock() : s,
+  ], md.ExtensionSet.gitHubFlavored.inlineSyntaxes);
+
   @override
   md.Node? parse(md.BlockParser parser) {
     final lines = <String>[

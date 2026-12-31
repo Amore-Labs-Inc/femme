@@ -227,7 +227,7 @@ class Md extends StatelessWidget {
     return MarkdownBody(
       data: streaming ? closeOpen(text) : text,
       styleSheet: sheet,
-      blockSyntaxes: const [TableBlock()],
+      extensionSet: TableBlock.github,
       builders: {
         'pre': _CodeBlock(),
         TableBlock.tag: _Table(table, isLive: streaming),
