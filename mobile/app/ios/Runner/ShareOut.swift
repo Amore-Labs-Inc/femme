@@ -6,6 +6,7 @@
 
 import Flutter
 import Foundation
+import UIKit
 
 enum ShareOut {
     /// One session per share, by its id: the extension's, picked up again here.
@@ -34,12 +35,15 @@ enum ShareOut {
             }
         }
         DispatchQueue.global(qos: .utility).async { resume() }
-    }
-
-    /// The app came to the front: the same look as at a cold start (an app kept in memory never
-    /// starts again, and a sheet that heard the box's last answer itself told nobody).
-    static func foreground() {
-        DispatchQueue.global(qos: .utility).async { resume() }
+        // The app came to the front: the same look as at a cold start (an app kept in memory
+        // never starts again, and a sheet that heard the box's last answer itself told nobody).
+        // The notification, not the app delegate: with scenes UIKit does not call
+        // applicationDidBecomeActive.
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil
+        ) { _ in
+            DispatchQueue.global(qos: .utility).async { resume() }
+        }
     }
 
     /// iOS's `handleEventsForBackgroundURLSession`: listen to that session and tell iOS when its
@@ -83,7 +87,10 @@ enum ShareOut {
             lock.unlock()
         }
         let now = Date().timeIntervalSince1970
-        for id in ShareCore.allIds() {
+        let ids = ShareCore.allIds()
+        // how many only: no id, no name
+        NSLog("femme share: looked at %ld shares", ids.count)
+        for id in ids {
             guard let s = ShareCore.readStatus(id) else {
                 // a folder without status.json: a sheet that ended while cutting pieces
                 if let dir = ShareCore.shareDir(id), age(dir) > 3600 {
@@ -126,9 +133,14 @@ enum ShareOut {
     /// A share not sent within a week of being made: its uploads stop, its pieces go, the row
     /// says why.
     private static func expire(_ id: String) {
+        // a share that came in meanwhile stays sent
+        guard let s = ShareCore.readStatus(id), s.state == "sending" || s.state == "failed" else {
+            return
+        }
         uploader(id).session.getAllTasks { $0.forEach { $0.cancel() } }
         for (_, url) in ShareCore.pieceFiles(id) { try? FileManager.default.removeItem(at: url) }
         ShareCore.updateStatus(id) { s in
+            guard s.state == "sending" || s.state == "failed" else { return }
             s.state = "refused"
             s.error = "expired"
         }
@@ -164,7 +176,7 @@ enum ShareOut {
     private static func forget(_ id: String) {
         uploader(id).session.getAllTasks { $0.forEach { $0.cancel() } }
         lock.lock()
-        uploaders.removeValue(forKey: id)?.session.invalidateAndCancel()
+        uploaders.removeValue(forKey: id)?.close()
         lock.unlock()
         if let dir = ShareCore.shareDir(id) { try? FileManager.default.removeItem(at: dir) }
     }

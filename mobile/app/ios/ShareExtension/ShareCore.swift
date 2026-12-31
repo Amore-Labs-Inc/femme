@@ -357,6 +357,12 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
     private var answers: [Int: Data] = [:]
     /// Pieces this process queued whose answers it has not heard yet.
     private var queued: Set<Int> = []
+    /// What the sheet's process heard the box has, without writing it: so the sheet can put up
+    /// the next pieces itself while it lives (iOS wakes the app only for what it hears).
+    private var heardHere: Set<Int> = []
+    private var overHere = false
+    /// Set before the session is invalidated: a task made after that would be a crash.
+    private var closed = false
     private let lock = NSLock()
     /// One pump at a time, so two answers at once do not both fill the same room.
     private let pumpLock = NSLock()
@@ -410,8 +416,14 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
             }
             self.lock.lock()
             let busy = carried.union(self.queued)
+            let heard = self.heardHere
+            let over = self.overHere
             self.lock.unlock()
-            let skip = busy.union(s.acked ?? []).union(s.held ?? [])
+            if over {
+                done?(!busy.isEmpty)
+                return
+            }
+            let skip = busy.union(s.acked ?? []).union(s.held ?? []).union(heard)
             let left = ShareCore.pieceFiles(self.id).filter { !skip.contains($0.key) }
                 .sorted { $0.key < $1.key }
             // what is in flight, in bytes (pieces queued by another process count as whole)
@@ -452,9 +464,20 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         return sem.wait(timeout: .now() + 20) == .success && ok
     }
 
+    /// Cancels everything and ends the session for good.
+    func close() {
+        lock.lock()
+        closed = true
+        lock.unlock()
+        session.invalidateAndCancel()
+    }
+
     @discardableResult
     private func upload(_ k: Int, _ file: URL, after delay: TimeInterval = 0) -> Bool {
-        guard let status = ShareCore.readStatus(id), let token = ShareCore.token(),
+        lock.lock()
+        let isClosed = closed
+        lock.unlock()
+        guard !isClosed, let status = ShareCore.readStatus(id), let token = ShareCore.token(),
             let url = URL(string: status.base + "/api/share")
         else { return false }
         var req = URLRequest(url: url)
@@ -505,14 +528,34 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         heard(k: k, code: error == nil ? code : 0, json: json)
     }
 
+    /// iOS has handed over every event: the next pieces go up first, then iOS hears we are done
+    /// (it may put the app to sleep right after).
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
-        DispatchQueue.main.async { self.finished?(); self.finished = nil }
+        pump { _ in
+            DispatchQueue.main.async { self.finished?(); self.finished = nil }
+        }
     }
 
     /// What one piece's answer means for the share.
     private func heard(k: Int, code: Int, json: [String: Any]) {
-        guard writes else { return }
         let ok = json["ok"] as? Bool == true
+        guard writes else {
+            // the sheet's process: remembers what the box has and puts up the next, writes nothing
+            guard code == 200, ok else { return }
+            lock.lock()
+            if json["done"] as? Bool == true {
+                overHere = true
+            } else if let missing = json["missing"] as? [Int],
+                let pieces = ShareCore.readStatus(id)?.pieces
+            {
+                heardHere = Set(0..<pieces).subtracting(missing)
+            } else {
+                heardHere.insert(k)
+            }
+            lock.unlock()
+            pump()
+            return
+        }
         var wait: TimeInterval = 0
         var stop = false
         let isDone = code == 200 && ok && json["done"] as? Bool == true

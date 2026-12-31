@@ -18,11 +18,6 @@ import UIKit
     ShareOut.handleEvents(identifier: identifier, completion: completionHandler)
   }
 
-  override func applicationDidBecomeActive(_ application: UIApplication) {
-    super.applicationDidBecomeActive(application)
-    ShareOut.foreground()
-  }
-
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     PhotoShelf.register(with: engineBridge.applicationRegistrar.messenger())
