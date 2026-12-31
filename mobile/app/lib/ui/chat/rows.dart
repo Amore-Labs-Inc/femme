@@ -4,7 +4,6 @@ library;
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
-import 'package:intl/intl.dart';
 
 import '../../net/models.dart' hide Row;
 import '../../net/rpc.dart';
@@ -20,6 +19,7 @@ import 'question.dart';
 import 'tool_row.dart';
 import 'transcript.dart' show TranscriptJump;
 import 'turns.dart';
+import 'when.dart';
 import '../desk.dart';
 
 const _side = 16.0;
@@ -43,6 +43,7 @@ Widget entryRow(Entry e, List<Item> all) => switch (e) {
   ReadEntry() => BlobRetry(e.event, child: ReadRow(e)),
   CompactionEntry() => BlobRetry(e.item, child: CompactionRow(e.item)),
   TurnEndEntry() => NoteLine(e.text, red: e.red),
+  AnswerTimeEntry() => AnswerTime(e.end.ts),
   FoldEntry() => FoldRow(e, all),
 };
 
@@ -205,7 +206,7 @@ class UserBubble extends StatelessWidget {
         true,
       ),
       ItemStatus.completed when item.readAt != null => (
-        'read ${DateFormat.Hm().format(DateTime.fromMillisecondsSinceEpoch(item.readAt!))}',
+        'read ${clock(DateTime.fromMillisecondsSinceEpoch(item.readAt!), h24: isH24(context))}',
         false,
       ),
       _ => (null, false),

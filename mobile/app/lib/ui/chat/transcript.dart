@@ -15,6 +15,7 @@ import 'look.dart';
 import 'media.dart';
 import 'rows.dart';
 import 'subagent.dart';
+import 'strips.dart' show WorkingLine;
 import 'turns.dart';
 
 const motion = Cubic(.32, .72, 0, 1);
@@ -199,8 +200,15 @@ class _TranscriptViewState extends State<TranscriptView> {
         if (i.parent == widget.parent) i,
     ];
     final entries = layout(view, body: body, endedTasks: c.endedTasks);
+    // the turn's end comes a moment before the box says the agent is done: the time takes the
+    // working line's place then, instead of pushing the answer up for that moment
+    if (entries.lastOrNull is AnswerTimeEntry &&
+        widget.footer.any((w) => w is WorkingLine)) {
+      entries.removeLast();
+    }
     final chips = agentChips(all, body);
-    _count = entries.length;
+    // the time under an answer is no news of its own
+    _count = entries.where((e) => e is! AnswerTimeEntry).length;
     if (_isAtFoot) _seen = _count;
     if (widget.parent == null) {
       _fillCheck();

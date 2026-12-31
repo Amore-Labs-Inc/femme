@@ -42,6 +42,7 @@ void main() {
       'FoldEntry',
       'ItemEntry',
       'ItemEntry',
+      'AnswerTimeEntry',
     ]);
     final f = rows[1] as FoldEntry;
     expect(f.label, 'worked for 3m 12s · 2 tools · 1 failed');
@@ -117,7 +118,8 @@ void main() {
       it('m', ItemKind.assistantMessage, body: {'text': 'a'}),
       it('end', ItemKind.turnEnd, body: {'stop': 'Interrupted'}),
     ]);
-    expect(rows.last, isA<TurnEndEntry>());
+    expect(rows[1], isA<TurnEndEntry>());
+    expect(rows.last, isA<AnswerTimeEntry>());
   });
 
   test('a read mark right below its message is hidden, elsewhere shown', () {

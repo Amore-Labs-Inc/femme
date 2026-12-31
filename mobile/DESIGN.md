@@ -172,6 +172,12 @@ The page is like an assistant app's start: white (dark when the phone is), one t
     smaller, holding a word selects, "Copy" takes the whole table. X or a pull down closes it;
   - `Attached:` pictures 100 % wide, tap = lightbox; videos with ▶;
   - compaction fold row.
+- **When an answer was finished** stands once under its end, small and grey on the answer's side: the time
+  alone today, then `yesterday 18:53`, `29 Dec 18:53`, with the year when it is another one; 12 or 24
+  hours as the phone is set (so also `read 18:53`). Nothing while it is written; then it takes the
+  working line's place. Stopped and failed turns have it too. It is the box's stamp of the turn's
+  end; a turn the box read from the agent's own file later has none, its stamps being the
+  reading's (`endedThen` in `ui/chat/turns.dart`). No part of the message: a copy has the words alone.
 - A `↓ new` pill when new items land while scrolled up. Never auto-scrolls while your finger is on it.
 - **What is being read stays where it is.** Scrolled up (more than 40 pt from the foot), an answer
   that grows or a message that comes in below moves nothing in view; at the foot the newest words

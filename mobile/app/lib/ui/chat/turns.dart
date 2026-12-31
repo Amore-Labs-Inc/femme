@@ -67,6 +67,14 @@ class TurnEndEntry extends Entry {
   String get key => item.itemId;
 }
 
+/// When an answer was finished: once, at the end of its turn.
+class AnswerTimeEntry extends Entry {
+  const AnswerTimeEntry(this.end);
+  final Item end;
+  @override
+  String get key => 'time:${end.itemId}';
+}
+
 /// Several work rows behind one line; tap opens them.
 class FoldEntry extends Entry {
   const FoldEntry(this.inner, this.label, {this.failed = 0});
@@ -82,6 +90,7 @@ int entryTs(Entry e) => switch (e) {
   ItemEntry(:final item) ||
   CompactionEntry(:final item) ||
   TurnEndEntry(:final item) => item.ts,
+  AnswerTimeEntry(:final end) => end.ts,
   ToolEntry(:final call, :final result) => (call ?? result!).ts,
   ReadEntry(:final event) => event.ts,
   FoldEntry(:final inner) => entryTs(inner.first),
@@ -113,6 +122,15 @@ String? callIdOf(Item result, Json? body) {
   return null;
 }
 
+/// Whether [end] was stamped when its turn was over. A turn read from the agent's own file later
+/// has all its rows stamped in that moment: by them it took no time at all, while the agent
+/// measured, say, 40 s. Such a time would be wrong. [from] is the turn's first stamp held here.
+bool endedThen(Item end, int from, Json? body) {
+  final span = end.ts - from;
+  final took = (body?['duration_ms'] as num?)?.toInt();
+  return took == null ? span >= 100 : span >= 5000 || span * 4 >= took;
+}
+
 /// The rows for [items] (one view: the main thread or one subagent), in order. [body] decodes
 /// an item's body when at hand.
 List<Entry> layout(
@@ -134,6 +152,9 @@ List<Entry> layout(
   final out = <Entry>[];
   var segment = <Entry>[];
   int? segmentStart;
+  // the turn's first stamp, and whether it said anything
+  int? turnFrom;
+  var answered = false;
 
   void close(Item? end) {
     if (end == null) {
@@ -150,6 +171,7 @@ List<Entry> layout(
   for (var n = 0; n < items.length; n++) {
     final i = items[n];
     segmentStart ??= i.ts;
+    turnFrom ??= i.ts;
     switch (i.kind) {
       case ItemKind.turnStart:
         if (segment.isNotEmpty) close(null);
@@ -157,6 +179,16 @@ List<Entry> layout(
         close(i);
         final note = turnEndNote(body(i));
         if (note != null) out.add(TurnEndEntry(i, note.text, red: note.red));
+        if ((answered || note != null) && endedThen(i, turnFrom, body(i))) {
+          // a message he sent meanwhile stays below the answer's end
+          var at = out.length;
+          while (at > 0 && _isAfter(out[at - 1])) {
+            at--;
+          }
+          out.insert(at, AnswerTimeEntry(i));
+        }
+        turnFrom = null;
+        answered = false;
       case ItemKind.toolCall:
         segment.add(ToolEntry(i, results[i.itemId]));
       case ItemKind.toolResult:
@@ -191,6 +223,9 @@ List<Entry> layout(
             ? next - i.ts
             : null;
         segment.add(ItemEntry(i, ms: ms));
+      case ItemKind.assistantMessage:
+        answered = true;
+        segment.add(ItemEntry(i));
       default:
         segment.add(ItemEntry(i));
     }
@@ -198,6 +233,10 @@ List<Entry> layout(
   close(null);
   return out;
 }
+
+/// His message, or the mark that it was read: no part of an answer.
+bool _isAfter(Entry e) =>
+    e is ReadEntry || (e is ItemEntry && e.item.kind == ItemKind.userMessage);
 
 bool _isWork(Entry e) =>
     e is ToolEntry || (e is ItemEntry && e.item.kind == ItemKind.thinking);
