@@ -414,7 +414,7 @@ class _Tile extends StatefulWidget {
 class _TileState extends State<_Tile> {
   late Uint8List? _picture = widget.known;
   StreamSubscription<(String, Uint8List)>? _sharper;
-  bool _isWaiting = false;
+  bool _isWaiting = false, _isSharp = false;
 
   @override
   void initState() {
@@ -424,12 +424,14 @@ class _TileState extends State<_Tile> {
 
   Future<void> _load() async {
     _sharper = widget.shelf.sharper.listen((it) {
-      if (it.$1 == widget.photo.id) _show(it.$2);
+      if (it.$1 != widget.photo.id) return;
+      _isSharp = true;
+      _show(it.$2);
     });
     _isWaiting = true;
     try {
       final p = await widget.shelf.small(widget.photo.id, widget.side);
-      if (p != null) _show(p);
+      if (p != null && !_isSharp) _show(p);
     } on Object {
       // it stays an empty square; the photo can be picked all the same
     }

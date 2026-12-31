@@ -18,6 +18,8 @@ final class PhotoShelf: NSObject, PHPhotoLibraryChangeObserver {
 
   private let channel: FlutterMethodChannel
   private let images = PHCachingImageManager()
+  /// One after the other: a rough picture never comes after its sharp one.
+  private let packing = DispatchQueue(label: "femme.photos.small", qos: .userInitiated)
   private var all: PHFetchResult<PHAsset>?
   private var isWatching = false
   /// What is being made, to be stopped: small pictures by photo, whole files by pick.
@@ -150,7 +152,7 @@ final class PhotoShelf: NSObject, PHPhotoLibraryChangeObserver {
         if isFirst && isAnswered { result(nil) }
         return
       }
-      DispatchQueue.global(qos: .userInitiated).async {
+      self.packing.async {
         let data = image.jpegData(compressionQuality: 0.8)
         DispatchQueue.main.async {
           let bytes = data.map { FlutterStandardTypedData(bytes: $0) }
