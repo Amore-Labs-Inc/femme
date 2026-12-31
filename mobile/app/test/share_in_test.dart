@@ -324,8 +324,9 @@ void main() {
     expect(find.textContaining('not sent: no connection'), findsOne);
     Navigator.of(t.element(find.byType(SharedPage))).pop();
     await t.pumpAndSettle();
+    // the box's yes was late: the line goes by itself
     put('01A', {'state': 'sent', 'have': 4});
-    share.look().ignore();
+    await t.pump(const Duration(seconds: 30));
     await read();
     expect(line, findsNothing);
     await t.pumpWidget(const SizedBox());

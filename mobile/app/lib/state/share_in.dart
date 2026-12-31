@@ -229,10 +229,16 @@ class ShareIn extends ChangeNotifier {
 
   void _show(List<Shared> rows) {
     if (_isGone) return;
-    // nobody tells when one on its way has arrived or failed: it is asked after until then
+    // Nobody tells when one on its way has arrived or failed: it is asked after until then. One
+    // that failed may still arrive, when the box's yes was late.
     _later?.cancel();
-    _later = _tick == null && rows.any((s) => s.state == ShareState.sending)
-        ? Timer(const Duration(seconds: 5), look)
+    final wait = rows.any((s) => s.state == ShareState.sending)
+        ? 5
+        : rows.any((s) => s.state == ShareState.failed)
+        ? 30
+        : null;
+    _later = _tick == null && wait != null
+        ? Timer(Duration(seconds: wait), look)
         : null;
     if (listEquals(rows, _rows)) return;
     _rows = rows;
