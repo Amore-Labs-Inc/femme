@@ -204,6 +204,28 @@ fn save(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
 
 /// `name` for the `n`th try: itself, then `stem-2.ext`, `stem-3.ext` (the extension stays last:
 /// it is what tells an agent an attachment is an image).
+/// Moves the finished file `from` into `dir` as `name` (`name-2`, .. when taken), without
+/// following a link left at that name: a hard link is made where nothing is, then `from` goes.
+/// `from` must be on the same filesystem as `dir`.
+pub(crate) fn adopt(dir: &Path, name: &str, from: &Path) -> io::Result<PathBuf> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    let mut n = 1;
+    loop {
+        let path = dir.join(numbered(name, n));
+        match fs::hard_link(from, &path) {
+            Ok(()) => {
+                fs::remove_file(from)?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 fn numbered(name: &str, n: u32) -> String {
     if n == 1 {
         return name.to_string();
