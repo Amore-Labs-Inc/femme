@@ -412,9 +412,10 @@ void main() {
     });
   }
 
-  // what was sent from other apps' share menus: the row under Me, and its page
-  for (final page in const [false, true]) {
-    testWidgets('11s shared ${page ? 'page' : 'row'}', skip: skip, (t) async {
+  // what was sent from other apps' share menus: the row under Me, its page, and
+  // the home's line for those that did not arrive
+  for (final at in const ['row', 'page', 'home']) {
+    testWidgets('11s shared $at', skip: skip, (t) async {
       final dir = Directory.systemTemp.createTempSync('stills_share');
       addTearDown(() => dir.deleteSync(recursive: true));
       const channel = MethodChannel('femme/share');
@@ -459,16 +460,20 @@ void main() {
         }
       }
 
+      if (at == 'home') {
+        await settle();
+        return save(t, '11s3-shared-home');
+      }
       await t.tap(find.byKey(const ValueKey('place-Me')));
       await settle();
       final row = find.byKey(const ValueKey('me-shared'));
       await t.ensureVisible(row);
       await settle();
-      if (page) {
+      if (at == 'page') {
         await t.tap(row);
         await settle();
       }
-      await save(t, page ? '11s2-shared-page' : '11s1-shared-row');
+      await save(t, at == 'page' ? '11s2-shared-page' : '11s1-shared-row');
     });
   }
 
