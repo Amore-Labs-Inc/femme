@@ -286,6 +286,14 @@ void main() {
     await t.pump(const Duration(seconds: 3));
   });
 
+  test('the sheet sends to the box, whatever way its address was given', () {
+    expect(shareBase('wss://box.example'), 'https://box.example');
+    expect(shareBase('ws://10.0.0.5:7788'), 'http://10.0.0.5:7788');
+    expect(shareBase(' box.example '), 'https://box.example');
+    expect(shareBase('wss://box.example/femme/ws'), 'https://box.example');
+    expect(shareBase('https://box.example/'), 'https://box.example');
+  });
+
   test('a manager without a chat yet is not offered', () {
     const org = Org(
       rev: 1,

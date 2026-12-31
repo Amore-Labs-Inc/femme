@@ -12,6 +12,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../net/link.dart' show linkUrl;
 import '../net/models.dart';
 import 'org.dart';
 import 'store.dart';
@@ -121,12 +122,12 @@ List<Map<String, String>> shareTargets(
   return out;
 }
 
-/// The address the sheet sends to: `https` where the link is `wss`.
-String shareBase(String host) => host.startsWith('ws')
-    ? 'http${host.substring(2)}'
-    : host.startsWith('http')
-    ? host
-    : 'https://$host';
+/// The address the sheet sends to: `https` where the link is `wss`, and the box alone, as the app
+/// also takes an address with the link's path in it.
+String shareBase(String host) {
+  final u = linkUrl(host);
+  return '${u.scheme == 'ws' ? 'http' : 'https'}://${u.authority}';
+}
 
 /// The one of the app. Without the App Group (or on a phone whose build has no sheet) it does
 /// nothing and [here] stays false.
