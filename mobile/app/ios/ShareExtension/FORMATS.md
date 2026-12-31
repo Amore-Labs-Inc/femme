@@ -88,7 +88,8 @@ first), with a search line above when there are more than ten.
   process still holds a share's background session (iOS lets one process at a time), the app's
   session for it ends with -996: that is no answer and no try; the share stays `sending` and the
   app looks again 10 s later, then every 30 s while it is in front. The sheet's process
-  lets go of the session as soon as it has nothing left to do.
+  lets go of the session as soon as it has nothing left to do. Whatever the cause, while FEMME is
+  in front and any share is `sending`, the app looks at the shares every 30 s.
 - `out/<id>/done` (empty, written whole): the sheet's process heard the box say `done`. Its one
   writer is the sheet; the app finds it at its next look and marks the share `sent` without a
   POST.
