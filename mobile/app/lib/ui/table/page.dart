@@ -249,6 +249,7 @@ class TableSheetState extends State<TableSheet> with TickerProviderStateMixin {
     final p = TextPainter(
       textDirection: TextDirection.ltr,
       textScaler: widget.look.scaler,
+      strutStyle: widget.look.strut,
     );
     double height(List<TextSpan> row) {
       var most = 0.0;
@@ -397,6 +398,7 @@ class TableSheetState extends State<TableSheet> with TickerProviderStateMixin {
         child: Text.rich(
           words,
           textAlign: widget.table.aligns[i],
+          strutStyle: widget.look.strut,
           textScaler: widget.look.scaler,
         ),
       ),

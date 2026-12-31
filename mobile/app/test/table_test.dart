@@ -107,6 +107,23 @@ void main() {
     expect(find.byType(ChatTable), findsOne);
   });
 
+  testWidgets('code stands on the line of the words beside it', (t) async {
+    await t.pumpWidget(
+      const CupertinoApp(
+        home: Md('| a | b |\n| --- | --- |\n| word | `code` |'),
+      ),
+    );
+    double line(String w) {
+      final p = t.renderObject<RenderParagraph>(
+        find.text(w, findRichText: true),
+      );
+      return p.localToGlobal(Offset.zero).dy +
+          p.getDryBaseline(p.constraints, TextBaseline.alphabetic)!;
+    }
+
+    expect(line('code'), closeTo(line('word'), 0.6));
+  });
+
   testWidgets('a table whose lines do not fit together is plain words', (
     t,
   ) async {
@@ -344,6 +361,19 @@ void main() {
       expect(t.takeException(), isNull);
       expectWholeWords(t);
     });
+  });
+
+  test('a column that would take three lines gets more room', () {
+    List<double> of(double room) => columnWidths(
+      const [(natural: 150, least: 60), (natural: 480, least: 90)],
+      room,
+      easy: 110,
+      most: 200,
+      scrolls: true,
+    ).widths;
+    expect(of(340)[1], closeTo(264, 1));
+    // but never more than is seen at once
+    expect(of(250)[1], closeTo(230, 1));
   });
 
   test('the edge of the room cuts into a column of a table that scrolls', () {

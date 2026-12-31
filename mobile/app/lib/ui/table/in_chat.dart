@@ -167,7 +167,11 @@ class _ChatTableState extends State<ChatTable> {
     double right(int i) => i == n - 1 ? 0 : cellSide;
     Widget cell(TextSpan words, int i) => Padding(
       padding: EdgeInsets.fromLTRB(left(i), cellTop, right(i), cellTop),
-      child: Text.rich(words, textAlign: t.aligns[i]),
+      child: Text.rich(
+        words,
+        textAlign: t.aligns[i],
+        strutStyle: widget.look.strut,
+      ),
     );
     final line = BorderSide(
       color: separator(context),

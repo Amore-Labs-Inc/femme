@@ -101,6 +101,9 @@ class TableLook {
   final TextStyle cell, head, code, link;
   final TextScaler scaler;
 
+  /// Every line stands as the words' own do: one that is all code would stand higher.
+  StrutStyle get strut => StrutStyle.fromTextStyle(cell);
+
   @override
   bool operator ==(Object other) =>
       other is TableLook &&
@@ -204,7 +207,7 @@ final _letters = RegExp(
 /// The widths of columns that need [need], in [room]; all without the cells' sides.
 ///
 /// What fits stands as wide as it is. Else long cells wrap, as long as each column keeps its
-/// longest word and [easy]; and when that is still too wide, none is wider than [most] and the
+/// longest word and [easy]; and when that is still too wide, few are wider than [most] and the
 /// table [scrolls], and the edge of the room cuts into a column (else nothing says that there is
 /// more). One that [scrolls] already goes on so.
 ({List<double> widths, bool scrolls}) columnWidths(
@@ -236,8 +239,16 @@ final _letters = RegExp(
       );
     }
   }
+  // no column wider than what is seen at once; one that would take three lines gets more room
+  final seen = room * 0.92;
+  double widest(CellWidth c) {
+    final usual = math.min(most, seen);
+    final needs = c.natural > usual * 2 ? c.natural * 0.55 : usual;
+    return math.max(c.least, math.min(needs, math.min(most * 1.6, seen)));
+  }
+
   final widths = [
-    for (final c in need) math.min(c.natural, math.max(c.least, most)),
+    for (final c in need) math.min(c.natural, math.max(widest(c), c.least)),
   ];
   _showNext(widths, need, room + _between * (need.length - 1), easy * 0.4);
   return (widths: widths, scrolls: true);
