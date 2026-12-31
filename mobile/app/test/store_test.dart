@@ -239,6 +239,80 @@ void main() {
     expect(store.streaming(item()), isFalse);
   });
 
+  group('Delta: no piece is lost or shown twice', () {
+    void row(
+      int rev,
+      String status,
+      String text, {
+      String id = 'm',
+      bool? reset,
+    }) => store.apply(
+      msg(
+        changes(
+          {'Session': sid},
+          rev,
+          [
+            itemRow(
+              id: id,
+              seq: id == 'm' ? 1 : 2,
+              rev: rev,
+              status: status,
+              body: jsonEncode({'text': text}),
+            ),
+          ],
+          reset: reset ?? false,
+        ),
+      ),
+    );
+    String said([String id = 'm']) =>
+        store.textOf(store.items(sid).firstWhere((i) => i.itemId == id));
+
+    test('the piece is here before a row that has part of the message', () {
+      store.subscribe(sid);
+      store.apply(const Delta(sid, 'm', 8, 'the '));
+      row(5, 'InProgress', 'Here is the ');
+      expect(said(), 'Here is the ');
+      store.apply(const Delta(sid, 'm', 12, 'table'));
+      expect(said(), 'Here is the table');
+    });
+
+    for (final reset in [false, true]) {
+      test(
+        'the link breaks in the middle${reset ? ', all is read anew' : ''}',
+        () {
+          store.subscribe(sid);
+          row(5, 'InProgress', '');
+          store.apply(const Delta(sid, 'm', 0, 'Here is '));
+          // away for 'the '; the row comes again as the box has it
+          row(6, 'InProgress', '', reset: reset);
+          store.apply(const Delta(sid, 'm', 12, 'table'));
+          store.apply(const Delta(sid, 'm', 17, ' now'));
+          expect(said(), reset ? '…table now' : 'Here is …table now');
+          row(7, 'Completed', 'Here is the table now');
+          // and the last piece once more, late
+          store.apply(const Delta(sid, 'm', 17, ' now'));
+          expect(said(), 'Here is the table now');
+        },
+      );
+    }
+
+    test('two messages one after the other', () {
+      store.subscribe(sid);
+      store.apply(const Delta(sid, 'm', 0, 'One '));
+      row(5, 'InProgress', '');
+      store.apply(const Delta(sid, 'm', 4, 'here'));
+      store.apply(const Delta(sid, 'n', 0, 'Two '));
+      row(6, 'Completed', 'One here');
+      row(7, 'InProgress', '', id: 'n');
+      store.apply(const Delta(sid, 'm', 4, 'here'));
+      store.apply(const Delta(sid, 'n', 4, 'there'));
+      expect(said(), 'One here');
+      expect(said('n'), 'Two there');
+      row(8, 'Completed', 'Two there', id: 'n');
+      expect([said(), said('n')], ['One here', 'Two there']);
+    });
+  });
+
   test('Delta: append at offset, a repeat changes nothing, a gap shows, the row replaces it', () {
     store.subscribe(sid);
     store.apply(

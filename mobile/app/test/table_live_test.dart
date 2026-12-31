@@ -178,4 +178,29 @@ void main() {
       await t.pump(const Duration(seconds: 3));
     });
   }
+
+  testWidgets('a gap at the front, then the whole of it: nothing jumps at the '
+      'foot', (t) async {
+    final (:m, :chat, :row, :settle) = await open(t);
+    row(900, 'InProgress', null);
+    const end = 'I would start with the library: it is small';
+    final at = utf8.encode(wideTable.split(end).first).length;
+    m.store.apply(Delta(chat, 'said', at, end));
+    await settle();
+    final words = find.textContaining('it is small', findRichText: true);
+    double low() => 852 - t.getRect(words).bottom;
+    final before = low();
+    m.store.apply(Delta(chat, 'said', at + utf8.encode(end).length, ' and'));
+    await t.pump();
+    row(901, 'Completed', wideTable);
+    await t.pump();
+    expect(t.takeException(), isNull);
+    // the mark of the writing goes from under them, no more
+    expect(low(), closeTo(before, 24), reason: 'in the very next frame');
+    await settle();
+    expect(low(), closeTo(before, 24), reason: 'and after it');
+    expect(m.store.textOf(m.store.items(chat).last), wideTable);
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 3));
+  });
 }
