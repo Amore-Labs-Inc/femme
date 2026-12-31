@@ -1,0 +1,122 @@
+# Share to FEMME: what the app, the extension and the box hand each other
+
+Three writers meet here: the share extension (Swift, `ios/ShareExtension/`), the app's native
+part (Swift, `ios/Runner/ShareOut.swift`: the background upload session and the `femme/share`
+channel) and the app's Dart (`lib/state/share_in.dart`). Every file has exactly one writer, is
+written whole to `<name>.tmp` and renamed into place, and carries `"v"`; a reader skips a file
+whose `v` it does not know and ignores keys it does not know. No line in any log, on either side,
+holds a chat name, a title, the words, a file name, a share's id or a chat's id: only a piece's
+number and the box's answer code.
+
+The box's side is `POST /api/share` (`docs/share.md` in the repo root).
+
+## Where
+
+App Group `group.org.exposureai.femme` (both App IDs carry it). Dart cannot find its folder, so the
+channel gives it (below). Everything lives under `<group>/share/`, made by the native side with
+file protection `completeUntilFirstUserAuthentication` and marked excluded from backups.
+
+```text
+share/targets.json          written by Dart     whom the sheet offers
+share/out/<id>/status.json  written by Swift    one share's state (extension, then the app's native part)
+share/out/<id>/p-<k>        written by Swift    piece k's request body, until the box has it
+share/out/.stage-<ulid>/    written by Swift    the sheet's copies while it is open; skip it
+```
+
+`<id>` is the share's ULID (26 characters), also its idempotency id at the box.
+
+## targets.json (Dart writes, the extension reads)
+
+```json
+{"v": 1, "at": 1767182400, "base": "https://femme.exposureai.org",
+ "targets": [{"sid": "01J...", "name": "Desk", "kind": "manager"},
+             {"sid": "01J...", "name": "Fix the login page", "kind": "chat"}]}
+```
+
+Managers first, then the newest chats (at most 12 of those). Ids and names only: no message text,
+no token. Written after every sync that changes the list; deleted on unpair / box removed (the
+channel's `reset` does that too). Without this file the sheet says "Open FEMME once to set up
+sharing" and offers only Cancel.
+
+## out/<id>/status.json (Swift writes, Dart reads)
+
+```json
+{"v": 1, "id": "01J...", "created": 1767182400, "updated": 1767182460,
+ "sid": "01J...", "target": "Desk", "base": "https://femme.exposureai.org",
+ "files": 3, "bytes": 52428800, "pieces": 5, "have": 2,
+ "state": "sending", "error": null}
+```
+
+- `state`: `sending` (pieces going up or waiting for iOS), `sent` (the box answered `done:true`,
+  so the chat has the message), `failed` (`error` says why, Retry may help), `refused` (`error`
+  says why, Retry will not help: the chat is gone or closed, the phone is no longer paired, too
+  big).
+- `have`: pieces the box has, from its last answer. `tries`, when present, is the native side's
+  own count per piece; Dart ignores it.
+- Never `sent` before the box says `done`. The extension writes status.json ONCE, as `sending`,
+  after all pieces are cut and before the first upload starts, and never again; the app's native
+  part writes every later state, also while FEMME is closed: iOS wakes the app in the background when
+  the extension's uploads end (`handleEventsForBackgroundURLSession`), and it reads the box's
+  answers there, without Flutter.
+- `error` is one of: `not paired` (401), `chat closed` (403), `too big` (413), `box disk full`
+  (507), `box too old` (404), `no connection`, `not sent`, `expired` (a failed share nobody
+  retried for 7 days: its pieces are gone, state `refused`).
+- A share folder without status.json is a sheet that ended while cutting pieces: skip it; the
+  native side removes it after an hour.
+- At every start of the app the native side looks at each `sending` share: when iOS carries none
+  of its pieces any more (the app was swiped away, or the extension ended before its first
+  upload), what is left goes again, or the share becomes `failed` (`not sent`).
+
+## Who deletes
+
+- A piece file goes as soon as the box has answered 200 for it.
+- When the share is `sent`, nothing but `status.json` is left; the native side deletes the whole
+  `out/<id>/` 7 days after `sent`, or when Dart calls `forget`.
+- `failed` keeps its piece files for Retry, for 7 days; then they go and the share becomes
+  `refused` / `expired`. `refused` deletes them at once; its status goes 7 days later.
+- `reset` (unpair, box removed) cancels every transfer first, then deletes `targets.json`, all of
+  `out/` and the shared token copy.
+
+## Retry
+
+The channel's `retry(id)` sends again, through the same background session and the same route,
+every piece the box does not have yet, under the same id. The box takes an id once: a share that
+did arrive answers `done` (`dup`) and is not delivered twice. Not through BlobPut + Prompt: a
+share may be up to 1 GiB, and a BlobPut is at most 64 MiB, held in memory several times over; and
+the box would not know the two were one share.
+
+## The channel `femme/share` (Runner, Swift; Dart calls it)
+
+| Method | Arguments | Answer |
+|---|---|---|
+| `folder` | none | the path of `<group>/share/` (made if missing), or `null` without the App Group |
+| `retry` | `{"id": "<ULID>"}` | `true` when pieces were queued again, `false` when there is nothing left to send |
+| `forget` | `{"id": "<ULID>"}` | `null`; the share's folder is gone (a share still `sending` is cancelled first) |
+| `reset` | none | `null`; targets, outbox and the shared token copy are gone |
+
+Dart reads `out/*/status.json` itself: when the app comes to the front, and every 2 s while the
+Shared list is on screen.
+
+## The token
+
+The app keeps its device token with flutter_secure_storage 11.2.0 (darwin 0.4.3), and nothing in
+Dart changes for sharing:
+
+- `kSecClass` = `kSecClassGenericPassword`
+- `kSecAttrService` = `flutter_secure_storage_service` (the plugin's default `accountName`)
+- `kSecAttrAccount` = `femme.token`
+- `kSecAttrAccessGroup`: none given, so the app's default group,
+  `RYTWUZ23JG.org.exposureai.femmeMobile`
+- `kSecAttrAccessible` = `kSecAttrAccessibleAfterFirstUnlock` (`first_unlock`)
+
+The extension reads that item with the access group named explicitly; its entitlements carry
+`$(AppIdentifierPrefix)org.exposureai.femmeMobile` in `keychain-access-groups`. If a device test
+shows it cannot (Apple's rules for an extension reading the app's default group), the native part
+copies the token into `RYTWUZ23JG.org.exposureai.femme.shared` (service `femme.share`, account
+`token`, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`) when the app starts paired, and
+`reset` deletes that copy. Either way the old item stays exactly as it is, and Dart only has to
+call `reset` on unpair / box removed.
+
+`Runner.entitlements` lists `$(AppIdentifierPrefix)org.exposureai.femmeMobile` FIRST in
+`keychain-access-groups`: an item written without a group goes into the first one, so the token
+stays where 0.8.0 put it. To check on the phone: 0.9.1 installed over 0.8.0 is still paired.

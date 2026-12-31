@@ -10,8 +10,17 @@ import UIKit
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
+  override func application(
+    _ application: UIApplication,
+    handleEventsForBackgroundURLSession identifier: String,
+    completionHandler: @escaping () -> Void
+  ) {
+    ShareOut.handleEvents(identifier: identifier, completion: completionHandler)
+  }
+
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     PhotoShelf.register(with: engineBridge.applicationRegistrar.messenger())
+    ShareOut.register(with: engineBridge.applicationRegistrar.messenger())
   }
 }
