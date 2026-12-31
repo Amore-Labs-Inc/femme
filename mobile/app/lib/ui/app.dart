@@ -22,6 +22,7 @@ import 'now.dart';
 import 'pair.dart';
 import 'theme.dart';
 import 'widgets.dart';
+import 'photos/host.dart';
 
 class FemmeApp extends StatefulWidget {
   const FemmeApp({
@@ -295,26 +296,29 @@ class _ShellState extends State<Shell> {
     final f = Femme.of(context);
     final waiting = f.store.needsYou.length;
     final attention = f.boxWatch?.attention ?? _noAttention;
-    return CupertinoTabScaffold(
-      controller: _tabs,
-      tabBar: PlacesBar(
-        onTap: _onTabTap,
-        waiting: waiting,
-        attention: attention,
-        paper: FemmeColors.deskC.resolveFrom(context),
-      ),
-      tabBuilder: (context, i) => CupertinoTabView(
-        navigatorKey: _navs[i],
-        // The root page's list takes this as its primary controller (pushed pages have their
-        // own route's), so a second tap of the tab can scroll it.
-        builder: (context) => PrimaryScrollController(
-          controller: _scrolls[i],
-          child: switch (i) {
-            0 => const NowTab(),
-            1 => const ChatsTab(),
-            2 => const BoxTab(),
-            _ => const MeTab(),
-          },
+    // the photos cover the places at the foot, as the keyboard does
+    return PhotoHost(
+      child: CupertinoTabScaffold(
+        controller: _tabs,
+        tabBar: PlacesBar(
+          onTap: _onTabTap,
+          waiting: waiting,
+          attention: attention,
+          paper: FemmeColors.deskC.resolveFrom(context),
+        ),
+        tabBuilder: (context, i) => CupertinoTabView(
+          navigatorKey: _navs[i],
+          // The root page's list takes this as its primary controller (pushed pages have their
+          // own route's), so a second tap of the tab can scroll it.
+          builder: (context) => PrimaryScrollController(
+            controller: _scrolls[i],
+            child: switch (i) {
+              0 => const NowTab(),
+              1 => const ChatsTab(),
+              2 => const BoxTab(),
+              _ => const MeTab(),
+            },
+          ),
         ),
       ),
     );

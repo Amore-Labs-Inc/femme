@@ -265,6 +265,8 @@ class _PhotoTrayState extends State<PhotoTray> {
         builder: (context, _) => CustomScrollView(
           controller: widget.scroll,
           slivers: [
+            if (widget.access == PhotoAccess.some)
+              SliverToBoxAdapter(child: _Some(onChoose: _choose)),
             SliverGrid.builder(
               gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                 crossAxisCount: across,
@@ -287,13 +289,8 @@ class _PhotoTrayState extends State<PhotoTray> {
                 );
               },
             ),
-            if (_count == 0 || widget.access == PhotoAccess.some)
-              SliverToBoxAdapter(
-                child: _Note(
-                  isEmpty: _count == 0,
-                  onChoose: widget.access == PhotoAccess.some ? _choose : null,
-                ),
-              ),
+            if (_count == 0 && widget.access == PhotoAccess.all)
+              const SliverToBoxAdapter(child: _None()),
             // the last row can be moved out from under the buttons
             const SliverToBoxAdapter(child: SizedBox(height: _button + 28)),
           ],
@@ -347,41 +344,53 @@ class _Done extends StatelessWidget {
   );
 }
 
-/// Under the photos: that there are none, or that FEMME was given only some.
-class _Note extends StatelessWidget {
-  const _Note({required this.isEmpty, this.onChoose});
-  final bool isEmpty;
-  final VoidCallback? onChoose;
+/// Over the photos, beside the X: FEMME was given only some of them.
+class _Some extends StatelessWidget {
+  const _Some({required this.onChoose});
+  final VoidCallback onChoose;
   @override
   Widget build(BuildContext context) => Padding(
-    // between the two buttons at the foot
-    padding: EdgeInsets.fromLTRB(72, isEmpty ? 64 : 16, 72, 0),
+    padding: const EdgeInsets.fromLTRB(66, 20, 24, 2),
     child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          onChoose == null
-              ? 'No photos on this phone yet.'
-              : 'FEMME sees only the photos you chose for it.',
-          textAlign: TextAlign.center,
+          'FEMME sees only the photos you chose for it.',
           style: TextStyle(
             fontSize: 15,
             color: FemmeColors.mutedC.resolveFrom(context),
           ),
         ),
-        if (onChoose != null)
-          CupertinoButton(
-            key: const ValueKey('photos-choose'),
-            minimumSize: const Size(44, 44),
-            onPressed: onChoose,
-            child: Text(
-              'Choose more',
-              style: TextStyle(
-                fontSize: 15,
-                color: FemmeColors.linkC.resolveFrom(context),
-              ),
+        CupertinoButton(
+          key: const ValueKey('photos-choose'),
+          padding: EdgeInsets.zero,
+          minimumSize: const Size(44, 44),
+          onPressed: onChoose,
+          child: Text(
+            'Choose more',
+            style: TextStyle(
+              fontSize: 15,
+              color: FemmeColors.linkC.resolveFrom(context),
             ),
           ),
+        ),
       ],
+    ),
+  );
+}
+
+class _None extends StatelessWidget {
+  const _None();
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(24, 72, 24, 0),
+    child: Text(
+      'No photos on this phone yet.',
+      textAlign: TextAlign.center,
+      style: TextStyle(
+        fontSize: 15,
+        color: FemmeColors.mutedC.resolveFrom(context),
+      ),
     ),
   );
 }
