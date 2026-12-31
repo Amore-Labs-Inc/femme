@@ -846,6 +846,13 @@ impl Finish {
             true => m.text.trim_end().to_owned(),
             false => crate::uploads::with_lines(&m.text, &paths),
         };
+        // Marked as tried before the hand-over: a try that ends without saying (the daemon stops,
+        // the agent's end is unknown) may have reached the chat, and then its files must stay.
+        let tried = self.dir.join(TRIED);
+        let tried_before = tried.exists();
+        if !tried_before && std::fs::write(&tried, b"").is_err() {
+            return no(WRITE.0, WRITE.1);
+        }
         if let Err(e) = d
             .pane_prompt_after(&self.pane, &text, PromptHow::Queue, Some(id), None)
             .await
@@ -866,8 +873,13 @@ impl Finish {
                     "failed",
                 ),
             };
-            // A chat that is gone or takes nothing will not take it later: the share and its
-            // files go. Any other failure keeps both: the next try hands over the same files.
+            // These say the agent was handed nothing: this try's mark goes again (one left by an
+            // earlier try that ended without saying stays). A chat that is gone or takes nothing
+            // will not take it later: the share goes, its files only when no try may have reached
+            // the chat. Any other failure keeps both: the next try hands over the same files.
+            if kind != "failed" && !tried_before {
+                let _ = std::fs::remove_file(&tried);
+            }
             if matches!(kind, "gone" | "bad") {
                 forget(&self.dir);
             }
@@ -1050,8 +1062,17 @@ fn handed(dir: &Path) -> Option<Vec<PathBuf>> {
     paths.iter().all(|p| p.exists()).then_some(paths)
 }
 
-/// Ends a share that will not be delivered: the files it put in the chat's folder and its own.
+/// Ends a share that will not be delivered: its own folder, and the files it put in the chat's
+/// folder unless a try may have handed them over ([`TRIED`]).
+/// A share whose files may have reached the chat: forget() then keeps them. One copy too many
+/// rather than a message whose files are gone.
+const TRIED: &str = "tried";
+
 fn forget(dir: &Path) {
+    if dir.join(TRIED).exists() {
+        let _ = std::fs::remove_dir_all(dir);
+        return;
+    }
     if let Ok(list) = std::fs::read_to_string(dir.join(HANDED)) {
         for p in list.lines().filter(|l| !l.is_empty()) {
             let _ = std::fs::remove_file(p);
@@ -1128,9 +1149,21 @@ mod tests {
         );
         forget(&share);
         assert!(!share.exists() && !files[0].exists() && !files[1].exists());
+        // a share a try may have reached the chat with: its folder goes, its files stay
+        std::fs::create_dir(&share).unwrap();
+        for f in &files {
+            std::fs::write(f, b"x").unwrap();
+        }
+        remember(&share, &files).unwrap();
+        std::fs::write(share.join(TRIED), b"").unwrap();
+        forget(&share);
+        assert!(
+            !share.exists() && files[0].exists() && files[1].exists(),
+            "the files stay"
+        );
         // one file gone by hand: the share is put together anew
         std::fs::create_dir(&share).unwrap();
-        std::fs::write(&files[0], b"x").unwrap();
+        std::fs::remove_file(&files[1]).unwrap();
         remember(&share, &files).unwrap();
         assert_eq!(handed(&share), None);
     }
