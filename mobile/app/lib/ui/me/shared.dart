@@ -52,8 +52,8 @@ class SharedSection extends StatelessWidget {
           ListRow(
             key: const ValueKey('me-shared'),
             leading: const Icon(CupertinoIcons.square_arrow_up),
-            title: const Text('Shared to FEMME'),
-            additionalInfo: Text(
+            title: const Text('Shared to FEMME', maxLines: 2),
+            subtitle: Text(
               stuck > 0
                   ? '$stuck not sent'
                   : going > 0
@@ -173,44 +173,54 @@ class _SharedPageState extends State<SharedPage> {
       );
     }
     return CupertinoListSection.insetGrouped(
-      backgroundColor: FemmeColors.paperC,
+      // the sheet's round corners lie behind it: a ground of its own would square them
+      backgroundColor: const Color(0x00000000),
       decoration: sectionBox(context),
       footer: const Text('Sent ones go from this list after 7 days.'),
       children: [
         for (final s in rows)
           ListRow(
             key: ValueKey('shared-${s.id}'),
-            title: Text(s.target.isEmpty ? 'a chat' : s.target),
-            subtitle: Text(
-              [
-                sharedLine(s),
-                if (s.files > 0) s.files == 1 ? '1 file' : '${s.files} files',
-                ago(s.created),
-              ].join(' · '),
-              style: _isStuck(s) ? TextStyle(color: badText(context)) : null,
-            ),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
+            title: Text(s.target.isEmpty ? 'a chat' : s.target, maxLines: 2),
+            // why it did not arrive is the point of the row: it goes on in the next line, and
+            // the button stands under it instead of taking its room
+            subtitle: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Text(
+                  [
+                    sharedLine(s),
+                    if (s.files > 0)
+                      s.files == 1 ? '1 file' : '${s.files} files',
+                    ago(s.created),
+                  ].join(' · '),
+                  maxLines: 5,
+                  style: _isStuck(s)
+                      ? TextStyle(color: badText(context))
+                      : null,
+                ),
                 if (s.state == ShareState.failed)
                   CupertinoButton(
                     key: ValueKey('again-${s.id}'),
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    padding: const EdgeInsets.only(right: 16),
                     onPressed: _again.contains(s.id) ? null : () => _retry(s),
-                    child: const Text('Try again'),
+                    child: const Text(
+                      'Try again',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
                   ),
-                CupertinoButton(
-                  key: ValueKey('off-${s.id}'),
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  onPressed: () => _forget(s),
-                  child: Icon(
-                    CupertinoIcons.xmark,
-                    size: 16,
-                    color: muted,
-                    semanticLabel: 'take off the list',
-                  ),
-                ),
               ],
+            ),
+            trailing: CupertinoButton(
+              key: ValueKey('off-${s.id}'),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              onPressed: () => _forget(s),
+              child: Icon(
+                CupertinoIcons.xmark,
+                size: 16,
+                color: muted,
+                semanticLabel: 'take off the list',
+              ),
             ),
             onTap: s.state == ShareState.sent ? () => _open(s) : null,
           ),
