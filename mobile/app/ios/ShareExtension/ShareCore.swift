@@ -393,11 +393,16 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
     /// Called once iOS has handed over every event of this session (the app's wake-up).
     var finished: (() -> Void)?
 
-    /// `finished` is set before the session exists: its events may all come before this returns.
-    init(id: String, writes: Bool = true, finished: (() -> Void)? = nil) {
+    /// `finished` and `dead` are set before the session exists: its events, and its end, may all
+    /// come before this returns.
+    init(
+        id: String, writes: Bool = true, finished: (() -> Void)? = nil,
+        dead: (() -> Void)? = nil
+    ) {
         self.id = id
         self.writes = writes
         self.finished = finished
+        self.dead = dead
         super.init()
         let config = URLSessionConfiguration.background(
             withIdentifier: ShareCore.sessionPrefix + id)
@@ -585,6 +590,14 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         {
             return
         }
+        // one task dropped while the session lives on (-997): not a try; the piece goes again
+        // through the window in 30 s, so it is not left in nobody's hands
+        if (error as NSError?)?.domain == NSURLErrorDomain,
+            failure == NSURLErrorBackgroundSessionWasDisconnected
+        {
+            if !isClosed { pump(after: 30) }
+            return
+        }
         // cancelled here on purpose (Retry, Forget, Reset): not an answer; after Retry the window
         // fills again (a share forgotten or ended has nothing to pump)
         if (error as NSError?)?.code == NSURLErrorCancelled {
@@ -596,9 +609,11 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         heard(k: k, code: error == nil ? code : 0, json: json)
     }
 
-    /// iOS has handed over every event: the next pieces go up first, then iOS hears we are done
-    /// (it may put the app to sleep right after).
+    /// The session ended. Held by another process (-996): `dead` tells the app. Whatever the
+    /// cause, iOS's wake-up completion is called, so a session made in handleEvents that dies
+    /// does not leave iOS waiting.
     func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {
+        DispatchQueue.main.async { self.finished?(); self.finished = nil }
         let code = (error as NSError?)?.code
         guard (error as NSError?)?.domain == NSURLErrorDomain,
             code == NSURLErrorBackgroundSessionInUseByAnotherProcess
@@ -611,6 +626,8 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         tell?()
     }
 
+    /// iOS has handed over every event: the next pieces go up first, then iOS hears we are done
+    /// (it may put the app to sleep right after).
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         pump { _ in
             DispatchQueue.main.async { self.finished?(); self.finished = nil }

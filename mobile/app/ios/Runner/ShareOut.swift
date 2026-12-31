@@ -71,12 +71,12 @@ enum ShareOut {
             if let finished { up.finished = finished }
             return up
         }
-        let up = ShareUploader(id: id, finished: finished)
         // the sheet's process still holds this share's session: this one is dead; throw it away
-        // and look again in a few seconds while FEMME is in front (the share stays 'sending')
-        up.dead = { [weak up] in
+        // and look again after 10 s, then 30 s, then only from the front (the share stays
+        // 'sending'). Handed in through init: the session may end before this returns.
+        let up = ShareUploader(id: id, finished: finished, dead: {
             lock.lock()
-            if let up, uploaders[id] === up { uploaders.removeValue(forKey: id) }
+            if uploaders[id]?.isClosed == true { uploaders.removeValue(forKey: id) }
             let n = (held[id] ?? 0) + 1
             held[id] = n
             lock.unlock()
@@ -86,7 +86,7 @@ enum ShareOut {
                     DispatchQueue.global(qos: .utility).async { resume() }
                 }
             }
-        }
+        })
         uploaders[id] = up
         return up
     }
