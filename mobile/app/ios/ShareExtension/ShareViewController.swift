@@ -6,9 +6,17 @@
 import UIKit
 import UniformTypeIdentifiers
 
-final class ShareViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
+final class ShareViewController: UIViewController, UITableViewDataSource, UITableViewDelegate,
+    UISearchBarDelegate
+{
     private var targets: ShareCore.Targets?
-    private var picked = 0
+    /// The rows: every manager first, then the newest chats (targets.json's order), filtered by
+    /// the search line.
+    private var shown: [ShareCore.Target] = []
+    /// The chat ticked: the one shared to last; none the first time, and Send stays grey until
+    /// one is chosen, so nothing goes to a wrong chat.
+    private var chosen: String?
+    private let search = UISearchBar()
     private var files: [ShareCore.FileIn] = []
     private var texts: [String] = []
     private var stage: URL?
@@ -46,8 +54,17 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
         let rest = UIView()
         rest.setContentHuggingPriority(.init(1), for: .horizontal)
         thumbs.addArrangedSubview(rest)
-        words.placeholder = "Add words (optional)"
-        words.borderStyle = .roundedRect
+        // readable in light and dark, as round as the list below
+        words.attributedPlaceholder = NSAttributedString(
+            string: "Add words (optional)",
+            attributes: [.foregroundColor: UIColor.secondaryLabel])
+        words.borderStyle = .none
+        words.backgroundColor = .secondarySystemGroupedBackground
+        words.layer.cornerRadius = 22
+        words.layer.cornerCurve = .continuous
+        words.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 16, height: 44))
+        words.leftViewMode = .always
+        words.heightAnchor.constraint(equalToConstant: 44).isActive = true
         words.clearButtonMode = .whileEditing
         words.addTarget(self, action: #selector(typed), for: .editingChanged)
         note.numberOfLines = 0
@@ -85,7 +102,17 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
         } else if ShareCore.token() == nil {
             stop("Open FEMME and pair it with your box first.")
         } else {
-            picked = targets!.targets.firstIndex { $0.kind == "manager" && $0.name == "Desk" } ?? 0
+            let all = targets!.targets
+            let last = ShareCore.lastTarget()
+            chosen = all.contains { $0.sid == last } ? last : nil
+            if all.count > 10 {
+                search.placeholder = "Search"
+                search.searchBarStyle = .minimal
+                search.delegate = self
+                search.sizeToFit()
+                table.tableHeaderView = search
+            }
+            filter("")
             load()
         }
     }
@@ -228,14 +255,27 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
             sendButton.isEnabled = false
         } else {
             summary.text = parts.isEmpty ? "Your words" : parts.joined(separator: " and ")
-            sendButton.isEnabled = targets != nil
+            sendButton.isEnabled = targets != nil && chosen != nil
         }
     }
 
     // MARK: whom to
 
+    /// Managers first, then the rest in targets.json's order (newest first), by the search line.
+    private func filter(_ text: String) {
+        let all = targets?.targets ?? []
+        let q = text.trimmingCharacters(in: .whitespaces)
+        let hits = q.isEmpty ? all : all.filter { $0.name.localizedCaseInsensitiveContains(q) }
+        shown = hits.filter { $0.kind == "manager" } + hits.filter { $0.kind != "manager" }
+        table.reloadData()
+    }
+
+    func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
+        filter(searchText)
+    }
+
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        targets?.targets.count ?? 0
+        shown.count
     }
 
     func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
@@ -244,16 +284,17 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
-        let t = targets!.targets[indexPath.row]
+        let t = shown[indexPath.row]
         cell.textLabel?.text = t.name
         cell.detailTextLabel?.text = t.kind == "manager" ? "Manager" : nil
-        cell.accessoryType = indexPath.row == picked ? .checkmark : .none
+        cell.accessoryType = t.sid == chosen ? .checkmark : .none
         return cell
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        picked = indexPath.row
+        chosen = shown[safe: indexPath.row]?.sid
         tableView.reloadData()
+        if loading == 0 { refresh() }
     }
 
     // MARK: send
@@ -264,7 +305,10 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
     }
 
     @objc private func send() {
-        guard let targets, let target = targets.targets[safe: picked] else { return }
+        guard let targets, let target = targets.targets.first(where: { $0.sid == chosen }) else {
+            return
+        }
+        ShareCore.setLastTarget(target.sid)
         sendButton.isEnabled = false
         // no Cancel while the pieces are cut: the share would go out all the same
         navigationItem.leftBarButtonItem?.isEnabled = false
@@ -345,4 +389,16 @@ final class ShareNavigation: UINavigationController {
         super.init(coder: coder)
         setViewControllers([ShareViewController()], animated: false)
     }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        // the app's colours, not iOS blue: Send and the tick in the app's accent pink, light and
+        // dark (white on it stays readable)
+        view.tintColor = .femmeAccent
+    }
+}
+
+extension UIColor {
+    /// The app's accent (lib/ui/theme.dart `accent`, 0xD45BB6).
+    static let femmeAccent = UIColor(red: 0xD4 / 255, green: 0x5B / 255, blue: 0xB6 / 255, alpha: 1)
 }

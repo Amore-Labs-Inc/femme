@@ -38,6 +38,14 @@ no token. Written after every sync that changes the list; deleted on unpair / bo
 channel's `reset` does that too). Without this file the sheet says "Open FEMME once to set up
 sharing" and offers only Cancel.
 
+## last-target (the sheet writes, nobody else reads)
+
+The sid the sheet last sent to, plain text, written whole; the sheet ticks it next time (none the
+first time: Send stays grey until a chat is chosen). `reset` removes it with `targets.json`.
+
+The sheet lists every manager first, then the other targets in `targets.json`'s order (newest
+first), with a search line above when there are more than ten.
+
 ## out/<id>/status.json (Swift writes, Dart reads)
 
 ```json

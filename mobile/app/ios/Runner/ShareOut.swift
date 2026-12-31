@@ -212,6 +212,7 @@ enum ShareOut {
         for id in ShareCore.allIds() { forget(id) }
         if let folder = ShareCore.folder() {
             try? FileManager.default.removeItem(at: folder.appendingPathComponent("targets.json"))
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent("last-target"))
             try? FileManager.default.removeItem(at: folder.appendingPathComponent("out"))
         }
         ShareCore.forgetSharedToken()

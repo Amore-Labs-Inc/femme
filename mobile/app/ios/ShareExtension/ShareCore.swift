@@ -322,6 +322,20 @@ enum ShareCore {
     /// The bytes one step of cutting reads and writes.
     static let step = 1 << 20
 
+    /// The chat shared to last: `<group>/share/last-target`, the sheet its one writer.
+    static func lastTarget() -> String? {
+        guard let url = folder()?.appendingPathComponent("last-target"),
+            let s = try? String(contentsOf: url, encoding: .utf8)
+        else { return nil }
+        let sid = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return sid.isEmpty ? nil : sid
+    }
+
+    static func setLastTarget(_ sid: String) {
+        guard let url = folder()?.appendingPathComponent("last-target") else { return }
+        try? writeWhole(Data(sid.utf8), to: url)
+    }
+
     /// The sheet's own mark that it heard the box say `done` (its one writer is the sheet).
     static func doneMark(_ id: String) -> URL? {
         shareDir(id)?.appendingPathComponent("done")
