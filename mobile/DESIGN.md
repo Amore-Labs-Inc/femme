@@ -65,7 +65,7 @@ soft grey pill), and one menu that slides in from the left on Home.
 
 | place | what | why it earns a place |
 |---|---|---|
-| **Home** | almost empty: one figure, one line, a message box for the manager he talks to; one card above the box only while something waits; a button for the menu (managers, then the newest chats) and one for a new chat | the whole reason the app exists; opens here every time |
+| **Home** | almost empty: one figure, one line, a message box for the manager he talks to; one card above the box only while something waits; a button for the menu (managers, `Notes`, then the newest chats) and one for a new chat | the whole reason the app exists; opens here every time |
 | **Chats** | every live session (as the desktop's left sidebar), grouped by folder, search; a session opens to its transcript | finding one when it isn't in the menu |
 | **Box** | the machine: disk, memory, load, femmed/deploy state, Claude version, accounts & caps, PRs waiting (merge/fix with Claude), issues queue | the stuff `box-health` and the PRs page cover on the desktop; on the phone it's the "is everything fine" screen |
 | **Me** | pairing (QR from the desktop's accounts page), notification rules (what pushes: blocked always; done optional; per-session mute), appearance, sign out | settings, once |
@@ -85,7 +85,9 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   leaves less, both go (the line that names a broken connection stays).
 - **The box**: `Ask <manager>` with `+`. One tap gives the keyboard; with the focus the box grows
   and a chip says who gets the words (for two leads which one: `FEMME · Opus`) with model and
-  effort (whole, or left out where there is no room for them); a tap on the chip picks another manager, in a small menu that keeps to its room. Sending
+  effort (each whole, never cut with dots: where both do not fit the model alone, where that
+  does not fit either only the name; an effort that is already the end of the model's name,
+  `gemini-4-neon-xhigh`, is said once, `gemini-4-neon · xhigh`); a tap on the chip picks another manager, in a small menu that keeps to its room. Sending
   goes to that manager's chat as an ordinary message (the box is asked to open the chat first
   when there is none) and opens it. On a pair set to both, the first lead alone gets it and no
   round is started. Only the words that were sent leave the box. While the box has not said who
@@ -102,7 +104,12 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   has waited longest, and it keeps its place until it is gone, whatever arrives meanwhile; its
   answers take no tap for the first 700 ms. One tap answers at once, with no hold and no undo;
   the card then says `sending…`, `sent`, or `not sent` with `Try again`, and with no connection
-  nothing is kept for later. Only the answers the agent sends are offered; those not drawn are
+  nothing is kept for later. An answer that left the phone and got no reply says
+  `no reply yet, it may have arrived` instead, since a box that was only slow reads it when
+  it wakes. When the link went with it there is no `Try again` until the link is back and the
+  chat's rows were read on it (or nothing came for 5 s: then nothing had changed); with the
+  question still there the card then says `it did not arrive` and offers the try. So nobody
+  picks another answer on top of one that went through. Only the answers the agent sends are offered; those not drawn are
   behind `Something else…`. A permission is answered on the card only for a command the card shows
   whole: the call's input is read from the call (not from its one-line preview) and may hold the
   command, the words the agent says it is for and a time limit, nothing else, in at most three
@@ -135,7 +142,7 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   itself (`Context.compact_at`, its `autoCompactWindow` minus a buffer) when the session says it,
   else the window; the tap note and session info add `compacts at`.
 - Transcript: the desktop's `Item` rows re-laid for 360 px:
-  - user messages right-aligned in a soft grey bubble, attachments as 96 px thumbnails (tap = viewer);
+  - user messages right-aligned in a soft pink bubble, attachments as 96 px thumbnails (tap = viewer);
   - assistant markdown full-width, code blocks horizontally scrollable with a copy button, never
     wider than the screen;
   - tool calls folded to one line (`▸ Bash · cargo test · 2.1 s`), tap to expand, long output capped
@@ -146,6 +153,11 @@ The page is like an assistant app's start: white (dark when the phone is), one t
     the question's sheet goes only when the box says the question is over (answered, withdrawn),
     not while the chat is being read again after a break in the link; an answer is sent now or
     not at all, and one that did not get through says `not sent` and can be tapped again;
+    one that left the phone and got no reply says `no reply yet, it may have arrived`, and
+    when the link went with it the answers stay off until the chat was read anew, as on the
+    home card; the button beside them answers too and says what it does (`Decline` for a
+    plan or an approval, `Dismiss (deny)` for a permission, `Skip question` otherwise), while
+    a tap beside the sheet or a pull down on its handle only closes it, with no answer;
     what is ticked and typed for an answer is kept by request, not by the row that draws it, so
     it is there again when the question is back after a break, and the row in the chat and the
     sheet show the same; it goes when the question is over;
@@ -179,6 +191,53 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   tasks, the permission mode (tap cycles).
 - Swipe from the right edge: Files. Swipe from the left edge: back to the list. Rotate: Terminal.
 
+### 2b. Notes
+The user's own notes (`docs/notes.md`), the same as on the desktop. No agent sees them.
+- **The way in** is one small icon in a chat's header, left of the `…`. It is there only on a box that
+  knows notes; an older one shows nothing and no error.
+  `Notes` in Home's menu opens all of them, of every chat: when the app starts without a connection it lists
+  no chat, and that is the way to read them.
+- **The page** has a switch, `This chat` and `All notes`. A chat's own notes come first and, under a
+  head of their own (`Manager notes · <name>`, with its own `+`), its manager's. All notes has the search
+  (in any case, with or without Turkish dots) and at its foot `Recently deleted`, those of the last 30
+  days. A row says the title, when it changed (or `not sent yet`), whose it is in All notes, the next
+  line, and `2/4` for its ticks.
+- **A note** is one text field that holds the note's Markdown. The marks of a list, a heading and the
+  title are never shown; those around bold, italic, code and links only while the cursor is among them.
+  Ticks, dots and numbers stand in a column left of the words, no wider than a tick needs; it is there
+  without a list too, so that nothing jumps with the first tick. A new note says in the bar which chat it
+  is of, until there is a word in it. A tick takes a tap with the keyboard up or
+  not; a link opens while the note is only read. Over the keyboard: checklist, bullets, heading, bold,
+  undo, keyboard away. Enter goes on with a list and ends it on an empty line; Backspace at the start of
+  a line takes its mark, or one step in, away.
+- **No word goes without a word.** Each letter is in a file on the phone (one per note, app support
+  folder) before anything else happens with it. It is sent 0.4 s after the last one, when the app leaves
+  the screen, and when the link is back; a failed send is tried again after 4 s, then ever later up to a
+  minute. After an answer that was lost the phone looks at what the box has first. What is not at the
+  box says so in the note and in the list, and so does a phone that has no room.
+- **Two devices**: the box merges, and the result comes into the open note with the cursor among the same
+  words. While he types, and for a second after, and while the keyboard is composing a word, nothing is
+  changed under it. A letter the keyboard sent before it heard of the change is put into the new text,
+  however late it comes. A dialog of iOS (a shake asks whether to undo) takes the keyboard from the note: it
+  gets it back when the keyboard comes up again (`KeepsKeyboard`). Undo does not go back over other words;
+  the phone's own undo (a shake, three fingers) is the same one, and there is no redo. Dashes and quotes
+  stay as they are typed.
+- **Deleting** asks nothing and offers `Bring back`. A note with words the box does not have yet goes once
+  it has them; one that says something new from another device stays, and the phone says so. An emptied
+  note is not saved over its words: once it is left it goes with the longest it said since the last save,
+  or with what the box has if that is more. A new one that never had more than
+  two letters, and that the box never had, goes without a trace.
+- **Typed over whole** (all of it selected and a letter or a paste put in its place, or emptied and written
+  anew): the old text is not lost. When the note is left, or the app ends, and no more than half of its
+  lines stand there again, it becomes a note of its own that is deleted already: under `Recently deleted`
+  and in no other list. The foot says so, with `Bring back`. Once for each time a note is open; not for two
+  letters, nor for one line of at most 40 letters tried in a new note and erased. An older server makes a
+  usual note of it: the phone shows it in no list and deletes it, until it is deleted.
+- **Offline**: the phone keeps a copy of all notes (`changes?since=`), so they open and are searched
+  without a connection. It lies in the app's caches: in no backup, and iOS may clear it, for the box has it
+  all. `Forget this box` and a pairing with another box take it away; what was never sent stays, for its
+  own box only, and says so.
+
 ### 3. Terminal
 - Full-screen, landscape by default, the holder's screen (`Open{Mode::Pty}` rows), 16 px mono,
   pinch to zoom. A key bar: `Esc Tab ↑ ↓ ← → ^C ⏎`, and a text field that sends on return. Read-mostly:
@@ -192,7 +251,6 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   restart's report).
 - Accounts: the active Claude account, its 5-hour and weekly bars, the cap; *switch* goes through
   the same `POST /api/accounts/switch` the desktop uses.
-<<<<<<< f4a0a8ed7949299c3b52ba7d348f6e884eabc00d
 - Apps (`docs/apps.md`; all of it over `Req::BoardApi`, paths under `/api/apps`): one row,
   `Apps  31 · 1▲`: the apps in use and how many of them are down, failing or out of reach.
   - The list: inset sections by organisation, then by where the rest runs (`host · Dokploy`,
@@ -240,7 +298,6 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   `Req::Keys`, sent only after the box answered an apps route (a box that old would drop the
   connection on it); on such a box the section is hidden. Adding and removing stay on the desktop
   and in `femmed keys`.
-=======
 - Codex accounts (own card under the Claude one, same look; hidden when the box has no `codex`
   key): numbered rows with the email, `in use` / `disabled` / `limited` chips, the 5 h and 7 d bars
   from the `usage.windows`, a red line for `signed_in: false` (its problem text, `sign in again`),
@@ -249,7 +306,6 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   device sign-in shows the link (open, copy), the one-time code (copy) and a cancel, and the card
   reads `GET /api/accounts` every 2 s while the sign-in waits (10 s otherwise). Every action answers
   with the accounts body, which replaces the card. The code and tokens are never logged or toasted.
->>>>>>> fb360450346df5af5f6eb18aaa1e7a24ab1b96c9
 - PRs: the open ones (`Req::Prs`): title, branch, checks; `merge & deploy`, `fix with Claude`;
   the demo video plays in the lightbox.
 - Issues: the queue; `+` adds one (repo chip, title line, details, photos) — the board's flow.
@@ -302,22 +358,53 @@ Apple's structure and components, FEMME's colours and type on top (an independen
 2026-11-11 found the first draft, which copied the desktop's hard style into the chat, "reads as
 two different apps"; the desktop's 0-radius, hard-shadow rule is the desktop's, not the phone's):
 
-- **System surfaces**: Home and the chat are plain paper (white; near black when the phone is
-  dark; the Appearance setting stays). The other places are grouped screens with inset sections;
-  footers are footnote (13 pt, secondary); sheets are real sheets (`showCupertinoSheet`: grabber,
-  swipe-down, card stack) with Cancel / Done.
+- **The Pink Panther palette** (the owner's pick, 2026-12-28: "full pink panther looks fun"; the
+  colours of the desktop's `theme.rs`, all in `ui/theme.dart`). The **desk** is pink (`#F386A1`;
+  a clear plum `#3B1A34` when the phone is dark; the Appearance setting stays) and is every
+  page's ground, its header and the row of places at the foot, so no place looks like another
+  app. What is read lies on **paper** on it (`#FEFEFE`; plum `#4A2640` in dark, one step lighter
+  than the desk): on Home the card and the message box; in a chat one round sheet that holds the
+  talk and the lines that belong to it (state, goal, context bar); in Chats, Box and Me one
+  round sheet that scrolls with the page under the large title; on a pushed page and in a sheet
+  the whole body (`ui/desk.dart`: `PaperPanel`, `DeskBody`, `SliverPaper`). The rows of a list
+  section, code and cards in the talk are blocks of a **wash** set into the paper (`#FAEEF4`;
+  the desk's plum in dark); footers are footnote (13 pt, quiet). Only what fills the screen by
+  nature keeps a ground of its own: a picture, a film, the camera, the terminal. Sheets are real
+  sheets (`showCupertinoSheet`: grabber, swipe-down, card stack) with Cancel / Done.
+- **No stock greys**: the system's rows, menus from the foot, dialogs and long-press menus carry
+  fixed greys that no theme reaches, near black on a dark phone. `ui/desk.dart` has the same
+  parts on paper (`ListRow`, `MenuSheet`, `AskDialog`, `HoldAction`); switches, segments, the
+  hint in a field, marked text and the cursor take the palette. `test/theme_test.dart` fails
+  when a screen takes a stock one. The small bar over marked text (Copy, Paste) and the
+  spinners stay the system's.
+- **Words and what they stand on**: ink `#1E1E1E` / `#ECECEC`; quiet words `#625A60` /
+  `#CDBDC8`; quiet words and marks on the desk itself `#4A0E33` / `#D8C3D0` (the ordinary quiet
+  colour is too faint on pink); links, the cursor and what runs `#B53094` / `#FF8FCF`; what
+  failed `#B81D2C` / `#FF9A9D`, a red of its own and no pink; what is fine `#0A7D45` /
+  `#5FDCA0`. The theme lists each of these with every ground it may be drawn on
+  (`FemmeColors.words`); each pair has 4.5 to 1 or more in both modes. `test/theme_test.dart`
+  reads that list and measures it, fails when a colour of the theme is in no pair, and fails
+  when a screen writes a colour of its own or takes one of the system's opaque greys. `accent` `#D45BB6`, `neon` `#FF4FB4`
+  and the mark red `#E5484D` are for marks (a dot, a bar, a border), never for words. The blue
+  is gone.
 - **Soft round shapes**: the message box, the card and the round buttons are paper with one hair
-  line and hardly a shadow (`ui/home/shapes.dart`). Ink is the one strong colour: the send button
-  and the count on Home are ink on paper. Your own messages sit in a soft grey bubble; assistant
-  text sits unbubbled on the page. A table has thin lines between rows only.
+  line and hardly a shadow (`ui/home/shapes.dart`). The one thing to do is the deep pink: the
+  send button, the first answer of a question and the count on Home are `#B53094` with white
+  (white on the lighter pinks cannot be read), and on a dark phone the neon `#FF4FB4` with
+  near black. The place one is at is a lit shape in the row at the foot. Your own messages sit
+  in a soft pink bubble (`#F6CDE6`; `#5C3351` in dark); assistant text sits unbubbled on the
+  paper. A table has thin lines between rows only.
 - **Figures**: each manager's lead has a small pixel head (`assets/figures`, drawn on whole device
   pixels); an unknown one gets a plain head in the seat's colour.
 - **Status is a dot and a word**: a filled 8 pt circle in the lane colour, working `#03AA5C`,
-  blocked `#F2B33D`, idle `#DEDEDE`, failed `#D93036`, closed `#858585`, PR teal `#09AEA1`,
+  blocked `#F2B33D`, idle `#DEDEDE`, failed `#E5484D`, closed `#858585`, PR teal `#09AEA1`,
   with a VoiceOver label and the status word in the row's subtitle, so colour is never the only
   signal. The transcript's working line spins `· ✢ ✳ ✶ ✻ ✽`.
-- **Chips and fields**: soft grey capsule chips (who gets the words, model and effort); code
-  blocks are rounded on `secondarySystemBackground`; no 1.2 px ink borders, no offset shadows.
+- **Chips and fields**: soft pink capsule chips (who gets the words, model and effort); code
+  blocks and cards in the talk are rounded on the wash; a field that stands by itself is paper
+  with a hair line, and has the ground of a block while it is off; a filled button that is off is
+  the chip's pink with quiet words, so it can still be read; no 1.2 px ink borders, no offset
+  shadows.
 - **Type**: the system font at the HIG scale (large title, headline, body 17, footnote 13,
   caption 12), following the OS text size; JetBrains Mono 13 for code and tool lines only (words
   about a message, `read 09:13`, are the small system type).
@@ -330,7 +417,7 @@ two different apps"; the desktop's 0-radius, hard-shadow rule is the desktop's, 
 - **Touch**: 44 pt targets everywhere (a compact glyph may sit in a larger hit area); haptics on
   send, answer, interrupt and destructive confirms; every icon-only button has a VoiceOver
   label; re-tapping the active tab pops to its root, then scrolls to the top.
-- Red only for *not received*, past-90 % context, and destructive actions.
+- Red only for *not received*, what failed, past-90 % context, and destructive actions.
 
 ## Architecture
 
@@ -425,8 +512,9 @@ three landed in that chat.
 launch window until now. The icon is FEMME's mark (`assets/logo.svg`: ink tile, sunset disc, four
 slats) rendered by `mobile/ci/brand.py` into `mobile/app/assets/brand`: iOS light plus the iOS 18
 dark and tinted variants, an Android adaptive icon (ink background, inset foreground, monochrome
-layer for themed icons) and legacy mipmaps. The launch screen shows the mark on paper (light) or
-ink (dark) on iOS, Android and the Android 12 splash API. Both are generated from `pubspec.yaml`
+layer for themed icons) and legacy mipmaps. The launch screen shows the mark on the desk's pink
+(light) or plum (dark) on iOS, Android and the Android 12 splash API, so the app opens without a
+flash of white before the pink. Both are generated from `pubspec.yaml`
 by `flutter_launcher_icons` and `flutter_native_splash`. The recipe is
 `mobile/ci/devicefarm.sh <apk> '<pair link>'`. The unsigned ipa ran the same day on a physical
 Apple iPhone 16 (iOS 18) there too: Device Farm re-signs it with its own profile, the Appium test

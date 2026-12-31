@@ -8,6 +8,7 @@ import 'chat.dart';
 import 'femme.dart';
 import 'theme.dart';
 import 'widgets.dart';
+import 'desk.dart';
 
 /// The models the picker offers: name → id. A Claude model's id is its family (the daemon picks
 /// the family's newest model) and it is shown by [familyLabel] (`opus 5.6`).
@@ -46,23 +47,23 @@ List<String> matchingFolders(Iterable<String> names, String filter) {
 Future<void> openNewChat(BuildContext context, {String? cwd}) async {
   final pick = await showCupertinoModalPopup<int>(
     context: context,
-    builder: (c) => CupertinoActionSheet(
+    builder: (c) => MenuSheet(
       actions: [
-        CupertinoActionSheetAction(
+        MenuAction(
           isDefaultAction: true,
           onPressed: () => Navigator.of(c).pop(0),
           child: const Text('New chat'),
         ),
-        CupertinoActionSheetAction(
+        MenuAction(
           onPressed: () => Navigator.of(c).pop(1),
           child: const Text('New chat in a folder…'),
         ),
-        CupertinoActionSheetAction(
+        MenuAction(
           onPressed: () => Navigator.of(c).pop(2),
           child: const Text('Previous chat…'),
         ),
       ],
-      cancelButton: CupertinoActionSheetAction(
+      cancelButton: MenuAction(
         onPressed: () => Navigator.of(c).pop(),
         child: const Text('Cancel'),
       ),
@@ -168,7 +169,7 @@ class _PreviousChatsState extends State<PreviousChats> {
       navigationBar: const CupertinoNavigationBar(
         middle: Text('Previous chat'),
       ),
-      child: SafeArea(
+      child: DeskBody(
         child: Column(
           children: [
             Padding(
@@ -176,6 +177,9 @@ class _PreviousChatsState extends State<PreviousChats> {
               child: CupertinoSearchTextField(
                 controller: _search,
                 placeholder: 'Search by title or folder',
+                placeholderStyle: fieldHint(context),
+                itemColor: FemmeColors.mutedC,
+                backgroundColor: FemmeColors.washC.resolveFrom(context),
                 onChanged: (_) => setState(() {}),
               ),
             ),
@@ -191,7 +195,7 @@ class _PreviousChatsState extends State<PreviousChats> {
                         final when = ago(
                           DateTime.fromMillisecondsSinceEpoch(conv.modified),
                         );
-                        return CupertinoListTile(
+                        return ListRow(
                           title: Text(
                             conv.title.trim().isEmpty ? 'untitled' : conv.title,
                           ),
@@ -416,11 +420,15 @@ class _NewChatSheetState extends State<NewChatSheet> {
       child: ListView(
         children: [
           CupertinoListSection.insetGrouped(
+            backgroundColor: FemmeColors.paperC,
+            decoration: sectionBox(context),
             header: const Text('Folder'),
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
                 child: CupertinoTextField(
+                  decoration: fieldBox(context),
+                  placeholderStyle: fieldHint(context),
                   controller: _path,
                   placeholder: '~/path/to/project',
                   autocorrect: false,
@@ -464,7 +472,7 @@ class _NewChatSheetState extends State<NewChatSheet> {
                   child: CupertinoActivityIndicator(),
                 ),
               if (_error != null)
-                CupertinoListTile(
+                ListRow(
                   title: Text(_error!, style: TextStyle(color: muted)),
                   trailing: _missing
                       ? CupertinoButton(
@@ -475,7 +483,7 @@ class _NewChatSheetState extends State<NewChatSheet> {
                       : null,
                 ),
               if (!_loading && _error == null && shown.isEmpty)
-                CupertinoListTile(
+                ListRow(
                   title: Text(
                     _filter.isEmpty
                         ? 'no subfolders'
@@ -484,10 +492,10 @@ class _NewChatSheetState extends State<NewChatSheet> {
                   ),
                 ),
               for (final n in shown)
-                CupertinoListTile(
+                ListRow(
                   leading: const Icon(CupertinoIcons.folder_fill),
                   title: Text(n),
-                  trailing: const CupertinoListTileChevron(),
+                  trailing: const RowChevron(),
                   onTap: () {
                     tapHaptic();
                     _open('$_dir/$n');
@@ -496,6 +504,8 @@ class _NewChatSheetState extends State<NewChatSheet> {
             ],
           ),
           CupertinoListSection.insetGrouped(
+            backgroundColor: FemmeColors.paperC,
+            decoration: sectionBox(context),
             header: const Text('Agent'),
             children: [
               _segment<Agent>(_agent, const {
@@ -509,7 +519,7 @@ class _NewChatSheetState extends State<NewChatSheet> {
                 Mode.tui: 'Terminal',
               }, (m) => setState(() => _mode = m)),
               if (_agent == Agent.claude)
-                CupertinoListTile(
+                ListRow(
                   title: const Text('Model'),
                   additionalInfo: Text(
                     familyLabel(
@@ -517,17 +527,21 @@ class _NewChatSheetState extends State<NewChatSheet> {
                       Femme.of(context).store.claudeModels,
                     ),
                   ),
-                  trailing: const CupertinoListTileChevron(),
+                  trailing: const RowChevron(),
                   onTap: _pickModel,
                 ),
             ],
           ),
           CupertinoListSection.insetGrouped(
+            backgroundColor: FemmeColors.paperC,
+            decoration: sectionBox(context),
             header: const Text('Start with'),
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
                 child: CupertinoTextField(
+                  decoration: fieldBox(context),
+                  placeholderStyle: fieldHint(context),
                   controller: _label,
                   placeholder: 'label (optional)',
                 ),
@@ -535,6 +549,8 @@ class _NewChatSheetState extends State<NewChatSheet> {
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
                 child: CupertinoTextField(
+                  decoration: fieldBox(context),
+                  placeholderStyle: fieldHint(context),
                   controller: _prompt,
                   placeholder: 'first prompt (optional)',
                   minLines: 3,
@@ -555,6 +571,7 @@ class _NewChatSheetState extends State<NewChatSheet> {
   ) => Padding(
     padding: const EdgeInsets.all(10),
     child: CupertinoSlidingSegmentedControl<T>(
+      thumbColor: FemmeColors.panelC.resolveFrom(context),
       groupValue: value,
       onValueChanged: (v) {
         if (v != null) {
@@ -570,17 +587,17 @@ class _NewChatSheetState extends State<NewChatSheet> {
     final newest = Femme.of(context).store.claudeModels;
     final m = await showCupertinoModalPopup<String>(
       context: context,
-      builder: (c) => CupertinoActionSheet(
+      builder: (c) => MenuSheet(
         title: const Text('Model'),
         actions: [
           for (final (label, id) in chatModels)
-            CupertinoActionSheetAction(
+            MenuAction(
               isDefaultAction: id == _model,
               onPressed: () => Navigator.pop(c, id),
               child: Text(familyLabel(label, newest)),
             ),
         ],
-        cancelButton: CupertinoActionSheetAction(
+        cancelButton: MenuAction(
           onPressed: () => Navigator.pop(c),
           child: const Text('Cancel'),
         ),

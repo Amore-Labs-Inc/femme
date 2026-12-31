@@ -20,6 +20,7 @@ import 'question.dart';
 import 'tool_row.dart';
 import 'transcript.dart' show TranscriptJump;
 import 'turns.dart';
+import '../desk.dart';
 
 const _side = 16.0;
 
@@ -63,9 +64,9 @@ Future<void> messageMenu(
   VoidCallback? discard,
 }) => showCupertinoModalPopup<void>(
   context: context,
-  builder: (ctx) => CupertinoActionSheet(
+  builder: (ctx) => MenuSheet(
     actions: [
-      CupertinoActionSheetAction(
+      MenuAction(
         onPressed: () {
           markUsed(context, 'copy message');
           Clipboard.setData(ClipboardData(text: text));
@@ -75,7 +76,7 @@ Future<void> messageMenu(
         child: const Text('Copy text'),
       ),
       if (resend != null)
-        CupertinoActionSheetAction(
+        MenuAction(
           onPressed: () {
             Navigator.pop(ctx);
             resend();
@@ -83,7 +84,7 @@ Future<void> messageMenu(
           child: const Text('Resend'),
         ),
       if (discard != null)
-        CupertinoActionSheetAction(
+        MenuAction(
           isDestructiveAction: true,
           onPressed: () {
             Navigator.pop(ctx);
@@ -92,7 +93,7 @@ Future<void> messageMenu(
           child: const Text('Discard'),
         ),
     ],
-    cancelButton: CupertinoActionSheetAction(
+    cancelButton: MenuAction(
       onPressed: () => Navigator.pop(ctx),
       child: const Text('Cancel'),
     ),
@@ -147,7 +148,7 @@ class RetryLine extends StatelessWidget {
       padding: EdgeInsets.symmetric(horizontal: indent),
       child: Text(
         "couldn't load · retry",
-        style: small(context, color: FemmeColors.bad),
+        style: small(context, color: badText(context)),
       ),
     ),
   );
@@ -161,7 +162,7 @@ class Cursor extends StatelessWidget {
     margin: const EdgeInsets.only(top: 2),
     width: 8,
     height: 14,
-    color: FemmeColors.neon,
+    color: FemmeColors.accent,
   );
 }
 
@@ -257,7 +258,7 @@ class UserBubble extends StatelessWidget {
                   padding: EdgeInsets.only(top: 4, bottom: red ? 8 : 0),
                   child: Text(
                     line,
-                    style: small(context, color: red ? FemmeColors.bad : null),
+                    style: small(context, color: red ? badText(context) : null),
                   ),
                 ),
               ),
@@ -298,9 +299,7 @@ class PeerCard extends StatelessWidget {
           width: double.infinity,
           padding: const EdgeInsets.all(10),
           decoration: BoxDecoration(
-            color: CupertinoColors.secondarySystemBackground.resolveFrom(
-              context,
-            ),
+            color: wash(context),
             borderRadius: BorderRadius.circular(cardRadius),
           ),
           child: Column(
@@ -345,7 +344,7 @@ class AssistantRow extends StatelessWidget {
                 padding: const EdgeInsets.only(top: 4),
                 child: Text(
                   'cut off',
-                  style: small(context, color: FemmeColors.bad),
+                  style: small(context, color: badText(context)),
                 ),
               ),
           ],
@@ -387,7 +386,7 @@ class FoldLine extends StatelessWidget {
               style: mono(
                 context,
                 size: 12,
-                color: red ? FemmeColors.bad : muted(context),
+                color: red ? badText(context) : muted(context),
               ),
             ),
           ),
@@ -446,13 +445,16 @@ class PlanRow extends StatelessWidget {
         width: double.infinity,
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: CupertinoColors.secondarySystemBackground.resolveFrom(context),
+          color: wash(context),
           borderRadius: BorderRadius.circular(cardRadius),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('plan', style: mono(context, size: 12, color: planPurple)),
+            Text(
+              'plan',
+              style: mono(context, size: 12, color: linkText(context)),
+            ),
             const SizedBox(height: 6),
             Md(text),
             if (ask != null) ...[
@@ -486,7 +488,7 @@ class NoteLine extends StatelessWidget {
           context,
           size: 12,
           color: red
-              ? FemmeColors.bad
+              ? badText(context)
               : warn
               ? FemmeColors.warnTextC.resolveFrom(context)
               : muted(context),

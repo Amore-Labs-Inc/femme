@@ -13,6 +13,7 @@ import '../theme.dart';
 import 'attached.dart';
 import 'look.dart';
 import '../femme.dart';
+import '../desk.dart';
 
 /// Gives rows the [ChatController]; they rebuild when it changes.
 class ChatScope extends InheritedNotifier<ChatController> {
@@ -60,7 +61,7 @@ Future<void> attachedMenu(BuildContext context, String path) async {
   }
   final pick = await showCupertinoModalPopup<String>(
     context: context,
-    builder: (ctx) => CupertinoActionSheet(
+    builder: (ctx) => MenuSheet(
       title: Text(name),
       actions: [
         for (final a in [
@@ -69,12 +70,9 @@ Future<void> attachedMenu(BuildContext context, String path) async {
           if (raster || video) 'Save to Photos',
           if (raster && canCopyImage) 'Copy image',
         ])
-          CupertinoActionSheetAction(
-            onPressed: () => Navigator.pop(ctx, a),
-            child: Text(a),
-          ),
+          MenuAction(onPressed: () => Navigator.pop(ctx, a), child: Text(a)),
       ],
-      cancelButton: CupertinoActionSheetAction(
+      cancelButton: MenuAction(
         onPressed: () => Navigator.pop(ctx),
         child: const Text('Cancel'),
       ),

@@ -41,4 +41,42 @@ void main() {
       ),
     );
   });
+
+  // a tint is a ground of its own: the mark's colour over the block a row lies in
+  for (final b in Brightness.values) {
+    testWidgets('the words of a tinted tag can be read (${b.name})', (t) async {
+      const marks = {
+        'in use': FemmeColors.work,
+        'merging': FemmeColors.accent,
+        'needs you': FemmeColors.pause,
+        'conflicts': FemmeColors.bad,
+        'open': FemmeColors.pr,
+      };
+      await t.pumpWidget(
+        CupertinoApp(
+          theme: femmeTheme(b),
+          home: Column(
+            children: [
+              for (final m in marks.entries) StatusChip(m.key, m.value),
+            ],
+          ),
+        ),
+      );
+      Color at(CupertinoDynamicColor c) =>
+          b == Brightness.dark ? c.darkColor : c.color;
+      for (final m in marks.entries) {
+        final word = t.widget<Text>(find.text(m.key)).style!.color!;
+        for (final ground in [FemmeColors.washC, FemmeColors.paperC]) {
+          final tint = Color.alphaBlend(
+            m.value.withValues(alpha: 0.16),
+            at(ground),
+          );
+          final x = Color(word.toARGB32()).computeLuminance();
+          final y = tint.computeLuminance();
+          final ratio = x > y ? (x + .05) / (y + .05) : (y + .05) / (x + .05);
+          expect(ratio, greaterThanOrEqualTo(4.5), reason: m.key);
+        }
+      }
+    });
+  }
 }

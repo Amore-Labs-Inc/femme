@@ -196,11 +196,12 @@ OrgWatch desk(Link link, {String? chat}) => OrgWatch(link)
           'seats': [
             {
               'key': 'opus',
-              'name': 'Opus',
-              'look': 'desk-opus',
-              'color': '#d97757',
-              'model': 'opus 5.6',
-              'effort': 'medium',
+              // as the box has it: the key is the seat's folder, Neon sits there
+              'name': 'Neon',
+              'look': 'desk-neon',
+              'color': '#8e75f0',
+              'model': 'gemini-4-neon-xhigh',
+              'effort': 'xhigh',
               'sid': chat,
               'state': chat == null ? 'none' : 'idle',
               'since': null,
@@ -305,6 +306,29 @@ void main() {
       await t.pumpWidget(const SizedBox());
     },
   );
+
+  testWidgets('the chip says the model, and the effort once', (t) async {
+    // Desk's chat runs a model whose name carries the effort
+    final link = _Link();
+    // room for all of the chip's words in the test's wide letters
+    addTearDown(t.view.reset);
+    t.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(900, 900);
+    await show(t, quiet(), link, org: desk(link, chat: sid));
+    await t.tap(find.byKey(const ValueKey('ask-field')));
+    await t.pump(const Duration(milliseconds: 300));
+    // the chip is one text: who, then the quiet words
+    expect(
+      find.textContaining('gemini-4-neon · xhigh', findRichText: true),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('xhigh · xhigh', findRichText: true),
+      findsNothing,
+    );
+    await t.pumpWidget(const SizedBox());
+  });
 
   testWidgets('a manager nobody talked to yet: the box opens his chat first', (
     t,
@@ -641,15 +665,8 @@ void main() {
     await show(t, long, _Link());
     await t.pump();
     expect(fade, findsOneWidget, reason: 'the last answers are below the edge');
-    // it takes no tap from what lies under it
-    expect(
-      t
-          .widget<IgnorePointer>(
-            find.descendant(of: fade, matching: find.byType(IgnorePointer)),
-          )
-          .ignoring,
-      isTrue,
-    );
+    // the card itself fades: nothing lies over it to take a tap, or on the desk beside it
+    expect(t.widget(fade), isA<ShaderMask>());
     final inCard = find
         .ancestor(of: card, matching: find.byType(Scrollable))
         .first;
@@ -712,6 +729,59 @@ void main() {
     ]);
     await t.pumpWidget(const SizedBox());
   });
+
+  testWidgets(
+    'a reply lost with the link: no second try till the chat is read',
+    (t) async {
+      // the box may have the answer, so the card does not say 'not sent' and offers no other try
+      final store = one()..apply(msg(question(sid, 30, questionBody)));
+      var lost = true;
+      final link = _Link();
+      link.answer = () async {
+        if (lost) throw const LinkLost('connection closed');
+        throw const FemmeError(
+          'UnknownRequest',
+          'no pending request toolu_01ABC (already answered, cancelled by the '
+              'agent, or never asked)',
+        );
+      };
+      await show(t, store, link);
+
+      await t.tap(find.text('yes, fold it'));
+      await t.pump();
+      await t.pump();
+      expect(wentText(t), 'yes, fold it · no reply yet, it may have arrived');
+      expect(retry, findsNothing);
+
+      // the link is back; not before the chat's rows are read on it
+      store.onWelcome(1);
+      await t.pump();
+      expect(retry, findsNothing);
+      store.apply(msg(question(sid, 31, questionBody)));
+      await t.pump();
+      expect(wentText(t), 'yes, fold it · it did not arrive');
+      expect(retry, findsOneWidget);
+
+      // had it arrived after all, the box refuses the second one
+      lost = false;
+      await t.tap(retry);
+      await t.pump();
+      await t.pump();
+      expect(wentText(t), 'yes, fold it · not sent');
+      expect(link.sent, hasLength(2));
+      await t.pumpWidget(const SizedBox());
+
+      // no reply in time with the link still up: said so, and a try is there at once
+      final slow = _Link()..answer = () async => throw TimeoutException('slow');
+      await show(t, one()..apply(msg(question(sid, 30, questionBody))), slow);
+      await t.tap(find.text('no, keep two'));
+      await t.pump();
+      await t.pump();
+      expect(wentText(t), 'no, keep two · no reply yet, it may have arrived');
+      expect(retry, findsOneWidget);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
 
   testWidgets('with no connection nothing is kept for later', (t) async {
     final store = one()..apply(msg(question(sid, 30, questionBody)));

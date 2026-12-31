@@ -10,16 +10,13 @@ import '../../net/rpc.dart';
 import '../../state/chat.dart';
 import '../theme.dart';
 
-/// Plan mode's purple: the desktop's `permission.rs` colour, the one hue the shared tokens lack.
-const planPurple = Color(0xFF8A5CD6);
-
 /// The permission mode's colour (PARITY §6): manual green, acceptEdits yellow, plan purple,
 /// auto neon, bypassPermissions red, anything else grey.
 Color permissionColor(String? p) => switch (p) {
   null || '' || 'default' => FemmeColors.work,
   'acceptEdits' => FemmeColors.pause,
-  'plan' => planPurple,
-  'auto' => FemmeColors.neon,
+  'plan' => FemmeColors.plan,
+  'auto' => FemmeColors.accent,
   'bypassPermissions' => FemmeColors.bad,
   _ => FemmeColors.done,
 };
@@ -56,6 +53,15 @@ Color muted(BuildContext context) => FemmeColors.mutedC.resolveFrom(context);
 Color ink(BuildContext context) => FemmeColors.inkC.resolveFrom(context);
 Color panel(BuildContext context) => FemmeColors.panelC.resolveFrom(context);
 Color paper(BuildContext context) => FemmeColors.paperC.resolveFrom(context);
+
+/// Words that say something failed; a mark for it (a dot, a border) is `FemmeColors.bad`.
+Color badText(BuildContext context) => FemmeColors.badC.resolveFrom(context);
+
+/// Words that lead somewhere or stand for what runs.
+Color linkText(BuildContext context) => FemmeColors.linkC.resolveFrom(context);
+
+/// A block set into the paper: code, a card in the talk.
+Color wash(BuildContext context) => FemmeColors.washC.resolveFrom(context);
 
 /// The phone's iOS shapes (the desktop's square, hard-shadowed look is not used here).
 const bubbleRadius = 18.0;

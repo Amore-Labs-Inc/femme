@@ -8,6 +8,7 @@ import '../../state/secret_hold.dart';
 import '../femme.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import '../desk.dart';
 
 /// Asks the phone to check who holds it: Face ID, Touch ID, a fingerprint, or the passcode.
 abstract class DeviceAuth {
@@ -118,11 +119,11 @@ mixin SecretHolder<T extends StatefulWidget> on State<T> {
 Future<void> showNote(BuildContext context, String title, String message) =>
     showCupertinoDialog<void>(
       context: context,
-      builder: (c) => CupertinoAlertDialog(
+      builder: (c) => AskDialog(
         title: Text(title),
         content: Text(message),
         actions: [
-          CupertinoDialogAction(
+          AskAction(
             isDefaultAction: true,
             onPressed: () => Navigator.pop(c),
             child: const Text('OK'),

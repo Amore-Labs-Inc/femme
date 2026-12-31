@@ -115,7 +115,8 @@ class _PushesLineState extends State<PushesLine> {
         line,
         style: TextStyle(
           fontSize: 13,
-          color: FemmeColors.mutedC.resolveFrom(context),
+          // it stands on the home, which is the desk
+          color: FemmeColors.onDeskC.resolveFrom(context),
         ),
       ),
     );

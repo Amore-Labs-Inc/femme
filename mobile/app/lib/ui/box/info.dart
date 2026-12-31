@@ -7,6 +7,7 @@ import '../femme.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'poll.dart';
+import '../desk.dart';
 
 /// A deploy marker as the list shows it: a commit hash down to its first 7 characters, anything
 /// else as is, `no marker` when the box has none.
@@ -60,6 +61,8 @@ class _BoxInfoSectionState extends State<BoxInfoSection> with Polling {
     final info = _info;
     final host = f.prefs.host ?? '—';
     return CupertinoListSection.insetGrouped(
+      backgroundColor: FemmeColors.paperC,
+      decoration: sectionBox(context),
       header: const Text('Box'),
       footer: _checkedAt == null
           ? null
@@ -68,7 +71,7 @@ class _BoxInfoSectionState extends State<BoxInfoSection> with Polling {
               final a => 'checked $a ago',
             }),
       children: [
-        CupertinoListTile(
+        ListRow(
           leading: const Icon(CupertinoIcons.cube_box),
           title: Text(PairInfo.boxName ?? host),
           subtitle: Text(host, maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -82,13 +85,13 @@ class _BoxInfoSectionState extends State<BoxInfoSection> with Polling {
             ],
           ),
         ),
-        CupertinoListTile(
+        ListRow(
           title: const Text('femmed'),
           additionalInfo: Text(
             info?.version ?? f.link.state.value.serverVersion ?? '—',
           ),
         ),
-        CupertinoListTile(
+        ListRow(
           title: const Text('Deployed'),
           additionalInfo: Text(
             info == null ? '—' : shortCommit(info.deployed),
@@ -98,7 +101,7 @@ class _BoxInfoSectionState extends State<BoxInfoSection> with Polling {
             ),
           ),
         ),
-        CupertinoListTile(
+        ListRow(
           title: const Text('Link round-trip'),
           additionalInfo: Text(switch (f.link.state.value.rtt) {
             null => 'n/a',
@@ -106,10 +109,10 @@ class _BoxInfoSectionState extends State<BoxInfoSection> with Polling {
           }),
         ),
         if (_error != null)
-          CupertinoListTile(
+          ListRow(
             title: Text(describeError(_error!), style: TextStyle(color: muted)),
           ),
-        CupertinoListTile(
+        ListRow(
           title: const Text('Check'),
           trailing: _checking
               ? const CupertinoActivityIndicator()

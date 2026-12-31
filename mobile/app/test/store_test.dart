@@ -164,6 +164,30 @@ void main() {
     expect(store.cursors().sessions, {sid: 60});
   });
 
+  test(
+    'a chat is fresh once rows came for it on the connection that is up',
+    () {
+      final store = Store();
+      expect(store.connects, 0);
+      expect(store.fresh(sid), isFalse, reason: 'nothing read yet');
+      store.onWelcome(7);
+      expect(store.connects, 1);
+      store.apply(msg(changes({'Session': sid}, 5, [])));
+      expect(
+        store.fresh(sid),
+        isTrue,
+        reason: 'rows of this connection, even none',
+      );
+      // the link starts over: what is held is the last connection's until rows come again
+      store.onWelcome(7);
+      expect(store.connects, 2);
+      expect(store.fresh(sid), isFalse);
+      expect(store.items(sid), isEmpty);
+      store.apply(msg(changes({'Session': sid}, 6, [])));
+      expect(store.fresh(sid), isTrue);
+    },
+  );
+
   test('Delta: append at offset, resend cuts back, gap dropped, row replaces buffer', () {
     store.subscribe(sid);
     store.apply(

@@ -13,6 +13,16 @@ import 'fixtures.dart';
 
 S2C _msg(Object json) => S2C.fromJson(jsonDecode(jsonEncode(json)) as Object);
 
+/// What the box says of Desk's one seat (the roster below names it by its key).
+const _deskNeon = {
+  'name': 'Neon',
+  'look': 'desk-neon',
+  // as a seat with a chat says it: the chat's own model, whose name carries the effort
+  'model': 'gemini-4-neon-xhigh',
+  'effort': 'xhigh',
+  'color': '#8e75f0',
+};
+
 /// A chat id for the [n]th made-up chat.
 String chatId(int n) => '01JD3Q8Z9X4K2M7N5P6R8S${n.toString().padLeft(4, '0')}';
 
@@ -77,6 +87,25 @@ Three things for next year:
 3. Order the trains two weeks earlier.
 
 The stall holders have their shares. Nothing is waiting on you here.
+''';
+
+/// An answer with code, a link and a quoted line, to see what those look like.
+const codeAnswer = '''
+The price list is a small table now, so one line changes a price:
+
+```python
+PRICES = {
+    "poster": 4.0,
+    "card": 1.5,  # was 1.0
+}
+
+def total(basket):
+    return sum(PRICES[k] * n for k, n in basket.items())
+```
+
+`total({"card": 3})` gives 4.5. The rules are in [the stall handbook](https://example.org/stalls).
+
+> Cards go up on Monday, not before.
 ''';
 
 const longQuestion =
@@ -152,7 +181,7 @@ typedef Made = ({Store store, OrgWatch org, QuietLink link});
 /// run a command, [long] makes the first question a very long one with four answers, [meant]
 /// gives its answers a description each (as an agent's own question has them), [others]
 /// adds chats that are nobody's, [quiet] makes every manager idle with nothing waiting, and
-/// [talk] puts a long answer with a table into the first manager's chat.
+/// [talk] puts a long answer with a table into the first manager's chat ([say] in its place).
 Made made({
   int managers = 7,
   int questions = 1,
@@ -162,6 +191,7 @@ Made made({
   int others = 0,
   bool quiet = false,
   bool talk = false,
+  String say = answer,
   bool online = true,
   DateTime? now,
 }) {
@@ -292,6 +322,8 @@ Made made({
         'state': state == 'done' ? 'idle' : state,
         'since': has ? at - minutes * 60000 : null,
         'line': line,
+        // Desk's seat as the box has it now: its key is still `opus`, Neon sits there
+        if (id == 'desk') ..._deskNeon,
       });
     }
     people.add({
@@ -375,7 +407,7 @@ Made made({
         },
       },
       {
-        'Item': item('a1', 5, 'AssistantMessage', {'text': answer}),
+        'Item': item('a1', 5, 'AssistantMessage', {'text': say}),
       },
       // the turn is over, as it is when he reads it: its tool lines fold into one
       {

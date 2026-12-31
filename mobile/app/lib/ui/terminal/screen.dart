@@ -16,6 +16,7 @@ import 'extra_keys.dart';
 import 'input.dart';
 import 'keys.dart';
 import 'surface.dart';
+import '../desk.dart';
 
 /// The terminal panes of [sid], by number. A headless agent's own pane stands for its
 /// transcript and is not one.
@@ -244,15 +245,15 @@ class _TerminalScreenBodyState extends State<TerminalScreenBody> {
       final (title, message, action) = ask;
       final ok = await showCupertinoDialog<bool>(
         context: context,
-        builder: (ctx) => CupertinoAlertDialog(
+        builder: (ctx) => AskDialog(
           title: Text(title),
           content: Text(message),
           actions: [
-            CupertinoDialogAction(
+            AskAction(
               onPressed: () => Navigator.pop(ctx, false),
               child: const Text('Cancel'),
             ),
-            CupertinoDialogAction(
+            AskAction(
               isDestructiveAction: true,
               onPressed: () => Navigator.pop(ctx, true),
               child: Text(action),
@@ -354,107 +355,111 @@ class _TerminalScreenBodyState extends State<TerminalScreenBody> {
           ],
         ),
       ),
-      child: SafeArea(
-        bottom: false,
-        child: Column(
-          children: [
-            if (tabs.length > 1)
-              _PaneTabs(
-                panes: tabs,
-                selected: tabs.any((p) => p.id == shown) ? shown : null,
-                label: (p) => paneLabel(
-                  f.store,
-                  p.id,
-                  p.id == view?.pane ? view?.grid.title : null,
+      // the terminal fills the screen under its header, to the edges: no sheet, no corners
+      child: ColoredBox(
+        color: FemmeColors.paperC.resolveFrom(context),
+        child: SafeArea(
+          bottom: false,
+          child: Column(
+            children: [
+              if (tabs.length > 1)
+                _PaneTabs(
+                  panes: tabs,
+                  selected: tabs.any((p) => p.id == shown) ? shown : null,
+                  label: (p) => paneLabel(
+                    f.store,
+                    p.id,
+                    p.id == view?.pane ? view?.grid.title : null,
+                  ),
+                  onSelect: (id) => setState(() => _picked = id),
                 ),
-                onSelect: (id) => setState(() => _picked = id),
-              ),
-            Expanded(
-              child: view == null
-                  ? sessionEnded(f.store, picked?.sid ?? widget.sid)
-                        ? _ClosedCard(
-                            title: 'session closed',
-                            onBack: () => Navigator.of(context).maybePop(),
-                          )
-                        : _Empty(opening: _opening, onOpen: _newPane)
-                  : Stack(
-                      children: [
-                        Positioned.fill(
-                          child: TermSurface(
-                            view: view,
-                            onTap: () {
-                              _focus.hasFocus
-                                  ? SystemChannels.textInput.invokeMethod(
-                                      'TextInput.show',
-                                    )
-                                  : _focus.requestFocus();
-                            },
-                            onCopied: (n) {
-                              markUsed(context, 'terminal: copy');
-                              _flash('copied $n line${n == 1 ? '' : 's'}');
-                            },
-                            mods: _mods,
-                            onModsUsed: () => setState(() {}),
+              Expanded(
+                child: view == null
+                    ? sessionEnded(f.store, picked?.sid ?? widget.sid)
+                          ? _ClosedCard(
+                              title: 'session closed',
+                              onBack: () => Navigator.of(context).maybePop(),
+                            )
+                          : _Empty(opening: _opening, onOpen: _newPane)
+                    : Stack(
+                        children: [
+                          Positioned.fill(
+                            child: TermSurface(
+                              view: view,
+                              onTap: () {
+                                _focus.hasFocus
+                                    ? SystemChannels.textInput.invokeMethod(
+                                        'TextInput.show',
+                                      )
+                                    : _focus.requestFocus();
+                              },
+                              onCopied: (n) {
+                                markUsed(context, 'terminal: copy');
+                                _flash('copied $n line${n == 1 ? '' : 's'}');
+                              },
+                              mods: _mods,
+                              onModsUsed: () => setState(() {}),
+                            ),
                           ),
-                        ),
-                        Positioned(
-                          left: 0,
-                          top: 0,
-                          child: TermInput(
-                            focus: _focus,
-                            mods: _mods,
-                            onKey: (k) {
-                              _send(k);
-                              setState(() {});
-                            },
-                            onPaste: (t) => view.paste(t),
-                          ),
-                        ),
-                        if (!view.live && view.exited == null)
                           Positioned(
-                            top: 8,
                             left: 0,
-                            right: 0,
-                            child: Center(
-                              child: Text(
-                                f.link.isOnline
-                                    ? 'attaching…'
-                                    : 'offline, reconnecting…',
-                                style: TextStyle(color: muted, fontSize: 13),
+                            top: 0,
+                            child: TermInput(
+                              focus: _focus,
+                              mods: _mods,
+                              onKey: (k) {
+                                _send(k);
+                                setState(() {});
+                              },
+                              onPaste: (t) => view.paste(t),
+                            ),
+                          ),
+                          if (!view.live && view.exited == null)
+                            Positioned(
+                              top: 8,
+                              left: 0,
+                              right: 0,
+                              child: Center(
+                                child: Text(
+                                  f.link.isOnline
+                                      ? 'attaching…'
+                                      : 'offline, reconnecting…',
+                                  style: TextStyle(color: muted, fontSize: 13),
+                                ),
                               ),
                             ),
-                          ),
-                        if (view.exited != null)
-                          Positioned.fill(
-                            child: _ClosedCard(
-                              title: endedTitle(f.store, view.pane),
-                              status: view.exited,
-                              canClose:
-                                  !sessionEnded(f.store, view.pane.sid) &&
-                                  closeReq(f.store, view.pane) != null,
-                              onClose: () => _close(view.pane),
-                              onBack: () => Navigator.of(context).maybePop(),
+                          if (view.exited != null)
+                            Positioned.fill(
+                              child: _ClosedCard(
+                                title: endedTitle(f.store, view.pane),
+                                status: view.exited,
+                                canClose:
+                                    !sessionEnded(f.store, view.pane.sid) &&
+                                    closeReq(f.store, view.pane) != null,
+                                onClose: () => _close(view.pane),
+                                onBack: () => Navigator.of(context).maybePop(),
+                              ),
                             ),
-                          ),
-                        if (_toast != null)
-                          Positioned(
-                            bottom: 12,
-                            left: 0,
-                            right: 0,
-                            child: Center(child: _Toast(_toast!)),
-                          ),
-                      ],
-                    ),
-            ),
-            if (view != null && view.exited == null)
-              ExtraKeysRow(mods: _mods, onKey: _extra),
-            // Above the home indicator when the keyboard is down.
-            SizedBox(
-              height: MediaQuery.viewInsetsOf(context).bottom > 0
-                  ? 0
-                  : MediaQuery.paddingOf(context).bottom,
-            ),
-          ],
+                          if (_toast != null)
+                            Positioned(
+                              bottom: 12,
+                              left: 0,
+                              right: 0,
+                              child: Center(child: _Toast(_toast!)),
+                            ),
+                        ],
+                      ),
+              ),
+              if (view != null && view.exited == null)
+                ExtraKeysRow(mods: _mods, onKey: _extra),
+              // Above the home indicator when the keyboard is down.
+              SizedBox(
+                height: MediaQuery.viewInsetsOf(context).bottom > 0
+                    ? 0
+                    : MediaQuery.paddingOf(context).bottom,
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -479,6 +484,7 @@ class _PaneTabs extends StatelessWidget {
     child: SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: CupertinoSlidingSegmentedControl<PaneId>(
+        thumbColor: FemmeColors.panelC.resolveFrom(context),
         groupValue: selected,
         onValueChanged: (id) {
           if (id == null) return;
@@ -602,10 +608,10 @@ class _Toast extends StatelessWidget {
   }
 }
 
-/// A floating card or toast as iOS draws one: 12 pt corners on the secondary system background,
+/// A floating card or toast as iOS draws one: 12 pt corners on the wash,
 /// a soft shadow and no border.
 BoxDecoration _softCard(BuildContext context) => BoxDecoration(
-  color: CupertinoColors.secondarySystemBackground.resolveFrom(context),
+  color: FemmeColors.washC.resolveFrom(context),
   borderRadius: const BorderRadius.all(Radius.circular(12)),
   boxShadow: const [
     BoxShadow(color: Color(0x26000000), blurRadius: 16, offset: Offset(0, 4)),

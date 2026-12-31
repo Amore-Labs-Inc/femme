@@ -6,6 +6,7 @@ import '../../state/pairing.dart';
 import '../femme.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import '../desk.dart';
 
 /// Scan, paste, or type: the three ways to pair. Saving the pairing makes the app connect.
 class PairForm extends StatefulWidget {
@@ -88,31 +89,40 @@ class _PairFormState extends State<PairForm> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         CupertinoListSection.insetGrouped(
+          backgroundColor: FemmeColors.paperC,
+          decoration: sectionBox(context),
           footer: sectionFooter(
             context,
             'Run `femmed pair --name <this phone>` on your box and scan the code it prints.',
           ),
           children: [
-            CupertinoListTile(
+            ListRow(
               leading: const Icon(CupertinoIcons.qrcode_viewfinder),
               title: const Text('Scan QR code'),
-              trailing: const CupertinoListTileChevron(),
+              trailing: const RowChevron(),
               onTap: _scan,
             ),
           ],
         ),
         CupertinoListSection.insetGrouped(
+          backgroundColor: FemmeColors.paperC,
+          decoration: sectionBox(context),
           header: const Text('Or paste the link'),
           footer: _error == null
               ? null
               : Text(
                   _error!,
-                  style: const TextStyle(fontSize: 13, color: FemmeColors.bad),
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: FemmeColors.badC.resolveFrom(context),
+                  ),
                 ),
           children: [
             Padding(
               padding: const EdgeInsets.all(10),
               child: CupertinoTextField(
+                decoration: fieldBox(context),
+                placeholderStyle: fieldHint(context),
                 controller: _link,
                 placeholder: 'femme://pair?host=…&token=…',
                 autocorrect: false,
@@ -128,8 +138,10 @@ class _PairFormState extends State<PairForm> {
           ],
         ),
         CupertinoListSection.insetGrouped(
+          backgroundColor: FemmeColors.paperC,
+          decoration: sectionBox(context),
           children: [
-            CupertinoListTile(
+            ListRow(
               title: const Text('Enter host and token'),
               trailing: Icon(
                 _manual
@@ -144,6 +156,8 @@ class _PairFormState extends State<PairForm> {
               Padding(
                 padding: const EdgeInsets.all(10),
                 child: CupertinoTextField(
+                  decoration: fieldBox(context),
+                  placeholderStyle: fieldHint(context),
                   controller: _host,
                   placeholder:
                       'host (wss://box.example.com, ws://127.0.0.1:8787)',
@@ -155,6 +169,8 @@ class _PairFormState extends State<PairForm> {
               Padding(
                 padding: const EdgeInsets.all(10),
                 child: CupertinoTextField(
+                  decoration: fieldBox(context),
+                  placeholderStyle: fieldHint(context),
                   controller: _token,
                   placeholder: 'token',
                   autocorrect: false,
@@ -164,7 +180,7 @@ class _PairFormState extends State<PairForm> {
               ),
               Padding(
                 padding: const EdgeInsets.all(10),
-                child: CupertinoButton.filled(
+                child: FillButton(
                   onPressed: manualReady ? _connectManual : null,
                   child: const Text('Connect'),
                 ),
@@ -209,6 +225,8 @@ class _ScannerPageState extends State<ScannerPage> {
   Widget build(BuildContext context) => CupertinoPageScaffold(
     backgroundColor: CupertinoColors.black,
     navigationBar: CupertinoNavigationBar(
+      // at rest a bar takes the page's ground, and its dark title was lost on the black
+      automaticBackgroundVisibility: false,
       automaticallyImplyLeading: false,
       middle: const Text('Scan pairing code'),
       leading: CupertinoButton(

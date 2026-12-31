@@ -8,6 +8,7 @@ import '../widgets.dart';
 import 'poll.dart';
 import 'prs.dart' show StatusChip;
 import 'reveal.dart';
+import '../desk.dart';
 
 /// What the edit sheet hands back.
 typedef EnvChange = ({String name, String value, bool? secret, bool deploy});
@@ -165,20 +166,20 @@ class _AppEnvScreenState extends State<AppEnvScreen>
     tapHaptic();
     final pick = await showCupertinoModalPopup<String>(
       context: context,
-      builder: (c) => CupertinoActionSheet(
+      builder: (c) => MenuSheet(
         title: Text(v.name),
         actions: [
-          CupertinoActionSheetAction(
+          MenuAction(
             onPressed: () => Navigator.pop(c, 'edit'),
             child: Text(v.secret ? 'Set a new value' : 'Edit'),
           ),
-          CupertinoActionSheetAction(
+          MenuAction(
             isDestructiveAction: true,
             onPressed: () => Navigator.pop(c, 'remove'),
             child: const Text('Remove'),
           ),
         ],
-        cancelButton: CupertinoActionSheetAction(
+        cancelButton: MenuAction(
           onPressed: () => Navigator.pop(c),
           child: const Text('Cancel'),
         ),
@@ -267,7 +268,7 @@ class _AppEnvScreenState extends State<AppEnvScreen>
     final env = _env;
     final conflicts = env == null ? 0 : envConflicts(env);
     return CupertinoPageScaffold(
-      backgroundColor: groupedBackground(context),
+      backgroundColor: FemmeColors.deskC.resolveFrom(context),
       navigationBar: CupertinoNavigationBar(
         middle: const Text('Environment'),
         trailing: _busy
@@ -283,7 +284,7 @@ class _AppEnvScreenState extends State<AppEnvScreen>
                 ),
               ),
       ),
-      child: SafeArea(
+      child: DeskBody(
         child: ListView(
           children: [
             if (env == null && _error == null)
@@ -296,7 +297,9 @@ class _AppEnvScreenState extends State<AppEnvScreen>
                 padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
                 child: Text(
                   _error!,
-                  style: const TextStyle(color: CupertinoColors.systemRed),
+                  style: TextStyle(
+                    color: FemmeColors.badC.resolveFrom(context),
+                  ),
                 ),
               ),
             if (_note != null)
@@ -309,6 +312,8 @@ class _AppEnvScreenState extends State<AppEnvScreen>
               ),
             if (conflicts > 0)
               CupertinoListSection.insetGrouped(
+                backgroundColor: FemmeColors.paperC,
+                decoration: sectionBox(context),
                 header: Text('conflict: $conflicts'),
                 footer: sectionFooter(
                   context,
@@ -316,11 +321,11 @@ class _AppEnvScreenState extends State<AppEnvScreen>
                   'Pick whose value stays.',
                 ),
                 children: [
-                  CupertinoListTile(
+                  ListRow(
                     title: const Text("Take Dokploy's values"),
                     onTap: _busy ? null : () => _sync('pull'),
                   ),
-                  CupertinoListTile(
+                  ListRow(
                     title: const Text("Write the vault's values"),
                     onTap: _busy ? null : () => _sync('push'),
                   ),
@@ -328,6 +333,8 @@ class _AppEnvScreenState extends State<AppEnvScreen>
               ),
             if (env != null)
               CupertinoListSection.insetGrouped(
+                backgroundColor: FemmeColors.paperC,
+                decoration: sectionBox(context),
                 header: Text(envHeader(env)),
                 footer: sectionFooter(
                   context,
@@ -337,7 +344,7 @@ class _AppEnvScreenState extends State<AppEnvScreen>
                 ),
                 children: [
                   if (env.vars.isEmpty)
-                    CupertinoListTile(
+                    ListRow(
                       title: Text(
                         'no variables',
                         style: TextStyle(color: muted),
@@ -400,6 +407,8 @@ class _EnvSheetState extends State<EnvSheet> {
       child: ListView(
         children: [
           CupertinoListSection.insetGrouped(
+            backgroundColor: FemmeColors.paperC,
+            decoration: sectionBox(context),
             footer: old == null && name.isNotEmpty && !validEnvName(name)
                 ? sectionFooter(
                     context,
@@ -411,6 +420,8 @@ class _EnvSheetState extends State<EnvSheet> {
                 Padding(
                   padding: const EdgeInsets.all(10),
                   child: CupertinoTextField(
+                    decoration: fieldBox(context),
+                    placeholderStyle: fieldHint(context),
                     key: const ValueKey('env-name'),
                     controller: _name,
                     autofocus: true,
@@ -425,6 +436,8 @@ class _EnvSheetState extends State<EnvSheet> {
               Padding(
                 padding: const EdgeInsets.all(10),
                 child: CupertinoTextField(
+                  decoration: fieldBox(context),
+                  placeholderStyle: fieldHint(context),
                   key: const ValueKey('env-value'),
                   controller: _value,
                   autofocus: old != null,
@@ -441,24 +454,28 @@ class _EnvSheetState extends State<EnvSheet> {
             ],
           ),
           CupertinoListSection.insetGrouped(
+            backgroundColor: FemmeColors.paperC,
+            decoration: sectionBox(context),
             footer: sectionFooter(
               context,
               'Apply now: the app restarts (or is deployed again) with this value. '
               'Off: it is written, and the app runs as it is.',
             ),
             children: [
-              CupertinoListTile(
+              ListRow(
                 title: const Text('Secret'),
                 subtitle: const Text('masked in lists and in what agents read'),
                 trailing: CupertinoSwitch(
+                  activeTrackColor: FemmeColors.deepC.resolveFrom(context),
                   key: const ValueKey('env-secret'),
                   value: _secret,
                   onChanged: (v) => setState(() => _secret = v),
                 ),
               ),
-              CupertinoListTile(
+              ListRow(
                 title: const Text('Apply now'),
                 trailing: CupertinoSwitch(
+                  activeTrackColor: FemmeColors.deepC.resolveFrom(context),
                   key: const ValueKey('env-deploy'),
                   value: _deploy,
                   onChanged: (v) => setState(() => _deploy = v),

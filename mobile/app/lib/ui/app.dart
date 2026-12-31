@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Directory;
 
 import 'package:flutter/cupertino.dart';
 
@@ -6,6 +7,7 @@ import '../net/lifecycle.dart';
 import '../net/link.dart';
 import '../state/box_watch.dart';
 import '../state/links.dart';
+import '../state/notes/notes.dart';
 import '../state/org.dart';
 import '../state/push.dart';
 import '../state/pairing.dart';
@@ -22,8 +24,19 @@ import 'theme.dart';
 import 'widgets.dart';
 
 class FemmeApp extends StatefulWidget {
-  const FemmeApp({super.key, required this.prefs, this.links, this.link});
+  const FemmeApp({
+    super.key,
+    required this.prefs,
+    this.links,
+    this.link,
+    this.notesDir,
+    this.notesCopyDir,
+  });
   final Prefs prefs;
+
+  /// Where the notes are kept, and the copy of what the box has of them; null when the phone
+  /// gives no place.
+  final Directory? notesDir, notesCopyDir;
 
   /// The connection to use; a new [Link] when null (tests hand one that never dials).
   final Link? link;
@@ -44,6 +57,14 @@ class _FemmeAppState extends State<FemmeApp> {
   late final BoxWatch _boxWatch = BoxWatch(_link.req, _link.state);
   late final PushSync _push = PushSync(_link.req, _link.state, widget.prefs);
   late final OrgWatch _org = OrgWatch(_link);
+  late final Notes _notes = Notes(
+    _link,
+    dir: widget.notesDir,
+    copyDir: widget.notesCopyDir,
+    host: () => widget.prefs.host,
+    epoch: () => _store.epoch,
+    linkState: _link.state,
+  );
   (String, String)? _connectedTo;
   final _nav = GlobalKey<NavigatorState>();
   StreamSubscription<DeepLink>? _links;
@@ -60,6 +81,7 @@ class _FemmeAppState extends State<FemmeApp> {
     _boxWatch;
     _push;
     _org;
+    _notes;
     PairInfo.load();
     widget.prefs.addListener(_onPrefs);
     _onPrefs();
@@ -106,6 +128,9 @@ class _FemmeAppState extends State<FemmeApp> {
     final p = widget.prefs;
     final target = p.paired ? (p.host!, p.token!) : null;
     if (target != _connectedTo) {
+      if (_connectedTo case (final had, _) when had != target?.$1) {
+        _notes.forget();
+      }
       _connectedTo = target;
       // another box, or none: its managers are not this one's
       _org.reset();
@@ -128,6 +153,7 @@ class _FemmeAppState extends State<FemmeApp> {
     _boxWatch.dispose();
     _push.dispose();
     _org.dispose();
+    _notes.dispose();
     _link.close();
     _store.dispose();
     super.dispose();
@@ -147,11 +173,18 @@ class _FemmeAppState extends State<FemmeApp> {
       boxWatch: _boxWatch,
       push: _push,
       org: _org,
+      notes: _notes,
       child: CupertinoApp(
         title: 'FEMME',
         debugShowCheckedModeBanner: false,
         navigatorKey: _nav,
         theme: femmeTheme(brightness),
+        // text that is marked, and the cursor of a field that names none, in the palette's pink
+        builder: (context, child) => DefaultSelectionStyle(
+          selectionColor: FemmeColors.accent.withValues(alpha: 0.35),
+          cursorColor: FemmeColors.linkC.resolveFrom(context),
+          child: child!,
+        ),
         home: widget.prefs.paired
             ? Shell(open: _openSid)
             : PairScreen(prefs: widget.prefs),
@@ -268,7 +301,7 @@ class _ShellState extends State<Shell> {
         onTap: _onTabTap,
         waiting: waiting,
         attention: attention,
-        paper: FemmeColors.paperC.resolveFrom(context),
+        paper: FemmeColors.deskC.resolveFrom(context),
       ),
       tabBuilder: (context, i) => CupertinoTabView(
         navigatorKey: _navs[i],

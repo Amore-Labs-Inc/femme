@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../state/box_flows.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import '../desk.dart';
 
 /// "Connect GitHub" on an API key: GitHub's device code, shown until it is entered (desktop
 /// `accounts/flow.rs` `github`, keys read every 3 s). Picks up a sign-in already in progress when
@@ -78,7 +79,7 @@ class _GithubSheetState extends State<GithubSheet> {
     final out = f.polling || f.phase == GithubPhase.starting;
     final d = f.device;
     return CupertinoPageScaffold(
-      backgroundColor: CupertinoColors.systemGroupedBackground,
+      backgroundColor: FemmeColors.deskC,
       navigationBar: CupertinoNavigationBar(
         automaticallyImplyLeading: false,
         middle: Text('GitHub for ${f.name}'),
@@ -88,10 +89,12 @@ class _GithubSheetState extends State<GithubSheet> {
           child: Text(out ? 'Cancel' : 'Done'),
         ),
       ),
-      child: SafeArea(
+      child: DeskBody(
         child: ListView(
           children: [
             CupertinoListSection.insetGrouped(
+              backgroundColor: FemmeColors.paperC,
+              decoration: sectionBox(context),
               footer: f.phase == GithubPhase.code
                   ? sectionFooter(
                       context,
@@ -102,7 +105,7 @@ class _GithubSheetState extends State<GithubSheet> {
                 switch (f.phase) {
                   GithubPhase.idle ||
                   GithubPhase.starting ||
-                  GithubPhase.waiting => CupertinoListTile(
+                  GithubPhase.waiting => ListRow(
                     leading: const CupertinoActivityIndicator(),
                     title: Text(
                       'asking GitHub for a code',
@@ -110,7 +113,7 @@ class _GithubSheetState extends State<GithubSheet> {
                     ),
                   ),
                   GithubPhase.code when d != null => _Code(device: d),
-                  GithubPhase.connected => CupertinoListTile(
+                  GithubPhase.connected => ListRow(
                     leading: const Icon(
                       CupertinoIcons.check_mark_circled_solid,
                       color: FemmeColors.work,
@@ -118,19 +121,19 @@ class _GithubSheetState extends State<GithubSheet> {
                     title: const Text('Connected'),
                     subtitle: Text('pushes as ${f.account ?? 'its account'}'),
                   ),
-                  GithubPhase.failed => CupertinoListTile(
-                    leading: const Icon(
+                  GithubPhase.failed => ListRow(
+                    leading: Icon(
                       CupertinoIcons.exclamationmark_circle,
-                      color: FemmeColors.bad,
+                      color: FemmeColors.badC.resolveFrom(context),
                     ),
                     title: Text(f.error ?? 'GitHub sign-in failed'),
                   ),
-                  _ => CupertinoListTile(
+                  _ => ListRow(
                     title: Text('cancelled', style: TextStyle(color: muted)),
                   ),
                 },
                 if (f.phase == GithubPhase.failed)
-                  CupertinoListTile(
+                  ListRow(
                     leading: const Icon(CupertinoIcons.refresh),
                     title: const Text('Try again'),
                     onTap: () => f.start(accountBefore: f.account),

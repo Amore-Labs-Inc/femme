@@ -7,6 +7,7 @@ import '../theme.dart';
 import '../widgets.dart';
 import 'figure.dart';
 import 'float_menu.dart';
+import '../notes/notes_page.dart';
 
 /// What was picked in the menu: a manager to talk to, or a chat to open.
 typedef MenuPick = ({Manager? manager, String? sid});
@@ -76,8 +77,10 @@ class _MenuPanelState extends State<MenuPanel> {
     final f = Femme.of(context);
     final org = f.org?.org;
     final ink = FemmeColors.inkC.resolveFrom(context);
-    final muted = FemmeColors.mutedC.resolveFrom(context);
-    final paper = FemmeColors.paperC.resolveFrom(context);
+    // the menu is the desk drawn out: names in ink, their quiet words in the desk's own quiet
+    // colour, the search field a piece of paper on it
+    final muted = FemmeColors.onDeskC.resolveFrom(context);
+    final paper = FemmeColors.deskC.resolveFrom(context);
     final q = _search.text.trim().toLowerCase();
     bool has(String t) => q.isEmpty || t.toLowerCase().contains(q);
 
@@ -227,7 +230,11 @@ class _MenuPanelState extends State<MenuPanel> {
                     controller: _search,
                     placeholder: 'Search',
                     borderRadius: BorderRadius.circular(22),
-                    backgroundColor: FemmeColors.panelC.resolveFrom(context),
+                    backgroundColor: FemmeColors.paperC.resolveFrom(context),
+                    placeholderStyle: TextStyle(
+                      color: FemmeColors.mutedC.resolveFrom(context),
+                    ),
+                    itemColor: FemmeColors.mutedC,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 12,
                       vertical: 11,
@@ -294,6 +301,31 @@ class _MenuPanelState extends State<MenuPanel> {
                     }(),
                 ],
               ),
+              // the only way to them when the app starts without a connection and lists no chat
+              if (f.notes case final notes? when has('Notes'))
+                SliverToBoxAdapter(
+                  child: ListenableBuilder(
+                    listenable: notes,
+                    builder: (context, _) => !notes.isKnown
+                        ? const SizedBox.shrink()
+                        : line(
+                            key: const ValueKey('menu-notes'),
+                            title: 'Notes',
+                            leading: SizedBox(
+                              width: 30,
+                              child: Icon(
+                                CupertinoIcons.square_list,
+                                size: 24,
+                                color: muted,
+                              ),
+                            ),
+                            onTap: () {
+                              final nav = Navigator.of(context)..pop();
+                              openNotes(nav.context, notes);
+                            },
+                          ),
+                  ),
+                ),
               if (chats.isNotEmpty) SliverToBoxAdapter(child: head('Chats')),
               SliverList.builder(
                 itemCount: chats.length,

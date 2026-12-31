@@ -87,7 +87,7 @@ String? _langOf(Object? node) {
 
 /// A code block's box: rounded 10 pt, the grouped secondary background, no border.
 BoxDecoration codeBlockDecoration(BuildContext context) => BoxDecoration(
-  color: CupertinoColors.secondarySystemBackground.resolveFrom(context),
+  color: wash(context),
   borderRadius: BorderRadius.circular(codeRadius),
 );
 
@@ -166,7 +166,7 @@ class Md extends StatelessWidget {
       // the number's room grows with the text: at a fixed 24 pt a large `2.` broke in two
       listIndent: MediaQuery.textScalerOf(context).scale(size) * 1.6,
       a: body.copyWith(
-        color: theme.primaryColor,
+        color: linkText(context),
         decoration: TextDecoration.underline,
       ),
       code: code.copyWith(backgroundColor: fill(context)),

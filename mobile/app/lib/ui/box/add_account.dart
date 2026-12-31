@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../state/box_flows.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import '../desk.dart';
 
 /// "+ add" in Accounts: a Claude sign-in on the box (desktop `accounts/flow.rs` `login_*`). Starts
 /// one, or picks up [link] when one is already in progress. True once the account was added.
@@ -92,7 +93,7 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
     final starting =
         f.phase == LoginPhase.starting || f.phase == LoginPhase.waitingLink;
     return CupertinoPageScaffold(
-      backgroundColor: CupertinoColors.systemGroupedBackground,
+      backgroundColor: FemmeColors.deskC,
       navigationBar: CupertinoNavigationBar(
         automaticallyImplyLeading: false,
         middle: const Text('Add Claude account'),
@@ -102,14 +103,16 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
           child: const Text('Cancel'),
         ),
       ),
-      child: SafeArea(
+      child: DeskBody(
         child: ListView(
           children: [
             CupertinoListSection.insetGrouped(
+              backgroundColor: FemmeColors.paperC,
+              decoration: sectionBox(context),
               header: const Text('1. Sign in with the new account'),
               children: [
                 if (starting)
-                  CupertinoListTile(
+                  ListRow(
                     leading: const CupertinoActivityIndicator(),
                     title: Text(
                       'getting the sign-in link',
@@ -151,7 +154,7 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
                     ],
                   ),
                 ] else
-                  CupertinoListTile(
+                  ListRow(
                     title: const Text('Start again'),
                     leading: const Icon(CupertinoIcons.refresh),
                     onTap: f.busy ? null : f.start,
@@ -159,20 +162,27 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
               ],
             ),
             CupertinoListSection.insetGrouped(
+              backgroundColor: FemmeColors.paperC,
+              decoration: sectionBox(context),
               header: const Text('2. Paste the code the sign-in page shows'),
               footer: f.error == null
                   ? null
                   : Text(
                       f.error!,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 13,
-                        color: FemmeColors.bad,
+                        color: FemmeColors.badC.resolveFrom(context),
                       ),
                     ),
               children: [
                 Padding(
                   padding: const EdgeInsets.all(10),
                   child: CupertinoTextField(
+                    decoration: fieldBox(
+                      context,
+                      on: f.phase == LoginPhase.link,
+                    ),
+                    placeholderStyle: fieldHint(context),
                     controller: _code,
                     enabled: f.phase == LoginPhase.link,
                     autocorrect: false,
@@ -183,15 +193,13 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
                 ),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
-                  child: CupertinoButton.filled(
+                  child: FillButton(
                     onPressed: f.phase == LoginPhase.link
                         ? () => f.submit(_code.text)
                         : null,
                     child: f.phase == LoginPhase.sending
-                        // on the button's fill, which is near white when the phone is dark
                         ? CupertinoActivityIndicator(
-                            color: CupertinoTheme.of(context)
-                                .primaryContrastingColor,
+                            color: FemmeColors.mutedC.resolveFrom(context),
                           )
                         : const Text('Add account'),
                   ),

@@ -11,6 +11,7 @@ import '../widgets.dart';
 import 'github.dart';
 import 'poll.dart';
 import 'reveal.dart';
+import '../desk.dart';
 
 /// The board's API keys: list, add (the secret shown once), connect GitHub, revoke.
 class KeysSection extends StatefulWidget {
@@ -73,7 +74,7 @@ class _KeysSectionState extends State<KeysSection> with Polling {
   Future<void> _showSecret(String name, String secret) =>
       showCupertinoDialog<void>(
         context: context,
-        builder: (c) => CupertinoAlertDialog(
+        builder: (c) => AskDialog(
           title: Text('Key $name'),
           content: Column(
             children: [
@@ -90,14 +91,14 @@ class _KeysSectionState extends State<KeysSection> with Polling {
             ],
           ),
           actions: [
-            CupertinoDialogAction(
+            AskAction(
               onPressed: () {
                 Clipboard.setData(ClipboardData(text: secret));
                 tapHaptic();
               },
               child: const Text('Copy'),
             ),
-            CupertinoDialogAction(
+            AskAction(
               isDefaultAction: true,
               onPressed: () => Navigator.pop(c),
               child: const Text('Done'),
@@ -111,21 +112,21 @@ class _KeysSectionState extends State<KeysSection> with Polling {
     final waiting = _github[k.name]?.device != null;
     final pick = await showCupertinoModalPopup<String>(
       context: context,
-      builder: (c) => CupertinoActionSheet(
+      builder: (c) => MenuSheet(
         title: Text(k.name),
         message: Text('pushes as ${k.account}'),
         actions: [
-          CupertinoActionSheetAction(
+          MenuAction(
             onPressed: () => Navigator.pop(c, 'github'),
             child: Text(waiting ? 'GitHub code' : 'Connect GitHub'),
           ),
-          CupertinoActionSheetAction(
+          MenuAction(
             isDestructiveAction: true,
             onPressed: () => Navigator.pop(c, 'revoke'),
             child: const Text('Revoke'),
           ),
         ],
-        cancelButton: CupertinoActionSheetAction(
+        cancelButton: MenuAction(
           onPressed: () => Navigator.pop(c),
           child: const Text('Cancel'),
         ),
@@ -174,16 +175,18 @@ class _KeysSectionState extends State<KeysSection> with Polling {
     final muted = FemmeColors.mutedC.resolveFrom(context);
     final keys = _keys;
     return CupertinoListSection.insetGrouped(
+      backgroundColor: FemmeColors.paperC,
+      decoration: sectionBox(context),
       header: const Text('API keys'),
       children: [
         if (keys == null && _error == null)
-          const CupertinoListTile(title: CupertinoActivityIndicator()),
+          const ListRow(title: CupertinoActivityIndicator()),
         if (_error != null)
-          CupertinoListTile(
+          ListRow(
             title: Text(_error!, style: TextStyle(color: muted)),
           ),
         for (final k in keys ?? const <ApiKey>[])
-          CupertinoListTile(
+          ListRow(
             leading: const Icon(CupertinoIcons.lock),
             title: Text(k.name),
             onTap: () => _actions(k),
@@ -202,14 +205,14 @@ class _KeysSectionState extends State<KeysSection> with Polling {
               sizeStyle: CupertinoButtonSize.small,
               padding: EdgeInsets.zero,
               onPressed: () => _revoke(k),
-              child: const Text(
+              child: Text(
                 'Revoke',
-                style: TextStyle(color: CupertinoColors.destructiveRed),
+                style: TextStyle(color: FemmeColors.badC.resolveFrom(context)),
               ),
             ),
           ),
         if (_error == null || keys != null)
-          CupertinoListTile(
+          ListRow(
             leading: const Icon(CupertinoIcons.add_circled),
             title: const Text('Add key'),
             onTap: _add,
@@ -251,6 +254,8 @@ class _NewKeySheetState extends State<_NewKeySheet> {
       child: ListView(
         children: [
           CupertinoListSection.insetGrouped(
+            backgroundColor: FemmeColors.paperC,
+            decoration: sectionBox(context),
             footer: sectionFooter(
               context,
               'Name: lowercase letters, digits and -, up to 32. The GitHub token is optional: '
@@ -260,6 +265,8 @@ class _NewKeySheetState extends State<_NewKeySheet> {
               Padding(
                 padding: const EdgeInsets.all(10),
                 child: CupertinoTextField(
+                  decoration: fieldBox(context),
+                  placeholderStyle: fieldHint(context),
                   controller: _name,
                   autofocus: true,
                   autocorrect: false,
@@ -270,6 +277,8 @@ class _NewKeySheetState extends State<_NewKeySheet> {
               Padding(
                 padding: const EdgeInsets.all(10),
                 child: CupertinoTextField(
+                  decoration: fieldBox(context),
+                  placeholderStyle: fieldHint(context),
                   controller: _token,
                   autocorrect: false,
                   obscureText: true,
@@ -382,6 +391,8 @@ class _VaultKeysSectionState extends State<VaultKeysSection>
     final muted = FemmeColors.mutedC.resolveFrom(context);
     final keys = _keys;
     return CupertinoListSection.insetGrouped(
+      backgroundColor: FemmeColors.paperC,
+      decoration: sectionBox(context),
       header: const Text('Key vault'),
       footer: sectionFooter(
         context,
@@ -389,13 +400,13 @@ class _VaultKeysSectionState extends State<VaultKeysSection>
       ),
       children: [
         if (keys == null && _error == null)
-          const CupertinoListTile(title: CupertinoActivityIndicator()),
+          const ListRow(title: CupertinoActivityIndicator()),
         if (_error != null)
-          CupertinoListTile(
+          ListRow(
             title: Text(_error!, maxLines: 2, style: TextStyle(color: muted)),
           ),
         if (keys != null && keys.isEmpty)
-          CupertinoListTile(
+          ListRow(
             title: Text('no keys in the vault', style: TextStyle(color: muted)),
           ),
         for (final k in keys ?? const <VaultKey>[]) _row(k, muted),

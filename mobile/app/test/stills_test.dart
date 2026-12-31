@@ -9,11 +9,17 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:femme_mobile/net/rpc.dart';
 import 'package:femme_mobile/state/chat.dart';
+import 'package:femme_mobile/state/files.dart';
+import 'package:femme_mobile/state/notes/notes.dart';
 import 'package:femme_mobile/state/prefs.dart';
 import 'package:femme_mobile/ui/app.dart';
 import 'package:femme_mobile/ui/chat/transcript.dart';
 import 'package:femme_mobile/ui/femme.dart';
+import 'package:femme_mobile/ui/files/browser.dart';
+import 'package:femme_mobile/ui/notes/notes_page.dart';
+import 'package:femme_mobile/ui/pair.dart';
 import 'package:femme_mobile/ui/theme.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/rendering.dart';
@@ -22,11 +28,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'demo_fake.dart';
+import 'files_fake.dart';
+import 'notes_fake.dart';
 
 final _dir = Platform.environment['STILLS'];
 
 /// `STILLS_DARK=1`: the same screens as a dark phone shows them (`<name>-dark.png`).
 final _dark = Platform.environment['STILLS_DARK'] != null;
+
+/// `STILLS_WIDE=320` and `STILLS_TEXT=2.0`: a narrow phone, and the text size of someone who
+/// reads large.
+final _wide = double.tryParse(Platform.environment['STILLS_WIDE'] ?? '');
+final _text = double.tryParse(Platform.environment['STILLS_TEXT'] ?? '');
 
 Future<void> _fonts() async {
   final manifest = jsonDecode(
@@ -71,11 +84,14 @@ void main() {
   Future<void> show(
     WidgetTester t,
     Made m, {
-    Size size = const Size(393, 852),
-    double text = 1,
+    Size? size,
+    double? text,
     double keyboard = 0,
+    Notes? notes,
   }) async {
     final brightness = _dark ? Brightness.dark : Brightness.light;
+    size ??= Size(_wide ?? 393, 852);
+    text ??= _text ?? 1;
     t.view
       ..devicePixelRatio = ratio
       ..physicalSize = size * ratio
@@ -108,6 +124,7 @@ void main() {
                 link: m.link,
                 prefs: prefs,
                 org: m.org,
+                notes: notes,
                 child: CupertinoApp(
                   debugShowCheckedModeBanner: false,
                   theme: femmeTheme(brightness),
@@ -248,4 +265,221 @@ void main() {
     await t.pump(const Duration(milliseconds: 400));
     await save(t, '6b-chat-box');
   });
+
+  testWidgets('7 a chat, words typed', skip: skip, (t) async {
+    await show(t, made(quiet: true, talk: true));
+    await t.tap(find.byKey(const ValueKey('home-menu')));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    await t.tap(find.byKey(const ValueKey('menu-desk')));
+    for (var i = 0; i < 4; i++) {
+      await t.pump(const Duration(milliseconds: 300));
+    }
+    await t.enterText(
+      find.byType(CupertinoTextField).last,
+      'Print 400 posters next year',
+    );
+    await t.pump(const Duration(milliseconds: 400));
+    await save(t, '7-chat-typing');
+  });
+
+  testWidgets('8 a chat, a question open and its answer not sent', skip: skip, (
+    t,
+  ) async {
+    await show(t, made(permission: false, online: false));
+    await t.tap(find.byKey(const ValueKey('home-menu')));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    await t.tap(find.byKey(const ValueKey('menu-desk')));
+    for (var i = 0; i < 6; i++) {
+      await t.pump(const Duration(milliseconds: 300));
+    }
+    await t.tap(find.text('Tuesday 14:00').last);
+    for (var i = 0; i < 3; i++) {
+      await t.pump(const Duration(milliseconds: 300));
+    }
+    await save(t, '8-chat-question-not-sent');
+  });
+
+  // the other places, to see that the palette holds there too
+  for (final (n, place) in const [(9, 'Chats'), (10, 'Box'), (11, 'Me')]) {
+    testWidgets('$n the place $place', skip: skip, (t) async {
+      await show(t, made(others: 3));
+      await t.tap(find.byKey(ValueKey('place-$place')));
+      for (var i = 0; i < 4; i++) {
+        await t.pump(const Duration(milliseconds: 300));
+      }
+      await save(t, '$n-place-${place.toLowerCase()}');
+    });
+  }
+
+  testWidgets('12 a new chat', skip: skip, (t) async {
+    await show(t, made(quiet: true));
+    await t.tap(find.byKey(const ValueKey('home-new')));
+    for (var i = 0; i < 4; i++) {
+      await t.pump(const Duration(milliseconds: 300));
+    }
+    await save(t, '12-new-chat');
+  });
+
+  testWidgets('13 what the box knows about a chat', skip: skip, (t) async {
+    await show(t, made(quiet: true, talk: true));
+    await t.tap(find.byKey(const ValueKey('home-menu')));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    await t.tap(find.byKey(const ValueKey('menu-desk')));
+    for (var i = 0; i < 4; i++) {
+      await t.pump(const Duration(milliseconds: 300));
+    }
+    await t.tap(find.bySemanticsLabel('Desk').last);
+    for (var i = 0; i < 4; i++) {
+      await t.pump(const Duration(milliseconds: 300));
+    }
+    await save(t, '13-chat-info');
+  });
+
+  testWidgets('14 code, a link and a quote in a chat', skip: skip, (t) async {
+    await show(t, made(quiet: true, talk: true, say: codeAnswer));
+    await t.tap(find.byKey(const ValueKey('home-menu')));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    await t.tap(find.byKey(const ValueKey('menu-desk')));
+    for (var i = 0; i < 4; i++) {
+      await t.pump(const Duration(milliseconds: 300));
+    }
+    await save(t, '14-chat-code');
+  });
+
+  testWidgets('15 a question before something is gone', skip: skip, (t) async {
+    await show(t, made(quiet: true));
+    await t.tap(find.byKey(const ValueKey('place-Me')));
+    await t.pump(const Duration(milliseconds: 600));
+    await t.tap(find.text('Forget this box'));
+    for (var i = 0; i < 3; i++) {
+      await t.pump(const Duration(milliseconds: 300));
+    }
+    await save(t, '15-dialog');
+  });
+
+  // a pushed page of lists and one that is read
+  for (final (name, open) in const [
+    ('16-files', ''),
+    ('17-file', 'prices.py'),
+  ]) {
+    testWidgets('$name on paper', skip: skip, (t) async {
+      final box = FakeBox(
+        dirs: {
+          '': const [
+            FsEntry('posters', true, 0),
+            FsEntry('stalls', true, 0),
+            FsEntry('notes.md', false, 2140),
+            FsEntry('prices.py', false, 180),
+          ],
+        },
+        files: {'prices.py': utf8.encode(codeAnswer.split('```')[1])},
+      );
+      await show(t, made(quiet: true));
+      Navigator.of(t.element(find.byType(Shell)), rootNavigator: true).push(
+        CupertinoPageRoute<void>(
+          builder: (_) => FilesBrowser(
+            tree: FilesTree(requester: box, sid: 's1'),
+            cwd: '/srv/market',
+            rootName: 'market',
+          ),
+        ),
+      );
+      for (var i = 0; i < 5; i++) {
+        await t.pump(const Duration(milliseconds: 300));
+      }
+      if (open.isNotEmpty) {
+        await t.tap(find.text(open));
+        await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 200)),
+        );
+        for (var i = 0; i < 5; i++) {
+          await t.pump(const Duration(milliseconds: 300));
+        }
+      }
+      await save(t, name);
+    });
+  }
+
+  // before there is a box: the page that pairs, and the scanner (no camera here: its words)
+  for (final (name, scan) in const [
+    ('18-pairing', false),
+    ('19-scanner', true),
+  ]) {
+    testWidgets(name, skip: skip, (t) async {
+      await show(t, made(quiet: true));
+      final f = Femme.of(t.element(find.byType(Shell)));
+      Navigator.of(t.element(find.byType(Shell)), rootNavigator: true).push(
+        CupertinoPageRoute<void>(builder: (_) => PairScreen(prefs: f.prefs)),
+      );
+      for (var i = 0; i < 4; i++) {
+        await t.pump(const Duration(milliseconds: 300));
+      }
+      if (scan) {
+        await t.tap(find.textContaining('Scan').first);
+        for (var i = 0; i < 4; i++) {
+          await t.pump(const Duration(milliseconds: 300));
+        }
+      }
+      await save(t, name);
+    });
+  }
+
+  // the notes: a worker's with its manager's, all of them, one that is read, one that is written
+  for (final (name, press) in const [
+    ('20-notes', ''),
+    ('21-notes-all', 'all'),
+    ('22-note', 'note-n5'),
+    ('23-note-typing', 'notes-new'),
+  ]) {
+    testWidgets(name, skip: skip, (t) async {
+      final typing = press == 'notes-new';
+      final notes = Notes(
+        demoNotes(chatId(9)),
+        dir: Directory.systemTemp.createTempSync('femme-notes'),
+      );
+      await show(
+        t,
+        made(quiet: true),
+        keyboard: typing ? 336 : 0,
+        notes: notes,
+      );
+      Navigator.of(t.element(find.byType(Shell)), rootNavigator: true).push(
+        CupertinoPageRoute<void>(
+          builder: (_) => NotesPage(notes: notes, sid: chatId(9)),
+        ),
+      );
+      Future<void> settle() async {
+        for (var i = 0; i < 5; i++) {
+          await t.pump(const Duration(milliseconds: 300));
+        }
+      }
+
+      await settle();
+      if (press.isNotEmpty) {
+        await t.tap(
+          press == 'all' ? find.text('All notes') : find.byKey(ValueKey(press)),
+        );
+        await settle();
+      }
+      if (typing) {
+        const words =
+            'Monday\n- [x] call the bank\n- [ ] order **paper** for the '
+            'printer\n- [ ] ';
+        t.testTextInput.updateEditingValue(
+          const TextEditingValue(
+            text: words,
+            selection: TextSelection.collapsed(offset: words.length),
+          ),
+        );
+        await settle();
+      }
+      await save(t, name);
+      await t.pump(const Duration(seconds: 2));
+      notes.dispose();
+    });
+  }
 }

@@ -11,6 +11,7 @@ import 'app_env.dart';
 import 'app_pages.dart';
 import 'poll.dart';
 import 'reveal.dart';
+import '../desk.dart';
 
 /// One app: how it is doing, when it was deployed, its actions (the ones the box says it has),
 /// its admin command, and the way into its environment, domains, notes, events and logs. At the
@@ -119,14 +120,16 @@ class _AppDetailScreenState extends State<AppDetailScreen> with Polling {
             key: ValueKey('action-$a'),
             sizeStyle: CupertinoButtonSize.medium,
             minimumSize: const Size(44, 44),
-            color: a == 'stop' ? CupertinoColors.destructiveRed : null,
+            color: a == 'stop' ? FemmeColors.bad : null,
             onPressed: _running != null ? null : () => _act(a),
             child: _running == a
                 ? const CupertinoActivityIndicator()
                 : Text(
                     actionLabel(a),
                     style: a == 'stop'
-                        ? const TextStyle(color: CupertinoColors.destructiveRed)
+                        ? TextStyle(
+                            color: FemmeColors.badC.resolveFrom(context),
+                          )
                         : null,
                   ),
           ),
@@ -141,12 +144,12 @@ class _AppDetailScreenState extends State<AppDetailScreen> with Polling {
     final deployed = deployLine(app, DateTime.now());
     final small = TextStyle(fontSize: 13, color: muted);
     return CupertinoPageScaffold(
-      backgroundColor: groupedBackground(context),
+      backgroundColor: FemmeColors.deskC.resolveFrom(context),
       navigationBar: CupertinoNavigationBar(
         middle: Text(app.id),
         previousPageTitle: 'Apps',
       ),
-      child: SafeArea(
+      child: DeskBody(
         child: ListView(
           children: [
             if (app.title.isNotEmpty && app.title != app.id)
@@ -175,7 +178,9 @@ class _AppDetailScreenState extends State<AppDetailScreen> with Polling {
                       ].join(' · '),
                       style: TextStyle(
                         fontWeight: FontWeight.w600,
-                        color: level == AppLevel.bad ? FemmeColors.bad : null,
+                        color: level == AppLevel.bad
+                            ? FemmeColors.badC.resolveFrom(context)
+                            : null,
                       ),
                     ),
                   ),
@@ -192,9 +197,9 @@ class _AppDetailScreenState extends State<AppDetailScreen> with Polling {
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
                 child: Text(
                   _error!,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 13,
-                    color: CupertinoColors.systemRed,
+                    color: FemmeColors.badC.resolveFrom(context),
                   ),
                 ),
               ),
@@ -219,44 +224,50 @@ class _AppDetailScreenState extends State<AppDetailScreen> with Polling {
                     : Text('No admin CLI', style: small),
               ),
             CupertinoListSection.insetGrouped(
+              backgroundColor: FemmeColors.paperC,
+              decoration: sectionBox(context),
               children: [
                 if (app.hasEnv)
-                  CupertinoListTile(
+                  ListRow(
                     title: const Text('Environment'),
                     additionalInfo: Text('${app.envVars}'),
-                    trailing: const CupertinoListTileChevron(),
+                    trailing: const RowChevron(),
                     onTap: () => _push(AppEnvScreen(appId: app.id)),
                   ),
-                CupertinoListTile(
+                ListRow(
                   title: const Text('Domains'),
                   additionalInfo: Text('${app.domains.length}'),
-                  trailing: const CupertinoListTileChevron(),
+                  trailing: const RowChevron(),
                   onTap: () => _push(AppDomainsScreen(app: app)),
                 ),
-                CupertinoListTile(
+                ListRow(
                   title: const Text('Notes'),
-                  trailing: const CupertinoListTileChevron(),
+                  trailing: const RowChevron(),
                   onTap: () => _push(AppNotesScreen(app: app)),
                 ),
-                CupertinoListTile(
+                ListRow(
                   title: const Text('Events'),
-                  trailing: const CupertinoListTileChevron(),
+                  trailing: const RowChevron(),
                   onTap: () => _push(AppEventsScreen(appId: app.id)),
                 ),
-                CupertinoListTile(
+                ListRow(
                   title: const Text('Logs'),
-                  trailing: const CupertinoListTileChevron(),
+                  trailing: const RowChevron(),
                   onTap: () => _push(AppLogsScreen(appId: app.id)),
                 ),
               ],
             ),
             if (app.delete != null)
               CupertinoListSection.insetGrouped(
+                backgroundColor: FemmeColors.paperC,
+                decoration: sectionBox(context),
                 children: [
-                  CupertinoListTile(
-                    title: const Text(
+                  ListRow(
+                    title: Text(
                       'Delete…',
-                      style: TextStyle(color: CupertinoColors.destructiveRed),
+                      style: TextStyle(
+                        color: FemmeColors.badC.resolveFrom(context),
+                      ),
                     ),
                     onTap: _running != null ? null : _delete,
                   ),

@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../net/link.dart';
 import '../state/box_watch.dart';
+import '../state/notes/notes.dart';
 import '../state/org.dart';
 import '../state/prefs.dart';
 import '../state/push.dart';
@@ -19,6 +20,7 @@ class Femme extends InheritedNotifier<Listenable> {
     this.boxWatch,
     this.push,
     this.org,
+    this.notes,
     required super.child,
   }) : super(
          notifier: Listenable.merge([store, link.state, prefs, ?push, ?org]),
@@ -37,6 +39,10 @@ class Femme extends InheritedNotifier<Listenable> {
   /// The managers and whose each chat is; absent in tests that do not need it, and then the
   /// app shows what it shows on a box too old to know managers.
   final OrgWatch? org;
+
+  /// The notes; absent in tests that do not need them. They change with every letter typed into
+  /// one, so nobody rebuilds for them here: what shows them listens itself.
+  final Notes? notes;
 
   static Femme of(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<Femme>()!;

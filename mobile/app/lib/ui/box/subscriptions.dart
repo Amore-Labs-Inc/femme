@@ -7,6 +7,7 @@ import '../femme.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'poll.dart';
+import '../desk.dart';
 
 /// The Box tab's row: `Subscriptions ›`, opening [SubscriptionsScreen]. It reads nothing itself,
 /// so a box without the route costs nothing until the page is opened.
@@ -15,11 +16,13 @@ class SubscriptionsSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => CupertinoListSection.insetGrouped(
+    backgroundColor: FemmeColors.paperC,
+    decoration: sectionBox(context),
     children: [
-      CupertinoListTile(
+      ListRow(
         leading: const Icon(CupertinoIcons.creditcard),
         title: const Text('Subscriptions'),
-        trailing: const CupertinoListTileChevron(),
+        trailing: const RowChevron(),
         onTap: () {
           tapHaptic();
           Navigator.of(context).push(
@@ -83,10 +86,10 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen>
   Widget _row(Subscription s, DateTime now, Color muted) {
     final when = subWhenText(s);
     final soon = subRenewsSoon(s, now);
-    final amber = CupertinoColors.systemOrange.resolveFrom(context);
+    final amber = FemmeColors.warnTextC.resolveFrom(context);
     final url = s.manageUrl == null ? null : Uri.tryParse(s.manageUrl!);
     final tag = paidByTag(s.paidBy);
-    return CupertinoListTile(
+    return ListRow(
       key: ValueKey('sub-${s.id}'),
       backgroundColor: soon ? FemmeColors.accent.withValues(alpha: 0.10) : null,
       title: Text(s.name, overflow: TextOverflow.ellipsis),
@@ -101,8 +104,8 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen>
                 style: s.cancelling
                     ? TextStyle(color: amber)
                     : soon
-                    ? const TextStyle(
-                        color: FemmeColors.accent,
+                    ? TextStyle(
+                        color: FemmeColors.linkC.resolveFrom(context),
                         fontWeight: FontWeight.w600,
                       )
                     : null,
@@ -119,7 +122,7 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen>
         overflow: TextOverflow.ellipsis,
       ),
       additionalInfo: tag.isEmpty ? null : _Tag(tag),
-      trailing: url == null ? null : const CupertinoListTileChevron(),
+      trailing: url == null ? null : const RowChevron(),
       onTap: url == null
           ? null
           : () {
@@ -145,77 +148,87 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen>
       ),
     );
     return CupertinoPageScaffold(
-      backgroundColor: groupedBackground(context),
+      backgroundColor: FemmeColors.deskC.resolveFrom(context),
       child: CustomScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
           CupertinoSliverNavigationBar(
             largeTitle: const Text('Subscriptions'),
             previousPageTitle: 'Box',
-            backgroundColor: groupedBackground(context),
+            backgroundColor: FemmeColors.deskC.resolveFrom(context),
           ),
           if (!old)
             CupertinoSliverRefreshControl(onRefresh: () => _read(fresh: true)),
-          if (subs == null && error == null)
-            const SliverToBoxAdapter(
-              child: Padding(
-                padding: EdgeInsets.all(32),
-                child: CupertinoActivityIndicator(),
-              ),
-            ),
-          if (error != null)
-            pad(
-              Text(
-                describeSubsError(error),
-                style: TextStyle(
-                  color: old ? muted : CupertinoColors.systemRed,
+          SliverPaper(
+            slivers: [
+              if (subs == null && error == null)
+                const SliverToBoxAdapter(
+                  child: Padding(
+                    padding: EdgeInsets.all(32),
+                    child: CupertinoActivityIndicator(),
+                  ),
                 ),
-              ),
-            ),
-          if (subs != null) ...[
-            pad(
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
+              if (error != null)
+                pad(
                   Text(
-                    subsTotalText(subs.monthlyTotal),
-                    key: const ValueKey('subs-total'),
-                    style: const TextStyle(
-                      fontSize: 28,
-                      fontWeight: FontWeight.w700,
+                    describeSubsError(error),
+                    style: TextStyle(
+                      color: old
+                          ? muted
+                          : FemmeColors.badC.resolveFrom(context),
                     ),
                   ),
-                  Text(
-                    ['a month', ?updated].join(' · '),
-                    style: TextStyle(fontSize: 13, color: muted),
+                ),
+              if (subs != null) ...[
+                pad(
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        subsTotalText(subs.monthlyTotal),
+                        key: const ValueKey('subs-total'),
+                        style: const TextStyle(
+                          fontSize: 28,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      Text(
+                        ['a month', ?updated].join(' · '),
+                        style: TextStyle(fontSize: 13, color: muted),
+                      ),
+                    ],
                   ),
-                ],
-              ),
-              top: 8,
-            ),
-            if (subs.subs.isEmpty)
-              pad(
-                Text(
-                  'No current subscriptions found.',
-                  style: TextStyle(color: muted),
+                  top: 8,
                 ),
-                top: 24,
-              )
-            else
-              SliverToBoxAdapter(
-                child: CupertinoListSection.insetGrouped(
-                  children: [for (final s in subs.subs) _row(s, now, muted)],
-                ),
-              ),
-            if (subs.aws case final aws?)
-              SliverToBoxAdapter(child: AwsSpendSection(aws)),
-            if (errors != null)
-              pad(
-                Text(errors, style: TextStyle(fontSize: 13, color: muted)),
-                top: 4,
-              ),
-          ],
-          const SliverPadding(padding: EdgeInsets.only(bottom: 24)),
+                if (subs.subs.isEmpty)
+                  pad(
+                    Text(
+                      'No current subscriptions found.',
+                      style: TextStyle(color: muted),
+                    ),
+                    top: 24,
+                  )
+                else
+                  SliverToBoxAdapter(
+                    child: CupertinoListSection.insetGrouped(
+                      backgroundColor: FemmeColors.paperC,
+                      decoration: sectionBox(context),
+                      children: [
+                        for (final s in subs.subs) _row(s, now, muted),
+                      ],
+                    ),
+                  ),
+                if (subs.aws case final aws?)
+                  SliverToBoxAdapter(child: AwsSpendSection(aws)),
+                if (errors != null)
+                  pad(
+                    Text(errors, style: TextStyle(fontSize: 13, color: muted)),
+                    top: 4,
+                  ),
+              ],
+              const SliverPadding(padding: EdgeInsets.only(bottom: 24)),
+            ],
+          ),
         ],
       ),
     );
@@ -235,9 +248,11 @@ class AwsSpendSection extends StatelessWidget {
     final past = awsPastMonths(aws);
     final small = TextStyle(fontSize: 13, color: muted);
     return CupertinoListSection.insetGrouped(
+      backgroundColor: FemmeColors.paperC,
+      decoration: sectionBox(context),
       header: const Text('AWS'),
       children: [
-        CupertinoListTile(
+        ListRow(
           title: Text(
             head ?? 'AWS: no months read yet',
             key: const ValueKey('aws-now'),
@@ -246,7 +261,7 @@ class AwsSpendSection extends StatelessWidget {
           ),
         ),
         for (final (name, usage) in aws.topServices)
-          CupertinoListTile(
+          ListRow(
             title: Text(
               name,
               maxLines: 1,

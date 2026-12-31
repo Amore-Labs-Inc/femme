@@ -38,7 +38,7 @@ Future<void> showLightbox(
 }
 
 const _curve = Cubic(.32, .72, 0, 1);
-const _backdrop = FemmeColors.darkPaper;
+const _backdrop = FemmeColors.night;
 const _fg = FemmeColors.darkInk;
 const _dim = FemmeColors.darkMuted;
 

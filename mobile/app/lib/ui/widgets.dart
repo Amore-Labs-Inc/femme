@@ -15,6 +15,7 @@ import 'follow.dart';
 import 'link_status.dart';
 import 'terminal.dart';
 import 'theme.dart';
+import 'desk.dart';
 
 /// The desktop's lanes (`desktop/src/sidebar.rs` `Lane::of`): working, needs you (amber), idle
 /// or starting (queue), failed (interrupted, paused, crashed, failed: red), closed.
@@ -77,7 +78,7 @@ class SessionTile extends StatelessWidget {
   final VoidCallback? onTap;
 
   @override
-  Widget build(BuildContext context) => CupertinoListTile(
+  Widget build(BuildContext context) => ListRow(
     leading: StatusDot(statusColor(session), label: wireStatus(session)),
     leadingSize: 8,
     title: Text(session.title),
@@ -155,9 +156,9 @@ class TabPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => CupertinoPageScaffold(
-    // Grouped grey under everything, nav bar included, as in Settings: the inset sections keep
-    // their own cards, and no seam shows under the large title.
-    backgroundColor: groupedBackground(context),
+    // The desk under everything, the header included; the rest lies on one sheet of paper that
+    // scrolls with the page.
+    backgroundColor: FemmeColors.deskC.resolveFrom(context),
     child: CustomScrollView(
       physics: const AlwaysScrollableScrollPhysics(),
       slivers: [
@@ -165,15 +166,20 @@ class TabPage extends StatelessWidget {
           largeTitle: Text(title),
           leading: leading,
           trailing: trailing,
-          backgroundColor: groupedBackground(context),
+          backgroundColor: FemmeColors.deskC.resolveFrom(context),
+          border: null,
         ),
         if (onRefresh != null)
           CupertinoSliverRefreshControl(onRefresh: onRefresh),
-        SliverToBoxAdapter(
-          child: LinkLine(status: status, dot: dot),
+        SliverPaper(
+          slivers: [
+            SliverToBoxAdapter(
+              child: LinkLine(status: status, dot: dot),
+            ),
+            ...slivers,
+          ],
         ),
-        ...slivers,
-        const SliverPadding(padding: EdgeInsets.only(bottom: 24)),
+        const SliverPadding(padding: EdgeInsets.only(bottom: 8)),
       ],
     ),
   );
@@ -192,7 +198,8 @@ class LinkLine extends StatelessWidget {
   /// A coloured dot before [status] (the link's phase).
   final Color? dot;
 
-  /// In the middle of its row, as wide as its words (the home's one status line).
+  /// In the middle of its row, as wide as its words (the home's one status line). The home is
+  /// the desk, so its words take the desk's quiet colour.
   final bool centered;
 
   @override
@@ -204,7 +211,8 @@ class LinkLine extends StatelessWidget {
       textAlign: centered ? TextAlign.center : TextAlign.start,
       style: TextStyle(
         fontSize: 13,
-        color: FemmeColors.mutedC.resolveFrom(context),
+        color: (centered ? FemmeColors.onDeskC : FemmeColors.mutedC)
+            .resolveFrom(context),
       ),
     );
     return GestureDetector(
@@ -232,9 +240,28 @@ class LinkLine extends StatelessWidget {
   }
 }
 
-/// The page colour of a tab: the system grouped grey (white cards sit on it).
-Color groupedBackground(BuildContext context) =>
-    CupertinoColors.systemGroupedBackground.resolveFrom(context);
+/// The rows of a list section: a block of the wash set into the page's paper. Pass it as the
+/// section's `decoration`, with `backgroundColor: FemmeColors.paperC` beside it; [inset] is for
+/// `CupertinoListSection.insetGrouped`, whose rows have round corners.
+BoxDecoration sectionBox(BuildContext context, {bool inset = true}) =>
+    BoxDecoration(
+      color: FemmeColors.washC.resolveFrom(context),
+      borderRadius: inset ? const BorderRadius.all(Radius.circular(10)) : null,
+    );
+
+/// The box of a text field that stands by itself: paper with a hair line, in place of the
+/// system's white or black one. One that is off ([on] false) has the ground of a block instead.
+BoxDecoration fieldBox(BuildContext context, {bool on = true}) => BoxDecoration(
+  color: (on ? FemmeColors.paperC : FemmeColors.washC).resolveFrom(context),
+  border: Border.all(color: FemmeColors.lineC.resolveFrom(context)),
+  borderRadius: const BorderRadius.all(Radius.circular(8)),
+);
+
+/// The words in an empty field (the system's own are too faint to read).
+TextStyle fieldHint(BuildContext context) => TextStyle(
+  fontWeight: FontWeight.w400,
+  color: FemmeColors.mutedC.resolveFrom(context),
+);
 
 /// A section footer as iOS sets it: footnote (13 pt), secondary label colour. Pass it as an
 /// inset grouped section's `footer`, which already gives it the side margins.
@@ -243,7 +270,7 @@ Widget sectionFooter(BuildContext context, String text) => Text(
   style: TextStyle(
     fontSize: 13,
     height: 1.25,
-    color: CupertinoColors.secondaryLabel.resolveFrom(context),
+    color: FemmeColors.mutedC.resolveFrom(context),
   ),
 );
 
@@ -252,18 +279,27 @@ Widget section(String header, List<Widget> children, {Widget? footer}) =>
     SliverToBoxAdapter(
       child: children.isEmpty
           ? const SizedBox.shrink()
-          : CupertinoListSection.insetGrouped(
-              header: Text(header),
-              footer: footer,
-              children: children,
+          : Builder(
+              builder: (context) => CupertinoListSection.insetGrouped(
+                backgroundColor: FemmeColors.paperC,
+                decoration: sectionBox(context),
+                header: Text(header),
+                footer: footer,
+                children: children,
+              ),
             ),
     );
 
-/// A grey centred line for empty states.
+/// A quiet centred line for empty states.
 Widget emptyLine(String text) => SliverFillRemaining(
   hasScrollBody: false,
   child: Center(
-    child: Text(text, style: const TextStyle(color: FemmeColors.done)),
+    child: Builder(
+      builder: (context) => Text(
+        text,
+        style: TextStyle(color: FemmeColors.mutedC.resolveFrom(context)),
+      ),
+    ),
   ),
 );
 
@@ -331,16 +367,16 @@ Future<bool> confirmAction(
 }) async {
   final ok = await showCupertinoDialog<bool>(
     context: context,
-    builder: (c) => CupertinoAlertDialog(
+    builder: (c) => AskDialog(
       title: Text(title),
       content: message == null ? null : Text(message),
       actions: [
-        CupertinoDialogAction(
+        AskAction(
           isDefaultAction: true,
           onPressed: () => Navigator.pop(c, false),
           child: const Text('Cancel'),
         ),
-        CupertinoDialogAction(
+        AskAction(
           isDestructiveAction: destructive,
           onPressed: () => Navigator.pop(c, true),
           child: Text(action),
@@ -356,11 +392,11 @@ Future<void> showProblem(BuildContext context, String what, Object e) {
   HapticFeedback.heavyImpact();
   return showCupertinoDialog<void>(
     context: context,
-    builder: (c) => CupertinoAlertDialog(
+    builder: (c) => AskDialog(
       title: Text(what),
       content: Text(describeError(e)),
       actions: [
-        CupertinoDialogAction(
+        AskAction(
           isDefaultAction: true,
           onPressed: () => Navigator.pop(c),
           child: const Text('OK'),
@@ -390,7 +426,7 @@ class SheetPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => CupertinoPageScaffold(
-    backgroundColor: CupertinoColors.systemGroupedBackground,
+    backgroundColor: FemmeColors.deskC,
     navigationBar: CupertinoNavigationBar(
       automaticallyImplyLeading: false,
       middle: Text(title),
@@ -410,7 +446,7 @@ class SheetPage extends StatelessWidget {
               ),
             ),
     ),
-    child: SafeArea(child: child),
+    child: DeskBody(child: child),
   );
 }
 
@@ -434,6 +470,8 @@ Future<String?> textSheet(
             controller: ctl,
             autofocus: true,
             placeholder: placeholder,
+            decoration: fieldBox(c),
+            placeholderStyle: fieldHint(c),
             clearButtonMode: OverlayVisibilityMode.editing,
             onSubmitted: (v) => Navigator.of(c).pop(v),
           ),
@@ -559,7 +597,7 @@ class SessionActions extends StatelessWidget {
   /// (the side menu, which a swipe closes).
   final bool swipe;
 
-  /// The row's ground; the grouped list's card colour when null.
+  /// The row's ground; the block of a list section when null.
   final Color? color;
 
   @override
@@ -582,13 +620,13 @@ class SessionActions extends StatelessWidget {
       direction: swipe ? DismissDirection.endToStart : DismissDirection.none,
       confirmDismiss: (_) => closeSession(context, s),
       background: Container(
-        color: CupertinoColors.destructiveRed,
+        color: FemmeColors.badC.resolveFrom(context),
         alignment: Alignment.centerRight,
         padding: const EdgeInsets.symmetric(horizontal: 20),
-        child: const Text(
+        child: Text(
           'Close',
           style: TextStyle(
-            color: CupertinoColors.white,
+            color: FemmeColors.onDeepC.resolveFrom(context),
             fontWeight: FontWeight.w600,
           ),
         ),
@@ -597,7 +635,7 @@ class SessionActions extends StatelessWidget {
         enableHapticFeedback: true,
         actions: [
           if (wantsOk(s))
-            CupertinoContextMenuAction(
+            HoldAction(
               trailingIcon: CupertinoIcons.checkmark,
               onPressed: () {
                 Navigator.of(context, rootNavigator: true).pop();
@@ -605,7 +643,7 @@ class SessionActions extends StatelessWidget {
               },
               child: const Text('OK'),
             ),
-          CupertinoContextMenuAction(
+          HoldAction(
             trailingIcon: CupertinoIcons.pencil,
             onPressed: () {
               Navigator.of(context, rootNavigator: true).pop();
@@ -615,24 +653,24 @@ class SessionActions extends StatelessWidget {
           ),
           // The tap opens one of chat / terminal; the menu reaches the other.
           if (opensTerminal(s))
-            CupertinoContextMenuAction(
+            HoldAction(
               trailingIcon: CupertinoIcons.bubble_left,
               onPressed: () => go(ChatScreen(sid: s.id)),
               child: const Text('Chat'),
             )
           else
-            CupertinoContextMenuAction(
+            HoldAction(
               trailingIcon: CupertinoIcons.chevron_left_slash_chevron_right,
               onPressed: () => go(TerminalScreen(sid: s.id)),
               child: const Text('Terminal'),
             ),
-          CupertinoContextMenuAction(
+          HoldAction(
             trailingIcon: CupertinoIcons.folder,
             onPressed: () => go(FilesScreen(sid: s.id)),
             child: const Text('Files'),
           ),
           if (canMute(context))
-            CupertinoContextMenuAction(
+            HoldAction(
               trailingIcon: Femme.of(context).push!.isMuted(s.id)
                   ? CupertinoIcons.bell
                   : CupertinoIcons.bell_slash,
@@ -642,7 +680,7 @@ class SessionActions extends StatelessWidget {
               },
               child: Text(muteLabel(context, s.id)),
             ),
-          CupertinoContextMenuAction(
+          HoldAction(
             isDestructiveAction: true,
             trailingIcon: CupertinoIcons.xmark_circle,
             onPressed: () {
@@ -657,11 +695,7 @@ class SessionActions extends StatelessWidget {
         child: SizedBox(
           width: width.isFinite ? width : null,
           child: ColoredBox(
-            color:
-                color ??
-                CupertinoColors.secondarySystemGroupedBackground.resolveFrom(
-                  context,
-                ),
+            color: color ?? FemmeColors.washC.resolveFrom(context),
             child: child,
           ),
         ),

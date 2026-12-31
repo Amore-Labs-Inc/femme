@@ -7,6 +7,7 @@ import '../theme.dart';
 import '../widgets.dart';
 import 'poll.dart';
 import 'pr_detail.dart';
+import '../desk.dart';
 
 Color prBadgeColor(PrBadge b) => switch (b) {
   PrBadge.merging => FemmeColors.accent,
@@ -14,6 +15,14 @@ Color prBadgeColor(PrBadge b) => switch (b) {
   PrBadge.conflicts => FemmeColors.bad,
   PrBadge.checking => FemmeColors.done,
 };
+
+/// The words of a chip tinted with the mark [c]: that mark's word colour, or ink where the
+/// palette has none (the tint says the state).
+Color _chipInk(BuildContext context, Color c) => switch (c) {
+  FemmeColors.bad => FemmeColors.badC,
+  FemmeColors.pause => FemmeColors.warnTextC,
+  _ => FemmeColors.inkC,
+}.resolveFrom(context);
 
 /// A small status tag: a capsule tinted with [color], or the grey system fill when [faint].
 class StatusChip extends StatelessWidget {
@@ -36,8 +45,8 @@ class StatusChip extends StatelessWidget {
       style: TextStyle(
         fontSize: 13,
         color: faint
-            ? CupertinoColors.secondaryLabel.resolveFrom(context)
-            : color,
+            ? FemmeColors.mutedC.resolveFrom(context)
+            : _chipInk(context, color),
         fontWeight: FontWeight.w600,
       ),
     ),
@@ -108,16 +117,18 @@ class _PrsSectionState extends State<PrsSection> with Polling {
     final muted = FemmeColors.mutedC.resolveFrom(context);
     final prs = _prs;
     return CupertinoListSection.insetGrouped(
+      backgroundColor: FemmeColors.paperC,
+      decoration: sectionBox(context),
       header: Text('Pull requests${prs == null ? '' : ' · ${prs.length}'}'),
       children: [
         if (prs == null && _error == null)
-          const CupertinoListTile(title: CupertinoActivityIndicator()),
+          const ListRow(title: CupertinoActivityIndicator()),
         if (_error != null)
-          CupertinoListTile(
+          ListRow(
             title: Text(describeError(_error!), style: TextStyle(color: muted)),
           ),
         if (prs != null && prs.isEmpty)
-          CupertinoListTile(
+          ListRow(
             title: Text(
               'no open pull requests',
               style: TextStyle(color: muted),
@@ -125,12 +136,16 @@ class _PrsSectionState extends State<PrsSection> with Polling {
           ),
         for (final p in prs ?? const <Pr>[]) PrRow(pr: p, onChanged: pollNow),
         if (_autoFix != null)
-          CupertinoListTile(
+          ListRow(
             title: const Text('Auto-fix conflicts'),
             subtitle: const Text(
               'after a merge, start a fix chat per conflict',
             ),
-            trailing: CupertinoSwitch(value: _autoFix!, onChanged: _setAutoFix),
+            trailing: CupertinoSwitch(
+              activeTrackColor: FemmeColors.deepC.resolveFrom(context),
+              value: _autoFix!,
+              onChanged: _setAutoFix,
+            ),
           ),
       ],
     );
@@ -146,7 +161,7 @@ class PrRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final badge = prBadge(pr);
     final muted = FemmeColors.mutedC.resolveFrom(context);
-    return CupertinoListTile(
+    return ListRow(
       leadingSize: 8,
       leading: const StatusDot(FemmeColors.pr),
       title: Row(
@@ -173,11 +188,11 @@ class PrRow extends StatelessWidget {
             TextSpan(text: '${pr.branch} · '),
             TextSpan(
               text: '+${pr.additions} ',
-              style: const TextStyle(color: FemmeColors.work),
+              style: TextStyle(color: FemmeColors.goodC.resolveFrom(context)),
             ),
             TextSpan(
               text: '−${pr.deletions}',
-              style: const TextStyle(color: FemmeColors.bad),
+              style: TextStyle(color: FemmeColors.badC.resolveFrom(context)),
             ),
             TextSpan(text: ' · ${pr.author}'),
           ],
@@ -186,7 +201,7 @@ class PrRow extends StatelessWidget {
         overflow: TextOverflow.ellipsis,
         style: TextStyle(color: muted),
       ),
-      trailing: const CupertinoListTileChevron(),
+      trailing: const RowChevron(),
       onTap: () async {
         tapHaptic();
         await Navigator.of(context).push(

@@ -7,6 +7,7 @@ import 'femme.dart';
 import 'new_chat.dart';
 import 'theme.dart';
 import 'widgets.dart';
+import 'desk.dart';
 
 /// One project folder of the Chats list.
 class Project {
@@ -182,6 +183,9 @@ class _ChatsTabState extends State<ChatsTab> {
             child: CupertinoSearchTextField(
               controller: _search,
               placeholder: 'Search chats and folders',
+              placeholderStyle: fieldHint(context),
+              itemColor: FemmeColors.mutedC,
+              backgroundColor: FemmeColors.washC.resolveFrom(context),
               onChanged: (_) => setState(() {}),
               onTap: () => markUsed(context, 'chats search'),
             ),
@@ -192,6 +196,8 @@ class _ChatsTabState extends State<ChatsTab> {
         for (final p in projects)
           SliverToBoxAdapter(
             child: CupertinoListSection.insetGrouped(
+              backgroundColor: FemmeColors.paperC,
+              decoration: sectionBox(context),
               header: Row(
                 children: [
                   Expanded(
@@ -241,7 +247,7 @@ class _ChatsTabState extends State<ChatsTab> {
               ),
               children: [
                 if (_folded.contains(p.dir))
-                  CupertinoListTile(
+                  ListRow(
                     title: Text(
                       homeShort(p.dir),
                       style: TextStyle(color: muted, fontSize: 13),
@@ -252,7 +258,7 @@ class _ChatsTabState extends State<ChatsTab> {
                   for (final s in p.sessions)
                     SessionActions(
                       session: s,
-                      child: CupertinoListTile(
+                      child: ListRow(
                         leading: StatusDot(
                           statusColor(s),
                           label: statusWord(s),
@@ -274,7 +280,7 @@ class _ChatsTabState extends State<ChatsTab> {
                                   semanticLabel: 'notifications off',
                                 ),
                               ),
-                            const CupertinoListTileChevron(),
+                            const RowChevron(),
                           ],
                         ),
                         onTap: () {

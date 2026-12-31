@@ -11,6 +11,7 @@ import '../../net/models.dart' hide Row;
 import '../../state/chat.dart';
 import '../femme.dart';
 import '../terminal.dart';
+import '../desk.dart';
 import '../theme.dart';
 import 'look.dart';
 import 'media.dart';
@@ -84,7 +85,7 @@ class QuestionRow extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: CupertinoColors.secondarySystemBackground.resolveFrom(context),
+          color: wash(context),
           borderRadius: BorderRadius.circular(cardRadius),
         ),
         // its ticks and typed words are this request's alone
@@ -146,13 +147,16 @@ class _QuestionBodyState extends State<QuestionBody> {
     }
     final open = questionOpen(item, q, store.sessions[item.sid]);
     final st = c.answers[item.itemId];
-    final sending = st?.sending == true;
+    // off while an answer is on its way, and after one whose reply was lost until the chat
+    // was read anew: nobody picks another answer on top of one that may have gone through
+    final sending = st?.sending == true || c.held(item, store);
+    final note = c.note(item, store);
     final permission = isPermission(item, q);
     final approval = asksApproval(q);
 
     void send(Answer a) {
       HapticFeedback.lightImpact();
-      c.answer(item, q.requestId, a);
+      c.answer(item, q.requestId, a, connects: store.connects);
     }
 
     final children = <Widget>[];
@@ -199,7 +203,7 @@ class _QuestionBodyState extends State<QuestionBody> {
             style: mono(
               context,
               size: 13,
-              color: why != null ? FemmeColors.bad : mutedC,
+              color: why != null ? badText(context) : mutedC,
             ),
           ),
         ),
@@ -240,7 +244,7 @@ class _QuestionBodyState extends State<QuestionBody> {
     }
     if (q.multi) {
       children.add(
-        CupertinoButton.filled(
+        FillButton(
           onPressed: sending || draft.ticks.isEmpty
               ? null
               : () => send(Answer.options(draft.ticks)),
@@ -261,6 +265,14 @@ class _QuestionBodyState extends State<QuestionBody> {
                 ? 'or say what to do instead'
                 : 'or type an answer',
             textInputAction: TextInputAction.send,
+            // paper with a hair line and quiet words: the system's own box is black on a dark
+            // phone and its placeholder too faint to read
+            decoration: BoxDecoration(
+              color: paper(context),
+              border: Border.all(color: FemmeColors.lineC.resolveFrom(context)),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            placeholderStyle: TextStyle(color: mutedC),
             onChanged: (t) => draft.text = t,
             onSubmitted: (t) {
               if (t.trim().isNotEmpty) send(Answer.text(t.trim()));
@@ -286,23 +298,31 @@ class _QuestionBodyState extends State<QuestionBody> {
     children.add(
       Row(
         children: [
-          if (sending) ...[
+          if (st?.sending == true) ...[
             const CupertinoActivityIndicator(radius: 8),
             const SizedBox(width: 8),
             Text('sending…', style: mono(context, size: 12, color: mutedC)),
           ],
-          if (st?.error != null)
+          if (note != null)
             Expanded(
               child: Text(
-                st!.error!,
-                style: mono(context, size: 12, color: FemmeColors.bad),
+                note,
+                style: mono(context, size: 12, color: badText(context)),
               ),
             ),
-          if (st?.error == null) const Spacer(),
+          if (note == null) const Spacer(),
+          // it answers too (the agent hears that it was turned down), so it says what it
+          // does; only a tap beside the sheet or a pull on its handle closes without an answer
           CupertinoButton(
             minimumSize: const Size(44, 44),
             onPressed: sending ? null : () => send(Answer.cancel),
-            child: Text(permission ? 'Dismiss (deny)' : 'Cancel'),
+            child: Text(
+              permission
+                  ? 'Dismiss (deny)'
+                  : approval || widget.inPlan
+                  ? 'Decline'
+                  : 'Skip question',
+            ),
           ),
         ],
       ),
@@ -330,10 +350,12 @@ class _OptionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final fill = primary ? FemmeColors.accent : paper(context);
+    final fill = primary
+        ? FemmeColors.deepC.resolveFrom(context)
+        : paper(context);
     final fg = primary
-        ? FemmeColors.paper
-        : (danger ? FemmeColors.bad : ink(context));
+        ? FemmeColors.onDeepC.resolveFrom(context)
+        : (danger ? badText(context) : ink(context));
     return GestureDetector(
       onTap: onTap,
       child: Opacity(
@@ -475,10 +497,25 @@ class _QuestionSheetState extends State<_QuestionSheet> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Center(
-                child: Container(width: 36, height: 4, color: muted(context)),
+              // a pull down on the handle closes the sheet, as a tap beside it does: neither
+              // answers anything
+              GestureDetector(
+                key: const ValueKey('sheet-handle'),
+                behavior: HitTestBehavior.opaque,
+                onVerticalDragEnd: (d) {
+                  if ((d.primaryVelocity ?? 0) > 0) _gaveUp();
+                },
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 4, bottom: 10),
+                  child: Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      color: muted(context),
+                    ),
+                  ),
+                ),
               ),
-              const SizedBox(height: 10),
               Text(
                 store.sessions[c.sid] == null
                     ? 'needs you'

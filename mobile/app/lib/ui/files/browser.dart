@@ -7,6 +7,7 @@ import '../theme.dart';
 import 'share.dart';
 import 'viewer.dart';
 import '../femme.dart';
+import '../desk.dart';
 
 /// The session folder, one folder at a time: a breadcrumb, the folder's rows, pull to refresh.
 /// Each folder is its own page, so back (the bar's `‹`, the iOS edge swipe, Android's back)
@@ -99,11 +100,11 @@ class _FilesBrowserState extends State<FilesBrowser> {
     HapticFeedback.selectionClick();
     showCupertinoModalPopup<void>(
       context: context,
-      builder: (c) => CupertinoActionSheet(
+      builder: (c) => MenuSheet(
         title: Text(e.name),
         message: Text(e.dir ? 'Folder' : humanSize(e.len)),
         actions: [
-          CupertinoActionSheetAction(
+          MenuAction(
             onPressed: () {
               Navigator.pop(c);
               _open(e);
@@ -111,7 +112,7 @@ class _FilesBrowserState extends State<FilesBrowser> {
             child: const Text('Open'),
           ),
           if (!e.dir)
-            CupertinoActionSheetAction(
+            MenuAction(
               onPressed: () {
                 Navigator.pop(c);
                 markUsed(context, 'files: share');
@@ -119,7 +120,7 @@ class _FilesBrowserState extends State<FilesBrowser> {
               },
               child: const Text('Share'),
             ),
-          CupertinoActionSheetAction(
+          MenuAction(
             onPressed: () {
               Navigator.pop(c);
               markUsed(context, 'files: copy path');
@@ -128,7 +129,7 @@ class _FilesBrowserState extends State<FilesBrowser> {
             child: const Text('Copy path'),
           ),
         ],
-        cancelButton: CupertinoActionSheetAction(
+        cancelButton: MenuAction(
           isDefaultAction: true,
           onPressed: () => Navigator.pop(c),
           child: const Text('Cancel'),
@@ -155,10 +156,14 @@ class _FilesBrowserState extends State<FilesBrowser> {
             largeTitle: Text(_dir.isEmpty ? 'Files' : _dir.split('/').last),
           ),
           CupertinoSliverRefreshControl(onRefresh: _refresh),
-          SliverToBoxAdapter(
-            child: Crumbs(rootName: widget.rootName, dir: _dir, onTap: _go),
+          SliverPaper(
+            slivers: [
+              SliverToBoxAdapter(
+                child: Crumbs(rootName: widget.rootName, dir: _dir, onTap: _go),
+              ),
+              ..._rows(context),
+            ],
           ),
-          ..._rows(context),
         ],
       ),
     ),
@@ -207,7 +212,10 @@ class _FilesBrowserState extends State<FilesBrowser> {
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
             child: Text(
               'Refresh failed: ${d!.error}',
-              style: const TextStyle(color: FemmeColors.bad, fontSize: 13),
+              style: TextStyle(
+                color: FemmeColors.badC.resolveFrom(context),
+                fontSize: 13,
+              ),
             ),
           ),
         ),
@@ -278,7 +286,7 @@ class Crumbs extends StatelessWidget {
               label,
               style: TextStyle(
                 fontSize: 15,
-                color: last ? ink : FemmeColors.accent,
+                color: last ? ink : FemmeColors.linkC.resolveFrom(context),
                 fontWeight: last ? FontWeight.w600 : FontWeight.w400,
               ),
             ),
@@ -289,7 +297,7 @@ class Crumbs extends StatelessWidget {
   }
 }
 
-/// Where a [FileRow]'s name starts: [CupertinoListTile]'s 20 pt start padding, its 28 pt leading
+/// Where a [FileRow]'s name starts: [ListRow]'s 20 pt start padding, its 28 pt leading
 /// and the 16 pt gap to the title. The row separator starts here.
 const double fileRowTextInset = 20 + 28 + 16;
 
@@ -315,7 +323,7 @@ class FileRow extends StatelessWidget {
       onLongPress: () => onMore(context),
       child: Stack(
         children: [
-          CupertinoListTile(
+          ListRow(
             onTap: onTap,
             leading: Icon(
               entry.dir ? CupertinoIcons.folder : CupertinoIcons.doc,

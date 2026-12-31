@@ -9,7 +9,6 @@ import '../../net/models.dart' hide Row;
 import '../../net/wire.dart';
 import '../../state/chat.dart';
 import '../femme.dart';
-import '../theme.dart';
 import 'look.dart';
 import 'media.dart';
 import 'rows.dart';
@@ -235,18 +234,14 @@ class _TranscriptViewState extends State<TranscriptView> {
                   ),
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
-                    color: CupertinoColors.secondarySystemGroupedBackground
-                        .resolveFrom(context),
+                    // off the paper it lies on, also where a shadow does not show
+                    color: panel(context),
                     borderRadius: BorderRadius.circular(999),
                     boxShadow: softShadow,
                   ),
                   child: Text(
                     _count > _seen ? '↓ new' : '↓',
-                    style: mono(
-                      context,
-                      size: 14,
-                      color: _count > _seen ? FemmeColors.accent : null,
-                    ),
+                    style: mono(context, size: 14, color: ink(context)),
                   ),
                 ),
               ),
@@ -280,7 +275,7 @@ class _TranscriptViewState extends State<TranscriptView> {
         child: Text(
           'older messages failed: $_olderError · retry',
           textAlign: TextAlign.center,
-          style: small(context, color: FemmeColors.bad),
+          style: small(context, color: badText(context)),
         ),
       );
     }

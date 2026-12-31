@@ -10,6 +10,7 @@ import '../theme.dart';
 import '../widgets.dart';
 import 'accounts.dart';
 import 'poll.dart';
+import '../desk.dart';
 
 /// The model providers the box's chats run on (OpenAI for Codex, Google Antigravity, the opencode
 /// keys, TypeSafe…): signed in or not, a browser sign-in started on the box (Codex shows a page and
@@ -137,7 +138,7 @@ class _ProvidersSectionState extends State<ProvidersSection> with Polling {
   List<Widget> _rows(Provider p, Color muted) {
     final status = providerStatus(p);
     return [
-      CupertinoListTile(
+      ListRow(
         title: Text(p.name),
         subtitle: Text.rich(
           TextSpan(
@@ -147,7 +148,7 @@ class _ProvidersSectionState extends State<ProvidersSection> with Polling {
                 text: status,
                 style: p.signedIn
                     ? null
-                    : const TextStyle(color: CupertinoColors.systemRed),
+                    : TextStyle(color: FemmeColors.badC.resolveFrom(context)),
               ),
               if (p.usage?.plan case final plan?)
                 TextSpan(text: ' · $plan plan'),
@@ -174,6 +175,8 @@ class _ProvidersSectionState extends State<ProvidersSection> with Polling {
             children: [
               Expanded(
                 child: CupertinoTextField(
+                  decoration: fieldBox(context),
+                  placeholderStyle: fieldHint(context),
                   key: ValueKey('provider-key-${p.id}'),
                   controller: _key,
                   autofocus: true,
@@ -205,7 +208,7 @@ class _ProvidersSectionState extends State<ProvidersSection> with Polling {
           l.message.isEmpty ? l.state : l.message,
           style: TextStyle(
             fontSize: 13,
-            color: l.failed ? CupertinoColors.systemRed : muted,
+            color: l.failed ? FemmeColors.badC.resolveFrom(context) : muted,
           ),
         ),
       );
@@ -258,6 +261,8 @@ class _ProvidersSectionState extends State<ProvidersSection> with Polling {
               children: [
                 Expanded(
                   child: CupertinoTextField(
+                    decoration: fieldBox(context),
+                    placeholderStyle: fieldHint(context),
                     key: ValueKey('provider-code-${p.id}'),
                     controller: _code,
                     autocorrect: false,
@@ -284,13 +289,15 @@ class _ProvidersSectionState extends State<ProvidersSection> with Polling {
     final list = _list;
     final note = _note;
     return CupertinoListSection.insetGrouped(
+      backgroundColor: FemmeColors.paperC,
+      decoration: sectionBox(context),
       header: const Text('Model providers'),
       footer: note != null && note.$2
           ? Text(
               note.$1,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 13,
-                color: CupertinoColors.systemRed,
+                color: FemmeColors.badC.resolveFrom(context),
               ),
             )
           : sectionFooter(
@@ -299,12 +306,12 @@ class _ProvidersSectionState extends State<ProvidersSection> with Polling {
             ),
       children: [
         if (list == null && _error == null)
-          const CupertinoListTile(title: CupertinoActivityIndicator()),
+          const ListRow(title: CupertinoActivityIndicator()),
         if (_error != null)
-          CupertinoListTile(
+          ListRow(
             title: Text(
               _error!,
-              style: const TextStyle(color: CupertinoColors.systemRed),
+              style: TextStyle(color: FemmeColors.badC.resolveFrom(context)),
               maxLines: 3,
             ),
           ),

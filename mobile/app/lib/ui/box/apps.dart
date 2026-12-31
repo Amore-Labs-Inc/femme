@@ -9,6 +9,7 @@ import '../widgets.dart';
 import 'app_detail.dart';
 import 'app_dot.dart';
 import 'poll.dart';
+import '../desk.dart';
 
 /// The Box tab's row: `Apps  31 · 1▲ ›` (in use, and how many of them have a problem), read
 /// every 30 s while shown. A tap opens [AppsScreen].
@@ -49,8 +50,10 @@ class _AppsSectionState extends State<AppsSection> with Polling {
     final apps = _apps;
     final bad = apps != null && appsCount(apps).bad > 0;
     return CupertinoListSection.insetGrouped(
+      backgroundColor: FemmeColors.paperC,
+      decoration: sectionBox(context),
       children: [
-        CupertinoListTile(
+        ListRow(
           leading: const Icon(CupertinoIcons.square_stack_3d_up),
           title: const Text('Apps'),
           subtitle: _error != null && apps == null
@@ -66,9 +69,11 @@ class _AppsSectionState extends State<AppsSection> with Polling {
               : Text(
                   appsCountText(apps),
                   semanticsLabel: appsCountSpoken(apps),
-                  style: bad ? const TextStyle(color: FemmeColors.bad) : null,
+                  style: bad
+                      ? TextStyle(color: FemmeColors.badC.resolveFrom(context))
+                      : null,
                 ),
-          trailing: const CupertinoListTileChevron(),
+          trailing: const RowChevron(),
           onTap: () async {
             tapHaptic();
             await Navigator.of(context).push(
@@ -147,7 +152,7 @@ class _AppsScreenState extends State<AppsScreen> with Polling {
       if (a.title.isNotEmpty && a.title != a.id) a.title,
       if (_all && !a.inUse) 'not in use',
     ].join(' · ');
-    return CupertinoListTile(
+    return ListRow(
       key: ValueKey('app-${a.id}'),
       leadingSize: 8,
       leading: AppDot(level),
@@ -158,10 +163,10 @@ class _AppsScreenState extends State<AppsScreen> with Polling {
       additionalInfo: Text(
         appStatusWord(a.status),
         style: level == AppLevel.bad
-            ? const TextStyle(color: FemmeColors.bad)
+            ? TextStyle(color: FemmeColors.badC.resolveFrom(context))
             : null,
       ),
-      trailing: const CupertinoListTileChevron(),
+      trailing: const RowChevron(),
       onTap: () async {
         tapHaptic();
         await Navigator.of(context).push(
@@ -179,95 +184,104 @@ class _AppsScreenState extends State<AppsScreen> with Polling {
     final groups = list == null ? const <AppGroup>[] : groupApps(list.apps);
     final at = list?.at;
     return CupertinoPageScaffold(
-      backgroundColor: groupedBackground(context),
+      backgroundColor: FemmeColors.deskC.resolveFrom(context),
       child: CustomScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
           CupertinoSliverNavigationBar(
             largeTitle: const Text('Apps'),
             previousPageTitle: 'Box',
-            backgroundColor: groupedBackground(context),
+            backgroundColor: FemmeColors.deskC.resolveFrom(context),
           ),
           CupertinoSliverRefreshControl(onRefresh: () => _read(fresh: true)),
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
-              child: CupertinoSlidingSegmentedControl<bool>(
-                groupValue: _all,
-                onValueChanged: (v) => _show(v ?? false),
-                children: const {
-                  false: Padding(
-                    padding: EdgeInsets.symmetric(vertical: 6),
-                    child: Text('In use'),
+          SliverPaper(
+            slivers: [
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
+                  child: CupertinoSlidingSegmentedControl<bool>(
+                    thumbColor: FemmeColors.panelC.resolveFrom(context),
+                    groupValue: _all,
+                    onValueChanged: (v) => _show(v ?? false),
+                    children: const {
+                      false: Padding(
+                        padding: EdgeInsets.symmetric(vertical: 6),
+                        child: Text('In use'),
+                      ),
+                      true: Text('All'),
+                    },
                   ),
-                  true: Text('All'),
-                },
-              ),
-            ),
-          ),
-          if (list == null && _error == null)
-            const SliverToBoxAdapter(
-              child: Padding(
-                padding: EdgeInsets.all(32),
-                child: CupertinoActivityIndicator(),
-              ),
-            ),
-          if (_error != null)
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
-                child: Text(
-                  _error!,
-                  style: const TextStyle(color: CupertinoColors.systemRed),
                 ),
               ),
-            ),
-          if (list != null && list.apps.isEmpty)
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 24, 20, 0),
-                child: Text(
-                  _all ? 'no apps' : 'no apps in use',
-                  style: TextStyle(color: muted),
+              if (list == null && _error == null)
+                const SliverToBoxAdapter(
+                  child: Padding(
+                    padding: EdgeInsets.all(32),
+                    child: CupertinoActivityIndicator(),
+                  ),
                 ),
-              ),
-            ),
-          for (final g in groups)
-            SliverToBoxAdapter(
-              child: CupertinoListSection.insetGrouped(
-                header: Text(g.title),
-                children: [for (final a in g.apps) _row(a)],
-              ),
-            ),
-          if (list != null)
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    for (final p in list.problems)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 4),
-                        child: Text(
-                          '▲ $p',
-                          style: const TextStyle(
-                            fontSize: 13,
-                            color: FemmeColors.bad,
+              if (_error != null)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+                    child: Text(
+                      _error!,
+                      style: TextStyle(
+                        color: FemmeColors.badC.resolveFrom(context),
+                      ),
+                    ),
+                  ),
+                ),
+              if (list != null && list.apps.isEmpty)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 24, 20, 0),
+                    child: Text(
+                      _all ? 'no apps' : 'no apps in use',
+                      style: TextStyle(color: muted),
+                    ),
+                  ),
+                ),
+              for (final g in groups)
+                SliverToBoxAdapter(
+                  child: CupertinoListSection.insetGrouped(
+                    backgroundColor: FemmeColors.paperC,
+                    decoration: sectionBox(context),
+                    header: Text(g.title),
+                    children: [for (final a in g.apps) _row(a)],
+                  ),
+                ),
+              if (list != null)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (final p in list.problems)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 4),
+                            child: Text(
+                              '▲ $p',
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: FemmeColors.badC.resolveFrom(context),
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
-                    if (at != null)
-                      Text(
-                        'The box looked ${agoWords(at, DateTime.now())} ago. '
-                        'Pull down to look again now.',
-                        style: TextStyle(fontSize: 13, color: muted),
-                      ),
-                  ],
+                        if (at != null)
+                          Text(
+                            'The box looked ${agoWords(at, DateTime.now())} ago. '
+                            'Pull down to look again now.',
+                            style: TextStyle(fontSize: 13, color: muted),
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
-              ),
-            ),
-          const SliverPadding(padding: EdgeInsets.only(bottom: 24)),
+              const SliverPadding(padding: EdgeInsets.only(bottom: 24)),
+            ],
+          ),
         ],
       ),
     );

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/cupertino.dart';
 
 import '../theme.dart';
@@ -50,7 +52,9 @@ class RoundButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ink = FemmeColors.inkC.resolveFrom(context);
-    final paper = FemmeColors.paperC.resolveFrom(context);
+    // the one thing to do is the deep pink, with its own colour on it
+    final deep = FemmeColors.deepC.resolveFrom(context);
+    final onDeep = FemmeColors.onDeepC.resolveFrom(context);
     final soft = FemmeColors.panelC.resolveFrom(context);
     final muted = FemmeColors.mutedC.resolveFrom(context);
     final on = onPressed != null;
@@ -68,14 +72,14 @@ class RoundButton extends StatelessWidget {
           width: size,
           height: size,
           decoration: filled
-              ? BoxDecoration(color: on ? ink : soft, shape: BoxShape.circle)
+              ? BoxDecoration(color: on ? deep : soft, shape: BoxShape.circle)
               : plain
               ? BoxDecoration(color: soft, shape: BoxShape.circle)
               : softBox(context, radius: size / 2),
           child: Icon(
             icon,
             size: size * 0.5,
-            color: filled ? (on ? paper : muted) : (on ? ink : muted),
+            color: filled ? (on ? onDeep : muted) : (on ? ink : muted),
           ),
         ),
       ),
@@ -91,6 +95,7 @@ class Pill extends StatelessWidget {
     required this.onPressed,
     this.leading,
     this.note,
+    this.shortNote,
     this.outlined = false,
     this.chevron = false,
   });
@@ -98,6 +103,10 @@ class Pill extends StatelessWidget {
 
   /// Quiet words after [label] (`Opus` then `medium`).
   final String? note;
+
+  /// What stands for [note] where there is no room for all of it (the model without its
+  /// effort): shown whole too, or not at all.
+  final String? shortNote;
   final Widget? leading;
   final VoidCallback? onPressed;
 
@@ -112,27 +121,46 @@ class Pill extends StatelessWidget {
     final quiet = note;
     if (quiet == null || quiet.isEmpty) return _pill(context, null);
     // The quiet words (model, effort) are shown whole or not at all: cut to `opu…` they say
-    // nothing, and they take the room the name needs.
+    // nothing, and they take the room the name needs. Where all of them do not fit, the
+    // shorter ones (the model alone) are tried before none.
     return LayoutBuilder(
       builder: (context, box) {
         final base = DefaultTextStyle.of(context).style;
-        final wide = (TextPainter(
-          text: TextSpan(
-            text: label,
-            style: base.merge(
-              const TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
-            ),
-            children: [
-              TextSpan(text: '  $quiet', style: const TextStyle(fontSize: 14)),
-            ],
-          ),
-          textDirection: TextDirection.ltr,
-          textScaler: MediaQuery.textScalerOf(context),
-          maxLines: 1,
-        )..layout()).width;
+        final scaler = MediaQuery.textScalerOf(context);
         // the pill's own padding, its picture and its small arrow
         final beside = 28 + (leading == null ? 0 : 30) + (chevron ? 16 : 0);
-        return _pill(context, wide + beside <= box.maxWidth ? quiet : null);
+        bool fits(String words) =>
+            (TextPainter(
+                  text: TextSpan(
+                    text: label,
+                    style: base.merge(
+                      const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    children: [
+                      TextSpan(
+                        text: '  $words',
+                        style: const TextStyle(fontSize: 14),
+                      ),
+                    ],
+                  ),
+                  textDirection: TextDirection.ltr,
+                  textScaler: scaler,
+                  maxLines: 1,
+                )..layout()).width +
+                beside <=
+            box.maxWidth;
+        final short = shortNote;
+        return _pill(
+          context,
+          fits(quiet)
+              ? quiet
+              : short != null && short.isNotEmpty && fits(short)
+              ? short
+              : null,
+        );
       },
     );
   }
@@ -208,7 +236,13 @@ class MoreBelow extends StatefulWidget {
 }
 
 class _MoreBelowState extends State<MoreBelow> {
+  /// How high the fade is.
+  static const _fade = 28.0;
+
   bool _more = false;
+
+  /// Keeps where it is scrolled to when the fade comes and goes around it.
+  final _kept = GlobalKey();
 
   bool _see(ScrollMetrics m) {
     final more = m.extentAfter > 2;
@@ -218,44 +252,35 @@ class _MoreBelowState extends State<MoreBelow> {
 
   @override
   Widget build(BuildContext context) {
-    final paper = FemmeColors.paperC.resolveFrom(context);
+    // told when it is scrolled, and when what is in it grows or shrinks
+    final Widget inner = NotificationListener<ScrollMetricsNotification>(
+      key: _kept,
+      onNotification: (n) => _see(n.metrics),
+      child: NotificationListener<ScrollUpdateNotification>(
+        onNotification: (n) => _see(n.metrics),
+        child: SingleChildScrollView(
+          primary: false,
+          padding: widget.padding,
+          child: widget.child,
+        ),
+      ),
+    );
     return ConstrainedBox(
       constraints: BoxConstraints(maxHeight: widget.maxHeight),
-      child: Stack(
-        children: [
-          // told when it is scrolled, and when what is in it grows or shrinks
-          NotificationListener<ScrollMetricsNotification>(
-            onNotification: (n) => _see(n.metrics),
-            child: NotificationListener<ScrollUpdateNotification>(
-              onNotification: (n) => _see(n.metrics),
-              child: SingleChildScrollView(
-                primary: false,
-                padding: widget.padding,
-                child: widget.child,
-              ),
-            ),
-          ),
-          if (_more)
-            Positioned(
+      child: _more
+          // what is in it goes, and nothing is painted over it: beside the card is the desk
+          ? ShaderMask(
               key: const ValueKey('more-below'),
-              left: 0,
-              right: 0,
-              bottom: 0,
-              height: 28,
-              child: IgnorePointer(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [paper.withValues(alpha: 0), paper],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
+              blendMode: BlendMode.dstIn,
+              shaderCallback: (r) => LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: const [FemmeColors.paper, Color(0x00000000)],
+                stops: [math.max(0, 1 - _fade / r.height), 1],
+              ).createShader(r),
+              child: inner,
+            )
+          : inner,
     );
   }
 }

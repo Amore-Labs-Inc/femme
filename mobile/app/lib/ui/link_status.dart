@@ -4,6 +4,7 @@ import '../net/link.dart';
 import 'femme.dart';
 import 'pair.dart';
 import 'widgets.dart';
+import 'desk.dart';
 
 /// What tapping a tab's link line does: the pairing screen when the box refused this device,
 /// else the link sheet (full status, the last failed request, Reconnect).
@@ -45,7 +46,7 @@ class LinkStatusSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<LinkState>(
     valueListenable: link.state,
-    builder: (context, s, _) => CupertinoActionSheet(
+    builder: (context, s, _) => MenuSheet(
       title: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -57,12 +58,12 @@ class LinkStatusSheet extends StatelessWidget {
       message: Text(linkDetail(s, host: host), textAlign: TextAlign.left),
       actions: [
         if (s.notEnrolled)
-          CupertinoActionSheetAction(
+          MenuAction(
             isDefaultAction: true,
             onPressed: () => Navigator.of(context).pop(true),
             child: const Text('Pair again'),
           ),
-        CupertinoActionSheetAction(
+        MenuAction(
           onPressed: () {
             actionHaptic();
             markUsed(context, 'reconnect');
@@ -72,7 +73,7 @@ class LinkStatusSheet extends StatelessWidget {
           child: const Text('Reconnect'),
         ),
       ],
-      cancelButton: CupertinoActionSheetAction(
+      cancelButton: MenuAction(
         onPressed: () => Navigator.of(context).pop(),
         child: const Text('Close'),
       ),

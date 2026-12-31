@@ -72,9 +72,8 @@ class _KeyButtonState extends State<_KeyButton> {
     final ink = FemmeColors.inkC.resolveFrom(context);
     final Color fill;
     if (widget.armed) {
-      fill = _down
-          ? Color.lerp(FemmeColors.accent, ink, 0.2)!
-          : FemmeColors.accent;
+      final armed = FemmeColors.deepC.resolveFrom(context);
+      fill = _down ? Color.lerp(armed, ink, 0.2)! : armed;
     } else {
       fill =
           (_down
@@ -82,7 +81,7 @@ class _KeyButtonState extends State<_KeyButton> {
                   : CupertinoColors.tertiarySystemFill)
               .resolveFrom(context);
     }
-    final fg = widget.armed ? FemmeColors.paper : ink;
+    final fg = widget.armed ? FemmeColors.onDeepC.resolveFrom(context) : ink;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 3),
       child: GestureDetector(
