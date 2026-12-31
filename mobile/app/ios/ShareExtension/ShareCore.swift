@@ -24,13 +24,13 @@ enum ShareCore {
     /// Counted from `created`, which no retry moves, and well under the 30 days the box remembers
     /// a delivered id: a share can never reach the chat twice.
     static let keepTrying: TimeInterval = 14 * 24 * 3600
-    /// What one share has in flight at once, in bytes, each piece counted at least `minCost`:
-    /// half of the 64 MiB the whole box receives at once. A share of photos goes in one go, also
+    /// What one share has in flight at once, each piece counted as the box counts it (whole MiB
+    /// rounded up, at least 1: a 16 MiB piece with its description is 17): about half of the 64
+    /// the whole box receives at once, so two pieces of a video go side by side. A share of photos goes in one go, also
     /// with the app closed; a big video 32 MB at a time (iOS wakes the app for the next when all
     /// in flight have ended). More at once would share the line, each with the box's 5 minutes
     /// for a body.
-    static let windowBytes: Int64 = 32 << 20
-    static let minCost: Int64 = 1 << 20
+    static let windowBytes: Int64 = 34 << 20
     /// Connections to the box per share.
     static let connections = 4
     /// The background sessions' identifiers start with this; the rest is the share's id.
@@ -390,7 +390,7 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
     /// Fills the window with pieces the box does not have and this round has not given up. With
     /// nothing in flight and nothing to queue, the app's side ends the share as `failed`.
     /// `done(true)` when something is in flight afterwards.
-    func pump(_ done: ((Bool) -> Void)? = nil) {
+    func pump(after delay: TimeInterval = 0, _ done: ((Bool) -> Void)? = nil) {
         inFlight { carried in
             self.pumpLock.lock()
             defer { self.pumpLock.unlock() }
@@ -425,7 +425,9 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
             func size(_ url: URL?) -> Int64 {
                 guard let url, let s = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
                 else { return Int64(ShareCore.pieceMax) }
-                return max(Int64(s), ShareCore.minCost)
+                // as the box counts it: whole MiB, rounded up, at least 1
+                let mib = Int64(1 << 20)
+                return max(1, (Int64(s) + mib - 1) / mib) * mib
             }
             var bytes = busy.reduce(Int64(0)) { $0 + size(files[$1]) }
             var count = busy.count
@@ -438,7 +440,7 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
                 if count > 0 && (narrow || bytes + n > ShareCore.windowBytes) {
                     break
                 }
-                if self.upload(k, file) {
+                if self.upload(k, file, after: delay) {
                     put += 1
                     bytes += n
                     count += 1
@@ -537,11 +539,8 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
                 // cut, busy or the box's own trouble: the same piece again in 30 s, so it is in
                 // flight when the sheet is gone and the app hears its answer (401, 403, 413:
                 // the app finds out at its next look)
-                if [0, 408, 429].contains(code) || code >= 500,
-                    let file = ShareCore.pieceFiles(id)[k]
-                {
-                    upload(k, file, after: 30)
-                }
+                // through pump, so the window and 'narrow' hold for it too
+                if [0, 408, 429].contains(code) || code >= 500 { pump(after: 30) }
                 return
             }
             lock.lock()
@@ -627,8 +626,9 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
                 for (_, url) in ShareCore.pieceFiles(id) { try? FileManager.default.removeItem(at: url) }
             }
         } else if s.state == "sending" {
-            if wait > 0, let file = ShareCore.pieceFiles(id)[k] { upload(k, file, after: wait) }
-            pump()
+            // the piece goes again through pump, which keeps to the window (one at a time when
+            // narrow); the wait goes with what it puts up
+            pump(after: wait)
         }
         // the piece's number and the answer only: no id, no chat, no name
         NSLog("femme share: piece %ld of a share answered %ld", k, code)

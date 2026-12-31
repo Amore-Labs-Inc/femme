@@ -70,8 +70,9 @@ sharing" and offers only Cancel.
 - A share folder without status.json is a sheet that ended while cutting pieces: skip it; the
   native side removes it after an hour.
 - At every start of the app, and each time it comes to the front, the native side looks at each
-  `sending` share: what the box does not have and iOS does not carry goes again (at most 32 MB of a
-  share in flight at once, each piece counted at least 1 MB, under the 64 MB the whole box takes:
+  `sending` share: what the box does not have and iOS does not carry goes again (at most 34 MiB of a
+  share in flight at once, each piece counted as the box counts it, whole MiB rounded up and at
+  least 1, under the 64 the whole box takes; a piece sent again goes through the same window:
   a share of photos goes in one go, a big video 32 MB at a time; after a piece was cut off, one
   piece at a time until Retry or `sent`), else the share becomes `failed`. A share the sheet saw arrive
   (its process heard the box's last answer and may not write) goes once more and comes back
