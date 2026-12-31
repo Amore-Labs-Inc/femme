@@ -26,6 +26,7 @@ import 'home/float_menu.dart';
 import 'home/menu.dart';
 import 'home/shapes.dart';
 import 'home/wait_card.dart';
+import 'me/shared.dart' show NotSentLine;
 import 'new_chat.dart';
 import 'pushes_line.dart';
 import 'theme.dart';
@@ -686,6 +687,7 @@ class _NowTabState extends State<NowTab> {
                   ),
                 ),
                 const PushesLine(),
+                if (f.share case final share?) NotSentLine(share: share),
                 if (waiting.isNotEmpty)
                   // The one thing that waits: never more than half the page; it scrolls in itself
                   // when there is more of it (answers with long descriptions, very large words),

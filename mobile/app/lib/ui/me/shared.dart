@@ -32,6 +32,45 @@ String _why(String? error) => switch (error) {
 bool _isStuck(Shared s) =>
     s.state == ShareState.failed || s.state == ShareState.refused;
 
+void _openShared(BuildContext context, ShareIn share) => Navigator.of(context)
+    .push(CupertinoPageRoute<void>(builder: (_) => SharedPage(share: share)));
+
+/// The home's quiet line, only while something did not arrive: he shares from another app and has
+/// no reason to look under Me.
+class NotSentLine extends StatelessWidget {
+  const NotSentLine({super.key, required this.share});
+  final ShareIn share;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: share,
+    builder: (context, _) {
+      final n = share.rows.where(_isStuck).length;
+      if (n == 0) return const SizedBox(width: double.infinity);
+      final color = FemmeColors.onDeskC.resolveFrom(context);
+      return CupertinoButton(
+        key: const ValueKey('home-not-sent'),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+        onPressed: () => _openShared(context, share),
+        child: Row(
+          children: [
+            Flexible(
+              child: Text(
+                n == 1
+                    ? '1 shared item was not sent'
+                    : '$n shared items were not sent',
+                style: TextStyle(fontSize: 13, color: color),
+              ),
+            ),
+            const SizedBox(width: 4),
+            Icon(CupertinoIcons.chevron_forward, size: 12, color: color),
+          ],
+        ),
+      );
+    },
+  );
+}
+
 /// The row under Me; nothing until something was shared.
 class SharedSection extends StatelessWidget {
   const SharedSection({super.key, required this.share});
@@ -61,11 +100,7 @@ class SharedSection extends StatelessWidget {
                   : '${rows.length}',
             ),
             trailing: const RowChevron(),
-            onTap: () => Navigator.of(context).push(
-              CupertinoPageRoute<void>(
-                builder: (_) => SharedPage(share: share),
-              ),
-            ),
+            onTap: () => _openShared(context, share),
           ),
         ],
       );

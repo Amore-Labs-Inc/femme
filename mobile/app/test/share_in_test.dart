@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:femme_mobile/state/org.dart';
 import 'package:femme_mobile/state/prefs.dart';
 import 'package:femme_mobile/state/share_in.dart';
+import 'package:femme_mobile/ui/app.dart';
 import 'package:femme_mobile/ui/femme.dart';
 import 'package:femme_mobile/ui/me/shared.dart';
 import 'package:femme_mobile/ui/theme.dart';
@@ -218,6 +219,71 @@ void main() {
     await t.pumpAndSettle();
     expect(calls.where((c) => c.$1 == 'forget'), hasLength(1));
     await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('the home says it while something did not arrive, no longer', (
+    t,
+  ) async {
+    final m = made(quiet: true);
+    final share = ShareIn();
+    addTearDown(() {
+      share.dispose();
+      m.org.dispose();
+      m.store.dispose();
+    });
+    put('01A', {'state': 'sending', 'have': 1});
+    put('01B', {'state': 'sent', 'have': 4});
+    t.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(393, 852);
+    addTearDown(t.view.reset);
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await Prefs.load();
+    // the files are read for real, the clock is the test's
+    Future<void> read() async {
+      for (var i = 0; i < 12; i++) {
+        await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await t.pump();
+      }
+    }
+
+    share.look().ignore();
+    await read();
+    await t.pumpWidget(
+      Femme(
+        store: m.store,
+        link: m.link,
+        prefs: prefs,
+        org: m.org,
+        share: share,
+        child: CupertinoApp(
+          theme: femmeTheme(Brightness.light),
+          home: const Shell(),
+        ),
+      ),
+    );
+    await t.pump(const Duration(milliseconds: 400));
+    final line = find.byKey(const ValueKey('home-not-sent'));
+    expect(line, findsNothing);
+    // it fails while the home shows: nobody opens the app anew for it
+    put('01A', {'state': 'failed', 'error': 'no connection', 'have': 1});
+    await t.pump(const Duration(seconds: 5));
+    await read();
+    expect(find.text('1 shared item was not sent'), findsOne);
+    expect(t.getSize(line).height, greaterThanOrEqualTo(44));
+    await t.tap(line);
+    await t.pumpAndSettle();
+    expect(find.textContaining('not sent: no connection'), findsOne);
+    Navigator.of(t.element(find.byType(SharedPage))).pop();
+    await t.pumpAndSettle();
+    put('01A', {'state': 'sent', 'have': 4});
+    share.look().ignore();
+    await read();
+    expect(line, findsNothing);
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 3));
   });
 
   test('a manager without a chat yet is not offered', () {

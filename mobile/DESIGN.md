@@ -352,7 +352,8 @@ The user's own notes (`docs/notes.md`), the same as on the desktop. No agent see
   again, a sent one opens its chat, the x takes one off the list (one that did not arrive asks
   first). Sent ones go after 7 days. The sheet itself offers the managers, then the 12 chats worked
   on last; it and the sending are native and work with FEMME closed
-  (`app/ios/ShareExtension/FORMATS.md`).
+  (`app/ios/ShareExtension/FORMATS.md`). While one did not arrive the home says so in one quiet
+  line (`1 shared item was not sent`); a tap opens the list.
 
 ## What the neighbours do (and what FEMME takes from them)
 

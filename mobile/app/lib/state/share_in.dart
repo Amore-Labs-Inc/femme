@@ -140,6 +140,7 @@ class ShareIn extends ChangeNotifier {
   String? _written;
   List<Shared> _rows = const [];
   Timer? _tick;
+  Timer? _later;
   bool _isHere = false;
   bool _isGone = false;
 
@@ -226,7 +227,13 @@ class ShareIn extends ChangeNotifier {
   }
 
   void _show(List<Shared> rows) {
-    if (_isGone || listEquals(rows, _rows)) return;
+    if (_isGone) return;
+    // nobody tells when one on its way has arrived or failed: it is asked after until then
+    _later?.cancel();
+    _later = _tick == null && rows.any((s) => s.state == ShareState.sending)
+        ? Timer(const Duration(seconds: 5), look)
+        : null;
+    if (listEquals(rows, _rows)) return;
     _rows = rows;
     notifyListeners();
   }
@@ -257,6 +264,7 @@ class ShareIn extends ChangeNotifier {
   void dispose() {
     _isGone = true;
     _tick?.cancel();
+    _later?.cancel();
     super.dispose();
   }
 }
