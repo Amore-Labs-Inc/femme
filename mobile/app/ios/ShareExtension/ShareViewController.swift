@@ -13,6 +13,10 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
     private var texts: [String] = []
     private var stage: URL?
     private var loading = 0
+    /// Attachments that could not be read: said, not dropped without a word.
+    private var unread = 0
+    /// The box's TEXT_MAX: most bytes of words in one share.
+    private static let textMax = 32 << 10
 
     private let summary = UILabel()
     private let thumbs = UIStackView()
@@ -40,6 +44,7 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
         words.placeholder = "Add words (optional)"
         words.borderStyle = .roundedRect
         words.clearButtonMode = .whileEditing
+        words.addTarget(self, action: #selector(typed), for: .editingChanged)
         note.numberOfLines = 0
         note.textAlignment = .center
         note.textColor = .secondaryLabel
@@ -129,7 +134,11 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
                     } ?? .data
                 begin()
                 p.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
-                    if let url { self.addFile(url, suggested: p.suggestedName, into: dir) }
+                    if let url {
+                        self.addFile(url, suggested: p.suggestedName, into: dir)
+                    } else {
+                        self.couldNotRead()
+                    }
                     self.end()
                 }
             }
@@ -171,7 +180,22 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
             }
         } catch {
             NSLog("femme share: an attachment could not be read")
+            couldNotRead()
         }
+    }
+
+    private func couldNotRead() {
+        DispatchQueue.main.async { self.unread += 1 }
+    }
+
+    /// The words and the shared links as they go: typed words first.
+    private func fullText() -> String {
+        let typed = words.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return ([typed] + texts).filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    @objc private func typed() {
+        if loading == 0 { refresh() }
     }
 
     private func refresh() {
@@ -182,18 +206,22 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
                 + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
         }
         if !texts.isEmpty { parts.append(texts.count == 1 ? "a link or text" : "\(texts.count) links or texts") }
+        if unread > 0 { parts.append("\(unread) could not be read") }
         thumbs.isHidden = thumbs.arrangedSubviews.isEmpty
-        if files.count > ShareCore.filesMax {
+        if fullText().utf8.count > Self.textMax {
+            summary.text = "Too many words: FEMME takes at most 32 KB of text at once."
+            sendButton.isEnabled = false
+        } else if files.count > ShareCore.filesMax {
             summary.text = "Too many files: FEMME takes at most \(ShareCore.filesMax) at once."
             sendButton.isEnabled = false
         } else if bytes > ShareCore.bytesMax {
             summary.text = "Too big: FEMME takes at most 1 GB at once."
             sendButton.isEnabled = false
-        } else if parts.isEmpty {
-            summary.text = "Nothing here FEMME can send."
+        } else if files.isEmpty && texts.isEmpty && (words.text ?? "").isEmpty {
+            summary.text = unread > 0 ? "FEMME could not read what you share." : "Nothing here FEMME can send."
             sendButton.isEnabled = false
         } else {
-            summary.text = parts.joined(separator: " and ")
+            summary.text = parts.isEmpty ? "Your words" : parts.joined(separator: " and ")
             sendButton.isEnabled = targets != nil
         }
     }
@@ -232,18 +260,23 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
     @objc private func send() {
         guard let targets, let target = targets.targets[safe: picked] else { return }
         sendButton.isEnabled = false
+        // no Cancel while the pieces are cut: the share would go out all the same
+        navigationItem.leftBarButtonItem?.isEnabled = false
+        words.isEnabled = false
         summary.text = "Preparing…"
-        let typed = words.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let text = ([typed] + texts).filter { !$0.isEmpty }.joined(separator: "\n")
+        let text = fullText()
         let files = self.files
         DispatchQueue.global(qos: .userInitiated).async {
             let ok = Self.prepare(base: targets.base, target: target, text: text, files: files)
             DispatchQueue.main.async {
-                self.clearStage()
                 if ok {
+                    self.clearStage()
                     self.extensionContext?.completeRequest(returningItems: nil)
                 } else {
+                    // the staged files stay for another Send; Cancel clears them
                     self.summary.text = "Not sent: there is not enough room on this phone."
+                    self.navigationItem.leftBarButtonItem?.isEnabled = true
+                    self.words.isEnabled = true
                     self.sendButton.isEnabled = true
                 }
             }
@@ -272,9 +305,14 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
             try? FileManager.default.removeItem(at: dir)
             return false
         }
+        // the first window; the app puts up the rest as the box answers
         let up = ShareUploader(id: id, writes: false)
-        let queued = up.sendAll()
+        let queued = up.pumpNow()
         up.session.finishTasksAndInvalidate()
+        if !queued {
+            // nothing went: no folder left 'sending' that the app would send later too
+            try? FileManager.default.removeItem(at: dir)
+        }
         return queued
     }
 

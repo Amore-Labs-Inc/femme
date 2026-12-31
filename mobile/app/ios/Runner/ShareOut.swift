@@ -11,8 +11,8 @@ enum ShareOut {
     /// One session per share, by its id: the extension's, picked up again here.
     private static var uploaders: [String: ShareUploader] = [:]
     private static let lock = NSLock()
-    /// How long a failed share keeps its pieces for Retry.
-    private static let keepFailed: TimeInterval = 7 * 24 * 3600
+    /// One look at the shares at a time.
+    private static var looking = false
 
     static func register(with messenger: FlutterBinaryMessenger) {
         let channel = FlutterMethodChannel(name: "femme/share", binaryMessenger: messenger)
@@ -36,27 +36,52 @@ enum ShareOut {
         DispatchQueue.global(qos: .utility).async { resume() }
     }
 
+    /// The app came to the front: the same look as at a cold start (an app kept in memory never
+    /// starts again, and a sheet that heard the box's last answer itself told nobody).
+    static func foreground() {
+        DispatchQueue.global(qos: .utility).async { resume() }
+    }
+
     /// iOS's `handleEventsForBackgroundURLSession`: listen to that session and tell iOS when its
     /// events are all heard.
     static func handleEvents(identifier: String, completion: @escaping () -> Void) {
         guard identifier.hasPrefix(ShareCore.sessionPrefix) else { return completion() }
         let id = String(identifier.dropFirst(ShareCore.sessionPrefix.count).prefix(26))
-        uploader(id).finished = completion
+        uploader(id, finished: completion)
     }
 
-    private static func uploader(_ id: String) -> ShareUploader {
+    /// This process's session of a share, made once. A `finished` given goes in before the
+    /// session exists, so iOS's events cannot all pass before it is there.
+    @discardableResult
+    private static func uploader(_ id: String, finished: (() -> Void)? = nil) -> ShareUploader {
         lock.lock()
         defer { lock.unlock() }
-        if let up = uploaders[id] { return up }
-        let up = ShareUploader(id: id)
+        if let up = uploaders[id] {
+            if let finished { up.finished = finished }
+            return up
+        }
+        let up = ShareUploader(id: id, finished: finished)
         uploaders[id] = up
         return up
     }
 
-    /// At start: shares still 'sending' are looked at (iOS drops the transfers of an app swiped
-    /// away, and an extension can end before its first upload): with nothing in flight, what is
-    /// left goes again, or the share is failed. Old shares and leftovers are cleared.
+    /// At start and each time the app comes to the front: shares still 'sending' are looked at
+    /// (iOS drops the transfers of an app swiped away, an extension can end before its first
+    /// upload, and an answer the sheet heard itself was told to nobody): what the box lacks goes
+    /// again, else the share ends. Old shares and leftovers are cleared.
     private static func resume() {
+        lock.lock()
+        if looking {
+            lock.unlock()
+            return
+        }
+        looking = true
+        lock.unlock()
+        defer {
+            lock.lock()
+            looking = false
+            lock.unlock()
+        }
         let now = Date().timeIntervalSince1970
         for id in ShareCore.allIds() {
             guard let s = ShareCore.readStatus(id) else {
@@ -67,24 +92,16 @@ enum ShareOut {
                 continue
             }
             let idle = now - Double(s.updated)
+            // counted from `created`: no retry moves it (the box remembers an id 30 days)
+            let old = now - Double(s.created) > ShareCore.keepTrying
             switch s.state {
+            case "sending" where old, "failed" where old:
+                expire(id)
             case "sending":
-                let up = uploader(id)
-                up.hasTasks { busy in
-                    guard !busy else { return }
-                    if !up.sendAll() {
-                        ShareCore.updateStatus(id) { s in
-                            if s.state == "sending" {
-                                s.state = "failed"
-                                s.error = "not sent"
-                            }
-                        }
-                    }
-                }
+                // fills the window again; nothing in flight and nothing to send: failed
+                uploader(id).pump()
             case "sent" where idle > ShareCore.keepSent:
                 forget(id)
-            case "failed" where idle > keepFailed:
-                expire(id)
             case "refused" where idle > ShareCore.keepSent:
                 forget(id)
             default:
@@ -106,8 +123,10 @@ enum ShareOut {
         return Date().timeIntervalSince(made)
     }
 
-    /// A failed share nobody retried for a week: its pieces go, the row says why.
+    /// A share not sent within a week of being made: its uploads stop, its pieces go, the row
+    /// says why.
     private static func expire(_ id: String) {
+        uploader(id).session.getAllTasks { $0.forEach { $0.cancel() } }
         for (_, url) in ShareCore.pieceFiles(id) { try? FileManager.default.removeItem(at: url) }
         ShareCore.updateStatus(id) { s in
             s.state = "refused"
@@ -115,20 +134,28 @@ enum ShareOut {
         }
     }
 
-    /// Sends the pieces the box does not have yet, under the same id. `false` when nothing is left.
+    /// Sends the pieces the box does not have yet, under the same id. `false` when nothing is left
+    /// or the share is too old to go (then it is expired).
     private static func retry(_ id: String) -> Bool {
         guard let s = ShareCore.readStatus(id), s.state == "failed" || s.state == "sending",
             !ShareCore.pieceFiles(id).isEmpty
         else { return false }
+        if Date().timeIntervalSince1970 - Double(s.created) > ShareCore.keepTrying {
+            expire(id)
+            return false
+        }
         ShareCore.updateStatus(id) { s in
             s.state = "sending"
             s.error = nil
             s.tries = nil
+            s.held = nil
+            s.waits = nil
         }
         let up = uploader(id)
         up.session.getAllTasks { tasks in
             tasks.forEach { $0.cancel() }
-            up.sendAll()
+            // nothing could be queued (no token, no box): pump ends it as failed again
+            up.pump()
         }
         return true
     }
