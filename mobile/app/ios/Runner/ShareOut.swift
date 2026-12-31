@@ -69,14 +69,15 @@ enum ShareOut {
         lock.unlock()
         guard !already else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
-            let front = UIApplication.shared.applicationState == .active
+            // cleared here, on main, at once: a didBecomeActive right after it plans a new look
+            lock.lock()
+            ticking = false
+            lock.unlock()
+            guard UIApplication.shared.applicationState == .active else { return }
             DispatchQueue.global(qos: .utility).async {
-                let sending = front && ShareCore.allIds().contains {
+                let sending = ShareCore.allIds().contains {
                     ShareCore.readStatus($0)?.state == "sending"
                 }
-                lock.lock()
-                ticking = false
-                lock.unlock()
                 guard sending else { return }
                 resume()
                 tick()
@@ -232,6 +233,7 @@ enum ShareOut {
             // nothing could be queued (no token, no box): pump ends it as failed again
             up.pump()
         }
+        tick()  // the look every 30 s may have stopped: nothing was 'sending'
         return true
     }
 
