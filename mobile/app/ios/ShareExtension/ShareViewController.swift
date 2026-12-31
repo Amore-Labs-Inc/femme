@@ -257,25 +257,22 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
         let id = ShareCore.ulid()
         guard let dir = ShareCore.shareDir(id) else { return false }
         do {
+            // The pieces first; status.json once, when they are all there, and never again from
+            // here: the app's native part writes every later state.
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let now = Int(Date().timeIntervalSince1970)
-            var status = ShareCore.Status(
-                id: id, created: now, updated: now, sid: target.sid, target: target.name,
-                base: base, files: files.count, bytes: files.reduce(0) { $0 + $1.size },
-                pieces: 0, have: 0, state: "preparing", error: nil, tries: nil)
-            try ShareCore.writeStatus(status)
             let pieces = try ShareCore.writePieces(
                 id: id, sid: target.sid, text: text, files: files, into: dir)
-            status = ShareCore.Status(
+            let status = ShareCore.Status(
                 id: id, created: now, updated: now, sid: target.sid, target: target.name,
-                base: base, files: files.count, bytes: status.bytes, pieces: pieces, have: 0,
-                state: "sending", error: nil, tries: nil)
+                base: base, files: files.count, bytes: files.reduce(0) { $0 + $1.size },
+                pieces: pieces, have: 0, state: "sending", error: nil, tries: nil)
             try ShareCore.writeStatus(status)
         } catch {
             try? FileManager.default.removeItem(at: dir)
             return false
         }
-        let up = ShareUploader(id: id)
+        let up = ShareUploader(id: id, writes: false)
         let queued = up.sendAll()
         up.session.finishTasksAndInvalidate()
         return queued

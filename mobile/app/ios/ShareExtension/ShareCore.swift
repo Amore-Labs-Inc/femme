@@ -289,17 +289,21 @@ enum ShareCore {
 /// where the app's native part makes a `ShareUploader` with the same identifier to hear them.
 final class ShareUploader: NSObject, URLSessionDataDelegate {
     let id: String
+    /// Whether this process writes the share's status: the app's native part does; the extension
+    /// writes status.json once, before the first upload, and never again (FORMATS.md).
+    let writes: Bool
     private(set) var session: URLSession!
     private var answers: [Int: Data] = [:]
     private let lock = NSLock()
     /// Called once iOS has handed over every event of this session (the app's wake-up).
     var finished: (() -> Void)?
 
-    init(id: String, identifier: String? = nil) {
+    init(id: String, writes: Bool = true) {
         self.id = id
+        self.writes = writes
         super.init()
         let config = URLSessionConfiguration.background(
-            withIdentifier: identifier ?? ShareCore.sessionPrefix + id)
+            withIdentifier: ShareCore.sessionPrefix + id)
         config.sharedContainerIdentifier = ShareCore.group
         config.sessionSendsLaunchEvents = true
         config.isDiscretionary = false
@@ -327,6 +331,11 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         return !pieces.isEmpty
     }
 
+    /// Whether iOS still carries any of this share's pieces.
+    func hasTasks(_ answer: @escaping (Bool) -> Void) {
+        session.getAllTasks { answer(!$0.isEmpty) }
+    }
+
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         lock.lock()
         answers[dataTask.taskIdentifier, default: Data()].append(data)
@@ -338,6 +347,8 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         let body = answers.removeValue(forKey: task.taskIdentifier) ?? Data()
         lock.unlock()
         guard let k = task.taskDescription.flatMap(Int.init) else { return }
+        // cancelled here on purpose (Retry, Forget, Reset): not an answer
+        if (error as NSError?)?.code == NSURLErrorCancelled { return }
         let code = (task.response as? HTTPURLResponse)?.statusCode ?? 0
         let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
         heard(k: k, code: error == nil ? code : 0, json: json)
@@ -349,6 +360,7 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
 
     /// What one piece's answer means for the share.
     private func heard(k: Int, code: Int, json: [String: Any]) {
+        guard writes else { return }
         let piece = ShareCore.shareDir(id)?.appendingPathComponent("p-\(k)")
         var again = false
         ShareCore.updateStatus(id) { s in
@@ -392,6 +404,7 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
             for (_, url) in ShareCore.pieceFiles(id) { try? FileManager.default.removeItem(at: url) }
         }
         if again, s.state == "sending" { sendOne(k) }
+        // the piece's number and the answer only: no id, no chat, no name
         NSLog("femme share: piece %ld of a share answered %ld", k, code)
     }
 
