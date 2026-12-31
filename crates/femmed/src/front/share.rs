@@ -73,14 +73,16 @@ pub const FILES_MAX: usize = crate::uploads::ATTACHMENTS_MAX;
 /// Most bytes one share carries, all files together.
 pub const BYTES_MAX: u64 = 1 << 30;
 /// Most bytes one piece carries: well under Caddy's 100 MB for a body, and sent in Caddy's five
-/// minutes for a body on a line of under 1 Mbit/s.
-pub const PIECE_MAX: u64 = 32 << 20;
+/// minutes for a body on a line of about 0.45 Mbit/s.
+pub const PIECE_MAX: u64 = 16 << 20;
 /// Most pieces one share has.
-pub const PIECES_MAX: u32 = 1024;
+pub const PIECES_MAX: u32 = 2048;
 /// Longest text, in bytes.
 pub const TEXT_MAX: usize = 32 << 10;
 /// The longest a piece's JSON may be.
 const JSON_MAX: u32 = 64 << 10;
+/// Shares one device may have open (begun, not delivered) at once.
+pub const OPEN_MAX: usize = 4;
 /// Pieces received at the same time, the whole box.
 const AT_ONCE: usize = 4;
 /// Free disk that must stay after a piece, or a share put together, is written.
@@ -109,6 +111,8 @@ pub struct Shares {
     locks: Mutex<HashMap<(DeviceId, OpId), ShareLock>>,
     /// Pieces received at the same time.
     slots: Arc<tokio::sync::Semaphore>,
+    /// Held while a share is opened: the count of a device's open shares stays true.
+    opening: tokio::sync::Mutex<()>,
     /// When unfinished shares were last looked for.
     swept: Mutex<Instant>,
 }
@@ -123,6 +127,7 @@ impl Shares {
             gate,
             locks: Mutex::default(),
             slots: Arc::new(tokio::sync::Semaphore::new(AT_ONCE)),
+            opening: tokio::sync::Mutex::new(()),
             swept: Mutex::new(Instant::now()),
         })
     }
@@ -187,8 +192,9 @@ fn no(code: StatusCode, why: &str) -> Response {
     (code, axum::Json(json!({ "ok": false, "error": why }))).into_response()
 }
 
-fn kept(id: OpId, have: usize) -> Response {
-    let body = json!({ "ok": true, "id": id.to_string(), "done": false, "have": have });
+fn kept(id: OpId, have: usize, missing: Vec<u32>) -> Response {
+    let body = json!({ "ok": true, "id": id.to_string(), "done": false, "have": have,
+        "missing": missing });
     (StatusCode::OK, axum::Json(body)).into_response()
 }
 
@@ -300,6 +306,44 @@ fn sweep(root: &Path, start: bool) {
             }
         }
     }
+}
+
+/// How many shares `device` has open.
+fn open_of(root: &Path, device: DeviceId) -> usize {
+    let prefix = format!("{device}-");
+    std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .count()
+}
+
+/// Bytes the open shares have announced and not yet written, all of them.
+fn owed(root: &Path) -> u64 {
+    let mut owed = 0u64;
+    for dir in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let total = std::fs::read(dir.path().join(META))
+            .ok()
+            .and_then(|m| {
+                m.get(32..40)
+                    .map(|b| u64::from_be_bytes(b.try_into().unwrap_or_default()))
+            })
+            .unwrap_or(0);
+        let written: u64 = pieces_in(&dir.path())
+            .map(|p| p.values().map(|&(_, _, len)| len).sum())
+            .unwrap_or(0);
+        owed = owed.saturating_add(total.saturating_sub(written));
+    }
+    owed
+}
+
+/// The numbers of the pieces not yet in.
+fn missing(have: &BTreeMap<u32, (u32, u64, u64)>, pieces: u32) -> Vec<u32> {
+    (0..pieces)
+        .filter(|k| !have.contains_key(k))
+        .take(64)
+        .collect()
 }
 
 /// A piece's file name: its number and where it goes, so the folder alone says what is in.
@@ -487,37 +531,39 @@ pub async fn receive(
         no: MAIN,
     };
     let dir = root.join(format!("{device}-{id}"));
-    if let Err(e) = std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)
-    {
-        tracing::warn!(%e, "share: cannot make its folder");
-        return no(WRITE.0, WRITE.1);
-    }
-    // The share's first piece fixes what it is; a piece that says otherwise is not of it.
     let key = (device, id);
+    // The share's first piece opens it and fixes what it is; a piece that says otherwise is not of
+    // it. A device has at most OPEN_MAX shares open.
     {
-        let lock = shares.lock(key);
-        let _held = lock.lock().await;
+        let _opening = shares.opening.lock().await;
         let meta = dir.join(META);
         match std::fs::read(&meta) {
-            Ok(first) if first != bound => {
-                drop(_held);
-                shares.unlock(key);
+            Ok(first) if first.get(..32) != Some(&bound[..]) => {
                 return no(StatusCode::BAD_REQUEST, "that id belongs to another share");
             }
             Ok(_) => {}
             Err(_) => {
-                if std::fs::write(&meta, bound).is_err() {
-                    drop(_held);
-                    shares.unlock(key);
+                if open_of(&root, device) >= OPEN_MAX {
+                    return no(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "too many shares open, wait for one",
+                    );
+                }
+                let made = std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&dir)
+                    .and_then(|()| {
+                        std::fs::write(&meta, [&bound[..], &total.to_be_bytes()].concat())
+                    });
+                if let Err(e) = made {
+                    tracing::warn!(%e, "share: cannot open it");
+                    let _ = std::fs::remove_dir_all(&dir);
                     return no(WRITE.0, WRITE.1);
                 }
             }
         }
     }
-    shares.unlock(key);
     // The piece, written in pieces, under a name it only takes once it is whole.
     if let Some(p) = m.piece {
         let name = piece_name(p, len);
@@ -537,8 +583,10 @@ pub async fn receive(
                 )
             }
             None => {
+                // What every open share has announced and not yet written counts as used.
+                let owed = owed(&root);
                 match free_bytes(&dir) {
-                    Ok(free) if free >= len.saturating_add(KEEP_FREE) => {}
+                    Ok(free) if free >= owed.saturating_add(KEEP_FREE) => {}
                     Ok(_) => return no(StatusCode::INSUFFICIENT_STORAGE, "the box's disk is full"),
                     Err(e) => {
                         tracing::warn!(%e, "share: cannot read the free disk");
@@ -654,7 +702,15 @@ impl Finish {
             }
         };
         if have.len() < m.pieces as usize {
-            return kept(id, have.len());
+            return kept(id, have.len(), missing(&have, m.pieces));
+        }
+        // The chat again: it may have closed while the pieces came.
+        match d.session(m.sid) {
+            Ok(s) if s.closed.is_none() && s.agent != Agent::Shell => {}
+            _ => {
+                let _ = std::fs::remove_dir_all(&self.dir);
+                return no(StatusCode::FORBIDDEN, "that chat takes no messages");
+            }
         }
         // Every file covered exactly by its pieces.
         let mut by_file: Vec<Vec<(u64, u64, u32)>> = vec![Vec::new(); m.files.len()];
@@ -679,8 +735,12 @@ impl Finish {
                 );
             }
         }
+        // Putting the files together writes the share once more.
+        let need = self
+            .total
+            .saturating_add(owed(self.dir.parent().unwrap_or(&self.dir)));
         match free_bytes(&self.dir) {
-            Ok(free) if free >= self.total.saturating_add(KEEP_FREE) => {}
+            Ok(free) if free >= need.saturating_add(KEEP_FREE) => {}
             _ => return no(StatusCode::INSUFFICIENT_STORAGE, "the box's disk is full"),
         }
         // Put together and moved into the chat's uploads folder, under cleaned names.

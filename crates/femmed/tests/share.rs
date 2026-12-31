@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 const TOKEN: &str = "a-token-the-phone-scanned";
 
 struct Rig {
-    _front: FrontHandle,
+    front: FrontHandle,
     d: Arc<Daemon>,
     http: SocketAddr,
     _stop: tokio::sync::oneshot::Sender<()>,
@@ -51,7 +51,7 @@ async fn rig() -> Rig {
         .write(|tx| tx.enroll_device("phone", &sha256(TOKEN.as_bytes()), 1_000))
         .expect("enrolls");
     Rig {
-        _front: front,
+        front,
         d,
         http,
         _stop: stop,
@@ -125,8 +125,18 @@ impl Rig {
 
     /// Sends one piece: `meta` and its bytes after it.
     async fn piece(&self, token: Option<&str>, meta: &Value, bytes: &[u8]) -> (u16, Value) {
+        self.piece_at(self.http, token, meta, bytes).await
+    }
+
+    async fn piece_at(
+        &self,
+        http: SocketAddr,
+        token: Option<&str>,
+        meta: &Value,
+        bytes: &[u8],
+    ) -> (u16, Value) {
         let mut req = reqwest::Client::new()
-            .post(format!("http://{}/api/share", self.http))
+            .post(format!("http://{http}/api/share"))
             .body(body(meta, bytes));
         if let Some(t) = token {
             req = req.header("authorization", format!("Bearer {t}"));
@@ -236,6 +246,7 @@ async fn a_share_in_pieces_lands_in_the_chat_once() {
         assert_eq!(code, 200, "{out}");
         assert_eq!(out["done"], false);
         assert_eq!(out["have"], n + 1);
+        assert_eq!(out["missing"].as_array().unwrap().len(), 5 - (n + 1));
     }
     // the same piece again: kept once
     let (code, out) = r.piece(Some(TOKEN), &pieces[0].0, &pieces[0].1).await;
@@ -468,4 +479,85 @@ async fn a_last_piece_whose_connection_breaks_arrives_once() {
         .await
     );
     assert_eq!(messages(&r, sid), 1, "one message");
+}
+
+/// The last two pieces at once, on two connections: one hand-over.
+#[tokio::test]
+async fn the_last_two_pieces_at_once_hand_over_once() {
+    let r = rig().await;
+    let sid = r.chat().await;
+    for round in 0..5 {
+        let p = share(
+            sid,
+            Id::new(),
+            &format!("round {round}"),
+            &[("a.bin", b"abcdefgh")],
+            4,
+        );
+        let (a, b) = tokio::join!(
+            r.piece(Some(TOKEN), &p[0].0, &p[0].1),
+            r.piece(Some(TOKEN), &p[1].0, &p[1].1)
+        );
+        assert_eq!((a.0, b.0), (200, 200), "{} {}", a.1, b.1);
+        let dones = [&a.1, &b.1].iter().filter(|v| v["done"] == true).count();
+        assert!(dones >= 1, "one of them ends it: {} {}", a.1, b.1);
+        let fresh = [&a.1, &b.1]
+            .iter()
+            .filter(|v| v["done"] == true && v["dup"] == false)
+            .count();
+        assert_eq!(fresh, 1, "exactly one hands it over: {} {}", a.1, b.1);
+    }
+    assert_eq!(uploads(&r, sid).len(), 5);
+    assert_eq!(messages(&r, sid), 5);
+    assert!(tmp_empty(&r));
+}
+
+/// The HTTP layer starts again (a restart) after half the pieces: the pieces kept stay, and the
+/// rest completes the share.
+#[tokio::test]
+async fn a_restart_after_half_the_pieces_keeps_them() {
+    let r = rig().await;
+    let sid = r.chat().await;
+    let p = share(sid, Id::new(), "", &[("v.mov", b"0123456789ab")], 4);
+    assert_eq!(r.piece(Some(TOKEN), &p[0].0, &p[0].1).await.0, 200);
+    // a second HTTP layer on the same daemon: its start sweeps share-tmp as a restart's does
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let again = listener.local_addr().unwrap();
+    let core: Arc<dyn Core> = r.d.clone();
+    tokio::spawn(femmed::serve_on_with(
+        listener,
+        core,
+        Some(r.front.gate()),
+        std::future::pending(),
+    ));
+    let (_, out) = r.piece_at(again, Some(TOKEN), &p[1].0, &p[1].1).await;
+    assert_eq!(out["have"], 2, "the first piece is still there: {out}");
+    let (_, out) = r.piece_at(again, Some(TOKEN), &p[2].0, &p[2].1).await;
+    assert_eq!(out["done"], true, "{out}");
+    let got = std::fs::read(r.state("uploads").join(sid.to_string()).join("v.mov")).unwrap();
+    assert_eq!(got, b"0123456789ab");
+}
+
+/// The chat closes while the pieces come: the last is refused and nothing stays.
+#[tokio::test]
+async fn a_chat_closed_half_way_leaves_nothing() {
+    let r = rig().await;
+    let sid = r.chat().await;
+    let p = share(sid, Id::new(), "", &[("a.bin", b"abcdefgh")], 4);
+    assert_eq!(r.piece(Some(TOKEN), &p[0].0, &p[0].1).await.0, 200);
+    r.d.close_session(sid).await.expect("closes");
+    assert_eq!(r.piece(Some(TOKEN), &p[1].0, &p[1].1).await.0, 403);
+    assert!(uploads(&r, sid).is_empty());
+}
+
+#[tokio::test]
+async fn a_device_has_at_most_four_shares_open() {
+    let r = rig().await;
+    let sid = r.chat().await;
+    for _ in 0..4 {
+        let p = share(sid, Id::new(), "", &[("a.bin", b"abcdefgh")], 4);
+        assert_eq!(r.piece(Some(TOKEN), &p[0].0, &p[0].1).await.0, 200);
+    }
+    let p = share(sid, Id::new(), "", &[("a.bin", b"abcdefgh")], 4);
+    assert_eq!(r.piece(Some(TOKEN), &p[0].0, &p[0].1).await.0, 429);
 }
