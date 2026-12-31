@@ -34,6 +34,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'demo_fake.dart';
+import 'fixtures.dart' show changes, itemJson;
 import 'files_fake.dart';
 import 'notes_fake.dart';
 import 'photos_fake.dart';
@@ -259,6 +260,81 @@ void main() {
     await t.drag(find.byType(TranscriptView), const Offset(0, 330));
     await t.pump(const Duration(milliseconds: 300));
     await save(t, '6-chat');
+  });
+
+  testWidgets('6w when each answer was finished', skip: skip, (t) async {
+    final m = made(
+      quiet: true,
+      talk: true,
+      say:
+          'It took 1,240 in all, a little more than last winter. The candles '
+          'went first; the honey is nearly gone.',
+    );
+    final sid = chatId(1);
+    final now = DateTime.now();
+    var seq = -20;
+    void turn(int days, String ask, String say, Object stop) {
+      final end = DateTime(now.year, now.month, now.day - days, 18, 53);
+      final ms = end.millisecondsSinceEpoch;
+      for (final (kind, back, body) in <(String, int, Map<String, Object?>)>[
+        ('UserMessage', 90, {'text': ask, 'read_at': ms - 89000}),
+        ('AssistantMessage', 20, {'text': say}),
+        ('TurnEnd', 0, {'stop': stop, 'duration_ms': 80000}),
+      ]) {
+        seq++;
+        m.store.apply(
+          S2C.fromJson(
+            jsonDecode(
+              jsonEncode(
+                changes(
+                  {'Session': sid},
+                  540 + seq,
+                  [
+                    {
+                      'Item': {
+                        ...itemJson(
+                          sidV: sid,
+                          id: 'w$seq',
+                          seq: seq,
+                          rev: 540 + seq,
+                          kind: kind,
+                          body: jsonEncode(body),
+                        ),
+                        'preview': '',
+                        'ts': ms - back * 1000,
+                      },
+                    },
+                  ],
+                ),
+              ),
+            ) as Object,
+          ),
+        );
+      }
+    }
+
+    turn(
+      2,
+      'Which stall do we get?',
+      'Number 14, between the baker and the well. They want the fee by Friday.',
+      'EndTurn',
+    );
+    turn(
+      1,
+      'Write the sign for it',
+      'Winter market, candles and honey from the garden',
+      'Interrupted',
+    );
+    t.platformDispatcher.alwaysUse24HourFormatTestValue = true;
+    await show(t, m);
+    await t.tap(find.byKey(const ValueKey('home-menu')));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    await t.tap(find.byKey(const ValueKey('menu-desk')));
+    for (var i = 0; i < 4; i++) {
+      await t.pump(const Duration(milliseconds: 300));
+    }
+    await save(t, '6w-times');
   });
 
   for (final (name, say, back, opened) in [
