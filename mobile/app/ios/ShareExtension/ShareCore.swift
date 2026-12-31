@@ -355,6 +355,8 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
     /// the next pieces itself while it lives (iOS wakes the app only for what it hears).
     private var heardHere: Set<Int> = []
     private var overHere = false
+    /// A piece was cut off while the sheet's process heard it (which writes no 'narrow').
+    private var narrowHere = false
     /// Set before the session is invalidated: a task made after that would be a crash.
     private var closed = false
     private let lock = NSLock()
@@ -412,6 +414,7 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
             let busy = carried.union(self.queued)
             let heard = self.heardHere
             let over = self.overHere
+            let narrowed = self.narrowHere
             self.lock.unlock()
             if over {
                 done?(!busy.isEmpty)
@@ -432,7 +435,7 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
             var bytes = busy.reduce(Int64(0)) { $0 + size(files[$1]) }
             var count = busy.count
             // after a cut piece, one piece at a time
-            let narrow = s.narrow ?? false
+            let narrow = (s.narrow ?? false) || narrowed
             var put = 0
             for (k, file) in left {
                 let n = size(file)
@@ -539,7 +542,13 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
                 // cut, busy or the box's own trouble: the same piece again in 30 s, so it is in
                 // flight when the sheet is gone and the app hears its answer (401, 403, 413:
                 // the app finds out at its next look)
-                // through pump, so the window and 'narrow' hold for it too
+                // through pump, so the window and 'narrow' hold for it too; after a cut one at a
+                // time here as well
+                if [0, 408, 502].contains(code) {
+                    lock.lock()
+                    narrowHere = true
+                    lock.unlock()
+                }
                 if [0, 408, 429].contains(code) || code >= 500 { pump(after: 30) }
                 return
             }
