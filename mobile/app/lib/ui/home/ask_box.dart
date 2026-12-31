@@ -11,6 +11,7 @@ class AskBox extends StatefulWidget {
     required this.hint,
     required this.onSend,
     this.onPlus,
+    this.onTakeBack,
     this.chips = const [],
     this.above,
     this.controller,
@@ -27,6 +28,9 @@ class AskBox extends StatefulWidget {
 
   /// The `+`: gets the button's own context, to float a menu over it. Null: no `+`.
   final void Function(BuildContext anchor)? onPlus;
+
+  /// Not null while a message waits for its files: a tap on the turning send takes it back.
+  final VoidCallback? onTakeBack;
 
   /// What is shown beside the `+` while the box is open: who gets it, model and effort.
   final List<Widget> chips;
@@ -123,14 +127,16 @@ class _AskBoxState extends State<AskBox> {
               onPressed: widget.enabled ? () => widget.onPlus!(anchor) : null,
             ),
           );
-    final send = RoundButton(
-      key: const ValueKey('ask-send'),
-      icon: CupertinoIcons.arrow_up,
-      label: 'Send',
-      size: 40,
-      filled: true,
-      onPressed: can ? _send : null,
-    );
+    final send = _sending && widget.onTakeBack != null
+        ? SendingButton(onPressed: widget.onTakeBack!)
+        : RoundButton(
+            key: const ValueKey('ask-send'),
+            icon: CupertinoIcons.arrow_up,
+            label: 'Send',
+            size: 40,
+            filled: true,
+            onPressed: can ? _send : null,
+          );
     final field = KeyedSubtree(
       key: const ValueKey('ask-field'),
       child: CupertinoTextField(

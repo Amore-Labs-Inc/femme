@@ -284,3 +284,33 @@ class _MoreBelowState extends State<MoreBelow> {
     );
   }
 }
+
+/// In the place of send while the files of the message are still on their way: a tap takes the
+/// message back.
+class SendingButton extends StatelessWidget {
+  const SendingButton({super.key, required this.onPressed});
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    label: 'Sends when the files are up. Tap to take it back',
+    excludeSemantics: true,
+    onTap: onPressed,
+    child: CupertinoButton(
+      key: const ValueKey('sending'),
+      padding: EdgeInsets.zero,
+      minimumSize: const Size.square(44),
+      onPressed: onPressed,
+      child: Container(
+        width: 40,
+        height: 40,
+        decoration: BoxDecoration(
+          color: FemmeColors.panelC.resolveFrom(context),
+          shape: BoxShape.circle,
+        ),
+        child: const CupertinoActivityIndicator(),
+      ),
+    ),
+  );
+}

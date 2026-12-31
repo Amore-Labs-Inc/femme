@@ -19,6 +19,7 @@ import '../home/float_menu.dart';
 import '../home/shapes.dart';
 import '../theme.dart';
 import 'attached.dart';
+import 'held.dart';
 import 'attachments.dart';
 import 'look.dart';
 import 'media.dart';
@@ -70,7 +71,7 @@ class _ComposerState extends State<Composer> {
   late final DraftFiles _files;
 
   /// Send was pressed while files were still on their way.
-  bool _isHeld = false;
+  HeldSend? _held;
   late final Store _store;
   late final Requester _link;
   bool _hasFiles = false;
@@ -85,7 +86,13 @@ class _ComposerState extends State<Composer> {
       final f = Femme.of(context);
       _store = f.store;
       _link = f.link;
-      _files = DraftFiles(f.link)..addListener(_rebuild);
+      // a message sent here that still waits for its files
+      final held = HeldSend.take(_store, widget.sid);
+      _files = (held?.files ?? DraftFiles(f.link))..addListener(_rebuild);
+      if (held != null) {
+        _text.text = held.text;
+        if (held.isWaiting) _hold(held);
+      }
       // the box grows while it has the focus
       _focus.addListener(_rebuild);
     }
@@ -110,9 +117,17 @@ class _ComposerState extends State<Composer> {
   void dispose() {
     _save?.cancel();
     if (_loaded) ChatController.saveDraft(widget.sid, _text.text);
+    // a message that waits for its files goes on without the box, and keeps them
+    if (_held case final held?) {
+      held
+        ..text = _text.text
+        ..onSettled = null;
+      _files.removeListener(_rebuild);
+    } else {
+      _files.dispose();
+    }
     _text.dispose();
     _focus.dispose();
-    _files.dispose();
     super.dispose();
   }
 
@@ -165,17 +180,35 @@ class _ComposerState extends State<Composer> {
     }
   }
 
+  void _hold(HeldSend held) {
+    _held = held;
+    held.onSettled = () {
+      setState(() => _held = null);
+      _send(interrupt: held.isInterrupt);
+    };
+  }
+
+  void _takeBack() {
+    HapticFeedback.selectionClick();
+    _held?.takeBack();
+    setState(() => _held = null);
+  }
+
   Future<void> _send({bool interrupt = false}) async {
     final text = _text.text.trimRight();
     if (text.trim().isEmpty && _files.isEmpty) return;
     if (_files.uploading) {
       // it goes out by itself as soon as the files are up
-      if (_isHeld) return;
-      setState(() => _isHeld = true);
-      await _files.settled();
-      if (!mounted) return;
-      setState(() => _isHeld = false);
-      return _send(interrupt: interrupt);
+      final held = HeldSend(
+        _store,
+        _link,
+        widget.sid,
+        _files,
+        text: text,
+        isInterrupt: interrupt,
+      );
+      setState(() => _hold(held));
+      return held.start();
     }
     if (_files.failed) {
       return toast(context, 'an upload failed: retry or remove it');
@@ -185,11 +218,7 @@ class _ComposerState extends State<Composer> {
     }
     // `/model` alone opens its picker
     if (text.trim() == '/model' && _files.isEmpty) return _modelSheet();
-    final how = interrupt
-        ? PromptHow.interruptThenSend
-        : text.startsWith('/') || !_working
-        ? PromptHow.queue
-        : PromptHow.steer;
+    final how = HeldSend.how(_store, widget.sid, text, isInterrupt: interrupt);
     interrupt ? HapticFeedback.mediumImpact() : HapticFeedback.lightImpact();
     // Kept with their bytes: an upload the box has swept since goes up again.
     final sent = [
@@ -580,12 +609,9 @@ class _ComposerState extends State<Composer> {
           )
         : null;
     final send = GestureDetector(
-      onLongPress: canSend && !_isHeld ? _interruptThenSend : null,
-      child: _isHeld
-          ? const SizedBox.square(
-              dimension: 44,
-              child: CupertinoActivityIndicator(),
-            )
+      onLongPress: canSend && _held == null ? _interruptThenSend : null,
+      child: _held != null
+          ? SendingButton(onPressed: _takeBack)
           : RoundButton(
               icon: working
                   ? CupertinoIcons.arrow_turn_down_right

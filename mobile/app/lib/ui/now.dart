@@ -114,7 +114,9 @@ class _NowTabState extends State<NowTab> {
   final _words = TextEditingController();
   final _focus = FocusNode();
   DraftFiles? _files;
-  final _host = GlobalKey<PhotoHostState>();
+
+  /// Completed: the message that waits for its files is taken back.
+  Completer<void>? _back;
   Store? _store;
   OrgWatch? _org;
 
@@ -244,7 +246,14 @@ class _NowTabState extends State<NowTab> {
     final files = _files!;
     actionHaptic();
     try {
-      await files.settled();
+      final isWaiting = files.uploading;
+      if (isWaiting) {
+        final back = Completer<void>();
+        setState(() => _back = back);
+        await Future.any([files.settled(), back.future]);
+        if (mounted) setState(() => _back = null);
+        if (back.isCompleted) throw const _TakenBack();
+      }
       if (files.files.any((x) => x.state != UploadState.ready)) {
         throw const FemmeError(
           'Files',
@@ -270,9 +279,13 @@ class _NowTabState extends State<NowTab> {
       }
       final sent = [...files.files];
       files.clear();
-      _host.currentState?.close();
+      if (mounted) PhotoHost.maybeOf(context)?.close();
       // The outbox holds it from here: it shows in the chat and goes out when the link allows.
       sendWithFiles(f.store, f.link, sid, text, sent: sent).ignore();
+      // it waited, and he went on to something else: that stays in front
+      if (isWaiting && !(mounted && TickerMode.valuesOf(context).enabled)) {
+        return;
+      }
       _focus.unfocus();
       if (mounted) {
         nav.push(
@@ -281,6 +294,8 @@ class _NowTabState extends State<NowTab> {
           ),
         );
       }
+    } on _TakenBack {
+      rethrow; // the words and the files stay in the box
     } catch (e) {
       if (mounted) await showProblem(context, 'Not sent', e);
       rethrow;
@@ -305,7 +320,7 @@ class _NowTabState extends State<NowTab> {
       context,
       _files!,
       from: pick,
-      tray: _host.currentState,
+      tray: PhotoHost.maybeOf(context),
     );
     if (mounted && notes.isNotEmpty) toast(context, notes.join('\n'));
   }
@@ -521,12 +536,7 @@ class _NowTabState extends State<NowTab> {
   }
 
   @override
-  Widget build(BuildContext context) => PhotoHost(
-    key: _host,
-    child: Builder(builder: _page),
-  );
-
-  Widget _page(BuildContext context) {
+  Widget build(BuildContext context) {
     final f = Femme.of(context);
     final store = f.store;
     final link = f.link.state.value;
@@ -699,6 +709,7 @@ class _NowTabState extends State<NowTab> {
                     open: widget.boxOpen,
                     onSend: (text) => _send(text, who),
                     onPlus: _plus,
+                    onTakeBack: _back?.complete,
                     above: _files!.files.isEmpty ? null : FileChips(_files!),
                     chips: [
                       // who gets the words, and with which model: one chip; a tap changes who
@@ -736,4 +747,9 @@ class _NowTabState extends State<NowTab> {
       ),
     );
   }
+}
+
+/// The message was taken back while it waited for its files.
+class _TakenBack implements Exception {
+  const _TakenBack();
 }

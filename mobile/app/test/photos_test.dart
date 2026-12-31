@@ -4,6 +4,7 @@ import 'package:femme_mobile/net/rpc.dart';
 import 'package:femme_mobile/state/chat.dart';
 import 'package:femme_mobile/state/prefs.dart';
 import 'package:femme_mobile/ui/app.dart';
+import 'package:femme_mobile/ui/chat.dart';
 import 'package:femme_mobile/ui/chat/attachments.dart';
 import 'package:femme_mobile/ui/femme.dart';
 import 'package:femme_mobile/ui/photos/host.dart';
@@ -211,7 +212,14 @@ void main() {
   testWidgets('given only some, it says so and can be given more', (t) async {
     await show(t, from: FakeShelf(answer: PhotoAccess.some, count: 2));
     await photos(t);
-    expect(find.textContaining('only the photos you chose'), findsOne);
+    // the line and its link stand over the photos, beside the X and clear of the buttons
+    final line = t.getRect(find.textContaining('only the photos you chose'));
+    final more = t.getRect(find.byKey(const ValueKey('photos-choose')));
+    expect(
+      line.left,
+      greaterThan(t.getRect(find.byKey(const ValueKey('photos-close'))).right),
+    );
+    expect(more.bottom, lessThan(t.getRect(photo(0)).top + 1));
     expect(photo(4), findsNothing);
     await t.tap(find.byKey(const ValueKey('photos-choose')));
     await settle(t);
@@ -326,6 +334,136 @@ void main() {
     await end(t);
   });
 
+  /// A photo from iCloud is picked and the message with [words] sent before it is here.
+  Future<void> sendHeld(WidgetTester t, String words) async {
+    shelf.isHeld = true;
+    await photos(t);
+    await t.tap(photo(2));
+    await t.pump();
+    await t.enterText(find.byType(CupertinoTextField).last, words);
+    await t.pump();
+    await t.tap(find.bySemanticsLabel('send'));
+    await t.pump();
+    expect(find.byKey(const ValueKey('sending')), findsOne);
+  }
+
+  void arrive() =>
+      shelf.held['p2']!.complete(('IMG_2.HEIC', Uint8List.fromList([1])));
+
+  /// The messages on their way: chat and words.
+  List<(String, String)> out() => [
+    for (final o in m.store.outbox) (o.sid, o.text),
+  ];
+
+  testWidgets('a second tap on the turning Send takes it back', (t) async {
+    await show(t);
+    await sendHeld(t, 'look at this');
+    await t.tap(find.byKey(const ValueKey('sending')));
+    await t.pump();
+    expect(find.byKey(const ValueKey('sending')), findsNothing);
+    arrive();
+    await settle(t);
+    await settle(t);
+    // up, but not sent: words and photo stay in the box
+    expect(out(), isEmpty);
+    expect(find.text('look at this'), findsOne);
+    expect(find.text('IMG_2.HEIC'), findsOne);
+    await t.tap(find.bySemanticsLabel('send'));
+    await settle(t);
+    expect(out().single.$2, 'look at this');
+    await end(t);
+  });
+
+  testWidgets('left meanwhile, it still goes into its own chat', (t) async {
+    await show(t);
+    final sid = t.widget<ChatScreen>(find.byType(ChatScreen)).sid;
+    await sendHeld(t, 'look at this');
+    Navigator.of(t.element(find.byType(ChatScreen))).pop();
+    await settle(t);
+    expect(find.byType(ChatScreen), findsNothing);
+    expect(out(), isEmpty);
+    // another chat is open when the photo arrives
+    await t.tap(find.byKey(const ValueKey('home-menu')));
+    await settle(t);
+    await t.tap(find.byKey(const ValueKey('menu-femme')));
+    await settle(t);
+    expect(t.widget<ChatScreen>(find.byType(ChatScreen)).sid, isNot(sid));
+    arrive();
+    await settle(t);
+    expect(out(), [(sid, 'look at this')]);
+    expect(find.text('look at this'), findsNothing);
+    expect(find.text('IMG_2.HEIC'), findsNothing);
+    // back in its chat it is sent, and the box is empty
+    Navigator.of(t.element(find.byType(ChatScreen))).pop();
+    await settle(t);
+    await t.tap(find.byKey(const ValueKey('home-menu')));
+    await settle(t);
+    await t.tap(find.byKey(const ValueKey('menu-desk')));
+    await settle(t);
+    expect(find.byKey(const ValueKey('sending')), findsNothing);
+    expect(
+      t
+          .widget<CupertinoTextField>(find.byType(CupertinoTextField).last)
+          .controller!
+          .text,
+      isEmpty,
+    );
+    await end(t);
+  });
+
+  testWidgets('left and opened again it still waits, or says what failed', (
+    t,
+  ) async {
+    await show(t);
+    Future<void> again() async {
+      Navigator.of(t.element(find.byType(ChatScreen))).pop();
+      await settle(t);
+      await t.tap(find.byKey(const ValueKey('home-menu')));
+      await settle(t);
+      await t.tap(find.byKey(const ValueKey('menu-desk')));
+      await settle(t);
+    }
+
+    await sendHeld(t, 'look at this');
+    await again();
+    expect(find.byKey(const ValueKey('sending')), findsOne);
+    expect(find.text('look at this'), findsOne);
+    Navigator.of(t.element(find.byType(ChatScreen))).pop();
+    await settle(t);
+    shelf.held['p2']!.completeError(const FemmeError('Photos', 'no network'));
+    await settle(t);
+    expect(out(), isEmpty);
+    await t.tap(find.byKey(const ValueKey('home-menu')));
+    await settle(t);
+    await t.tap(find.byKey(const ValueKey('menu-desk')));
+    await settle(t);
+    expect(find.byKey(const ValueKey('sending')), findsNothing);
+    expect(find.text('look at this'), findsOne);
+    expect(find.text('no network · retry'), findsOne);
+    await end(t);
+  });
+
+  testWidgets('on the home a waiting message can be taken back too', (t) async {
+    await show(t, chat: false);
+    shelf.isHeld = true;
+    await photos(t);
+    await t.tap(photo(2));
+    await t.pump();
+    await t.enterText(find.byType(CupertinoTextField).last, 'and this');
+    await t.pump();
+    await t.tap(find.byKey(const ValueKey('ask-send')));
+    await t.pump();
+    await t.tap(find.byKey(const ValueKey('sending')));
+    await settle(t);
+    arrive();
+    await settle(t);
+    expect(out(), isEmpty);
+    expect(find.text('and this'), findsOne);
+    expect(find.text('IMG_2.HEIC'), findsOne);
+    expect(find.byKey(const ValueKey('ask-send')), findsOne);
+    await end(t);
+  });
+
   testWidgets('one that does not come says so and can be tried again', (
     t,
   ) async {
@@ -363,6 +501,11 @@ void main() {
     await show(t, chat: false);
     await photos(t);
     expect(tray, findsOne);
+    // it covers the places at the foot, as the keyboard does
+    expect(t.getRect(tray).bottom, 852 - 8);
+    for (final k in ['photos-camera', 'photos-library']) {
+      expect(find.byKey(ValueKey(k)).hitTestable(), findsOne);
+    }
     await t.tap(photo(1));
     await t.pump();
     expect(find.text('IMG_1.HEIC'), findsOne);
