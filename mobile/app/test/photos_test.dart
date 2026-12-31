@@ -327,6 +327,56 @@ void main() {
     await end(t);
   });
 
+  testWidgets(
+    'with the keyboard up, + and Photos: the box does not move at all',
+    (t) async {
+      await show(t);
+      final field = find.byType(CupertinoTextField).last;
+      bool isWriting() => t
+          .state<EditableTextState>(
+            find.descendant(of: field, matching: find.byType(EditableText)),
+          )
+          .widget
+          .focusNode
+          .hasFocus;
+      var high = 0.0;
+      final seen = <double>{};
+      Future<void> pass(int ms) async {
+        for (var i = 0; i < ms; i += 25) {
+          high = (high + (isWriting() ? 34 : -34)).clamp(0, 336);
+          t.view.viewInsets = FakeViewPadding(bottom: high);
+          await t.pump(const Duration(milliseconds: 25));
+          // the `+` stands in the lowest row of the box, in focus or not
+          final plus = find.byIcon(CupertinoIcons.add).last;
+          seen.add(t.getRect(plus).bottom.roundToDouble());
+        }
+      }
+
+      await t.tap(field);
+      await pass(500);
+      seen.clear();
+      await t.tap(find.byIcon(CupertinoIcons.add).last);
+      await pass(400);
+      expect(high, 336, reason: 'the keyboard stays under the menu');
+      await t.tap(find.text('Photos'));
+      await pass(1200);
+      expect(high, 0);
+      expect(t.getRect(tray).top, closeTo(852 - 336, 1));
+      expect(seen, hasLength(1), reason: 'where its lowest row stood: $seen');
+      // and a menu closed again leaves him writing
+      await t.tap(field);
+      await pass(1200);
+      await t.tap(find.byIcon(CupertinoIcons.add).last);
+      await pass(300);
+      await t.tapAt(const Offset(200, 80));
+      await pass(300);
+      expect(find.text('Photos'), findsNothing);
+      expect(isWriting(), isTrue);
+      expect(high, 336);
+      await end(t);
+    },
+  );
+
   for (final wait in [50, 300, 450, 700]) {
     testWidgets('Photos, the box and Photos again, $wait ms apart: the tray is '
         'there, the words and the cursor too', (t) async {

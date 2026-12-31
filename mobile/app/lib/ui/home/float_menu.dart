@@ -52,6 +52,9 @@ Future<T?> showFloatMenu<T>(
   return showGeneralDialog<T>(
     context: anchor,
     useRootNavigator: true,
+    // The message box keeps the focus, so the keyboard stays: it went down when the menu came,
+    // started up again when it closed, and the box with it.
+    requestFocus: false,
     barrierDismissible: true,
     barrierLabel: 'Close',
     barrierColor: const Color(0x0A000000),
