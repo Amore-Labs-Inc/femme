@@ -22,7 +22,9 @@ back without a second copy (the box remembers it for 24 hours, also over a resta
 - Words up to 32 KiB.
 - The box takes no piece when it would have less than 20 GiB of disk free afterwards, counting
   what every open share has announced and not yet sent.
-- A phone has at most 4 shares open (begun, not delivered); a fifth gets 429.
+- A phone has at most 4 shares open (begun, not delivered); a fifth takes the place of the oldest
+  untouched for an hour (whose pieces are then sent anew if it comes again), else gets 429. Words
+  alone take no place. A share to a closed chat leaves nothing.
 - Four pieces at a time on the box; a fifth gets 429 and is sent again.
 - A piece whose body stops for 2 minutes is dropped (and sent again).
 - A share whose pieces stop coming is cleared after 3 days.

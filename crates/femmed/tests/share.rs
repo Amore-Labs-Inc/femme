@@ -548,6 +548,7 @@ async fn a_chat_closed_half_way_leaves_nothing() {
     r.d.close_session(sid).await.expect("closes");
     assert_eq!(r.piece(Some(TOKEN), &p[1].0, &p[1].1).await.0, 403);
     assert!(uploads(&r, sid).is_empty());
+    assert!(tmp_empty(&r), "its first piece is gone too");
 }
 
 #[tokio::test]
@@ -560,6 +561,27 @@ async fn a_device_has_at_most_four_shares_open() {
     }
     let p = share(sid, Id::new(), "", &[("a.bin", b"abcdefgh")], 4);
     assert_eq!(r.piece(Some(TOKEN), &p[0].0, &p[0].1).await.0, 429);
+    // words alone take no place
+    let words = share(sid, Id::new(), "just words", &[], 4);
+    assert_eq!(r.piece(Some(TOKEN), &words[0].0, &words[0].1).await.0, 200);
+    // one untouched for over an hour gives its place up
+    let dirs: Vec<_> = std::fs::read_dir(r.state("share-tmp"))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert_eq!(dirs.len(), 4);
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
+    std::fs::File::open(dirs[0].path())
+        .unwrap()
+        .set_modified(long_ago)
+        .unwrap();
+    assert_eq!(
+        r.piece(Some(TOKEN), &p[0].0, &p[0].1).await.0,
+        200,
+        "the fifth is taken"
+    );
+    assert!(!dirs[0].path().exists(), "the oldest went");
+    assert_eq!(std::fs::read_dir(r.state("share-tmp")).unwrap().count(), 4);
 }
 
 /// The chat's holder is gone (a crash): the hand-over fails each time, and every try hands over

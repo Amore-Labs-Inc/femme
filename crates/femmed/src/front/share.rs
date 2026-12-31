@@ -83,6 +83,8 @@ pub const TEXT_MAX: usize = 32 << 10;
 const JSON_MAX: u32 = 64 << 10;
 /// Shares one device may have open (begun, not delivered) at once.
 pub const OPEN_MAX: usize = 4;
+/// An open share untouched this long gives up its place to a new one at [`OPEN_MAX`].
+const IDLE_SHARE: Duration = Duration::from_secs(3600);
 /// Pieces received at the same time, the whole box.
 const AT_ONCE: usize = 4;
 /// Free disk that must stay after a piece, or a share put together, is written.
@@ -324,6 +326,24 @@ fn open_of(root: &Path, device: DeviceId) -> usize {
         .count()
 }
 
+/// The device's open share untouched the longest, if that is longer than [`IDLE_SHARE`].
+fn oldest_idle(root: &Path, device: DeviceId) -> Option<PathBuf> {
+    let prefix = format!("{device}-");
+    let now = SystemTime::now();
+    std::fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .filter_map(|e| {
+            let age = now
+                .duration_since(e.metadata().ok()?.modified().ok()?)
+                .ok()?;
+            (age > IDLE_SHARE).then_some((age, e.path()))
+        })
+        .max_by_key(|(age, _)| *age)
+        .map(|(_, p)| p)
+}
+
 /// Bytes the open shares have announced and not yet written, all of them.
 fn owed(root: &Path) -> u64 {
     let mut owed = 0u64;
@@ -563,23 +583,26 @@ pub async fn receive(
     // The chat: one of this box's, open, with an agent to take a message.
     let session = match d.session(m.sid) {
         Ok(s) if s.closed.is_none() && s.agent != Agent::Shell => s,
+        // A share to a chat that takes nothing will never be delivered: what it has here goes.
         Ok(_) => {
+            forget(&root.join(format!("{device}-{id}")));
             return refuse(
                 &mut body,
                 length,
                 StatusCode::FORBIDDEN,
                 "that chat takes no messages",
             )
-            .await
+            .await;
         }
         Err(_) => {
+            forget(&root.join(format!("{device}-{id}")));
             return refuse(
                 &mut body,
                 length,
                 StatusCode::FORBIDDEN,
                 "not a chat you can write to",
             )
-            .await
+            .await;
         }
     };
     let pane = PaneRef {
@@ -607,14 +630,24 @@ pub async fn receive(
             }
             Some(_) => {}
             None => {
-                if !dir.exists() && open_of(&root, device) >= OPEN_MAX {
-                    return refuse(
-                        &mut body,
-                        length,
-                        StatusCode::TOO_MANY_REQUESTS,
-                        "too many shares open, wait for one",
-                    )
-                    .await;
+                // Words alone take no place. At the limit the device's oldest share untouched for
+                // IDLE_SHARE gives its place up; if it comes again, its pieces are sent anew.
+                if m.pieces > 0 && !dir.exists() && open_of(&root, device) >= OPEN_MAX {
+                    match oldest_idle(&root, device) {
+                        Some(old) => {
+                            forget(&old);
+                            tracing::info!("share: an untouched share gave up its place");
+                        }
+                        None => {
+                            return refuse(
+                                &mut body,
+                                length,
+                                StatusCode::TOO_MANY_REQUESTS,
+                                "too many shares open, wait for one",
+                            )
+                            .await;
+                        }
+                    }
                 }
                 let made = std::fs::DirBuilder::new()
                     .recursive(true)
