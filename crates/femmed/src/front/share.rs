@@ -93,7 +93,7 @@ const IDLE_SHARE: Duration = Duration::from_secs(3600);
 pub const AT_ONCE_MB: u32 = 64;
 /// Refused pieces read through at once (so the phone hears the answer, not a broken line); above
 /// that a refusal is answered at once without reading.
-const DRAINING: usize = 4;
+const DRAINING: usize = 64;
 /// Free disk that must stay after a piece, or a share put together, is written.
 const KEEP_FREE: u64 = 20 << 30;
 /// How long a piece's body may pause before it is dropped.

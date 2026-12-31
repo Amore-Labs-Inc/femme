@@ -29,7 +29,7 @@ restart, so a share the phone resends days later is not delivered again).
 - The whole box receives 64 MiB at once: a piece costs its Content-Length rounded up to whole MiB
   (at least 1) and gives its place back once it is on the disk. A piece over that gets 429 and is
   sent again later (not counted as a try). The phone hands over at most 32 MB at once, so a share
-  of photos goes in one go. Refused pieces are read through, four at a time, so the phone hears
+  of photos goes in one go. Refused pieces are read through, 64 at a time, so the phone hears
   the answer; above that a refusal is answered at once.
 - A piece whose body stops for 2 minutes is dropped (and sent again).
 - A share whose pieces stop coming is cleared after 3 days.
