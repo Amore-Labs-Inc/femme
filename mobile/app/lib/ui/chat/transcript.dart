@@ -68,7 +68,11 @@ class _TranscriptViewState extends State<TranscriptView> {
   bool get _isAtFoot =>
       !_scroll.hasClients || _scroll.position.pixels <= footReach;
 
+  /// The scrolling has touched the end since [_toEnd] began.
+  bool _wasAtEnd = false;
+
   void _onScroll() {
+    if (_scroll.position.pixels <= 0) _wasAtEnd = true;
     _checkAway();
     if (_scroll.position.extentAfter < 400) _loadOlder();
   }
@@ -114,12 +118,21 @@ class _TranscriptViewState extends State<TranscriptView> {
     }
   }
 
-  void _toEnd() {
-    _scroll.animateTo(
-      0,
-      duration: const Duration(milliseconds: 200),
-      curve: motion,
-    );
+  /// To the newest words. Rows below that were only guessed are measured on the way, and may be
+  /// higher (an answer that grew there): then it goes on, until it is there or he takes over.
+  Future<void> _toEnd() async {
+    for (var n = 0; n < 8 && mounted && _scroll.hasClients; n++) {
+      if (_scroll.position.pixels <= 0) return;
+      _wasAtEnd = false;
+      await _scroll.animateTo(
+        0,
+        duration: const Duration(milliseconds: 200),
+        curve: motion,
+      );
+      // a finger on the text stops it
+      if (!mounted || !_wasAtEnd) return;
+      await WidgetsBinding.instance.endOfFrame;
+    }
   }
 
   /// Scrolls to the row [key] (a read mark's message): straight there when it is built, else

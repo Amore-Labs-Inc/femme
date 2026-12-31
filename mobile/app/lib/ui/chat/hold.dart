@@ -72,6 +72,8 @@ class _RenderHeld extends RenderSliverList {
   /// Before the list lays itself out: it does so upwards from its lowest row, so that one is put
   /// where the held row stays in its place. Returns how far the view has to move first.
   double _anchor() {
+    // he has come to the foot since: nothing is held there
+    if (constraints.scrollOffset <= footReach) _held = [];
     for (final (row, edge) in _held) {
       if (row.parent != this) continue;
       final data = row.parentData! as SliverMultiBoxAdaptorParentData;

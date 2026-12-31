@@ -213,6 +213,113 @@ void main() {
     await end(t);
   });
 
+  testWidgets('older messages come above while an answer grows below', (
+    t,
+  ) async {
+    final o = await chat(t);
+    position(t).jumpTo(900);
+    await o.settle();
+    final (words, y) = read(t);
+    for (var i = 0; i < 12; i++) {
+      write(o, i);
+      talk(o, from: -10 - 10 * i, n: 10, rev: 910 + i);
+      await t.pump();
+      expect(t.getRect(words).top, closeTo(y, .5), reason: 'round $i');
+    }
+    await end(t);
+  });
+
+  testWidgets('the arrow goes to the foot also while the answer grows', (
+    t,
+  ) async {
+    final o = await chat(t);
+    position(t).jumpTo(1500);
+    await o.settle();
+    await t.tap(find.text('↓'));
+    for (var i = 0; i < 30; i++) {
+      write(o, i);
+      await t.pump(const Duration(milliseconds: 16));
+    }
+    await o.settle();
+    expect(position(t).pixels, 0);
+    expect(find.text('↓'), findsNothing);
+    // and it goes along with the text again
+    final words = find.textContaining('and so the answer', findRichText: true);
+    final low = t.getRect(words.last).bottom;
+    write(o, 30);
+    await t.pump();
+    expect(t.getRect(words.last).bottom, closeTo(low, .5));
+    await end(t);
+  });
+
+  testWidgets('a finger stops the way to the foot', (t) async {
+    final o = await chat(t);
+    position(t).jumpTo(1500);
+    await o.settle();
+    await t.tap(find.text('↓'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 40));
+    final finger = await t.startGesture(t.getCenter(find.byType(HeldList)));
+    await t.pump();
+    final at = position(t).pixels;
+    expect(at, greaterThan(200));
+    await t.pump(const Duration(milliseconds: 600));
+    await finger.up();
+    await o.settle();
+    expect(position(t).pixels, closeTo(at, 1));
+    await end(t);
+  });
+
+  testWidgets('a row over the view changes its height: what he reads stays', (
+    t,
+  ) async {
+    final o = await chat(t);
+    position(t).jumpTo(700);
+    await o.settle();
+    final (words, y) = read(t);
+    final first = int.parse(
+      RegExp(r'message (\d+) ')
+          .firstMatch(t.widget<RichText>(words).text.toPlainText())!
+          .group(1)!,
+    );
+    // the ones over it, one after the other, as a fold or a picture does
+    for (var k = 1; k <= 4; k++) {
+      talk(o, from: first - k, n: 1, rev: 930 + k);
+      o.m.store.apply(
+        S2C.fromJson(
+          jsonDecode(
+            jsonEncode(
+              changes(
+                {'Session': o.chat},
+                940 + k,
+                [
+                  {
+                    'Item': itemJson(
+                      sidV: o.chat,
+                      id: 'm${first - k}',
+                      seq: 600 + first - k,
+                      rev: 940 + k,
+                      status: 'Completed',
+                      body: jsonEncode({'text': 'message longer ${lines * 9}'}),
+                    ),
+                  },
+                ],
+              ),
+            ),
+          ) as Object,
+        ),
+      );
+      write(o, k - 1);
+      await t.pump();
+      expect(
+        t.getRect(words).top,
+        closeTo(y, .5),
+        reason: 'the ${k}th over it',
+      );
+    }
+    await end(t);
+  });
+
   testWidgets('under the finger the text goes with the finger only', (t) async {
     final o = await chat(t);
     position(t).jumpTo(200);
