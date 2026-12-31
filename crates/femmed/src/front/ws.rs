@@ -29,7 +29,7 @@ use super::{serve_conn, WsGate};
 const MAX_MESSAGE: usize = femme_proto::rpc::MAX_BLOB_PUT * 4 + (8 << 20);
 
 /// The device a request speaks for, by its token.
-fn device(
+pub(super) fn device(
     gate: &WsGate,
     headers: &HeaderMap,
     query: &HashMap<String, String>,

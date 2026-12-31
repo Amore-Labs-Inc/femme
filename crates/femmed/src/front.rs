@@ -26,6 +26,7 @@ mod fs;
 mod panes;
 mod prs;
 mod req;
+pub mod share;
 mod term;
 pub(crate) mod ws;
 

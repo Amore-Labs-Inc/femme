@@ -99,10 +99,16 @@ pub fn router(core: Arc<dyn Core>) -> Router {
 pub fn router_with(core: Arc<dyn Core>, gate: Option<Arc<crate::front::WsGate>>) -> Router {
     let router = build(core, true).0;
     match gate {
-        Some(gate) => router.route(
-            "/femme/ws",
-            axum::routing::get(crate::front::ws::upgrade).with_state(gate),
-        ),
+        Some(gate) => router
+            .route(
+                crate::front::share::PATH,
+                axum::routing::post(crate::front::share::receive)
+                    .with_state(crate::front::share::Shares::new(gate.clone())),
+            )
+            .route(
+                "/femme/ws",
+                axum::routing::get(crate::front::ws::upgrade).with_state(gate),
+            ),
         None => router,
     }
 }
