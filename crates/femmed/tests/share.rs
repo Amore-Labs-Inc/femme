@@ -648,3 +648,30 @@ async fn a_delivered_id_is_kept_30_days() {
     r.d.store.retain(now + 31 * DAY).unwrap();
     assert_eq!(r.d.store.read(rows).unwrap(), 0, "gone after 31 days");
 }
+
+/// Sixteen small pieces at the same time all fit the box's 64 places, and the share arrives once.
+#[tokio::test]
+async fn sixteen_small_pieces_at_once_all_pass() {
+    let r = rig().await;
+    let sid = r.chat().await;
+    let p = share(sid, Id::new(), "", &[("a.bin", b"0123456789abcdef")], 1);
+    assert_eq!(p.len(), 16);
+    let answers =
+        futures::future::join_all(p.iter().map(|(m, b)| r.piece(Some(TOKEN), m, b))).await;
+    assert!(answers.iter().all(|(code, _)| *code == 200), "{answers:?}");
+    assert_eq!(
+        answers
+            .iter()
+            .filter(|(_, out)| out["done"] == json!(true) && out["dup"] == json!(false))
+            .count(),
+        1,
+        "handed over once"
+    );
+    for _ in 0..100 {
+        if messages(&r, sid) == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(messages(&r, sid), 1);
+}
