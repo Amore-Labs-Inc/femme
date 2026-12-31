@@ -612,3 +612,39 @@ async fn a_chat_without_a_head_gets_one_copy_however_often_it_is_tried() {
     );
     assert_eq!(messages(&r, sid), 0);
 }
+
+/// A delivered share's id outlives the daily retention's 24 hours: a resend 25 days later is
+/// answered as done and not delivered again; after 30 days the id is forgotten.
+#[tokio::test]
+async fn a_delivered_id_is_kept_30_days() {
+    let r = rig().await;
+    let sid = r.chat().await;
+    let p = share(sid, Id::new(), "keep me", &[("a.txt", b"a")], 64);
+    let (_, out) = r.send(&p).await;
+    assert_eq!((&out["done"], &out["dup"]), (&json!(true), &json!(false)));
+    for _ in 0..100 {
+        if messages(&r, sid) == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(messages(&r, sid), 1, "delivered once");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    const DAY: i64 = 86_400_000;
+    let rows = |c: &rusqlite::Connection| {
+        Ok(c.query_row("SELECT COUNT(*) FROM ops", [], |r| r.get::<_, i64>(0))?)
+    };
+
+    r.d.store.retain(now + 25 * DAY).unwrap();
+    assert_eq!(r.d.store.read(rows).unwrap(), 1, "kept after 25 days");
+    let (code, out) = r.piece(Some(TOKEN), &p[0].0, &p[0].1).await;
+    assert_eq!(code, 200, "{out}");
+    assert_eq!((&out["done"], &out["dup"]), (&json!(true), &json!(true)));
+    assert_eq!(messages(&r, sid), 1, "not delivered twice");
+
+    r.d.store.retain(now + 31 * DAY).unwrap();
+    assert_eq!(r.d.store.read(rows).unwrap(), 0, "gone after 31 days");
+}

@@ -31,11 +31,12 @@
 //! as a message from the app does. That runs to its end even when the phone's connection breaks.
 //!
 //! Answers (JSON): `200 {"ok":true,"id":..,"done":false,"have":n}` for a piece kept, `"done":true`
-//! once the chat has the message (also to any piece of a share delivered before, for 24 h and over
-//! a restart: the `ops` table the app's requests use); 400 a bad piece or one that does not fit the
-//! share's first, 401 no or a revoked token, 403 not a chat that takes messages, 413 over a limit,
-//! 429 too many pieces at once, 500 the box could not write, 503 the chat is busy (send the piece
-//! again), 507 the box's disk is short. An unfinished share is cleared after [`STALE`].
+//! once the chat has the message (also to any piece of a share delivered before, for 30 days and
+//! over a restart: the `ops` table the app's requests use, see `KEEP_ID_MS`); 400 a bad piece or
+//! one that does not fit the share's first, 401 no or a revoked token, 403 not a chat that takes
+//! messages, 413 over a limit, 429 too many pieces at once, 500 the box could not write, 503 the
+//! chat is busy (send the piece again), 507 the box's disk is short. An unfinished share is cleared
+//! after [`STALE`].
 //!
 //! No token, text or file name goes to a log: only the id, the piece's number and the sizes.
 //! Every enrolled device is the owner's (`femmed pair`), so it may write to any of the owner's
@@ -97,6 +98,17 @@ pub const STALE: Duration = Duration::from_secs(3 * 24 * 3600);
 const SWEEP_EVERY: Duration = Duration::from_secs(3600);
 /// What a delivered id is bound to in the `ops` table after its digest.
 const DONE: &[u8] = b"shared";
+/// How long the box keeps a delivered share's id, so a resend answers "done" and is not delivered
+/// again: the phone keeps a failed share 7 days and may resend one whose answer it lost after a
+/// day. The `ops` table has no expiry of its own: the daily retention deletes rows whose `ts` is
+/// older than a day (`femme_store::Caps::ops_ttl_ms`), and nothing else reads `ts`. So the row is
+/// written with a `ts` this much minus a day in the future, which retention reaches 30 days after
+/// delivery. `op_record` is `INSERT OR IGNORE`, so no later write moves it.
+const KEEP_ID_MS: i64 = 30 * 86_400_000;
+/// The future `ts` a delivered share's row gets: see [`KEEP_ID_MS`].
+fn kept_ts(now: i64) -> i64 {
+    now.saturating_add(KEEP_ID_MS - femme_store::Caps::default().ops_ttl_ms)
+}
 /// The share's digest, in its folder: what its first piece said.
 const META: &str = "meta";
 /// A piece being written ends in this until it is whole.
@@ -928,7 +940,7 @@ impl Finish {
         let row = [&self.bound[..], DONE].concat();
         if let Err(e) = d
             .store
-            .write(|tx| tx.op_record(self.device, id, &row, now_ms()))
+            .write(|tx| tx.op_record(self.device, id, &row, kept_ts(now_ms())))
         {
             tracing::warn!(%e, "share: delivered but not recorded");
         }

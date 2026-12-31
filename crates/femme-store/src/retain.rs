@@ -10,7 +10,8 @@
 //! 3. tombstones older than 14 days. This is what makes old cursors untrustworthy: the largest
 //!    rev among the tombstones just purged becomes `meta.tomb_horizon`, and
 //!    [`changes_since`](crate::sync::changes_since) answers `reset` to any cursor below it;
-//! 4. request-dedup rows ([`ops`](crate::Tx::op_record)) older than 24 hours;
+//! 4. request-dedup rows ([`ops`](crate::Tx::op_record)) older than 24 hours by their `ts` (a
+//!    delivered phone share writes its row with a `ts` 29 days ahead, so it stays 30 days);
 //! 5. expired web sessions;
 //! 6. the oldest blobs while the stored blob bytes exceed the cap (none by default; the items keep their preview
 //!    and lose the full text; reading such a blob answers `None`; the items' revs do not change,
