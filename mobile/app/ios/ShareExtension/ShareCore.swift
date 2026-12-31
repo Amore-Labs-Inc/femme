@@ -649,8 +649,12 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
     private func heldElsewhere() {
         lock.lock()
         closed = true
-        let tell = deadTold ? nil : dead
+        let first = !deadTold
+        let tell = first ? dead : nil
         deadTold = true
+        // iOS may have ended only the tasks: end this session too (letting the rest finish, not
+        // cancelling), so the next uploader is the only session of that identifier here
+        if first { session.finishTasksAndInvalidate() }
         lock.unlock()
         NSLog("femme share: a share's session is held elsewhere, looking again later")
         tell?()
@@ -670,9 +674,6 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         guard writes else {
             // the sheet's process: remembers what the box has and puts up the next, writes nothing
             guard code == 200, ok else {
-                // cut, busy or the box's own trouble: the same piece again in 30 s, so it is in
-                // flight when the sheet is gone and the app hears its answer (401, 403, 413:
-                // the app finds out at its next look)
                 // refused (not paired, chat closed, too big, box too old): put nothing more up and
                 // let go of the session, so the app can ask and hear the reason itself
                 if [401, 403, 404, 413, 415].contains(code) {
@@ -682,8 +683,9 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
                     pump()
                     return
                 }
-                // through pump, so the window and 'narrow' hold for it too; after a cut one at a
-                // time here as well
+                // cut, busy or the box's own trouble: the same piece again in 30 s, through pump,
+                // so the window and 'narrow' hold for it too (after a cut one at a time here as
+                // well) and it is in flight when the sheet is gone and the app hears its answer
                 if [0, 408, 502].contains(code) {
                     lock.lock()
                     narrowHere = true
