@@ -317,7 +317,7 @@ class _Grip extends StatelessWidget {
     width: 44,
     height: 5,
     decoration: BoxDecoration(
-      color: const Color(0xF2FFFFFF),
+      color: FemmeColors.paper,
       borderRadius: BorderRadius.circular(3),
       boxShadow: const [BoxShadow(color: Color(0x66000000), blurRadius: 4)],
     ),
@@ -549,7 +549,7 @@ class _Length extends StatelessWidget {
   @override
   Widget build(BuildContext context) => DecoratedBox(
     decoration: BoxDecoration(
-      color: const Color(0xB3000000),
+      color: FemmeColors.night.withValues(alpha: 0.7),
       borderRadius: BorderRadius.circular(6),
     ),
     child: Padding(
@@ -557,7 +557,7 @@ class _Length extends StatelessWidget {
       child: Text(
         text,
         textScaler: TextScaler.noScaling,
-        style: const TextStyle(fontSize: 12, color: Color(0xFFFFFFFF)),
+        style: const TextStyle(fontSize: 12, color: FemmeColors.paper),
       ),
     ),
   );

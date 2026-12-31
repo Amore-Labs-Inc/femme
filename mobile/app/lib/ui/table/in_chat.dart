@@ -8,6 +8,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/gestures.dart';
 
 import '../chat/look.dart';
+import '../theme.dart';
 import 'data.dart';
 import 'page.dart';
 
@@ -250,7 +251,9 @@ class _Faded extends StatelessWidget {
         final after = isKnown
             ? (p.maxScrollExtent - p.pixels).clamp(0.0, _wide) / _wide
             : 1.0;
-        Color seen(double hidden) => Color.fromRGBO(0, 0, 0, 1 - hidden);
+        // only how much of it is seen counts, not the colour
+        Color seen(double hidden) =>
+            FemmeColors.ink.withValues(alpha: 1 - hidden);
         final at = r.width == 0 ? 0.0 : (_wide / r.width).clamp(0.0, 0.5);
         return LinearGradient(
           colors: [seen(before), seen(0), seen(0), seen(after)],
