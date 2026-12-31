@@ -188,6 +188,9 @@ class QuietLink extends Link {
   /// What was asked, in order.
   final sent = <Object>[];
 
+  /// What it answers after all, by the name of the request.
+  final answers = <String, Resp>{};
+
   @override
   bool get isOnline => state.value.online;
 
@@ -200,7 +203,8 @@ class QuietLink extends Link {
     bool track = true,
   }) {
     sent.add(req);
-    return Completer<Resp>().future;
+    final answer = answers[req is Map ? req.keys.first : req];
+    return answer == null ? Completer<Resp>().future : Future.value(answer);
   }
 }
 

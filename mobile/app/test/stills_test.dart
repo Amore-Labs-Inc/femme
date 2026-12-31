@@ -20,6 +20,8 @@ import 'package:femme_mobile/ui/femme.dart';
 import 'package:femme_mobile/ui/files/browser.dart';
 import 'package:femme_mobile/ui/notes/notes_page.dart';
 import 'package:femme_mobile/ui/pair.dart';
+import 'package:femme_mobile/ui/photos/host.dart';
+import 'package:femme_mobile/ui/photos/library.dart';
 import 'package:femme_mobile/ui/table/data.dart';
 import 'package:femme_mobile/ui/table/in_chat.dart';
 import 'package:femme_mobile/ui/table/page.dart';
@@ -33,6 +35,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'demo_fake.dart';
 import 'files_fake.dart';
 import 'notes_fake.dart';
+import 'photos_fake.dart';
 
 final _dir = Platform.environment['STILLS'];
 
@@ -288,6 +291,60 @@ void main() {
         }
       }
       await save(t, name);
+    });
+  }
+
+  for (final (name, picks, tall, some) in [
+    ('6p1-photos', <int>[], false, false),
+    ('6p2-photos-picked', [1, 3], false, false),
+    ('6p3-photos-tall', [1, 3, 11], true, false),
+    ('6p4-photos-some', <int>[], false, true),
+  ]) {
+    testWidgets(name, skip: skip, (t) async {
+      PhotoHostState.forget();
+      PhotoShelf.forTest = FakeShelf(
+        now: some ? PhotoAccess.some : PhotoAccess.all,
+        count: some ? 4 : 20000,
+      );
+      addTearDown(() => PhotoShelf.forTest = null);
+      final m = made(quiet: true, talk: true);
+      m.link.answers['BlobPut'] = Resp('BlobHash', List.filled(32, 7));
+      await show(t, m);
+      // the made-up pictures decode off the test's clock
+      await t.runAsync(() async {
+        for (var i = 0; i < 60; i++) {
+          await precacheImage(
+            MemoryImage(square(i)),
+            t.element(find.byType(Shell)),
+          );
+        }
+      });
+      Future<void> settle() async {
+        for (var i = 0; i < 6; i++) {
+          await t.pump(const Duration(milliseconds: 250));
+        }
+      }
+
+      await t.tap(find.byKey(const ValueKey('home-menu')));
+      await settle();
+      await t.tap(find.byKey(const ValueKey('menu-desk')));
+      await settle();
+      await t.tap(find.byIcon(CupertinoIcons.add).last);
+      await settle();
+      await t.tap(find.text('Photos'));
+      await settle();
+      for (final n in picks.take(2)) {
+        await t.tap(find.byKey(ValueKey('p$n')));
+        await settle();
+      }
+      if (tall) {
+        await t.drag(find.byKey(const ValueKey('p4')), const Offset(0, -420));
+        await settle();
+        await t.tap(find.byKey(ValueKey('p${picks.last}')));
+        await settle();
+      }
+      await save(t, name);
+      await t.pump(const Duration(seconds: 2));
     });
   }
 
