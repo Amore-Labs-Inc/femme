@@ -34,9 +34,9 @@
 //! once the chat has the message (also to any piece of a share delivered before, for 30 days and
 //! over a restart: the `ops` table the app's requests use, see `KEEP_ID_MS`); 400 a bad piece or
 //! one that does not fit the share's first, 401 no or a revoked token, 403 not a chat that takes
-//! messages, 413 over a limit, 429 too many pieces at once (over [`DEVICE_BYTES`] or
-//! [`DEVICE_PIECES`] from one phone), 500 the box could not write, 503 the chat is busy (send the
-//! piece again), 507 the box's disk is short. An unfinished share is cleared after [`STALE`].
+//! messages, 413 over a limit, 429 the box receives [`AT_ONCE_MB`] MiB at once already, 500 the
+//! box could not write, 503 the chat is busy (send the piece again), 507 the box's disk is short.
+//! An unfinished share is cleared after [`STALE`].
 //!
 //! No token, text or file name goes to a log: only the id, the piece's number and the sizes.
 //! Every enrolled device is the owner's (`femmed pair`), so it may write to any of the owner's
@@ -86,14 +86,14 @@ const JSON_MAX: u32 = 64 << 10;
 pub const OPEN_MAX: usize = 4;
 /// An open share untouched this long gives up its place to a new one at [`OPEN_MAX`].
 const IDLE_SHARE: Duration = Duration::from_secs(3600);
-/// Bytes of pieces one phone may have under way at once, and how many pieces: the phone hands
-/// over everything up to 64 MiB in one go (ten photos go at once, also with the app closed), so
-/// the box takes as much, with room for a piece sent again while its first try still counts.
-pub const DEVICE_BYTES: u64 = 80 << 20;
-/// Pieces one phone may have under way at once (it hands over at most as many).
-pub const DEVICE_PIECES: u32 = 40;
-/// The same for the whole box, whatever phones send.
-const BOX_BYTES: u64 = 256 << 20;
+/// Megabytes of pieces the whole box receives at once: a piece costs its Content-Length rounded
+/// up to whole MiB, at least 1, and gives its place back when it is on the disk. Over that: 429,
+/// sent again later (the phone hands over at most 32 MB at once, so a share of photos goes in one
+/// go).
+pub const AT_ONCE_MB: u32 = 64;
+/// Refused pieces read through at once (so the phone hears the answer, not a broken line); above
+/// that a refusal is answered at once without reading.
+const DRAINING: usize = 4;
 /// Free disk that must stay after a piece, or a share put together, is written.
 const KEEP_FREE: u64 = 20 << 30;
 /// How long a piece's body may pause before it is dropped.
@@ -123,53 +123,32 @@ const PART: &str = ".part";
 /// The lock of one share being received.
 type ShareLock = Arc<tokio::sync::Mutex<()>>;
 
-/// Bytes and pieces being received: per device, and the box's bytes in all.
-#[derive(Default)]
-struct Load {
-    all: u64,
-    by: HashMap<DeviceId, (u64, u32)>,
+/// What the box receives at once: [`AT_ONCE_MB`] places of a MiB, and [`DRAINING`] places for
+/// refused pieces read through.
+struct Budget {
+    places: Arc<tokio::sync::Semaphore>,
+    draining: Arc<tokio::sync::Semaphore>,
 }
 
-impl Load {
-    /// See [`Shares::take`].
-    fn take(shared: &Arc<Mutex<Load>>, device: DeviceId, bytes: u64) -> Option<Slot> {
-        let mut load = shared.lock().unwrap_or_else(PoisonError::into_inner);
-        let (b, n) = load.by.get(&device).copied().unwrap_or((0, 0));
-        // one piece always fits a device with nothing under way, however big
-        if n > 0 && (b + bytes > DEVICE_BYTES || n + 1 > DEVICE_PIECES) {
-            return None;
+impl Budget {
+    fn new() -> Budget {
+        Budget {
+            places: Arc::new(tokio::sync::Semaphore::new(AT_ONCE_MB as usize)),
+            draining: Arc::new(tokio::sync::Semaphore::new(DRAINING)),
         }
-        if load.all > 0 && load.all + bytes > BOX_BYTES {
-            return None;
-        }
-        load.all += bytes;
-        load.by.insert(device, (b + bytes, n + 1));
-        Some(Slot {
-            load: shared.clone(),
-            device,
-            bytes,
-        })
     }
-}
 
-/// One piece's place in [`Load`], given back when the piece's request ends.
-struct Slot {
-    load: Arc<Mutex<Load>>,
-    device: DeviceId,
-    bytes: u64,
-}
+    /// What a piece of `length` bytes costs: whole MiB, at least 1.
+    fn cost(length: u64) -> u32 {
+        u32::try_from(length.div_ceil(1 << 20).max(1)).unwrap_or(u32::MAX)
+    }
 
-impl Drop for Slot {
-    fn drop(&mut self) {
-        let mut load = self.load.lock().unwrap_or_else(PoisonError::into_inner);
-        load.all = load.all.saturating_sub(self.bytes);
-        if let Some((b, n)) = load.by.get_mut(&self.device) {
-            *b = b.saturating_sub(self.bytes);
-            *n = n.saturating_sub(1);
-            if *n == 0 {
-                load.by.remove(&self.device);
-            }
-        }
+    /// The places for a piece of `length` bytes, or `None` when the box has no room now.
+    fn take(&self, length: u64) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        self.places
+            .clone()
+            .try_acquire_many_owned(Self::cost(length))
+            .ok()
     }
 }
 
@@ -179,8 +158,8 @@ pub struct Shares {
     /// One lock per share being received: held while a piece is filed and while the share is
     /// put together and handed over.
     locks: Mutex<HashMap<(DeviceId, OpId), ShareLock>>,
-    /// What is being received at the same time, per device and in all.
-    load: Arc<Mutex<Load>>,
+    /// What is being received at the same time.
+    budget: Budget,
     /// Held while a share is opened: the count of a device's open shares stays true.
     opening: tokio::sync::Mutex<()>,
     /// When unfinished shares were last looked for.
@@ -196,16 +175,10 @@ impl Shares {
         Arc::new(Shares {
             gate,
             locks: Mutex::default(),
-            load: Arc::default(),
+            budget: Budget::new(),
             opening: tokio::sync::Mutex::new(()),
             swept: Mutex::new(Instant::now()),
         })
-    }
-
-    /// A place for a piece of `bytes` from `device`, or `None` when the device's or the box's
-    /// budget is spent (the piece is answered 429 and sent again).
-    fn take(&self, device: DeviceId, bytes: u64) -> Option<Slot> {
-        Load::take(&self.load, device, bytes)
     }
 
     fn lock(&self, key: (DeviceId, OpId)) -> ShareLock {
@@ -585,9 +558,21 @@ impl Reader {
 
 /// A refusal to a phone with a valid token: the rest of its piece is read first, so a proxy in
 /// front passes the answer on instead of making a 502 of a request it was still sending.
-async fn refuse(body: &mut Reader, length: u64, code: StatusCode, why: &str) -> Response {
-    let left = length.saturating_sub(body.read);
-    let _ = body.skip(left).await;
+///
+/// The piece is read through first, so the phone hears the answer rather than a broken line;
+/// with [`DRAINING`] refusals already reading, it is answered at once. It takes none of the
+/// box's [`AT_ONCE_MB`] places, and gives back only those its request took (when it ends).
+async fn refuse(
+    shares: &Shares,
+    body: &mut Reader,
+    length: u64,
+    code: StatusCode,
+    why: &str,
+) -> Response {
+    if let Ok(_draining) = shares.budget.draining.try_acquire() {
+        let left = length.saturating_sub(body.read);
+        let _ = body.skip(left).await;
+    }
     no(code, why)
 }
 
@@ -647,8 +632,9 @@ pub async fn receive(
         pending: Bytes::new(),
         read: 0,
     };
-    let Some(slot) = shares.take(device, length) else {
+    let Some(places) = shares.budget.take(length) else {
         return refuse(
+            &shares,
             &mut body,
             length,
             StatusCode::TOO_MANY_REQUESTS,
@@ -663,6 +649,7 @@ pub async fn receive(
     };
     if size > JSON_MAX || u64::from(size) + 4 > length {
         return refuse(
+            &shares,
             &mut body,
             length,
             StatusCode::BAD_REQUEST,
@@ -675,6 +662,7 @@ pub async fn receive(
             Ok(m) => m,
             Err(_) => {
                 return refuse(
+                    &shares,
                     &mut body,
                     length,
                     StatusCode::BAD_REQUEST,
@@ -688,7 +676,7 @@ pub async fn receive(
     let len = length - 4 - u64::from(size);
     let total = match check(&m, len) {
         Ok(total) => total,
-        Err((code, why)) => return refuse(&mut body, length, code, why).await,
+        Err((code, why)) => return refuse(&shares, &mut body, length, code, why).await,
     };
     let id = m.id;
     let bound = digest(&m);
@@ -703,6 +691,7 @@ pub async fn receive(
         Ok(_) => {
             forget_locked(&shares, &root, device, id).await;
             return refuse(
+                &shares,
                 &mut body,
                 length,
                 StatusCode::FORBIDDEN,
@@ -713,6 +702,7 @@ pub async fn receive(
         Err(_) => {
             forget_locked(&shares, &root, device, id).await;
             return refuse(
+                &shares,
                 &mut body,
                 length,
                 StatusCode::FORBIDDEN,
@@ -775,7 +765,7 @@ pub async fn receive(
         }
     };
     if let Some((code, why)) = refused {
-        return refuse(&mut body, length, code, why).await;
+        return refuse(&shares, &mut body, length, code, why).await;
     }
     // The piece, written in pieces, under a name it only takes once it is whole.
     if let Some(p) = m.piece {
@@ -791,6 +781,7 @@ pub async fn receive(
             }
             Some(_) => {
                 return refuse(
+                    &shares,
                     &mut body,
                     length,
                     StatusCode::BAD_REQUEST,
@@ -801,6 +792,7 @@ pub async fn receive(
             // The pieces together may not come to more than the share announced.
             None if have.values().map(|&(_, _, l)| l).sum::<u64>() + len > total => {
                 return refuse(
+                    &shares,
                     &mut body,
                     length,
                     StatusCode::BAD_REQUEST,
@@ -815,6 +807,7 @@ pub async fn receive(
                     Ok(free) if free >= owed.saturating_add(KEEP_FREE) => {}
                     Ok(_) => {
                         return refuse(
+                            &shares,
                             &mut body,
                             length,
                             StatusCode::INSUFFICIENT_STORAGE,
@@ -825,6 +818,7 @@ pub async fn receive(
                     Err(e) => {
                         tracing::warn!(%e, "share: cannot read the free disk");
                         return refuse(
+                            &shares,
                             &mut body,
                             length,
                             StatusCode::INSUFFICIENT_STORAGE,
@@ -859,6 +853,8 @@ pub async fn receive(
             }
         }
     }
+    // The piece is on the disk: its places go back now, not after the hand-over.
+    drop(places);
     // Nothing may follow the piece.
     loop {
         match body.fill().await {
@@ -883,7 +879,6 @@ pub async fn receive(
         bound,
         total,
         dir,
-        _slot: slot,
     };
     match tokio::spawn(job.run()).await {
         Ok(answer) => answer,
@@ -916,7 +911,6 @@ struct Finish {
     bound: [u8; 32],
     total: u64,
     dir: PathBuf,
-    _slot: Slot,
 }
 
 impl Finish {
@@ -1204,30 +1198,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_phone_has_its_own_budget_of_bytes_under_way() {
-        let load = Arc::<Mutex<Load>>::default();
-        let (a, b) = (DeviceId::new(), DeviceId::new());
-        const P: u64 = 16 << 20;
-        // a phone's 64 MiB go at once, the fifth 16 MiB piece waits
-        let held: Vec<_> = (0..4)
-            .map(|_| Load::take(&load, a, P).expect("fits"))
-            .collect();
-        assert!(Load::take(&load, a, P + 1).is_none());
-        // another phone has its own budget
-        let other = Load::take(&load, b, P).expect("another phone");
-        // many small pieces: at most DEVICE_PIECES
-        drop(held);
-        let small: Vec<_> = (0..DEVICE_PIECES)
-            .map(|_| Load::take(&load, a, 1 << 20).expect("fits"))
-            .collect();
-        assert_eq!(small.len(), DEVICE_PIECES as usize);
-        assert!(Load::take(&load, a, 1).is_none(), "one piece too many");
+    fn the_box_takes_64_mib_at_once_and_a_refusal_frees_nothing() {
+        let b = Budget::new();
+        assert_eq!(
+            (Budget::cost(0), Budget::cost(1), Budget::cost(1 << 20)),
+            (1, 1, 1)
+        );
+        assert_eq!(Budget::cost((16 << 20) + 100), 17);
+        // many small pieces pass, up to the 64 places
+        let small: Vec<_> = (0..AT_ONCE_MB).map(|_| b.take(10).expect("fits")).collect();
+        assert!(b.take(10).is_none(), "the 65th waits");
         drop(small);
-        drop(other);
-        // everything given back; one piece fits even over the budget
-        assert_eq!(load.lock().unwrap().all, 0);
-        assert!(load.lock().unwrap().by.is_empty());
-        assert!(Load::take(&load, a, DEVICE_BYTES + 1).is_some());
+        // a piece over what is left gets 429: three whole pieces (51 MiB) and one more of 17
+        let big: Vec<_> = (0..3)
+            .map(|_| b.take((16 << 20) + 100).expect("fits"))
+            .collect();
+        assert!(b.take((16 << 20) + 100).is_none(), "over 64 MiB");
+        assert!(b.take(10).is_some(), "13 places are still free");
+        // refusals read through under their own small count and take no place
+        let draining: Vec<_> = (0..DRAINING)
+            .map(|_| b.draining.try_acquire().expect("drains"))
+            .collect();
+        assert!(
+            b.draining.try_acquire().is_err(),
+            "the next refusal answers at once"
+        );
+        drop(draining);
+        assert_eq!(b.places.available_permits(), 64 - 51);
+        drop(big);
+        assert_eq!(b.places.available_permits(), 64, "all given back");
     }
 
     #[test]
