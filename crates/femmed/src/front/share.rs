@@ -1099,12 +1099,12 @@ fn handed(dir: &Path) -> Option<Vec<PathBuf>> {
     paths.iter().all(|p| p.exists()).then_some(paths)
 }
 
-/// Ends a share that will not be delivered: its own folder, and the files it put in the chat's
-/// folder unless a try may have handed them over ([`TRIED`]).
 /// A share whose files may have reached the chat: forget() then keeps them. One copy too many
 /// rather than a message whose files are gone.
 const TRIED: &str = "tried";
 
+/// Ends a share that will not be delivered: its own folder, and the files it put in the chat's
+/// folder unless a try may have handed them over ([`TRIED`]).
 fn forget(dir: &Path) {
     if dir.join(TRIED).exists() {
         let _ = std::fs::remove_dir_all(dir);
