@@ -99,8 +99,8 @@ const SWEEP_EVERY: Duration = Duration::from_secs(3600);
 /// What a delivered id is bound to in the `ops` table after its digest.
 const DONE: &[u8] = b"shared";
 /// How long the box keeps a delivered share's id, so a resend answers "done" and is not delivered
-/// again: the phone keeps a failed share 7 days and may resend one whose answer it lost after a
-/// day. The `ops` table has no expiry of its own: the daily retention deletes rows whose `ts` is
+/// again: the phone sends a share for at most 14 days after making it, also one whose answer it
+/// lost. The `ops` table has no expiry of its own: the daily retention deletes rows whose `ts` is
 /// older than a day (`femme_store::Caps::ops_ttl_ms`), and nothing else reads `ts`. So the row is
 /// written with a `ts` this much minus a day in the future, which retention reaches 30 days after
 /// delivery. `op_record` is `INSERT OR IGNORE`, so no later write moves it.
