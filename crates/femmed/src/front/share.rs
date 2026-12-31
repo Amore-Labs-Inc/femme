@@ -90,8 +90,8 @@ const IDLE_SHARE: Duration = Duration::from_secs(3600);
 /// over everything up to 64 MiB in one go (ten photos go at once, also with the app closed), so
 /// the box takes as much, with room for a piece sent again while its first try still counts.
 pub const DEVICE_BYTES: u64 = 80 << 20;
-/// Pieces one phone may have under way at once (it hands over at most 40).
-pub const DEVICE_PIECES: u32 = 48;
+/// Pieces one phone may have under way at once (it hands over at most as many).
+pub const DEVICE_PIECES: u32 = 40;
 /// The same for the whole box, whatever phones send.
 const BOX_BYTES: u64 = 256 << 20;
 /// Free disk that must stay after a piece, or a share put together, is written.
