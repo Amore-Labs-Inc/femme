@@ -20,6 +20,9 @@ import 'package:femme_mobile/ui/femme.dart';
 import 'package:femme_mobile/ui/files/browser.dart';
 import 'package:femme_mobile/ui/notes/notes_page.dart';
 import 'package:femme_mobile/ui/pair.dart';
+import 'package:femme_mobile/ui/table/data.dart';
+import 'package:femme_mobile/ui/table/in_chat.dart';
+import 'package:femme_mobile/ui/table/page.dart';
 import 'package:femme_mobile/ui/theme.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/rendering.dart';
@@ -251,6 +254,42 @@ void main() {
     await t.pump(const Duration(milliseconds: 300));
     await save(t, '6-chat');
   });
+
+  for (final (name, say, back, opened) in [
+    ('6t1-table-small', answer, 330.0, false),
+    ('6t2-table-wide', wideTable, 0.0, false),
+    ('6t3-table-many', manyRows(200), 0.0, false),
+    ('6t4-table-wide-open', wideTable, 0.0, true),
+    ('6t5-table-many-open', manyRows(200), 0.0, true),
+  ]) {
+    testWidgets(name, skip: skip, (t) async {
+      await show(t, made(quiet: true, talk: true, say: say));
+      await t.tap(find.byKey(const ValueKey('home-menu')));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 500));
+      await t.tap(find.byKey(const ValueKey('menu-desk')));
+      for (var i = 0; i < 4; i++) {
+        await t.pump(const Duration(milliseconds: 300));
+      }
+      if (back > 0) {
+        await t.drag(find.byType(TranscriptView), Offset(0, back));
+        await t.pump(const Duration(milliseconds: 300));
+      }
+      if (opened) {
+        final table = t.widget<ChatTable>(find.byType(ChatTable));
+        openTable(
+          t.element(find.byType(ChatTable)),
+          TableText.of(table.source)!,
+          table.look,
+          (_) {},
+        );
+        for (var i = 0; i < 4; i++) {
+          await t.pump(const Duration(milliseconds: 300));
+        }
+      }
+      await save(t, name);
+    });
+  }
 
   testWidgets('6b the chat, its box in focus', skip: skip, (t) async {
     await show(t, made(quiet: true, talk: true), keyboard: 336);

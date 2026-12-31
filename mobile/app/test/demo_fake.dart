@@ -89,6 +89,36 @@ Three things for next year:
 The stall holders have their shares. Nothing is waiting on you here.
 ''';
 
+/// An answer with a table wider than a phone: long words, code, a link, one long cell.
+const wideTable = '''
+Here is the comparison of the four recordings. The third one is the only one with a control group.
+
+| Recording | Setting | Licence | What it is good for |
+| --- | --- | --- | --- |
+| Harbour, morning | Naturalistic conversation, two microphones | Attribution | Overlapping speech and [background noise](https://example.org/noise) |
+| Library | Reading aloud | `CC0-1.0` | Pronunciation |
+| Kitchen table | Semi-structured interviews | Non-commercial | Interruptions, laughter, and the **long pauses** that the other sets leave out |
+| Train | Announcements | Attribution | Station names |
+
+I would start with the library: it is small and free of conditions.
+''';
+
+/// Twelve narrow columns of numbers and many rows, as a measurement comes out.
+String manyRows(int rows) {
+  const months = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov';
+  final names = ['Station', ...months.split(' ')];
+  return [
+    'All the readings, month by month:',
+    '',
+    '| ${names.join(' | ')} |',
+    '| --- |${' ---: |' * 11}',
+    for (var r = 1; r <= rows; r++)
+      '| Station $r | ${[for (var c = 1; c < 12; c++) (r * 37 + c * 113) % 997 / 10].join(' | ')} |',
+    '',
+    'Station 7 is the outlier.',
+  ].join('\n');
+}
+
 /// An answer with code, a link and a quoted line, to see what those look like.
 const codeAnswer = '''
 The price list is a small table now, so one line changes a price:
