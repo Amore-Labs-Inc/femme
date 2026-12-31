@@ -19,6 +19,7 @@ file protection `completeUntilFirstUserAuthentication` and marked excluded from 
 share/targets.json          written by Dart     whom the sheet offers
 share/out/<id>/status.json  written by Swift    one share's state (extension, then the app's native part)
 share/out/<id>/p-<k>        written by Swift    piece k's request body, until the box has it
+share/out/.stage-<ulid>/    written by Swift    the sheet's copies while it is open; skip it
 ```
 
 `<id>` is the share's ULID (26 characters), also its idempotency id at the box.
@@ -40,16 +41,18 @@ sharing" and offers only Cancel.
 
 ```json
 {"v": 1, "id": "01J...", "created": 1767182400, "updated": 1767182460,
- "sid": "01J...", "target": "Desk",
+ "sid": "01J...", "target": "Desk", "base": "https://femme.exposureai.org",
  "files": 3, "bytes": 52428800, "pieces": 5, "have": 2,
  "state": "sending", "error": null}
 ```
 
-- `state`: `sending` (pieces going up or waiting for iOS), `sent` (the box answered `done:true`,
+- `state`: `preparing` (the sheet is cutting the pieces; show nothing yet, it becomes `sending`
+  within seconds or is cleared after an hour), `sending` (pieces going up or waiting for iOS), `sent` (the box answered `done:true`,
   so the chat has the message), `failed` (`error` says why, Retry may help), `refused` (`error`
   says why, Retry will not help: the chat is gone or closed, the phone is no longer paired, too
   big).
-- `have`: pieces the box has, from its last answer.
+- `have`: pieces the box has, from its last answer. `tries`, when present, is the native side's
+  own count per piece; Dart ignores it.
 - Never `sent` before the box says `done`. The extension writes `sending`; the app's native part
   writes every later state, also while FEMME is closed: iOS wakes the app in the background when
   the extension's uploads end (`handleEventsForBackgroundURLSession`), and it reads the box's
