@@ -5,7 +5,8 @@ part (Swift, `ios/Runner/ShareOut.swift`: the background upload session and the 
 channel) and the app's Dart (`lib/state/share_in.dart`). Every file has exactly one writer, is
 written whole to `<name>.tmp` and renamed into place, and carries `"v"`; a reader skips a file
 whose `v` it does not know and ignores keys it does not know. No line in any log, on either side,
-holds a chat name, a title, the words or a file name.
+holds a chat name, a title, the words, a file name, a share's id or a chat's id: only a piece's
+number and the box's answer code.
 
 The box's side is `POST /api/share` (`docs/share.md` in the repo root).
 
@@ -46,27 +47,35 @@ sharing" and offers only Cancel.
  "state": "sending", "error": null}
 ```
 
-- `state`: `preparing` (the sheet is cutting the pieces; show nothing yet, it becomes `sending`
-  within seconds or is cleared after an hour), `sending` (pieces going up or waiting for iOS), `sent` (the box answered `done:true`,
+- `state`: `sending` (pieces going up or waiting for iOS), `sent` (the box answered `done:true`,
   so the chat has the message), `failed` (`error` says why, Retry may help), `refused` (`error`
   says why, Retry will not help: the chat is gone or closed, the phone is no longer paired, too
   big).
 - `have`: pieces the box has, from its last answer. `tries`, when present, is the native side's
   own count per piece; Dart ignores it.
-- Never `sent` before the box says `done`. The extension writes `sending`; the app's native part
-  writes every later state, also while FEMME is closed: iOS wakes the app in the background when
+- Never `sent` before the box says `done`. The extension writes status.json ONCE, as `sending`,
+  after all pieces are cut and before the first upload starts, and never again; the app's native
+  part writes every later state, also while FEMME is closed: iOS wakes the app in the background when
   the extension's uploads end (`handleEventsForBackgroundURLSession`), and it reads the box's
   answers there, without Flutter.
 - `error` is one of: `not paired` (401), `chat closed` (403), `too big` (413), `box disk full`
-  (507), `box too old` (404), `no connection`, `not sent`.
+  (507), `box too old` (404), `no connection`, `not sent`, `expired` (a failed share nobody
+  retried for 7 days: its pieces are gone, state `refused`).
+- A share folder without status.json is a sheet that ended while cutting pieces: skip it; the
+  native side removes it after an hour.
+- At every start of the app the native side looks at each `sending` share: when iOS carries none
+  of its pieces any more (the app was swiped away, or the extension ended before its first
+  upload), what is left goes again, or the share becomes `failed` (`not sent`).
 
 ## Who deletes
 
 - A piece file goes as soon as the box has answered 200 for it.
 - When the share is `sent`, nothing but `status.json` is left; the native side deletes the whole
   `out/<id>/` 7 days after `sent`, or when Dart calls `forget`.
-- `failed` keeps its piece files for Retry; `refused` deletes them at once.
-- `reset` (unpair, box removed) deletes `targets.json`, all of `out/` and the shared token copy.
+- `failed` keeps its piece files for Retry, for 7 days; then they go and the share becomes
+  `refused` / `expired`. `refused` deletes them at once; its status goes 7 days later.
+- `reset` (unpair, box removed) cancels every transfer first, then deletes `targets.json`, all of
+  `out/` and the shared token copy.
 
 ## Retry
 
@@ -107,3 +116,7 @@ copies the token into `RYTWUZ23JG.org.exposureai.femme.shared` (service `femme.s
 `token`, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`) when the app starts paired, and
 `reset` deletes that copy. Either way the old item stays exactly as it is, and Dart only has to
 call `reset` on unpair / box removed.
+
+`Runner.entitlements` lists `$(AppIdentifierPrefix)org.exposureai.femmeMobile` FIRST in
+`keychain-access-groups`: an item written without a group goes into the first one, so the token
+stays where 0.8.0 put it. To check on the phone: 0.9.1 installed over 0.8.0 is still paired.
