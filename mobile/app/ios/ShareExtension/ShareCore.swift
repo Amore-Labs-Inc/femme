@@ -389,6 +389,8 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
     private var answers: [Int: Data] = [:]
     /// Pieces this process queued whose answers it has not heard yet.
     private var queued: Set<Int> = []
+    /// When this process made each of its tasks: a cut task that lived under 2 s died at once.
+    private var started: [Int: Date] = [:]
     /// What the sheet's process heard the box has, without writing it: so the sheet can put up
     /// the next pieces itself while it lives (iOS wakes the app only for what it hears).
     private var heardHere: Set<Int> = []
@@ -569,6 +571,7 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         task.taskDescription = "\(k)"
         if delay > 0 { task.earliestBeginDate = Date().addingTimeInterval(delay) }
         queued.insert(k)
+        started[task.taskIdentifier] = Date()
         task.resume()
         return true
     }
@@ -593,6 +596,8 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         let k = task.taskDescription.flatMap(Int.init)
         lock.lock()
         let body = answers.removeValue(forKey: task.taskIdentifier) ?? Data()
+        // how long the task lived; one this process did not make: unknown (not quick)
+        let lived = started.removeValue(forKey: task.taskIdentifier).map { Date().timeIntervalSince($0) }
         if let k { queued.remove(k) }
         lock.unlock()
         guard let k else { return }
@@ -620,7 +625,7 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         }
         let code = (task.response as? HTTPURLResponse)?.statusCode ?? 0
         let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
-        heard(k: k, code: error == nil ? code : 0, json: json)
+        heard(k: k, code: error == nil ? code : 0, json: json, lived: lived)
     }
 
     /// The session ended. Held by another process (-996): `dead` tells the app. Whatever the
@@ -649,7 +654,7 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
     }
 
     /// What one piece's answer means for the share.
-    private func heard(k: Int, code: Int, json: [String: Any]) {
+    private func heard(k: Int, code: Int, json: [String: Any], lived: TimeInterval? = nil) {
         let ok = json["ok"] as? Bool == true
         guard writes else {
             // the sheet's process: remembers what the box has and puts up the next, writes nothing
@@ -686,7 +691,7 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         }
         var wait: TimeInterval = 0
         var stop = false
-        var quick = false
+        var cut = false
         let isDone = code == 200 && ok && json["done"] as? Bool == true
         ShareCore.updateStatus(id) { s in
             // a late `done` still counts after the share was given up
@@ -729,9 +734,8 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
                 if now - (s.lastCut ?? 0) >= 10 {
                     n += 1
                     s.lastCut = now
-                } else {
-                    quick = true
                 }
+                cut = true
                 tries["\(k)"] = n
                 s.tries = tries
                 if n <= 5 { wait = 30 } else { hold("no connection") }
@@ -764,9 +768,10 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         } else if s.state == "sending" {
             // the piece goes again through pump, which keeps to the window (one at a time when
             // narrow); the wait goes with what it puts up, so iOS keeps it also while the app
-            // sleeps. Only a task that died at once (a cut not counted as a try) waits in the
-            // app: earliestBeginDate does not hold a task that dies.
-            if quick {
+            // sleeps.
+            // a task that died at once (lived under 2 s): earliestBeginDate does not hold it, so it
+            // waits in the app; any other cut, also when several end together, goes to iOS
+            if cut, let lived, lived < 2 {
                 DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + wait) {
                     self.pump()
                 }

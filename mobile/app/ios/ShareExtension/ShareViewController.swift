@@ -17,6 +17,9 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
     /// one is chosen, so nothing goes to a wrong chat.
     private var chosen: String?
     private let search = UISearchBar()
+    /// Set by Send until it failed: no second Send (a new id: the box could not know it as the
+    /// same), no change of chat, no refresh over 'Preparing…'.
+    private var preparing = false
     private var files: [ShareCore.FileIn] = []
     private var texts: [String] = []
     private var stage: URL?
@@ -248,6 +251,7 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
     }
 
     private func refresh() {
+        if preparing { return }
         let bytes = files.reduce(Int64(0)) { $0 + $1.size }
         var parts: [String] = []
         if !files.isEmpty {
@@ -270,7 +274,10 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
             summary.text = unread > 0 ? "FEMME could not read what you share." : "Nothing here FEMME can send."
             setSend(false)
         } else {
-            summary.text = parts.isEmpty ? "Your words" : parts.joined(separator: " and ")
+            // the chat it goes to, named: the ticked row may be filtered away or far down
+            let what = parts.isEmpty ? "Your words" : parts.joined(separator: " and ")
+            let to = targets?.targets.first { $0.sid == chosen }?.name
+            summary.text = to.map { "\(what) to \($0)" } ?? what
             setSend(targets != nil && chosen != nil)
         }
     }
@@ -308,6 +315,7 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        if preparing { return }
         chosen = shown[safe: indexPath.row]?.sid
         tableView.reloadData()
         if loading == 0 { refresh() }
@@ -321,9 +329,14 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
     }
 
     @objc private func send() {
-        guard let targets, let target = targets.targets.first(where: { $0.sid == chosen }) else {
+        guard !preparing, let targets,
+            let target = targets.targets.first(where: { $0.sid == chosen })
+        else {
             return
         }
+        preparing = true
+        table.isUserInteractionEnabled = false
+        search.isUserInteractionEnabled = false
         ShareCore.setLastTarget(target.sid)
         setSend(false)
         // no Cancel while the pieces are cut: the share would go out all the same
@@ -340,6 +353,9 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
                     self.extensionContext?.completeRequest(returningItems: nil)
                 } else {
                     // the staged files stay for another Send; Cancel clears them
+                    self.preparing = false
+                    self.table.isUserInteractionEnabled = true
+                    self.search.isUserInteractionEnabled = true
                     self.summary.text = "Not sent: there is not enough room on this phone."
                     self.navigationItem.leftBarButtonItem?.isEnabled = true
                     self.words.isEnabled = true

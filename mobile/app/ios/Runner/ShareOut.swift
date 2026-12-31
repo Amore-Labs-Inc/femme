@@ -17,6 +17,8 @@ enum ShareOut {
     /// How often a share's session was found held by the sheet's process since the last look
     /// from the front: the next look comes after 10 s, then every 30 s while in front.
     private static var held: [String: Int] = [:]
+    /// One pending look for all held shares: each look goes over every share.
+    private static var lookPending = false
 
     static func register(with messenger: FlutterBinaryMessenger) {
         let channel = FlutterMethodChannel(name: "femme/share", binaryMessenger: messenger)
@@ -79,9 +81,15 @@ enum ShareOut {
             if uploaders[id]?.isClosed == true { uploaders.removeValue(forKey: id) }
             let n = (held[id] ?? 0) + 1
             held[id] = n
+            let already = lookPending
+            lookPending = true
             lock.unlock()
-            // while FEMME is in front: after 10 s, then every 30 s
+            guard !already else { return }
+            // while FEMME is in front: after 10 s, then every 30 s; one pending look for all
             DispatchQueue.main.asyncAfter(deadline: .now() + (n == 1 ? 10 : 30)) {
+                lock.lock()
+                lookPending = false
+                lock.unlock()
                 if UIApplication.shared.applicationState == .active {
                     DispatchQueue.global(qos: .utility).async { resume() }
                 }
