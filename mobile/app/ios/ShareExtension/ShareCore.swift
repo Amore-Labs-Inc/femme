@@ -14,12 +14,19 @@ enum ShareCore {
     /// Most files in one share, and most bytes (the box's FILES_MAX and BYTES_MAX).
     static let filesMax = 16
     static let bytesMax: Int64 = 1 << 30
-    /// How long iOS may take to send one piece before it counts as failed: under the 24 hours the
-    /// box remembers a delivered id, so a piece iOS sends late can never deliver a share twice.
-    /// After that only Retry sends it again.
+    /// How long iOS may take to send one piece before it counts as failed. After that only Retry
+    /// sends it again.
     static let pieceTimeout: TimeInterval = 20 * 3600
     /// How long a sent share's status is kept.
     static let keepSent: TimeInterval = 7 * 24 * 3600
+    /// How long after it was made a share may still go up (Retry, or the app's look at the
+    /// 'sending' ones); then its pieces go and it is 'expired' ("too old, share it again").
+    /// Counted from `created`, which no retry moves, and well under the 30 days the box remembers
+    /// a delivered id: a share can never reach the chat twice.
+    static let keepTrying: TimeInterval = 14 * 24 * 3600
+    /// Pieces of one share in flight at once: as many as the box takes (its AT_ONCE); more
+    /// would share the line, each with the box's 5 minutes for a body, and be answered 429.
+    static let window = 4
     /// The background sessions' identifiers start with this; the rest is the share's id.
     static let sessionPrefix = "org.exposureai.femmeMobile.share."
 
@@ -104,6 +111,12 @@ enum ShareCore {
         var error: String?
         /// Tries per piece number, so a piece the box keeps refusing ends as failed.
         var tries: [String: Int]?
+        /// Pieces the box has (from its answers' `missing`); their files stay until `done`.
+        var acked: [Int]?
+        /// Pieces given up in this round (no connection, too many tries): Retry sends them again.
+        var held: [Int]?
+        /// 429s per piece number: the box was busy; they wait longer each time and are not tries.
+        var waits: [String: Int]?
     }
 
     private static let statusLock = NSLock()
@@ -256,20 +269,48 @@ enum ShareCore {
         var handles: [Int: FileHandle] = [:]
         defer { handles.values.forEach { try? $0.close() } }
         for (k, c) in cuts.enumerated() {
-            var body = frame(try meta(["k": k, "file": c.file, "at": c.at]))
-            if c.len > 0 {
-                let h = try handles[c.file] ?? FileHandle(forReadingFrom: files[c.file].url)
-                handles[c.file] = h
-                try h.seek(toOffset: UInt64(c.at))
-                guard let bytes = try h.read(upToCount: c.len), bytes.count == c.len else {
-                    throw CocoaError(.fileReadCorruptFile)
+            // Copied from the file in steps of `step`, each in its own pool: never a whole piece
+            // in memory (the extension is killed at about 120 MB).
+            let url = dir.appendingPathComponent("p-\(k)")
+            let tmp = url.appendingPathExtension("tmp")
+            let head = frame(try meta(["k": k, "file": c.file, "at": c.at]))
+            guard
+                FileManager.default.createFile(
+                    atPath: tmp.path, contents: head,
+                    attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+            else { throw CocoaError(.fileWriteUnknown) }
+            let out = try FileHandle(forWritingTo: tmp)
+            do {
+                _ = try out.seekToEnd()
+                if c.len > 0 {
+                    let h = try handles[c.file] ?? FileHandle(forReadingFrom: files[c.file].url)
+                    handles[c.file] = h
+                    try h.seek(toOffset: UInt64(c.at))
+                    var left = c.len
+                    while left > 0 {
+                        try autoreleasepool {
+                            guard let bytes = try h.read(upToCount: min(step, left)), !bytes.isEmpty
+                            else { throw CocoaError(.fileReadCorruptFile) }
+                            try out.write(contentsOf: bytes)
+                            left -= bytes.count
+                        }
+                    }
                 }
-                body.append(bytes)
+                try out.synchronize()
+                try out.close()
+            } catch {
+                try? out.close()
+                try? FileManager.default.removeItem(at: tmp)
+                throw error
             }
-            try writeWhole(body, to: dir.appendingPathComponent("p-\(k)"))
+            try? FileManager.default.removeItem(at: url)
+            try FileManager.default.moveItem(at: tmp, to: url)
         }
         return cuts.count
     }
+
+    /// The bytes one step of cutting reads and writes.
+    static let step = 1 << 20
 
     /// The piece files still in a share's folder, by number.
     static func pieceFiles(_ id: String) -> [Int: URL] {
@@ -287,6 +328,11 @@ enum ShareCore {
 /// The background upload of a share's pieces, and what the box answers. The extension starts it;
 /// iOS carries it on after the sheet closes and wakes the app (not the extension) with its ends,
 /// where the app's native part makes a `ShareUploader` with the same identifier to hear them.
+///
+/// At most `ShareCore.window` pieces are in flight; each answer the app hears puts the next ones
+/// up (iOS may hold back pieces queued while the app is in the background until it sees fit).
+/// A piece's file stays until the box says `done`, so whatever the box lost can go again. When
+/// nothing is in flight and nothing is left to send without `done`, the share is `failed`.
 final class ShareUploader: NSObject, URLSessionDataDelegate {
     let id: String
     /// Whether this process writes the share's status: the app's native part does; the extension
@@ -294,46 +340,109 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
     let writes: Bool
     private(set) var session: URLSession!
     private var answers: [Int: Data] = [:]
+    /// Pieces this process queued whose answers it has not heard yet.
+    private var queued: Set<Int> = []
     private let lock = NSLock()
+    /// One pump at a time, so two answers at once do not both fill the same room.
+    private let pumpLock = NSLock()
     /// Called once iOS has handed over every event of this session (the app's wake-up).
     var finished: (() -> Void)?
 
-    init(id: String, writes: Bool = true) {
+    /// `finished` is set before the session exists: its events may all come before this returns.
+    init(id: String, writes: Bool = true, finished: (() -> Void)? = nil) {
         self.id = id
         self.writes = writes
+        self.finished = finished
         super.init()
         let config = URLSessionConfiguration.background(
             withIdentifier: ShareCore.sessionPrefix + id)
         config.sharedContainerIdentifier = ShareCore.group
         config.sessionSendsLaunchEvents = true
         config.isDiscretionary = false
+        config.httpMaximumConnectionsPerHost = ShareCore.window
         config.timeoutIntervalForResource = ShareCore.pieceTimeout
         session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
     }
 
-    /// Queues every piece file still in the share's folder. `false` when there is none, or no
-    /// token or box to send to.
+    /// The piece numbers iOS still carries for this share.
+    func inFlight(_ answer: @escaping (Set<Int>) -> Void) {
+        session.getAllTasks { tasks in
+            let live = tasks.filter { $0.state == .running || $0.state == .suspended }
+            answer(Set(live.compactMap { $0.taskDescription.flatMap(Int.init) }))
+        }
+    }
+
+    /// Fills the window with pieces the box does not have and this round has not given up. With
+    /// nothing in flight and nothing to queue, the app's side ends the share as `failed`.
+    /// `done(true)` when something is in flight afterwards.
+    func pump(_ done: ((Bool) -> Void)? = nil) {
+        inFlight { carried in
+            self.pumpLock.lock()
+            defer { self.pumpLock.unlock() }
+            guard let s = ShareCore.readStatus(self.id), s.state == "sending" else {
+                done?(false)
+                return
+            }
+            // paired with another box since: this token is not for the old one's address
+            if let now = ShareCore.targets()?.base, now != s.base {
+                if self.writes {
+                    ShareCore.updateStatus(self.id) { s in
+                        if s.state == "sending" { s.state = "refused"; s.error = "not paired" }
+                    }
+                }
+                done?(false)
+                return
+            }
+            self.lock.lock()
+            let busy = carried.union(self.queued)
+            self.lock.unlock()
+            let skip = busy.union(s.acked ?? []).union(s.held ?? [])
+            let left = ShareCore.pieceFiles(self.id).filter { !skip.contains($0.key) }
+                .sorted { $0.key < $1.key }
+            var put = 0
+            for (k, file) in left.prefix(max(0, ShareCore.window - busy.count)) {
+                if self.upload(k, file) { put += 1 }
+            }
+            if busy.isEmpty && put == 0 && self.writes { self.settle() }
+            done?(put > 0 || !busy.isEmpty)
+        }
+    }
+
+    /// `pump` for a caller that may wait (the sheet's last step, off the main thread).
+    func pumpNow() -> Bool {
+        let sem = DispatchSemaphore(value: 0)
+        var ok = false
+        pump { ok = $0; sem.signal() }
+        return sem.wait(timeout: .now() + 20) == .success && ok
+    }
+
     @discardableResult
-    func sendAll() -> Bool {
+    private func upload(_ k: Int, _ file: URL, after delay: TimeInterval = 0) -> Bool {
         guard let status = ShareCore.readStatus(id), let token = ShareCore.token(),
             let url = URL(string: status.base + "/api/share")
         else { return false }
-        let pieces = ShareCore.pieceFiles(id)
-        for (k, file) in pieces.sorted(by: { $0.key < $1.key }) {
-            var req = URLRequest(url: url)
-            req.httpMethod = "POST"
-            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-            let task = session.uploadTask(with: req, fromFile: file)
-            task.taskDescription = "\(k)"
-            task.resume()
-        }
-        return !pieces.isEmpty
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        let task = session.uploadTask(with: req, fromFile: file)
+        task.taskDescription = "\(k)"
+        if delay > 0 { task.earliestBeginDate = Date().addingTimeInterval(delay) }
+        lock.lock()
+        queued.insert(k)
+        lock.unlock()
+        task.resume()
+        return true
     }
 
-    /// Whether iOS still carries any of this share's pieces.
-    func hasTasks(_ answer: @escaping (Bool) -> Void) {
-        session.getAllTasks { answer(!$0.isEmpty) }
+    /// Nothing in flight, nothing left to send, and no `done`: the share failed, with the last
+    /// reason heard. Retry sends what the box still lacks.
+    private func settle() {
+        ShareCore.updateStatus(id) { s in
+            guard s.state == "sending" else { return }
+            s.state = "failed"
+            s.error = s.error ?? "not sent"
+        }
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
@@ -343,12 +452,18 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let k = task.taskDescription.flatMap(Int.init)
         lock.lock()
         let body = answers.removeValue(forKey: task.taskIdentifier) ?? Data()
+        if let k { queued.remove(k) }
         lock.unlock()
-        guard let k = task.taskDescription.flatMap(Int.init) else { return }
-        // cancelled here on purpose (Retry, Forget, Reset): not an answer
-        if (error as NSError?)?.code == NSURLErrorCancelled { return }
+        guard let k else { return }
+        // cancelled here on purpose (Retry, Forget, Reset): not an answer; after Retry the window
+        // fills again (a share forgotten or ended has nothing to pump)
+        if (error as NSError?)?.code == NSURLErrorCancelled {
+            if writes { pump() }
+            return
+        }
         let code = (task.response as? HTTPURLResponse)?.statusCode ?? 0
         let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
         heard(k: k, code: error == nil ? code : 0, json: json)
@@ -361,65 +476,73 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
     /// What one piece's answer means for the share.
     private func heard(k: Int, code: Int, json: [String: Any]) {
         guard writes else { return }
-        let piece = ShareCore.shareDir(id)?.appendingPathComponent("p-\(k)")
-        var again = false
+        let ok = json["ok"] as? Bool == true
+        var wait: TimeInterval = 0
+        var stop = false
+        let isDone = code == 200 && ok && json["done"] as? Bool == true
         ShareCore.updateStatus(id) { s in
-            guard s.state == "sending" || s.state == "failed" else { return }
+            // a late `done` still counts after the share was given up
+            guard s.state == "sending" || (s.state == "failed" && isDone) else { return }
+            func hold(_ why: String) {
+                s.held = Array(Set(s.held ?? []).union([k])).sorted()
+                s.error = why
+            }
             switch code {
-            case 200 where json["done"] as? Bool == true:
+            case 200 where isDone:
                 s.state = "sent"
                 s.have = s.pieces
                 s.error = nil
-            case 200:
-                if let piece { try? FileManager.default.removeItem(at: piece) }
-                s.have = max(s.have, json["have"] as? Int ?? s.have)
-                s.state = "sending"
+            case 200 where ok:
+                var acked = Set(s.acked ?? []).union([k])
+                if let missing = json["missing"] as? [Int] {
+                    acked = Set(0..<s.pieces).subtracting(missing)
+                }
+                s.acked = acked.sorted()
+                s.have = json["have"] as? Int ?? acked.count
             case 401:
                 s.state = "refused"; s.error = "not paired"
             case 403:
                 s.state = "refused"; s.error = "chat closed"
             case 413:
                 s.state = "refused"; s.error = "too big"
-            case 404:
-                s.state = "failed"; s.error = "box too old"
+            case 404, 415:
+                // a box without the route: 404, or 415 from an older one's catch-all
+                s.state = "failed"; s.error = "box too old"; stop = true
             case 507:
-                s.state = "failed"; s.error = "box disk full"
+                s.state = "failed"; s.error = "box disk full"; stop = true
             case 0:
-                s.state = "failed"; s.error = "no connection"
+                hold("no connection")
+            case 429:
+                // the box is busy with other pieces: not a try; waits longer each time
+                var waits = s.waits ?? [:]
+                let n = (waits["\(k)"] ?? 0) + 1
+                waits["\(k)"] = n
+                s.waits = waits
+                if n <= 30 {
+                    wait = min(30 * pow(2, Double(min(n, 10) - 1)), 900)
+                } else {
+                    hold("box busy")
+                }
             default:
-                // 409, 429, 500, 503: the box says send again; a few times, then failed.
+                // 409, 500, 503, or a 200 without ok: the box says send again; a few times
                 var tries = s.tries ?? [:]
                 let n = (tries["\(k)"] ?? 0) + 1
                 tries["\(k)"] = n
                 s.tries = tries
-                if n <= 5 {
-                    again = true
-                } else {
-                    s.state = "failed"; s.error = "not sent"
-                }
+                if n <= 5 { wait = 30 } else { hold("not sent") }
             }
         }
         guard let s = ShareCore.readStatus(id) else { return }
-        if s.state == "sent" || s.state == "refused" {
-            for (_, url) in ShareCore.pieceFiles(id) { try? FileManager.default.removeItem(at: url) }
+        if s.state == "sent" || s.state == "refused" || stop {
+            session.getAllTasks { $0.forEach { $0.cancel() } }
+            if s.state != "failed" {
+                for (_, url) in ShareCore.pieceFiles(id) { try? FileManager.default.removeItem(at: url) }
+            }
+        } else if s.state == "sending" {
+            if wait > 0, let file = ShareCore.pieceFiles(id)[k] { upload(k, file, after: wait) }
+            pump()
         }
-        if again, s.state == "sending" { sendOne(k) }
         // the piece's number and the answer only: no id, no chat, no name
         NSLog("femme share: piece %ld of a share answered %ld", k, code)
-    }
-
-    private func sendOne(_ k: Int) {
-        guard let status = ShareCore.readStatus(id), let token = ShareCore.token(),
-            let url = URL(string: status.base + "/api/share"),
-            let file = ShareCore.pieceFiles(id)[k]
-        else { return }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        let task = session.uploadTask(with: req, fromFile: file)
-        task.taskDescription = "\(k)"
-        task.earliestBeginDate = Date().addingTimeInterval(30)
-        task.resume()
     }
 }
