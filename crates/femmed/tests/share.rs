@@ -311,3 +311,82 @@ async fn an_upload_that_breaks_off_leaves_nothing() {
     assert!(tmp_empty(&r), "the half upload is gone");
     assert!(uploads(&r, sid).is_empty());
 }
+
+/// The phone's connection breaks once the body is in, while the chat is being handed the message;
+/// the phone sends the same share again. One message, one file.
+#[tokio::test]
+async fn a_share_whose_connection_breaks_after_the_body_arrives_once() {
+    use tokio::io::AsyncWriteExt;
+    let r = rig().await;
+    let sid = r.chat().await;
+    let id = Id::new();
+    let (meta, body) = share(sid, id, &[("photo.jpg", b"jpeg bytes")]);
+    let head = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(meta.to_string());
+    let mut s = tokio::net::TcpStream::connect(r.http).await.unwrap();
+    let req = format!(
+        "POST /api/share HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {TOKEN}\r\n\
+         X-Femme-Share: {head}\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    s.write_all(req.as_bytes()).await.unwrap();
+    s.write_all(&body).await.unwrap();
+    s.flush().await.unwrap();
+    drop(s);
+    // the retry: busy while the first runs, then the recorded answer
+    let mut last = (0, Value::Null);
+    for _ in 0..100 {
+        last = r.send(Some(TOKEN), meta.clone(), body.clone()).await;
+        if last.0 != 409 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(last.0, 200, "{}", last.1);
+    assert_eq!(uploads(&r, sid), ["photo.jpg"], "one file");
+    let dir = std::path::absolute(r.state("uploads").join(sid.to_string())).unwrap();
+    let want = format!(
+        "look at these\n\nAttached: {}",
+        dir.join("photo.jpg").display()
+    );
+    assert!(r.said(sid, &want).await);
+    let items =
+        r.d.store
+            .read(|c| femme_store::items::page_items(c, sid, None, 100))
+            .unwrap();
+    let mine = items
+        .iter()
+        .filter(|i| i.kind == femme_proto::state::ItemKind::UserMessage)
+        .count();
+    assert_eq!(mine, 1, "one message");
+}
+
+#[tokio::test]
+async fn a_shell_or_a_closed_chat_is_refused_from_the_head() {
+    let r = rig().await;
+    let shell =
+        r.d.create_session(femmed::core::CreateSession {
+            effort: None,
+            parent: None,
+            cwd: r.b.home().display().to_string(),
+            agent: femme_proto::state::Agent::Shell,
+            mode: femme_proto::state::Mode::Tui,
+            label: None,
+            name: None,
+            owner: "board".into(),
+            model: None,
+            resume: None,
+            fork: false,
+        })
+        .await
+        .expect("a shell opens")
+        .sid;
+    let (meta, body) = share(shell, Id::new(), &[("a.txt", b"a")]);
+    assert_eq!(r.send(Some(TOKEN), meta, body).await.0, 403);
+    assert!(uploads(&r, shell).is_empty());
+
+    let chat = r.chat().await;
+    r.d.close_session(chat).await.expect("closes");
+    let (meta, body) = share(chat, Id::new(), &[("a.txt", b"a")]);
+    assert_eq!(r.send(Some(TOKEN), meta, body).await.0, 403);
+    assert!(uploads(&r, chat).is_empty());
+}

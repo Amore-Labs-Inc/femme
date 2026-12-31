@@ -43,6 +43,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use femme_proto::rpc::PromptHow;
+use femme_proto::state::Agent;
 use femme_proto::{DeviceId, OpId, Sid};
 use femme_store::{auth, sha256};
 use futures::StreamExt;
@@ -75,6 +76,11 @@ const KEEP_FREE: u64 = 20 << 30;
 const IDLE: Duration = Duration::from_secs(120);
 /// How long one share may take in all.
 const WHOLE: Duration = Duration::from_secs(3 * 3600);
+/// The answer when the box cannot write a share's files: a retry may work.
+const WRITE: (StatusCode, &str) = (
+    StatusCode::INTERNAL_SERVER_ERROR,
+    "the box cannot write the files",
+);
 /// What an id taken before is bound to in the `ops` table after its digest.
 const DONE: &[u8] = b"shared";
 
@@ -213,13 +219,13 @@ fn sweep(d: &Daemon) {
 
 /// A share's folder in `share-tmp` and its place in `busy`, both given back when it ends however
 /// it ends.
-struct Claim<'a> {
-    shares: &'a Shares,
+struct Claim {
+    shares: Arc<Shares>,
     key: (DeviceId, OpId),
     dir: PathBuf,
 }
 
-impl Drop for Claim<'_> {
+impl Drop for Claim {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
         self.shares
@@ -227,6 +233,21 @@ impl Drop for Claim<'_> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&self.key);
+    }
+}
+
+/// Whether `id` was taken before: `Some(answer)` when it was (or belongs to another share).
+fn taken(d: &Daemon, device: DeviceId, id: OpId, bound: &[u8; 32]) -> Option<Response> {
+    match d.store.read(|c| auth::op_lookup(c, device, id)) {
+        Ok(Some(row)) => Some(match row.split_at_checked(32) {
+            Some((b, DONE)) if b == bound => yes(id, true),
+            _ => no(StatusCode::BAD_REQUEST, "that id belongs to another share"),
+        }),
+        Ok(None) => None,
+        Err(e) => {
+            tracing::warn!(%e, "share: op lookup failed");
+            Some(no(StatusCode::SERVICE_UNAVAILABLE, "try again"))
+        }
     }
 }
 
@@ -250,30 +271,21 @@ pub async fn receive(
     };
     let id = m.id;
     let bound = digest(&m);
-    // Taken before?
-    match d.store.read(|c| auth::op_lookup(c, device, id)) {
-        Ok(Some(row)) => {
-            return match row.split_at_checked(32) {
-                Some((b, DONE)) if b == bound => yes(id, true),
-                _ => no(StatusCode::BAD_REQUEST, "that id belongs to another share"),
-            };
-        }
-        Ok(None) => {}
-        Err(e) => {
-            tracing::warn!(%e, "share: op lookup failed");
-            return no(StatusCode::SERVICE_UNAVAILABLE, "try again");
-        }
+    if let Some(answer) = taken(&d, device, id, &bound) {
+        return answer;
     }
-    // The chat: one of this box's, open.
-    let Ok(session) = d.session(m.sid) else {
-        return no(StatusCode::FORBIDDEN, "not a chat you can write to");
+    // The chat: one of this box's, open, with an agent to take a message.
+    let session = match d.session(m.sid) {
+        Ok(s) if s.closed.is_none() && s.agent != Agent::Shell => s,
+        Ok(_) => return no(StatusCode::FORBIDDEN, "that chat takes no messages"),
+        Err(_) => return no(StatusCode::FORBIDDEN, "not a chat you can write to"),
     };
     let pane = PaneRef {
         machine: session.name.is_some().then(|| "instinct".to_string()),
         handle: session.handle,
         no: MAIN,
     };
-    let Ok(_slot) = shares.slots.clone().try_acquire_owned() else {
+    let Ok(slot) = shares.slots.clone().try_acquire_owned() else {
         return no(
             StatusCode::TOO_MANY_REQUESTS,
             "another share is being received",
@@ -288,17 +300,21 @@ pub async fn receive(
         return no(StatusCode::CONFLICT, "this share is being received");
     }
     let claim = Claim {
-        shares: &shares,
+        shares: shares.clone(),
         key: (device, id),
         dir: tmp_root(&d).join(id.to_string()),
     };
+    // A share that finished between the look above and the claim.
+    if let Some(answer) = taken(&d, device, id, &bound) {
+        return answer;
+    }
     if let Err(e) = std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&claim.dir)
     {
         tracing::warn!(%e, "share: cannot make its folder");
-        return no(StatusCode::INTERNAL_SERVER_ERROR, "not received");
+        return no(StatusCode::INTERNAL_SERVER_ERROR, "not received, try again");
     }
     match free_bytes(&claim.dir) {
         Ok(free) if free >= total.saturating_add(KEEP_FREE) => {}
@@ -308,85 +324,158 @@ pub async fn receive(
             return no(StatusCode::INSUFFICIENT_STORAGE, "the box's disk is full");
         }
     }
-    // The body, in pieces, to one file per entry.
+    // The body, in pieces, to one file per entry. A connection that breaks here drops the claim,
+    // and its folder with it.
     let started = Instant::now();
     let parts = match write_parts(&claim.dir, &m.files, body, started).await {
         Ok(parts) => parts,
-        Err(why) => {
+        Err((code, why)) => {
             tracing::info!(%id, "share: not received ({why})");
-            return no(StatusCode::BAD_REQUEST, why);
+            return no(code, why);
         }
     };
-    // Into the chat's uploads folder, under cleaned names.
-    let dir = d.cfg.state_path("uploads").join(m.sid.to_string());
-    let names: Vec<String> = m.files.iter().map(|f| f.name.clone()).collect();
-    let moved = tokio::task::spawn_blocking(move || {
-        let dir = std::path::absolute(&dir)?;
-        parts
-            .iter()
-            .zip(&names)
-            .map(|(part, name)| crate::uploads::adopt(&dir, &crate::uploads::file_name(name), part))
-            .collect::<io::Result<Vec<PathBuf>>>()
-    })
-    .await;
-    let paths = match moved {
-        Ok(Ok(paths)) => paths,
-        Ok(Err(e)) => {
-            tracing::warn!(%e, "share: cannot move the files into the chat's folder");
-            return no(StatusCode::INTERNAL_SERVER_ERROR, "not received");
-        }
-        Err(e) => {
-            tracing::warn!(%e, "share: moving the files failed");
-            return no(StatusCode::INTERNAL_SERVER_ERROR, "not received");
-        }
-    };
-    let text = match paths.is_empty() {
-        true => m.text.trim_end().to_owned(),
-        false => crate::uploads::with_lines(&m.text, &paths),
-    };
-    if let Err(e) = d
-        .pane_prompt_after(&pane, &text, PromptHow::Queue, Some(id), None)
-        .await
-    {
-        // The files stay in the chat's folder (as with a prompt that fails); the retry sends the
-        // message again under new names beside them.
-        use crate::core::CoreError;
-        let (code, why, kind) = match e {
-            CoreError::NotFound => (StatusCode::FORBIDDEN, "not a chat you can write to", "gone"),
-            CoreError::Bad(_) => (StatusCode::FORBIDDEN, "that chat takes no messages", "bad"),
-            CoreError::Busy | CoreError::Conflict(_) => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "the chat is busy, try again",
-                "busy",
-            ),
-            _ => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "the chat did not take it, try again",
-                "failed",
-            ),
-        };
-        tracing::info!(%id, kind, "share: the chat did not take it");
+    // A phone revoked while it uploaded delivers nothing.
+    if let Err((code, why)) = super::ws::device(&shares.gate, &headers, &Default::default()) {
         return no(code, why);
     }
-    crate::org::waiting::wrote(&d, &m.text, m.sid);
-    d.notifier.answered(m.sid);
-    let row = [&bound[..], DONE].concat();
-    if let Err(e) = d.store.write(|tx| tx.op_record(device, id, &row, now_ms())) {
-        tracing::warn!(%e, "share: delivered but not recorded");
+    // The body is in: the rest runs to its end on its own, so a connection that breaks now does not
+    // stop it half way (a retry then finds it busy, and after it the recorded answer).
+    let job = Delivery {
+        d,
+        device,
+        pane,
+        m,
+        bound,
+        total,
+        parts,
+        started,
+        _claim: claim,
+        _slot: slot,
+    };
+    match tokio::spawn(job.run()).await {
+        Ok(answer) => answer,
+        Err(e) => {
+            tracing::warn!(%id, %e, "share: delivery failed");
+            no(StatusCode::INTERNAL_SERVER_ERROR, "not received, try again")
+        }
     }
-    tracing::info!(%id, files = m.files.len(), bytes = total, secs = started.elapsed().as_secs(), "share: delivered");
-    drop(claim);
-    yes(id, false)
+}
+
+/// A share whose body is in: what is left to do, with the claim and the slot held to its end.
+struct Delivery {
+    d: Arc<Daemon>,
+    device: DeviceId,
+    pane: PaneRef,
+    m: Meta,
+    bound: [u8; 32],
+    total: u64,
+    parts: Vec<PathBuf>,
+    started: Instant,
+    _claim: Claim,
+    _slot: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl Delivery {
+    async fn run(self) -> Response {
+        let (d, m, id) = (&self.d, &self.m, self.m.id);
+        // Into the chat's uploads folder, under cleaned names.
+        let dir = d.cfg.state_path("uploads").join(m.sid.to_string());
+        let names: Vec<String> = m.files.iter().map(|f| f.name.clone()).collect();
+        let parts = self.parts.clone();
+        let moved = tokio::task::spawn_blocking(move || {
+            let dir = std::path::absolute(&dir)?;
+            let mut paths = Vec::with_capacity(parts.len());
+            for (part, name) in parts.iter().zip(&names) {
+                match crate::uploads::adopt(&dir, &crate::uploads::file_name(name), part) {
+                    Ok(path) => paths.push(path),
+                    Err(e) => {
+                        remove(&paths);
+                        return Err(e);
+                    }
+                }
+            }
+            Ok(paths)
+        })
+        .await;
+        let paths = match moved {
+            Ok(Ok(paths)) => paths,
+            Ok(Err(e)) => {
+                tracing::warn!(%e, "share: cannot move the files into the chat's folder");
+                return no(StatusCode::INTERNAL_SERVER_ERROR, "not received, try again");
+            }
+            Err(e) => {
+                tracing::warn!(%e, "share: moving the files failed");
+                return no(StatusCode::INTERNAL_SERVER_ERROR, "not received, try again");
+            }
+        };
+        let text = match paths.is_empty() {
+            true => m.text.trim_end().to_owned(),
+            false => crate::uploads::with_lines(&m.text, &paths),
+        };
+        if let Err(e) = d
+            .pane_prompt_after(&self.pane, &text, PromptHow::Queue, Some(id), None)
+            .await
+        {
+            use crate::core::CoreError;
+            // Where the agent was handed nothing, the files go again: a retry must not pile up
+            // copies. Other failures may have half delivered: the files stay, as for a prompt.
+            let handed_nothing = matches!(
+                e,
+                CoreError::NotFound | CoreError::Bad(_) | CoreError::Busy | CoreError::Conflict(_)
+            );
+            if handed_nothing {
+                remove(&paths);
+            }
+            let (code, why, kind) = match e {
+                CoreError::NotFound => {
+                    (StatusCode::FORBIDDEN, "not a chat you can write to", "gone")
+                }
+                CoreError::Bad(_) => (StatusCode::FORBIDDEN, "that chat takes no messages", "bad"),
+                CoreError::Busy | CoreError::Conflict(_) => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "the chat is busy, try again",
+                    "busy",
+                ),
+                _ => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "the chat did not take it, try again",
+                    "failed",
+                ),
+            };
+            tracing::info!(%id, kind, "share: the chat did not take it");
+            return no(code, why);
+        }
+        crate::org::waiting::wrote(d, &m.text, m.sid);
+        d.notifier.answered(m.sid);
+        let row = [&self.bound[..], DONE].concat();
+        if let Err(e) = d
+            .store
+            .write(|tx| tx.op_record(self.device, id, &row, now_ms()))
+        {
+            tracing::warn!(%e, "share: delivered but not recorded");
+        }
+        let (files, bytes) = (m.files.len(), self.total);
+        let secs = self.started.elapsed().as_secs();
+        tracing::info!(%id, files, bytes, secs, "share: delivered");
+        yes(id, false)
+    }
+}
+
+/// Removes files a share put in a chat's folder.
+fn remove(paths: &[PathBuf]) {
+    for p in paths {
+        let _ = std::fs::remove_file(p);
+    }
 }
 
 /// Writes `body` to one file per entry of `files` in `dir` (`0`, `1`, ..), each exactly its size.
-/// `Err` says why in words that name no file.
+/// `Err` says why in words that name no file: 400 for the phone's body, 500 for the box's disk.
 async fn write_parts(
     dir: &Path,
     files: &[FileMeta],
     body: Body,
     started: Instant,
-) -> Result<Vec<PathBuf>, &'static str> {
+) -> Result<Vec<PathBuf>, (StatusCode, &'static str)> {
     let mut stream = body.into_data_stream();
     let mut parts = Vec::with_capacity(files.len());
     let mut pending: bytes::Bytes = bytes::Bytes::new();
@@ -398,39 +487,39 @@ async fn write_parts(
             .mode(0o600)
             .open(&path)
             .await
-            .map_err(|_| "cannot write the files")?;
+            .map_err(|_| WRITE)?;
         let mut left = f.size;
         while left > 0 {
             if pending.is_empty() {
                 let wait = IDLE.min(WHOLE.saturating_sub(started.elapsed()));
                 pending = match tokio::time::timeout(wait, stream.next()).await {
-                    Err(_) => return Err("the upload stalled"),
-                    Ok(None) => return Err("the upload ended early"),
-                    Ok(Some(Err(_))) => return Err("the upload broke off"),
+                    Err(_) => return Err((StatusCode::BAD_REQUEST, "the upload stalled")),
+                    Ok(None) => return Err((StatusCode::BAD_REQUEST, "the upload ended early")),
+                    Ok(Some(Err(_))) => {
+                        return Err((StatusCode::BAD_REQUEST, "the upload broke off"))
+                    }
                     Ok(Some(Ok(chunk))) => chunk,
                 };
                 continue;
             }
             let take = (left.min(pending.len() as u64)) as usize;
             let chunk = pending.split_to(take);
-            out.write_all(&chunk)
-                .await
-                .map_err(|_| "cannot write the files")?;
+            out.write_all(&chunk).await.map_err(|_| WRITE)?;
             left -= take as u64;
         }
-        out.flush().await.map_err(|_| "cannot write the files")?;
-        out.sync_all().await.map_err(|_| "cannot write the files")?;
+        out.flush().await.map_err(|_| WRITE)?;
+        out.sync_all().await.map_err(|_| WRITE)?;
         parts.push(path);
     }
     // Nothing may follow the last file.
     if !pending.is_empty() {
-        return Err("more bytes than the files' sizes");
+        return Err((StatusCode::BAD_REQUEST, "more bytes than the files' sizes"));
     }
     loop {
         match tokio::time::timeout(IDLE, stream.next()).await {
             Ok(None) => return Ok(parts),
             Ok(Some(Ok(c))) if c.is_empty() => {}
-            _ => return Err("more bytes than the files' sizes"),
+            _ => return Err((StatusCode::BAD_REQUEST, "more bytes than the files' sizes")),
         }
     }
 }
