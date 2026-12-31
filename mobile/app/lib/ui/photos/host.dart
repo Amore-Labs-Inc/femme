@@ -175,6 +175,14 @@ class PhotoHostState extends State<PhotoHost> {
     }
   }
 
+  /// A text field has the focus, so the keyboard is wanted.
+  static bool get _isWriting {
+    final at = FocusManager.instance.primaryFocus?.context;
+    return at != null &&
+        (at.widget is EditableText ||
+            at.findAncestorWidgetOfExactType<EditableText>() != null);
+  }
+
   /// The highest it goes: the page's bar stays in sight.
   double get _most =>
       math.max(_whole - MediaQuery.viewPaddingOf(context).top - 52, _rest);
@@ -191,7 +199,9 @@ class PhotoHostState extends State<PhotoHost> {
     if (isOpen && now > _seen && _giveWay == null) {
       _giveWay = Timer(const Duration(milliseconds: 400), () {
         _giveWay = null;
-        close();
+        // The menu under the `+` gives the message box its focus back when it goes, and the
+        // keyboard starts to come: nobody asked for it, and it is on its way down again.
+        if (_isWriting) close();
       });
     }
     _seen = now;

@@ -299,6 +299,34 @@ void main() {
     },
   );
 
+  testWidgets('the keyboard that starts to come back when the + menu goes does '
+      'not take the tray away', (t) async {
+    await show(t);
+    Future<void> keyboard(List<double> heights) async {
+      for (final h in heights) {
+        t.view.viewInsets = FakeViewPadding(bottom: h);
+        await t.pump(const Duration(milliseconds: 60));
+      }
+    }
+
+    await t.tap(find.byType(CupertinoTextField).last);
+    await keyboard([90, 210, 336]);
+    await settle(t);
+    await t.tap(find.byIcon(CupertinoIcons.add).last);
+    // the menu has the focus: the keyboard goes
+    await keyboard([336, 210, 90, 0]);
+    await settle(t);
+    await t.tap(find.text('Photos'));
+    await t.pump();
+    await t.pump();
+    // the box has it again for a moment: it comes, and goes for good
+    await keyboard([40, 120, 200, 120, 40, 0]);
+    await settle(t);
+    await settle(t);
+    expect(t.getRect(tray).top, closeTo(852 - 336, 1));
+    await end(t);
+  });
+
   testWidgets('a new photo comes in front without a blink', (t) async {
     await show(t);
     await photos(t);
