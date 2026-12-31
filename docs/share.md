@@ -26,7 +26,9 @@ restart, so a share the phone resends days later is not delivered again).
 - A phone has at most 4 shares open (begun, not delivered); a fifth takes the place of the oldest
   untouched for an hour (whose pieces are then sent anew if it comes again), else gets 429. Words
   alone take no place. A share to a closed chat leaves nothing.
-- Four pieces at a time on the box; a fifth gets 429 and is sent again.
+- Each phone may have 80 MiB and 48 pieces under way at once (the phone hands over up to 64 MiB
+  and 40 pieces in one go, so ten photos go together); the box in all 256 MiB. A piece over that
+  gets 429 and is sent again later (not counted as a try).
 - A piece whose body stops for 2 minutes is dropped (and sent again).
 - A share whose pieces stop coming is cleared after 3 days.
 
@@ -74,7 +76,7 @@ with its files; so does a share that is never finished.
 | 403 | not a chat of this box, closed, a shell, or it takes no messages |
 | 411 | no Content-Length |
 | 413 | over a limit |
-| 429 | four pieces are being received already, or the phone has 4 shares open: send again |
+| 429 | the phone has 80 MiB or 48 pieces under way already, or 4 shares open: send again |
 | 500 | the box could not write: send again |
 | 503 | the chat is busy or the box is stopping: send again |
 | 507 | the box's disk is short |

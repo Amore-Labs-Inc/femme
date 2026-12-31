@@ -34,9 +34,9 @@
 //! once the chat has the message (also to any piece of a share delivered before, for 30 days and
 //! over a restart: the `ops` table the app's requests use, see `KEEP_ID_MS`); 400 a bad piece or
 //! one that does not fit the share's first, 401 no or a revoked token, 403 not a chat that takes
-//! messages, 413 over a limit, 429 too many pieces at once, 500 the box could not write, 503 the
-//! chat is busy (send the piece again), 507 the box's disk is short. An unfinished share is cleared
-//! after [`STALE`].
+//! messages, 413 over a limit, 429 too many pieces at once (over [`DEVICE_BYTES`] or
+//! [`DEVICE_PIECES`] from one phone), 500 the box could not write, 503 the chat is busy (send the
+//! piece again), 507 the box's disk is short. An unfinished share is cleared after [`STALE`].
 //!
 //! No token, text or file name goes to a log: only the id, the piece's number and the sizes.
 //! Every enrolled device is the owner's (`femmed pair`), so it may write to any of the owner's
@@ -86,8 +86,14 @@ const JSON_MAX: u32 = 64 << 10;
 pub const OPEN_MAX: usize = 4;
 /// An open share untouched this long gives up its place to a new one at [`OPEN_MAX`].
 const IDLE_SHARE: Duration = Duration::from_secs(3600);
-/// Pieces received at the same time, the whole box.
-const AT_ONCE: usize = 4;
+/// Bytes of pieces one phone may have under way at once, and how many pieces: the phone hands
+/// over everything up to 64 MiB in one go (ten photos go at once, also with the app closed), so
+/// the box takes as much, with room for a piece sent again while its first try still counts.
+pub const DEVICE_BYTES: u64 = 80 << 20;
+/// Pieces one phone may have under way at once (it hands over at most 40).
+pub const DEVICE_PIECES: u32 = 48;
+/// The same for the whole box, whatever phones send.
+const BOX_BYTES: u64 = 256 << 20;
 /// Free disk that must stay after a piece, or a share put together, is written.
 const KEEP_FREE: u64 = 20 << 30;
 /// How long a piece's body may pause before it is dropped.
@@ -117,14 +123,64 @@ const PART: &str = ".part";
 /// The lock of one share being received.
 type ShareLock = Arc<tokio::sync::Mutex<()>>;
 
+/// Bytes and pieces being received: per device, and the box's bytes in all.
+#[derive(Default)]
+struct Load {
+    all: u64,
+    by: HashMap<DeviceId, (u64, u32)>,
+}
+
+impl Load {
+    /// See [`Shares::take`].
+    fn take(shared: &Arc<Mutex<Load>>, device: DeviceId, bytes: u64) -> Option<Slot> {
+        let mut load = shared.lock().unwrap_or_else(PoisonError::into_inner);
+        let (b, n) = load.by.get(&device).copied().unwrap_or((0, 0));
+        // one piece always fits a device with nothing under way, however big
+        if n > 0 && (b + bytes > DEVICE_BYTES || n + 1 > DEVICE_PIECES) {
+            return None;
+        }
+        if load.all > 0 && load.all + bytes > BOX_BYTES {
+            return None;
+        }
+        load.all += bytes;
+        load.by.insert(device, (b + bytes, n + 1));
+        Some(Slot {
+            load: shared.clone(),
+            device,
+            bytes,
+        })
+    }
+}
+
+/// One piece's place in [`Load`], given back when the piece's request ends.
+struct Slot {
+    load: Arc<Mutex<Load>>,
+    device: DeviceId,
+    bytes: u64,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut load = self.load.lock().unwrap_or_else(PoisonError::into_inner);
+        load.all = load.all.saturating_sub(self.bytes);
+        if let Some((b, n)) = load.by.get_mut(&self.device) {
+            *b = b.saturating_sub(self.bytes);
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                load.by.remove(&self.device);
+            }
+        }
+    }
+}
+
 /// What every share request shares.
 pub struct Shares {
     gate: Arc<WsGate>,
     /// One lock per share being received: held while a piece is filed and while the share is
     /// put together and handed over.
     locks: Mutex<HashMap<(DeviceId, OpId), ShareLock>>,
-    /// Pieces received at the same time.
-    slots: Arc<tokio::sync::Semaphore>,
+    /// What is being received at the same time, per device and in all.
+    load: Arc<Mutex<Load>>,
     /// Held while a share is opened: the count of a device's open shares stays true.
     opening: tokio::sync::Mutex<()>,
     /// When unfinished shares were last looked for.
@@ -140,10 +196,16 @@ impl Shares {
         Arc::new(Shares {
             gate,
             locks: Mutex::default(),
-            slots: Arc::new(tokio::sync::Semaphore::new(AT_ONCE)),
+            load: Arc::default(),
             opening: tokio::sync::Mutex::new(()),
             swept: Mutex::new(Instant::now()),
         })
+    }
+
+    /// A place for a piece of `bytes` from `device`, or `None` when the device's or the box's
+    /// budget is spent (the piece is answered 429 and sent again).
+    fn take(&self, device: DeviceId, bytes: u64) -> Option<Slot> {
+        Load::take(&self.load, device, bytes)
     }
 
     fn lock(&self, key: (DeviceId, OpId)) -> ShareLock {
@@ -585,7 +647,7 @@ pub async fn receive(
         pending: Bytes::new(),
         read: 0,
     };
-    let Ok(slot) = shares.slots.clone().try_acquire_owned() else {
+    let Some(slot) = shares.take(device, length) else {
         return refuse(
             &mut body,
             length,
@@ -854,7 +916,7 @@ struct Finish {
     bound: [u8; 32],
     total: u64,
     dir: PathBuf,
-    _slot: tokio::sync::OwnedSemaphorePermit,
+    _slot: Slot,
 }
 
 impl Finish {
@@ -1140,6 +1202,33 @@ fn remove(paths: &[PathBuf]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_phone_has_its_own_budget_of_bytes_under_way() {
+        let load = Arc::<Mutex<Load>>::default();
+        let (a, b) = (DeviceId::new(), DeviceId::new());
+        const P: u64 = 16 << 20;
+        // a phone's 64 MiB go at once, the fifth 16 MiB piece waits
+        let held: Vec<_> = (0..4)
+            .map(|_| Load::take(&load, a, P).expect("fits"))
+            .collect();
+        assert!(Load::take(&load, a, P + 1).is_none());
+        // another phone has its own budget
+        let other = Load::take(&load, b, P).expect("another phone");
+        // many small pieces: at most DEVICE_PIECES
+        drop(held);
+        let small: Vec<_> = (0..DEVICE_PIECES)
+            .map(|_| Load::take(&load, a, 1 << 20).expect("fits"))
+            .collect();
+        assert_eq!(small.len(), DEVICE_PIECES as usize);
+        assert!(Load::take(&load, a, 1).is_none(), "one piece too many");
+        drop(small);
+        drop(other);
+        // everything given back; one piece fits even over the budget
+        assert_eq!(load.lock().unwrap().all, 0);
+        assert!(load.lock().unwrap().by.is_empty());
+        assert!(Load::take(&load, a, DEVICE_BYTES + 1).is_some());
+    }
 
     #[test]
     fn stale_shares_and_half_pieces_go() {
