@@ -6,58 +6,70 @@ and newest chats to pick from, and a line for words. After Send the sheet closes
 the upload in the background, even with the FEMME app closed. The message reaches the chat as one
 written in the app: the words, then one `Attached: <path>` line per file.
 
+A share goes up in pieces of at most 32 MiB, each its own background upload. A broken line costs
+one piece, not the whole video, and no piece meets Caddy's 100 MB or 5 minutes for a body (32 MiB
+in 5 minutes is under 1 Mbit/s), so nothing in Caddy changes for it. Pieces may arrive in any
+order and more than once; the box hands the message to the chat once, when the last piece is in.
+
 The app's "Shared" list shows each share as sending, sent or failed, with Retry. A share counts as
-sent only when the box has said so. The same share is never taken twice: a retry of a share the
-box already has gets "sent" back without a second copy (the box remembers it for 24 hours, also
-over a restart).
+sent only when the box has answered that the chat has it ("done"), not when the last piece is up.
+The same share is never taken twice: a piece of a share the box already delivered gets "done"
+back without a second copy (the box remembers it for 24 hours, also over a restart).
 
 ## Limits
 
-- At most 16 files, 560 MiB together (Caddy lets 600 MB through for this route alone).
+- At most 16 files, 1 GiB together, in at most 1024 pieces of at most 32 MiB.
 - Words up to 32 KiB.
-- The box takes nothing when it would have less than 20 GiB of disk free afterwards.
-- Two shares at a time on the box; a third waits for the phone's retry.
-- A body that stops for 2 minutes is dropped. Caddy in front allows 5 minutes for a whole body
-  (`read_body`), so a 560 MiB video needs about 16 Mbit/s of upload until that limit changes.
+- The box takes no piece when it would have less than 20 GiB of disk free afterwards.
+- Four pieces at a time on the box; a fifth gets 429 and is sent again.
+- A piece whose body stops for 2 minutes is dropped (and sent again).
+- A share whose pieces stop coming is cleared after 3 days.
 
 ## The route (`POST /api/share`)
 
-The phone's share extension sends:
+One request per piece. Only the token stands in the head, so no log of Caddy's can hold the words
+or the file names:
 
 ```text
 POST /api/share
 Authorization: Bearer <the device's token>
-X-Femme-Share: <base64url, no padding, of the JSON below>
-Content-Length: <the files' sizes added up>
+Content-Length: 4 + <JSON length> + <the piece's length>
 
-<the files' bytes, one after another, in the order of "files">
+<JSON length, u32 big-endian> <JSON> <the piece's bytes>
 ```
 
 ```json
-{"v": 1, "id": "<ULID, new for each share>", "sid": "<the chat's id>",
- "text": "words, and the link", "files": [{"name": "IMG_0001.jpg", "size": 123456}]}
+{"v": 2, "id": "<ULID, new for each share>", "sid": "<the chat's id>",
+ "text": "words, and the link", "files": [{"name": "IMG_0001.MOV", "size": 123456789}],
+ "pieces": 4, "piece": {"k": 0, "file": 0, "at": 0}}
 ```
 
-The token is the one `/femme/ws` takes; a revoked phone gets 401. Everything is checked from the
-head before the body is read. Files are written in pieces to `<state>/share-tmp/<id>/` and then
-moved into `<state>/uploads/<chat>/` under cleaned names (no path leaves that folder); a broken-off
-upload leaves nothing, and what a crash left is removed at the next start. Once the body is in,
-the delivery runs to its end even when the phone's connection breaks; a retry then gets 409 while
-it runs and `dup:true` after. When the chat takes nothing (closed, busy), the files go again.
+Every piece carries the whole description: `pieces` is how many there are in all, `k` this one's
+number (0 to `pieces`-1), `file` and `at` where its bytes go in which file. Every file has at least
+one piece, and a file's pieces cover it exactly. Words alone are one request with `"pieces": 0`,
+no `piece` and no bytes.
+
+The token is the one `/femme/ws` takes; a revoked phone gets 401. The token, the length and the
+chat are checked before a piece's bytes are read. Pieces are kept in
+`<state>/share-tmp/<device>-<id>/`, written whole under their name or not at all. When the last is
+in, the files are put together, moved into `<state>/uploads/<chat>/` under cleaned names (no path
+leaves that folder) and handed to the chat; that runs to its end even when the phone's
+connection breaks. When the chat is busy, nothing stays in the chat's folder and the pieces wait
+for the phone to send the last one again.
 
 | Answer | Meaning |
 |---|---|
-| 200 `{"ok":true,"id":..,"dup":false}` | delivered (`dup:true`: it was delivered before) |
-| 400 | the description is wrong, the sizes do not add up, or the id belongs to another share |
+| 200 `{"ok":true,"done":false,"have":n}` | piece kept; `n` of the share's pieces are in |
+| 200 `{"ok":true,"done":true,"dup":false}` | the chat has the message (`dup:true`: it had it before) |
+| 400 | a bad piece, one that does not fit the share's first, or pieces that do not make up the files |
 | 401 | no token, or this phone is no longer paired |
 | 403 | not a chat of this box, closed, a shell, or it takes no messages |
-| 409 | this share is being received right now |
+| 411 | no Content-Length |
 | 413 | over a limit |
-| 429 | two shares are being received already |
-| 500 | the box could not write the files: try again |
-| 503 | the chat is busy or the box is stopping: try again |
+| 429 | four pieces are being received already: send again |
+| 500 | the box could not write: send again |
+| 503 | the chat is busy or the box is stopping: send again |
 | 507 | the box's disk is short |
 
-femmed logs a share's id, its file count and bytes, never the token, the words or a file name.
-Caddy drops the `X-Femme-Share` header from its own logs (`log` filter in the global block).
+femmed logs a share's id, its piece numbers and sizes, never the token, the words or a file name.
 The route reads nothing out: no chat list, no transcript.
