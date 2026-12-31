@@ -2,6 +2,7 @@
 /// with `BlobPut`, shown as chips (uploading / size / failed · retry / remove).
 library;
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -19,6 +20,7 @@ import '../../state/store.dart';
 import '../media/actions.dart';
 import '../media/lightbox.dart';
 import '../media/sniff.dart';
+import '../photos/host.dart';
 import '../theme.dart';
 import 'attached.dart';
 import 'look.dart';
@@ -31,10 +33,34 @@ const maxFiles = 16;
 
 enum UploadState { uploading, ready, failed }
 
+/// Where a file comes from that is still to be read (a photo that may lie in iCloud).
+abstract interface class FileSource {
+  /// The same photo has the same one: a second tap takes it out by it.
+  String get id;
+
+  /// A small picture for the chip while the file is on its way, when there is one.
+  Uint8List? get small;
+
+  /// Its name and bytes; [onPart] hears how much is here, 0 to 1. A file over the limit may come
+  /// cut off just behind it.
+  Future<(String, Uint8List)> read(void Function(double part) onPart);
+
+  /// Nobody waits for [read] any more.
+  void stop();
+}
+
 class DraftFile {
-  DraftFile(this.name, this.bytes);
-  final String name;
-  final Uint8List bytes;
+  DraftFile(this.name, this.bytes) : source = null;
+  DraftFile.of(FileSource this.source, this.name) : bytes = Uint8List(0);
+  String name;
+  Uint8List bytes;
+  final FileSource? source;
+
+  /// How much of it has come from its [source].
+  double? part;
+
+  /// Lets it go up before its time.
+  void Function()? _hurry;
   UploadState state = UploadState.uploading;
   List<int>? hash;
   String? error;
@@ -64,7 +90,44 @@ class DraftFiles extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    for (final f in files) {
+      if (f.state == UploadState.uploading) f.source?.stop();
+      f._hurry?.call();
+    }
+    _tellSettled();
     super.dispose();
+  }
+
+  /// How long after its tick a photo goes up: one that is taken out again at once never leaves
+  /// the phone.
+  static const holdFor = Duration(seconds: 1);
+
+  final _waiting = <Completer<void>>[];
+
+  /// Done when no file is on its way any more: all are up, or one failed, or this is disposed.
+  Future<void> settled() {
+    for (final f in files) {
+      f._hurry?.call();
+    }
+    if (!uploading || _disposed) return Future.value();
+    final c = Completer<void>();
+    _waiting.add(c);
+    return c.future;
+  }
+
+  void _tellSettled() {
+    if (uploading && !_disposed) return;
+    final all = [..._waiting];
+    _waiting.clear();
+    for (final c in all) {
+      c.complete();
+    }
+  }
+
+  /// The place of the photo [id] among those picked in the tray, from 1; null: not picked.
+  int? placeOf(String id) {
+    final i = [for (final f in files) ?f.source?.id].indexOf(id);
+    return i < 0 ? null : i + 1;
   }
 
   bool get uploading => files.any((f) => f.state == UploadState.uploading);
@@ -77,8 +140,11 @@ class DraftFiles extends ChangeNotifier {
   ];
 
   /// `name`, else `name (2).ext`, … when taken.
-  String _unique(String name) {
-    final taken = {for (final f in files) f.name};
+  String _unique(String name, {DraftFile? but}) {
+    final taken = {
+      for (final f in files)
+        if (f != but) f.name,
+    };
     if (!taken.contains(name)) return name;
     final dot = name.lastIndexOf('.');
     final stem = dot <= 0 ? name : name.substring(0, dot);
@@ -92,10 +158,8 @@ class DraftFiles extends ChangeNotifier {
   /// Adds a file and uploads it. Returns why it was refused, or null.
   String? add(String name, Uint8List bytes) {
     if (files.length >= maxFiles) return 'at most $maxFiles files per message';
-    if (bytes.isEmpty) return '$name is empty';
-    if (bytes.length > maxFileBytes) {
-      return '$name is ${byteSize(bytes.length)}: the limit is ${maxFileBytes ~/ (1024 * 1024)} MB';
-    }
+    final why = _refused(name, bytes);
+    if (why != null) return why;
     final f = DraftFile(_unique(name), bytes);
     files.add(f);
     _changed();
@@ -103,8 +167,67 @@ class DraftFiles extends ChangeNotifier {
     return null;
   }
 
+  static String? _refused(String name, Uint8List bytes) {
+    if (bytes.isEmpty) return '$name is empty';
+    if (bytes.length <= maxFileBytes) return null;
+    const limit = 'the limit is ${maxFileBytes ~/ (1024 * 1024)} MB';
+    // one that came cut off says nothing about its size
+    return bytes.length == maxFileBytes + 1
+        ? '$name is too large: $limit'
+        : '$name is ${byteSize(bytes.length)}: $limit';
+  }
+
+  /// Adds a file that is still to be read, called [name] until then. It shows at once and goes
+  /// up like the others when it is here. Returns why it was refused, or null.
+  String? addFrom(FileSource source, String name) {
+    if (files.length >= maxFiles) return 'at most $maxFiles files per message';
+    final f = DraftFile.of(source, name);
+    files.add(f);
+    _changed();
+    _fetch(f);
+    return null;
+  }
+
+  Future<void> _fetch(DraftFile f) async {
+    final held = Completer<void>();
+    void go() {
+      if (!held.isCompleted) held.complete();
+    }
+
+    final hold = Timer(holdFor, go);
+    f._hurry = go;
+    try {
+      final (name, bytes) = await f.source!.read((part) {
+        f.part = part;
+        _changed();
+      });
+      if (_disposed || !files.contains(f)) return;
+      final why = _refused(name, bytes);
+      if (why != null) throw FemmeError('Files', why);
+      f
+        ..name = _unique(name, but: f)
+        ..bytes = bytes
+        ..part = null;
+      _changed();
+      await held.future;
+    } catch (e) {
+      f
+        ..part = null
+        ..state = UploadState.failed
+        ..error = errorText(e);
+      _changed();
+      return;
+    } finally {
+      hold.cancel();
+      f._hurry = null;
+    }
+    if (!_disposed && files.contains(f)) await _upload(f);
+  }
+
   void remove(DraftFile f) {
-    files.remove(f);
+    if (!files.remove(f)) return;
+    if (f.state == UploadState.uploading) f.source?.stop();
+    f._hurry?.call();
     _changed();
   }
 
@@ -113,7 +236,7 @@ class DraftFiles extends ChangeNotifier {
       ..state = UploadState.uploading
       ..error = null;
     _changed();
-    _upload(f);
+    f.source != null && f.bytes.isEmpty ? _fetch(f) : _upload(f);
   }
 
   void clear() {
@@ -139,7 +262,9 @@ class DraftFiles extends ChangeNotifier {
   }
 
   void _changed() {
-    if (!_disposed) notifyListeners();
+    if (_disposed) return;
+    notifyListeners();
+    _tellSettled();
   }
 }
 
@@ -226,10 +351,12 @@ Future<List<String>> pasteInto(
 
 /// Asks where to pick from (unless [from] says it: `camera`, `photos`, `files`, `paste`), then
 /// adds what was picked. Returns refusal notes.
+/// Picks from [from], or asks where from. With a [tray] the photos show there.
 Future<List<String>> pickInto(
   BuildContext context,
   DraftFiles into, {
   String? from,
+  PhotoHostState? tray,
 }) async {
   final source =
       from ??
@@ -263,6 +390,11 @@ Future<List<String>> pickInto(
       );
   if (source != null && context.mounted) {
     markUsed(context, 'attach from: $source');
+  }
+  // the photos come up in the place of the keyboard, where the phone lets FEMME show them; from
+  // there the system's own picker is one tap away
+  if (source == 'photos' && tray != null && await tray.show(into)) {
+    return const [];
   }
   final notes = <String>[];
   try {
@@ -307,8 +439,10 @@ class FileChips extends StatelessWidget {
     listenable: files,
     builder: (context, _) {
       if (files.isEmpty) return const SizedBox.shrink();
+      // the name and the line under it, at any text size
+      final words = MediaQuery.textScalerOf(context).scale(23) * 1.45;
       return SizedBox(
-        height: 64,
+        height: 12 + (words > 52 ? words : 52),
         child: ListView(
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -384,6 +518,16 @@ class _FileChip extends StatelessWidget {
 
   /// A small picture of what is attached; a document glyph for anything else.
   Widget _thumb() {
+    final small = f.source?.small;
+    if (small != null) {
+      return Image.memory(
+        small,
+        width: 40,
+        height: 40,
+        fit: BoxFit.cover,
+        errorBuilder: (_, _, _) => _doc,
+      );
+    }
     if (isSvg(f.name)) {
       return SvgPicture.memory(
         f.bytes,
@@ -410,6 +554,9 @@ class _FileChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final failed = f.state == UploadState.failed;
     final status = switch (f.state) {
+      // a photo that lies in iCloud comes to the phone first
+      UploadState.uploading when f.part != null && f.part! < 1 =>
+        'from iCloud ${(f.part! * 100).floor()} %',
       UploadState.uploading => 'uploading…',
       UploadState.ready => sizeLine(f),
       UploadState.failed => 'failed · retry',

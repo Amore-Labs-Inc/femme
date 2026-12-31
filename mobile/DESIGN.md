@@ -199,6 +199,16 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   tasks, the permission mode (tap cycles).
 - Swipe from the right edge: Files. Swipe from the left edge: back to the list. Rotate: Terminal.
 
+**Photos** (`+`, here and on the home): the newest photos and videos come up from below in the place
+of the keyboard, three across, with the chat and the message box still in view over them. A tap puts
+one into the message and numbers it, a second tap takes it out. It goes up about a second after the
+tap, like any other file; one that is not picked never leaves the phone. Send waits for a photo that
+still comes from iCloud. A drag up makes the tray taller (Done brings the message back), a drag
+down, the X, the keyboard or Send put it away. The camera is at its left, the system's own picker,
+which can search, at its right. iOS asks once, at the first tap on Photos; where the answer is "some"
+the tray shows those and offers more, where it is "no" the system's picker opens instead, which
+needs no leave. An edited photo goes as it was edited.
+
 ### 2b. Notes
 The user's own notes (`docs/notes.md`), the same as on the desktop. No agent sees them.
 - **The way in** is one small icon in a chat's header, left of the `…`. It is there only on a box that

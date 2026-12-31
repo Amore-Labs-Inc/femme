@@ -24,6 +24,7 @@ import 'look.dart';
 import 'media.dart';
 import 'slash.dart';
 import '../desk.dart';
+import '../photos/host.dart';
 
 /// The session's earlier prompts, newest first, without `Attached:` lines, no repeats.
 List<String> promptHistory(List<Item> items, {int max = 20}) {
@@ -67,6 +68,9 @@ class _ComposerState extends State<Composer> {
   final _focus = FocusNode();
   final _fieldKey = GlobalKey();
   late final DraftFiles _files;
+
+  /// Send was pressed while files were still on their way.
+  bool _isHeld = false;
   late final Store _store;
   late final Requester _link;
   bool _hasFiles = false;
@@ -164,7 +168,15 @@ class _ComposerState extends State<Composer> {
   Future<void> _send({bool interrupt = false}) async {
     final text = _text.text.trimRight();
     if (text.trim().isEmpty && _files.isEmpty) return;
-    if (_files.uploading) return toast(context, 'still uploading: wait');
+    if (_files.uploading) {
+      // it goes out by itself as soon as the files are up
+      if (_isHeld) return;
+      setState(() => _isHeld = true);
+      await _files.settled();
+      if (!mounted) return;
+      setState(() => _isHeld = false);
+      return _send(interrupt: interrupt);
+    }
     if (_files.failed) {
       return toast(context, 'an upload failed: retry or remove it');
     }
@@ -186,6 +198,7 @@ class _ComposerState extends State<Composer> {
     ];
     _files.clear();
     _text.clear();
+    PhotoHost.maybeOf(context)?.close();
     ChatController.saveDraft(widget.sid, '');
     await _sendText(text, how, files: sent);
   }
@@ -398,7 +411,12 @@ class _ComposerState extends State<Composer> {
     ]);
     if (pick == null || !mounted) return;
     if (pick == 'earlier') return _history();
-    final notes = await pickInto(context, _files, from: pick);
+    final notes = await pickInto(
+      context,
+      _files,
+      from: pick,
+      tray: PhotoHost.maybeOf(context),
+    );
     if (notes.isNotEmpty && mounted) toast(context, notes.join('\n'));
   }
 
@@ -562,16 +580,21 @@ class _ComposerState extends State<Composer> {
           )
         : null;
     final send = GestureDetector(
-      onLongPress: canSend ? _interruptThenSend : null,
-      child: RoundButton(
-        icon: working
-            ? CupertinoIcons.arrow_turn_down_right
-            : CupertinoIcons.arrow_up,
-        label: working ? 'steer' : 'send',
-        size: 40,
-        filled: true,
-        onPressed: canSend ? () => _send() : null,
-      ),
+      onLongPress: canSend && !_isHeld ? _interruptThenSend : null,
+      child: _isHeld
+          ? const SizedBox.square(
+              dimension: 44,
+              child: CupertinoActivityIndicator(),
+            )
+          : RoundButton(
+              icon: working
+                  ? CupertinoIcons.arrow_turn_down_right
+                  : CupertinoIcons.arrow_up,
+              label: working ? 'steer' : 'send',
+              size: 40,
+              filled: true,
+              onPressed: canSend ? () => _send() : null,
+            ),
     );
     return Column(
       mainAxisSize: MainAxisSize.min,

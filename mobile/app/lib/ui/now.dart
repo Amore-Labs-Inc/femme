@@ -30,6 +30,7 @@ import 'new_chat.dart';
 import 'pushes_line.dart';
 import 'theme.dart';
 import 'widgets.dart';
+import 'photos/host.dart';
 
 /// The open question of a transcript: the newest `Question` item still `Pending`, unanswered.
 Question? pendingQuestion(List<Item> items) =>
@@ -113,6 +114,7 @@ class _NowTabState extends State<NowTab> {
   final _words = TextEditingController();
   final _focus = FocusNode();
   DraftFiles? _files;
+  final _host = GlobalKey<PhotoHostState>();
   Store? _store;
   OrgWatch? _org;
 
@@ -242,8 +244,12 @@ class _NowTabState extends State<NowTab> {
     final files = _files!;
     actionHaptic();
     try {
+      await files.settled();
       if (files.files.any((x) => x.state != UploadState.ready)) {
-        throw const FemmeError('Files', 'a file is still on its way');
+        throw const FemmeError(
+          'Files',
+          'A file did not go up. Tap it to try again, or take it out.',
+        );
       }
       final String sid;
       if (who != null) {
@@ -264,6 +270,7 @@ class _NowTabState extends State<NowTab> {
       }
       final sent = [...files.files];
       files.clear();
+      _host.currentState?.close();
       // The outbox holds it from here: it shows in the chat and goes out when the link allows.
       sendWithFiles(f.store, f.link, sid, text, sent: sent).ignore();
       _focus.unfocus();
@@ -294,7 +301,12 @@ class _NowTabState extends State<NowTab> {
         ),
     ]);
     if (pick == null || !mounted) return;
-    final notes = await pickInto(context, _files!, from: pick);
+    final notes = await pickInto(
+      context,
+      _files!,
+      from: pick,
+      tray: _host.currentState,
+    );
     if (mounted && notes.isNotEmpty) toast(context, notes.join('\n'));
   }
 
@@ -509,7 +521,12 @@ class _NowTabState extends State<NowTab> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PhotoHost(
+    key: _host,
+    child: Builder(builder: _page),
+  );
+
+  Widget _page(BuildContext context) {
     final f = Femme.of(context);
     final store = f.store;
     final link = f.link.state.value;

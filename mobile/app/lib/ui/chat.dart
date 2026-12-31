@@ -20,6 +20,7 @@ import 'chat/turns.dart';
 import 'desk.dart';
 import 'femme.dart';
 import 'theme.dart';
+import 'photos/host.dart';
 
 export 'chat/header.dart' show showChatMenu;
 
@@ -80,7 +81,10 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      PhotoHost(child: Builder(builder: _page));
+
+  Widget _page(BuildContext context) {
     final f = Femme.of(context);
     if (f.store.isClosed(widget.sid)) return _closed(context, f.store);
     final s = f.store.sessions[widget.sid];
