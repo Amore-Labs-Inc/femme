@@ -76,5 +76,9 @@ with its files; so does a share that is never finished.
 | 503 | the chat is busy or the box is stopping: send again |
 | 507 | the box's disk is short |
 
+A refusal to a phone with a good token reads the rest of its piece first, so that a proxy in front
+passes the refusal on instead of making a 502 of it. The pieces of one share may not come to more
+bytes than it announced.
+
 femmed logs a share's id, its piece numbers and sizes, never the token, the words or a file name.
 The route reads nothing out: no chat list, no transcript.
