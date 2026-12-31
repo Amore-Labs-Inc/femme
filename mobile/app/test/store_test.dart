@@ -188,6 +188,32 @@ void main() {
     },
   );
 
+  test('Delta: one that comes after the row is done opens nothing again', () {
+    final store = Store();
+    addTearDown(store.dispose);
+    store.apply(
+      msg(
+        changes(
+          {'Session': sid},
+          6,
+          [
+            itemRow(
+              id: 'm',
+              seq: 1,
+              rev: 6,
+              status: 'Completed',
+              body: '{"text":"Hello"}',
+            ),
+          ],
+        ),
+      ),
+    );
+    store.apply(const Delta(sid, 'm', 3, 'lo'));
+    final item = store.items(sid).single;
+    expect(store.textOf(item), 'Hello');
+    expect(store.streaming(item), isFalse);
+  });
+
   test('Delta: append at offset, resend cuts back, gap dropped, row replaces buffer', () {
     store.subscribe(sid);
     store.apply(

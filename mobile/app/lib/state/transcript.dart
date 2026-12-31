@@ -71,9 +71,12 @@ class Transcript {
 
   /// Applies a `Delta`: [offset] is the UTF-8 byte offset the daemon appended at. A resent
   /// delta (offset inside the buffer) cuts the buffer back first; one past its end (a gap) is
-  /// dropped and the item's next row fills it in; one inside a character is ignored. Returns
-  /// whether the text changed.
+  /// dropped and the item's next row fills it in; one inside a character is ignored. One that
+  /// comes after the row said the item is done is late: the row has all of the text, and nothing
+  /// would close the buffer again. Returns whether the text changed.
   bool applyDelta(String itemId, int offset, String text) {
+    final status = byId[itemId]?.status;
+    if (status != null && status != ItemStatus.inProgress) return false;
     var buf = _deltas[itemId];
     if (buf == null) {
       // The body's text, not the preview: offsets count from the start of the full text.
