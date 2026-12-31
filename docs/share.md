@@ -14,7 +14,8 @@ order and more than once; the box hands the message to the chat once, when the l
 The app's "Shared" list shows each share as sending, sent or failed, with Retry. A share counts as
 sent only when the box has answered that the chat has it ("done"), not when the last piece is up.
 The same share is never taken twice: a piece of a share the box already delivered gets "done"
-back without a second copy (the box remembers it for 24 hours, also over a restart).
+back without a second copy (the box remembers a delivered share's id for 30 days, also over a
+restart, so a share the phone resends days later is not delivered again).
 
 ## Limits
 
@@ -67,7 +68,7 @@ with its files; so does a share that is never finished.
 | Answer | Meaning |
 |---|---|
 | 200 `{"ok":true,"done":false,"have":n,"missing":[..]}` | piece kept; `n` of the share's pieces are in, the first 64 missing named |
-| 200 `{"ok":true,"done":true,"dup":false}` | the chat has the message (`dup:true`: it had it before) |
+| 200 `{"ok":true,"done":true,"dup":false}` | the chat has the message (`dup:true`: it had it before, up to 30 days ago) |
 | 400 | a bad piece, one that does not fit the share's first, or pieces that do not make up the files |
 | 401 | no token, or this phone is no longer paired |
 | 403 | not a chat of this box, closed, a shell, or it takes no messages |
