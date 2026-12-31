@@ -38,6 +38,14 @@ no token. Written after every sync that changes the list; deleted on unpair / bo
 channel's `reset` does that too). Without this file the sheet says "Open FEMME once to set up
 sharing" and offers only Cancel.
 
+## last-target (the sheet writes, nobody else reads)
+
+The sid the sheet last sent to, plain text, written whole; the sheet ticks it next time (none the
+first time: Send stays grey until a chat is chosen). `reset` removes it with `targets.json`.
+
+The sheet lists every manager first, then the other targets in `targets.json`'s order (newest
+first), with a search line above when there are more than ten.
+
 ## out/<id>/status.json (Swift writes, Dart reads)
 
 ```json
@@ -76,7 +84,14 @@ sharing" and offers only Cancel.
   a share of photos goes in one go, a big video 32 MB at a time; after a piece was cut off, one
   piece at a time until Retry or `sent`), else the share becomes `failed`. A share the sheet saw arrive
   (its process heard the box's last answer and may not write) goes once more and comes back
-  `done` (`dup`). `sending` and `failed` shares older than 14 days from `created` are `expired`.
+  `done` (`dup`). `sending` and `failed` shares older than 14 days from `created` are `expired`. While the sheet's
+  process still holds a share's background session (iOS lets one process at a time), the app's
+  session for it ends with -996: that is no answer and no try; the share stays `sending` and the
+  app looks again 10 s later, then every 30 s while it is in front. The sheet's process
+  lets go of the session as soon as it has nothing left to do.
+- `out/<id>/done` (empty, written whole): the sheet's process heard the box say `done`. Its one
+  writer is the sheet; the app finds it at its next look and marks the share `sent` without a
+  POST.
 
 ## Who deletes
 

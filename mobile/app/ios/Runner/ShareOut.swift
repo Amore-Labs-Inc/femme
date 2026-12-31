@@ -14,6 +14,11 @@ enum ShareOut {
     private static let lock = NSLock()
     /// One look at the shares at a time.
     private static var looking = false
+    /// How often a share's session was found held by the sheet's process since the last look
+    /// from the front: the next look comes after 10 s, then every 30 s while in front.
+    private static var held: [String: Int] = [:]
+    /// One pending look for all held shares: each look goes over every share.
+    private static var lookPending = false
 
     static func register(with messenger: FlutterBinaryMessenger) {
         let channel = FlutterMethodChannel(name: "femme/share", binaryMessenger: messenger)
@@ -42,6 +47,9 @@ enum ShareOut {
         NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil
         ) { _ in
+            lock.lock()
+            held.removeAll()
+            lock.unlock()
             DispatchQueue.global(qos: .utility).async { resume() }
         }
     }
@@ -60,11 +68,33 @@ enum ShareOut {
     private static func uploader(_ id: String, finished: (() -> Void)? = nil) -> ShareUploader {
         lock.lock()
         defer { lock.unlock() }
-        if let up = uploaders[id] {
+        // an uploader whose session ended (held by the sheet's process) is replaced
+        if let up = uploaders[id], !up.isClosed {
             if let finished { up.finished = finished }
             return up
         }
-        let up = ShareUploader(id: id, finished: finished)
+        // the sheet's process still holds this share's session: this one is dead; throw it away
+        // and look again after 10 s, then every 30 s while FEMME is in front (the share stays
+        // 'sending'). Handed in through init: the session may end before this returns.
+        let up = ShareUploader(id: id, finished: finished, dead: {
+            lock.lock()
+            if uploaders[id]?.isClosed == true { uploaders.removeValue(forKey: id) }
+            let n = (held[id] ?? 0) + 1
+            held[id] = n
+            let already = lookPending
+            lookPending = true
+            lock.unlock()
+            guard !already else { return }
+            // while FEMME is in front: after 10 s, then every 30 s; one pending look for all
+            DispatchQueue.main.asyncAfter(deadline: .now() + (n == 1 ? 10 : 30)) {
+                lock.lock()
+                lookPending = false
+                lock.unlock()
+                if UIApplication.shared.applicationState == .active {
+                    DispatchQueue.global(qos: .utility).async { resume() }
+                }
+            }
+        })
         uploaders[id] = up
         return up
     }
@@ -98,6 +128,8 @@ enum ShareOut {
                 }
                 continue
             }
+            // the sheet heard it arrive: sent, without a POST
+            if s.state == "sending" || s.state == "failed", ShareCore.takeDone(id) { continue }
             let idle = now - Double(s.updated)
             // counted from `created`: no retry moves it (the box remembers an id 30 days)
             let old = now - Double(s.created) > ShareCore.keepTrying
@@ -188,6 +220,7 @@ enum ShareOut {
         for id in ShareCore.allIds() { forget(id) }
         if let folder = ShareCore.folder() {
             try? FileManager.default.removeItem(at: folder.appendingPathComponent("targets.json"))
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent("last-target"))
             try? FileManager.default.removeItem(at: folder.appendingPathComponent("out"))
         }
         ShareCore.forgetSharedToken()

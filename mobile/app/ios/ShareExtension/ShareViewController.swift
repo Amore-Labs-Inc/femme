@@ -6,9 +6,20 @@
 import UIKit
 import UniformTypeIdentifiers
 
-final class ShareViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
+final class ShareViewController: UIViewController, UITableViewDataSource, UITableViewDelegate,
+    UISearchBarDelegate
+{
     private var targets: ShareCore.Targets?
-    private var picked = 0
+    /// The rows: every manager first, then the newest chats (targets.json's order), filtered by
+    /// the search line.
+    private var shown: [ShareCore.Target] = []
+    /// The chat ticked: the one shared to last; none the first time, and Send stays grey until
+    /// one is chosen, so nothing goes to a wrong chat.
+    private var chosen: String?
+    private let search = UISearchBar()
+    /// Set by Send until it failed: no second Send (a new id: the box could not know it as the
+    /// same), no change of chat, no refresh over 'Preparing…'.
+    private var preparing = false
     private var files: [ShareCore.FileIn] = []
     private var texts: [String] = []
     private var stage: URL?
@@ -24,6 +35,7 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
     private let table = UITableView(frame: .zero, style: .insetGrouped)
     private let note = UILabel()
     private var sendButton: UIBarButtonItem!
+    private let sendControl = UIButton(type: .system)
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -31,8 +43,17 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
         title = "FEMME"
         navigationItem.leftBarButtonItem = UIBarButtonItem(
             barButtonSystemItem: .cancel, target: self, action: #selector(cancel))
-        sendButton = UIBarButtonItem(title: "Send", style: .done, target: self, action: #selector(send))
-        sendButton.isEnabled = false
+        // the app's own Send: the deep pink with white in light, the neon with the app's dark
+        // ink in dark (lib/ui/theme.dart deepC / onDeepC)
+        var look = UIButton.Configuration.filled()
+        look.title = "Send"
+        look.cornerStyle = .capsule
+        look.baseBackgroundColor = .femmeDeep
+        look.baseForegroundColor = .femmeOnDeep
+        sendControl.configuration = look
+        sendControl.addTarget(self, action: #selector(send), for: .touchUpInside)
+        sendButton = UIBarButtonItem(customView: sendControl)
+        setSend(false)
         navigationItem.rightBarButtonItem = sendButton
 
         summary.font = .preferredFont(forTextStyle: .subheadline)
@@ -41,8 +62,22 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
         summary.text = "Reading what you share…"
         thumbs.axis = .horizontal
         thumbs.spacing = 6
-        words.placeholder = "Add words (optional)"
-        words.borderStyle = .roundedRect
+        // a spacer last takes the rest of the row, so each picture stays a 56 pt square (with one
+        // picture the row stretched it over the whole width)
+        let rest = UIView()
+        rest.setContentHuggingPriority(.init(1), for: .horizontal)
+        thumbs.addArrangedSubview(rest)
+        // readable in light and dark, as round as the list below
+        words.attributedPlaceholder = NSAttributedString(
+            string: "Add words (optional)",
+            attributes: [.foregroundColor: UIColor.secondaryLabel])
+        words.borderStyle = .none
+        words.backgroundColor = .secondarySystemGroupedBackground
+        words.layer.cornerRadius = 22
+        words.layer.cornerCurve = .continuous
+        words.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 16, height: 44))
+        words.leftViewMode = .always
+        words.heightAnchor.constraint(equalToConstant: 44).isActive = true
         words.clearButtonMode = .whileEditing
         words.addTarget(self, action: #selector(typed), for: .editingChanged)
         note.numberOfLines = 0
@@ -80,9 +115,25 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
         } else if ShareCore.token() == nil {
             stop("Open FEMME and pair it with your box first.")
         } else {
-            picked = targets!.targets.firstIndex { $0.kind == "manager" && $0.name == "Desk" } ?? 0
+            let all = targets!.targets
+            let last = ShareCore.lastTarget()
+            chosen = all.contains { $0.sid == last } ? last : nil
+            if all.count > 10 {
+                search.placeholder = "Search"
+                search.searchBarStyle = .minimal
+                search.delegate = self
+                search.sizeToFit()
+                table.tableHeaderView = search
+            }
+            filter("")
             load()
         }
+    }
+
+    /// Send on or off (a custom view does not follow its bar item's isEnabled).
+    private func setSend(_ on: Bool) {
+        sendButton.isEnabled = on
+        sendControl.isEnabled = on
     }
 
     /// Only Cancel is left, with why.
@@ -92,7 +143,7 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
         table.isHidden = true
         words.isHidden = true
         summary.isHidden = true
-        sendButton.isEnabled = false
+        setSend(false)
     }
 
     // MARK: what is shared
@@ -169,13 +220,14 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
             let thumb = UIImage(contentsOfFile: dest.path)?.preparingThumbnail(of: CGSize(width: 112, height: 112))
             DispatchQueue.main.async {
                 self.files.append(ShareCore.FileIn(url: dest, name: name, size: size))
-                if let thumb, self.thumbs.arrangedSubviews.count < 6 {
+                if let thumb, self.thumbs.arrangedSubviews.count < 7 {
                     let v = UIImageView(image: thumb)
                     v.contentMode = .scaleAspectFill
                     v.clipsToBounds = true
                     v.layer.cornerRadius = 6
                     v.widthAnchor.constraint(equalToConstant: 56).isActive = true
-                    self.thumbs.addArrangedSubview(v)
+                    v.heightAnchor.constraint(equalToConstant: 56).isActive = true
+                    self.thumbs.insertArrangedSubview(v, at: self.thumbs.arrangedSubviews.count - 1)
                 }
             }
         } catch {
@@ -199,6 +251,7 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
     }
 
     private func refresh() {
+        if preparing { return }
         let bytes = files.reduce(Int64(0)) { $0 + $1.size }
         var parts: [String] = []
         if !files.isEmpty {
@@ -207,29 +260,45 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
         }
         if !texts.isEmpty { parts.append(texts.count == 1 ? "a link or text" : "\(texts.count) links or texts") }
         if unread > 0 { parts.append("\(unread) could not be read") }
-        thumbs.isHidden = thumbs.arrangedSubviews.isEmpty
+        thumbs.isHidden = thumbs.arrangedSubviews.count <= 1
         if fullText().utf8.count > Self.textMax {
             summary.text = "Too many words: FEMME takes at most 32 KB of text at once."
-            sendButton.isEnabled = false
+            setSend(false)
         } else if files.count > ShareCore.filesMax {
             summary.text = "Too many files: FEMME takes at most \(ShareCore.filesMax) at once."
-            sendButton.isEnabled = false
+            setSend(false)
         } else if bytes > ShareCore.bytesMax {
             summary.text = "Too big: FEMME takes at most 1 GB at once."
-            sendButton.isEnabled = false
+            setSend(false)
         } else if files.isEmpty && texts.isEmpty && (words.text ?? "").isEmpty {
             summary.text = unread > 0 ? "FEMME could not read what you share." : "Nothing here FEMME can send."
-            sendButton.isEnabled = false
+            setSend(false)
         } else {
-            summary.text = parts.isEmpty ? "Your words" : parts.joined(separator: " and ")
-            sendButton.isEnabled = targets != nil
+            // the chat it goes to, named: the ticked row may be filtered away or far down
+            let what = parts.isEmpty ? "Your words" : parts.joined(separator: " and ")
+            let to = targets?.targets.first { $0.sid == chosen }?.name
+            summary.text = to.map { "\(what) to \($0)" } ?? what
+            setSend(targets != nil && chosen != nil)
         }
     }
 
     // MARK: whom to
 
+    /// Managers first, then the rest in targets.json's order (newest first), by the search line.
+    private func filter(_ text: String) {
+        let all = targets?.targets ?? []
+        let q = text.trimmingCharacters(in: .whitespaces)
+        let hits = q.isEmpty ? all : all.filter { $0.name.localizedCaseInsensitiveContains(q) }
+        shown = hits.filter { $0.kind == "manager" } + hits.filter { $0.kind != "manager" }
+        table.reloadData()
+    }
+
+    func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
+        filter(searchText)
+    }
+
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        targets?.targets.count ?? 0
+        shown.count
     }
 
     func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
@@ -238,16 +307,18 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
-        let t = targets!.targets[indexPath.row]
+        let t = shown[indexPath.row]
         cell.textLabel?.text = t.name
         cell.detailTextLabel?.text = t.kind == "manager" ? "Manager" : nil
-        cell.accessoryType = indexPath.row == picked ? .checkmark : .none
+        cell.accessoryType = t.sid == chosen ? .checkmark : .none
         return cell
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        picked = indexPath.row
+        if preparing { return }
+        chosen = shown[safe: indexPath.row]?.sid
         tableView.reloadData()
+        if loading == 0 { refresh() }
     }
 
     // MARK: send
@@ -258,8 +329,16 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
     }
 
     @objc private func send() {
-        guard let targets, let target = targets.targets[safe: picked] else { return }
-        sendButton.isEnabled = false
+        guard !preparing, let targets,
+            let target = targets.targets.first(where: { $0.sid == chosen })
+        else {
+            return
+        }
+        preparing = true
+        table.isUserInteractionEnabled = false
+        search.isUserInteractionEnabled = false
+        ShareCore.setLastTarget(target.sid)
+        setSend(false)
         // no Cancel while the pieces are cut: the share would go out all the same
         navigationItem.leftBarButtonItem?.isEnabled = false
         words.isEnabled = false
@@ -274,10 +353,13 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
                     self.extensionContext?.completeRequest(returningItems: nil)
                 } else {
                     // the staged files stay for another Send; Cancel clears them
+                    self.preparing = false
+                    self.table.isUserInteractionEnabled = true
+                    self.search.isUserInteractionEnabled = true
                     self.summary.text = "Not sent: there is not enough room on this phone."
                     self.navigationItem.leftBarButtonItem?.isEnabled = true
                     self.words.isEnabled = true
-                    self.sendButton.isEnabled = true
+                    self.setSend(true)
                 }
             }
         }
@@ -338,5 +420,27 @@ final class ShareNavigation: UINavigationController {
     required init?(coder: NSCoder) {
         super.init(coder: coder)
         setViewControllers([ShareViewController()], animated: false)
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        // the app's colours, not iOS blue: the tick in the pink of the app's Send
+        view.tintColor = .femmeDeep
+    }
+}
+
+extension UIColor {
+    /// The fill of the app's one thing to do (lib/ui/theme.dart `deepC`): 0xB53094 in light, the
+    /// neon 0xFF4FB4 in dark.
+    static let femmeDeep = UIColor {
+        $0.userInterfaceStyle == .dark
+            ? UIColor(red: 0xFF / 255, green: 0x4F / 255, blue: 0xB4 / 255, alpha: 1)
+            : UIColor(red: 0xB5 / 255, green: 0x30 / 255, blue: 0x94 / 255, alpha: 1)
+    }
+    /// What stands on it (`onDeepC`): white in light, the app's dark ink 0x1A0F16 in dark.
+    static let femmeOnDeep = UIColor {
+        $0.userInterfaceStyle == .dark
+            ? UIColor(red: 0x1A / 255, green: 0x0F / 255, blue: 0x16 / 255, alpha: 1)
+            : .white
     }
 }
