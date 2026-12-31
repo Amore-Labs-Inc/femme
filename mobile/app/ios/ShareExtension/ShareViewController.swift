@@ -1,0 +1,306 @@
+// Share > FEMME: a small sheet with what is being sent, whom to send it to (the box's managers and
+// newest chats, from targets.json), a line for words, Send and Cancel. Send cuts the share into
+// pieces in the App Group and hands them to a background upload; the sheet closes at once and iOS
+// carries the upload on, also with FEMME closed (ShareCore.swift).
+
+import UIKit
+import UniformTypeIdentifiers
+
+final class ShareViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
+    private var targets: ShareCore.Targets?
+    private var picked = 0
+    private var files: [ShareCore.FileIn] = []
+    private var texts: [String] = []
+    private var stage: URL?
+    private var loading = 0
+
+    private let summary = UILabel()
+    private let thumbs = UIStackView()
+    private let words = UITextField()
+    private let table = UITableView(frame: .zero, style: .insetGrouped)
+    private let note = UILabel()
+    private var sendButton: UIBarButtonItem!
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemGroupedBackground
+        title = "FEMME"
+        navigationItem.leftBarButtonItem = UIBarButtonItem(
+            barButtonSystemItem: .cancel, target: self, action: #selector(cancel))
+        sendButton = UIBarButtonItem(title: "Send", style: .done, target: self, action: #selector(send))
+        sendButton.isEnabled = false
+        navigationItem.rightBarButtonItem = sendButton
+
+        summary.font = .preferredFont(forTextStyle: .subheadline)
+        summary.textColor = .secondaryLabel
+        summary.numberOfLines = 2
+        summary.text = "Reading what you share…"
+        thumbs.axis = .horizontal
+        thumbs.spacing = 6
+        words.placeholder = "Add words (optional)"
+        words.borderStyle = .roundedRect
+        words.clearButtonMode = .whileEditing
+        note.numberOfLines = 0
+        note.textAlignment = .center
+        note.textColor = .secondaryLabel
+        note.isHidden = true
+        table.dataSource = self
+        table.delegate = self
+
+        let top = UIStackView(arrangedSubviews: [thumbs, summary, words])
+        top.axis = .vertical
+        top.spacing = 10
+        for v in [top, table, note] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(v)
+        }
+        let g = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            top.topAnchor.constraint(equalTo: g.topAnchor, constant: 12),
+            top.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 16),
+            top.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -16),
+            thumbs.heightAnchor.constraint(equalToConstant: 56),
+            table.topAnchor.constraint(equalTo: top.bottomAnchor, constant: 8),
+            table.leadingAnchor.constraint(equalTo: g.leadingAnchor),
+            table.trailingAnchor.constraint(equalTo: g.trailingAnchor),
+            table.bottomAnchor.constraint(equalTo: g.bottomAnchor),
+            note.centerYAnchor.constraint(equalTo: table.centerYAnchor),
+            note.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 24),
+            note.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -24),
+        ])
+
+        targets = ShareCore.targets()
+        if targets == nil {
+            stop("Open FEMME once to set up sharing.")
+        } else if ShareCore.token() == nil {
+            stop("Open FEMME and pair it with your box first.")
+        } else {
+            picked = targets!.targets.firstIndex { $0.kind == "manager" && $0.name == "Desk" } ?? 0
+            load()
+        }
+    }
+
+    /// Only Cancel is left, with why.
+    private func stop(_ why: String) {
+        note.text = why
+        note.isHidden = false
+        table.isHidden = true
+        words.isHidden = true
+        summary.isHidden = true
+        sendButton.isEnabled = false
+    }
+
+    // MARK: what is shared
+
+    /// Copies every attachment into a staging folder in the App Group (a clone on APFS, so a big
+    /// video costs no second copy) and collects links and text.
+    private func load() {
+        guard let out = ShareCore.outbox() else {
+            stop("FEMME cannot share from here yet: update the app.")
+            return
+        }
+        let dir = out.appendingPathComponent(".stage-" + ShareCore.ulid(), isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        stage = dir
+        let items = (extensionContext?.inputItems as? [NSExtensionItem]) ?? []
+        let providers = items.flatMap { $0.attachments ?? [] }
+        for p in providers {
+            if p.hasItemConformingToTypeIdentifier(UTType.url.identifier),
+                !p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+            {
+                begin()
+                p.loadItem(forTypeIdentifier: UTType.url.identifier) { item, _ in
+                    if let u = item as? URL { self.addText(u.absoluteString) }
+                    self.end()
+                }
+            } else if p.hasItemConformingToTypeIdentifier(UTType.plainText.identifier),
+                p.registeredTypeIdentifiers.count == 1
+                    || !p.hasItemConformingToTypeIdentifier(UTType.data.identifier)
+            {
+                begin()
+                p.loadItem(forTypeIdentifier: UTType.plainText.identifier) { item, _ in
+                    if let t = item as? String { self.addText(t) }
+                    self.end()
+                }
+            } else {
+                let type =
+                    [UTType.movie, .image, .data].first {
+                        p.hasItemConformingToTypeIdentifier($0.identifier)
+                    } ?? .data
+                begin()
+                p.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
+                    if let url { self.addFile(url, suggested: p.suggestedName, into: dir) }
+                    self.end()
+                }
+            }
+        }
+        if providers.isEmpty { refresh() }
+    }
+
+    private func begin() { loading += 1 }
+
+    private func end() {
+        DispatchQueue.main.async {
+            self.loading -= 1
+            if self.loading == 0 { self.refresh() }
+        }
+    }
+
+    private func addText(_ t: String) {
+        DispatchQueue.main.async { self.texts.append(t) }
+    }
+
+    /// Runs on the provider's queue while `url` is valid: the file is cloned into the stage.
+    private func addFile(_ url: URL, suggested: String?, into dir: URL) {
+        let name = url.lastPathComponent.isEmpty ? (suggested ?? "file") : url.lastPathComponent
+        let dest = dir.appendingPathComponent(ShareCore.ulid() + "-" + String(name.suffix(120)))
+        do {
+            try FileManager.default.copyItem(at: url, to: dest)
+            let size = Int64((try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            let thumb = UIImage(contentsOfFile: dest.path)?.preparingThumbnail(of: CGSize(width: 112, height: 112))
+            DispatchQueue.main.async {
+                self.files.append(ShareCore.FileIn(url: dest, name: name, size: size))
+                if let thumb, self.thumbs.arrangedSubviews.count < 6 {
+                    let v = UIImageView(image: thumb)
+                    v.contentMode = .scaleAspectFill
+                    v.clipsToBounds = true
+                    v.layer.cornerRadius = 6
+                    v.widthAnchor.constraint(equalToConstant: 56).isActive = true
+                    self.thumbs.addArrangedSubview(v)
+                }
+            }
+        } catch {
+            NSLog("femme share: an attachment could not be read")
+        }
+    }
+
+    private func refresh() {
+        let bytes = files.reduce(Int64(0)) { $0 + $1.size }
+        var parts: [String] = []
+        if !files.isEmpty {
+            parts.append("\(files.count) \(files.count == 1 ? "file" : "files"), "
+                + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+        }
+        if !texts.isEmpty { parts.append(texts.count == 1 ? "a link or text" : "\(texts.count) links or texts") }
+        thumbs.isHidden = thumbs.arrangedSubviews.isEmpty
+        if files.count > ShareCore.filesMax {
+            summary.text = "Too many files: FEMME takes at most \(ShareCore.filesMax) at once."
+            sendButton.isEnabled = false
+        } else if bytes > ShareCore.bytesMax {
+            summary.text = "Too big: FEMME takes at most 1 GB at once."
+            sendButton.isEnabled = false
+        } else if parts.isEmpty {
+            summary.text = "Nothing here FEMME can send."
+            sendButton.isEnabled = false
+        } else {
+            summary.text = parts.joined(separator: " and ")
+            sendButton.isEnabled = targets != nil
+        }
+    }
+
+    // MARK: whom to
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        targets?.targets.count ?? 0
+    }
+
+    func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        "Send to"
+    }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        let t = targets!.targets[indexPath.row]
+        cell.textLabel?.text = t.name
+        cell.detailTextLabel?.text = t.kind == "manager" ? "Manager" : nil
+        cell.accessoryType = indexPath.row == picked ? .checkmark : .none
+        return cell
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        picked = indexPath.row
+        tableView.reloadData()
+    }
+
+    // MARK: send
+
+    @objc private func cancel() {
+        clearStage()
+        extensionContext?.cancelRequest(withError: CocoaError(.userCancelled))
+    }
+
+    @objc private func send() {
+        guard let targets, let target = targets.targets[safe: picked] else { return }
+        sendButton.isEnabled = false
+        summary.text = "Preparing…"
+        let typed = words.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let text = ([typed] + texts).filter { !$0.isEmpty }.joined(separator: "\n")
+        let files = self.files
+        DispatchQueue.global(qos: .userInitiated).async {
+            let ok = Self.prepare(base: targets.base, target: target, text: text, files: files)
+            DispatchQueue.main.async {
+                self.clearStage()
+                if ok {
+                    self.extensionContext?.completeRequest(returningItems: nil)
+                } else {
+                    self.summary.text = "Not sent: there is not enough room on this phone."
+                    self.sendButton.isEnabled = true
+                }
+            }
+        }
+    }
+
+    /// Writes the share's status and pieces, then hands the pieces to iOS.
+    private static func prepare(
+        base: String, target: ShareCore.Target, text: String, files: [ShareCore.FileIn]
+    ) -> Bool {
+        let id = ShareCore.ulid()
+        guard let dir = ShareCore.shareDir(id) else { return false }
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let now = Int(Date().timeIntervalSince1970)
+            var status = ShareCore.Status(
+                id: id, created: now, updated: now, sid: target.sid, target: target.name,
+                base: base, files: files.count, bytes: files.reduce(0) { $0 + $1.size },
+                pieces: 0, have: 0, state: "preparing", error: nil, tries: nil)
+            try ShareCore.writeStatus(status)
+            let pieces = try ShareCore.writePieces(
+                id: id, sid: target.sid, text: text, files: files, into: dir)
+            status = ShareCore.Status(
+                id: id, created: now, updated: now, sid: target.sid, target: target.name,
+                base: base, files: files.count, bytes: status.bytes, pieces: pieces, have: 0,
+                state: "sending", error: nil, tries: nil)
+            try ShareCore.writeStatus(status)
+        } catch {
+            try? FileManager.default.removeItem(at: dir)
+            return false
+        }
+        let up = ShareUploader(id: id)
+        let queued = up.sendAll()
+        up.session.finishTasksAndInvalidate()
+        return queued
+    }
+
+    private func clearStage() {
+        if let stage { try? FileManager.default.removeItem(at: stage) }
+        stage = nil
+    }
+}
+
+extension Array {
+    subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
+}
+
+/// The extension's entry: the sheet inside a navigation bar (Cancel, FEMME, Send).
+@objc(ShareNavigation)
+final class ShareNavigation: UINavigationController {
+    override init(nibName: String?, bundle: Bundle?) {
+        super.init(nibName: nibName, bundle: bundle)
+        setViewControllers([ShareViewController()], animated: false)
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setViewControllers([ShareViewController()], animated: false)
+    }
+}
