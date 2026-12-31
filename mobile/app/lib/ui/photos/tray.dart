@@ -354,7 +354,8 @@ class _Note extends StatelessWidget {
   final VoidCallback? onChoose;
   @override
   Widget build(BuildContext context) => Padding(
-    padding: EdgeInsets.fromLTRB(20, isEmpty ? 64 : 16, 20, 0),
+    // between the two buttons at the foot
+    padding: EdgeInsets.fromLTRB(72, isEmpty ? 64 : 16, 72, 0),
     child: Column(
       children: [
         Text(
