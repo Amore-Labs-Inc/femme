@@ -305,7 +305,7 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
             try? FileManager.default.removeItem(at: dir)
             return false
         }
-        // the first 64 MiB; while the sheet's process lives it puts up the next as the box
+        // the first 32 MB; while the sheet's process lives it puts up the next as the box
         // answers, then the app does. The session is not invalidated: a task made on an
         // invalidated session is a crash, and the session keeps its delegate alive.
         let up = ShareUploader(id: id, writes: false)
