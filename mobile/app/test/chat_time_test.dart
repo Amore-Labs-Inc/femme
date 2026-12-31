@@ -115,6 +115,22 @@ void main() {
       );
     });
 
+    test('a message read while it worked, then a short answer: seen live', () {
+      expect(
+        kinds([
+          it(
+            'r',
+            ItemKind.event,
+            body: {'read': 'u', 'text': 'read'},
+            ts: 9000,
+          ),
+          said(9300),
+          over(9426, took: 2773),
+        ]).last,
+        'time 9426',
+      );
+    });
+
     test('each turn is judged by itself', () {
       expect(
         kinds([

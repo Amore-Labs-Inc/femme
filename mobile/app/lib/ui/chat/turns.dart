@@ -124,11 +124,13 @@ String? callIdOf(Item result, Json? body) {
 
 /// Whether [end] was stamped when its turn was over. A turn read from the agent's own file later
 /// has all its rows stamped in that moment: by them it took no time at all, while the agent
-/// measured, say, 40 s. Such a time would be wrong. [from] is the turn's first stamp held here.
+/// measured, say, 40 s. Such a time would be wrong. [from] is the turn's first stamp held here; it
+/// can come late (the mark that his message was read, seconds after the turn began), so only rows of
+/// one moment count as read in.
 bool endedThen(Item end, int from, Json? body) {
   final span = end.ts - from;
   final took = (body?['duration_ms'] as num?)?.toInt();
-  return took == null ? span >= 100 : span >= 5000 || span * 4 >= took;
+  return span >= 100 || (took != null && span * 4 >= took);
 }
 
 /// The rows for [items] (one view: the main thread or one subagent), in order. [body] decodes
