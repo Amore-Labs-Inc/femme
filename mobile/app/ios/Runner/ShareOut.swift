@@ -15,7 +15,7 @@ enum ShareOut {
     /// One look at the shares at a time.
     private static var looking = false
     /// How often a share's session was found held by the sheet's process since the last look
-    /// from the front: the next look comes after 10 s, then 30 s, then only from the front.
+    /// from the front: the next look comes after 10 s, then every 30 s while in front.
     private static var held: [String: Int] = [:]
 
     static func register(with messenger: FlutterBinaryMessenger) {
@@ -72,7 +72,7 @@ enum ShareOut {
             return up
         }
         // the sheet's process still holds this share's session: this one is dead; throw it away
-        // and look again after 10 s, then 30 s, then only from the front (the share stays
+        // and look again after 10 s, then every 30 s while FEMME is in front (the share stays
         // 'sending'). Handed in through init: the session may end before this returns.
         let up = ShareUploader(id: id, finished: finished, dead: {
             lock.lock()
@@ -80,7 +80,7 @@ enum ShareOut {
             let n = (held[id] ?? 0) + 1
             held[id] = n
             lock.unlock()
-            guard n <= 2 else { return }
+            // while FEMME is in front: after 10 s, then every 30 s
             DispatchQueue.main.asyncAfter(deadline: .now() + (n == 1 ? 10 : 30)) {
                 if UIApplication.shared.applicationState == .active {
                     DispatchQueue.global(qos: .utility).async { resume() }

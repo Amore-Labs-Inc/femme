@@ -672,7 +672,7 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         }
         var wait: TimeInterval = 0
         var stop = false
-        var cut = false
+        var quick = false
         let isDone = code == 200 && ok && json["done"] as? Bool == true
         ShareCore.updateStatus(id) { s in
             // a late `done` still counts after the share was given up
@@ -707,16 +707,16 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
                 s.state = "failed"; s.error = "box disk full"; stop = true
             case 0, 408, 502:
                 // cut off on the way: a try (only one per 10 s, so a task that dies at once does
-                // not use them up), from now on one piece at a time, and the app itself waits
-                // 30 s before the next pump (earliestBeginDate does not hold a task that dies)
+                // not use them up), and from now on one piece at a time
                 s.narrow = true
-                cut = true
                 let now = Int(Date().timeIntervalSince1970)
                 var tries = s.tries ?? [:]
                 var n = tries["\(k)"] ?? 0
                 if now - (s.lastCut ?? 0) >= 10 {
                     n += 1
                     s.lastCut = now
+                } else {
+                    quick = true
                 }
                 tries["\(k)"] = n
                 s.tries = tries
@@ -749,8 +749,10 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
             }
         } else if s.state == "sending" {
             // the piece goes again through pump, which keeps to the window (one at a time when
-            // narrow); the wait goes with what it puts up, after a cut the app waits itself
-            if cut {
+            // narrow); the wait goes with what it puts up, so iOS keeps it also while the app
+            // sleeps. Only a task that died at once (a cut not counted as a try) waits in the
+            // app: earliestBeginDate does not hold a task that dies.
+            if quick {
                 DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + wait) {
                     self.pump()
                 }
