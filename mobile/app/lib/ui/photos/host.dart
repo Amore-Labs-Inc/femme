@@ -59,6 +59,10 @@ class PhotoHostState extends State<PhotoHost> {
     final shelf = PhotoShelf.current;
     if (shelf == null) return false;
     if (isOpen) {
+      // it may stand behind the keyboard, about to give way to it
+      _giveWay?.cancel();
+      _giveWay = null;
+      FocusManager.instance.primaryFocus?.unfocus();
       _move(_rest);
       return true;
     }

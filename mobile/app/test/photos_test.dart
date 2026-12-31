@@ -327,6 +327,61 @@ void main() {
     await end(t);
   });
 
+  for (final wait in [50, 300, 450, 700]) {
+    testWidgets('Photos, the box and Photos again, $wait ms apart: the tray is '
+        'there, the words and the cursor too', (t) async {
+      await show(t);
+      final box = find.byType(CupertinoTextField).last;
+      TextEditingController words() =>
+          t.widget<CupertinoTextField>(box).controller!;
+      bool isWriting() => t
+          .state<EditableTextState>(
+            find.descendant(of: box, matching: find.byType(EditableText)),
+          )
+          .widget
+          .focusNode
+          .hasFocus;
+      // the phone's keyboard follows the focus, 250 ms up and down
+      var high = 0.0;
+      Future<void> pass(int ms) async {
+        for (var i = 0; i < ms; i += 25) {
+          high = (high + (isWriting() ? 34 : -34)).clamp(0, 336);
+          t.view.viewInsets = FakeViewPadding(bottom: high);
+          await t.pump(const Duration(milliseconds: 25));
+        }
+      }
+
+      Future<void> again() async {
+        await t.tap(find.byIcon(CupertinoIcons.add).last);
+        await pass(300);
+        await t.tap(find.text('Photos'));
+      }
+
+      await t.tap(box);
+      await pass(500);
+      await t.enterText(box, 'half a message');
+      words().selection = const TextSelection.collapsed(offset: 4);
+      await again();
+      await pass(wait + 200);
+      expect(words().selection.baseOffset, 4);
+      await t.tap(box, warnIfMissed: false);
+      await pass(wait);
+      await again();
+      await pass(1500);
+      expect(high, 0);
+      expect(isWriting(), isFalse);
+      expect(t.getRect(tray).top, closeTo(852 - 336, 1));
+      expect(words().text, 'half a message');
+      // and the box again: the tray goes, the words are as they were
+      await t.tapAt(t.getRect(box).centerRight - const Offset(8, 0));
+      await pass(1500);
+      expect(tray, findsNothing);
+      expect(high, 336);
+      expect(words().text, 'half a message');
+      await end(t);
+    });
+  }
+
   testWidgets('a new photo comes in front without a blink', (t) async {
     await show(t);
     await photos(t);
