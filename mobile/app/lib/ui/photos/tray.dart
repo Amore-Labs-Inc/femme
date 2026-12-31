@@ -53,7 +53,7 @@ class _PhotoTrayState extends State<PhotoTray> {
   late int _count = widget.count;
   var _pages = <int, List<ShelfPhoto>>{};
   final _asked = <int>{};
-  final _pictures = <String, Uint8List>{};
+  final _pictures = <String, SmallPicture>{};
   late final StreamSubscription<int> _changes;
   int _turn = 0, _last = 0;
 
@@ -110,7 +110,7 @@ class _PhotoTrayState extends State<PhotoTray> {
     });
   }
 
-  void _keep(String id, Uint8List picture) {
+  void _keep(String id, SmallPicture picture) {
     _pictures.remove(id);
     _pictures[id] = picture;
     if (_pictures.length > _kept) _pictures.remove(_pictures.keys.first);
@@ -123,7 +123,7 @@ class _PhotoTrayState extends State<PhotoTray> {
       if (f.source?.id == photo.id) return files.remove(f);
     }
     final why = files.addFrom(
-      ShelfFile(widget.shelf, photo, _pictures[photo.id]),
+      ShelfFile(widget.shelf, photo, _pictures[photo.id]?.bytes),
       photo.isVideo ? 'Video' : 'Photo',
     );
     if (why != null) toast(context, why);
@@ -409,8 +409,8 @@ class _Tile extends StatefulWidget {
   final PhotoShelf shelf;
   final ShelfPhoto photo;
   final int side;
-  final Uint8List? known;
-  final void Function(Uint8List) onPicture;
+  final SmallPicture? known;
+  final void Function(SmallPicture) onPicture;
 
   /// Its number among the picked ones; null: not picked.
   final int? place;
@@ -421,42 +421,44 @@ class _Tile extends StatefulWidget {
 }
 
 class _TileState extends State<_Tile> {
-  late Uint8List? _picture = widget.known;
+  late Uint8List? _picture = widget.known?.bytes;
+  late bool _isSharp = widget.known?.isSharp ?? false;
   StreamSubscription<(String, Uint8List)>? _sharper;
-  bool _isWaiting = false, _isSharp = false;
 
   @override
   void initState() {
     super.initState();
-    if (_picture == null) _load();
+    if (!_isSharp) _load();
   }
 
   Future<void> _load() async {
     _sharper = widget.shelf.sharper.listen((it) {
       if (it.$1 != widget.photo.id) return;
-      _isSharp = true;
-      _show(it.$2);
+      _show((bytes: it.$2, isSharp: true));
     });
-    _isWaiting = true;
     try {
       final p = await widget.shelf.small(widget.photo.id, widget.side);
-      if (p != null && !_isSharp) _show(p);
+      // a rough one takes no other's place
+      if (p != null && (p.isSharp || _picture == null)) _show(p);
     } on Object {
       // it stays an empty square; the photo can be picked all the same
     }
-    _isWaiting = false;
   }
 
-  void _show(Uint8List picture) {
+  void _show(SmallPicture it) {
     if (!mounted) return;
-    widget.onPicture(picture);
-    setState(() => _picture = picture);
+    widget.onPicture(it);
+    setState(() {
+      _picture = it.bytes;
+      _isSharp = it.isSharp;
+    });
   }
 
   @override
   void dispose() {
     _sharper?.cancel();
-    if (_isWaiting) widget.shelf.stopSmall(widget.photo.id);
+    // the sharp one may still be coming, from iCloud too
+    if (!_isSharp) widget.shelf.stopSmall(widget.photo.id);
     super.dispose();
   }
 

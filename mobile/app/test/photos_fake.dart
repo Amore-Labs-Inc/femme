@@ -25,6 +25,11 @@ class FakeShelf implements PhotoShelf {
   final parts = <String, void Function(double)>{};
   bool isHeld = false;
 
+  /// The small pictures are rough at first; [sharpen] sends the sharp one after.
+  bool isRough = false;
+
+  void sharpen(int n) => _sharper.add(('p$n', square(n + 1)));
+
   /// Moves all photos on by so many: a new one is the first.
   int fresh = 0;
 
@@ -71,9 +76,9 @@ class FakeShelf implements PhotoShelf {
   }
 
   @override
-  Future<Uint8List?> small(String id, int side) async {
+  Future<SmallPicture?> small(String id, int side) async {
     small_.add(id);
-    return square(int.parse(id.substring(1)));
+    return (bytes: square(int.parse(id.substring(1))), isSharp: !isRough);
   }
 
   @override

@@ -157,7 +157,7 @@ final class PhotoShelf: NSObject, PHPhotoLibraryChangeObserver {
         DispatchQueue.main.async {
           let bytes = data.map { FlutterStandardTypedData(bytes: $0) }
           if isFirst {
-            result(bytes)
+            result(bytes.map { ["bytes": $0, "sharp": !isRough] as [String: Any] })
           } else if let bytes = bytes {
             self.channel.invokeMethod("sharper", arguments: ["id": id, "bytes": bytes])
           }

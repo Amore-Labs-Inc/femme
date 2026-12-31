@@ -25,6 +25,9 @@ class ShelfPhoto {
   bool get isVideo => seconds != null;
 }
 
+/// A photo as the grid shows it; a rough one may be followed by a sharp one.
+typedef SmallPicture = ({Uint8List bytes, bool isSharp});
+
 /// What the tray asks the phone.
 abstract interface class PhotoShelf {
   Future<PhotoAccess> access();
@@ -40,7 +43,7 @@ abstract interface class PhotoShelf {
   Future<List<ShelfPhoto>> list(int from, int count);
 
   /// A picture that covers a square of [side] pixels; null: there is none.
-  Future<Uint8List?> small(String id, int side);
+  Future<SmallPicture?> small(String id, int side);
   void stopSmall(String id);
 
   /// The whole file, as it looks in Photos. [pick] names this try, for [stopWhole].
@@ -127,8 +130,15 @@ class _ChannelShelf implements PhotoShelf {
   ];
 
   @override
-  Future<Uint8List?> small(String id, int side) =>
-      _channel.invokeMethod<Uint8List>('small', {'id': id, 'side': side});
+  Future<SmallPicture?> small(String id, int side) async {
+    final a = await _channel.invokeMethod<Map<Object?, Object?>>('small', {
+      'id': id,
+      'side': side,
+    });
+    if (a == null) return null;
+    return (bytes: a['bytes'] as Uint8List, isSharp: a['sharp'] == true);
+  }
+
   @override
   void stopSmall(String id) =>
       _channel.invokeMethod<void>('stopSmall', {'id': id}).ignore();
