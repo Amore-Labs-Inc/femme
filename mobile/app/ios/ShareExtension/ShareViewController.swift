@@ -32,6 +32,7 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
     private let table = UITableView(frame: .zero, style: .insetGrouped)
     private let note = UILabel()
     private var sendButton: UIBarButtonItem!
+    private let sendControl = UIButton(type: .system)
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -39,8 +40,17 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
         title = "FEMME"
         navigationItem.leftBarButtonItem = UIBarButtonItem(
             barButtonSystemItem: .cancel, target: self, action: #selector(cancel))
-        sendButton = UIBarButtonItem(title: "Send", style: .done, target: self, action: #selector(send))
-        sendButton.isEnabled = false
+        // the app's own Send: the deep pink with white in light, the neon with the app's dark
+        // ink in dark (lib/ui/theme.dart deepC / onDeepC)
+        var look = UIButton.Configuration.filled()
+        look.title = "Send"
+        look.cornerStyle = .capsule
+        look.baseBackgroundColor = .femmeDeep
+        look.baseForegroundColor = .femmeOnDeep
+        sendControl.configuration = look
+        sendControl.addTarget(self, action: #selector(send), for: .touchUpInside)
+        sendButton = UIBarButtonItem(customView: sendControl)
+        setSend(false)
         navigationItem.rightBarButtonItem = sendButton
 
         summary.font = .preferredFont(forTextStyle: .subheadline)
@@ -117,6 +127,12 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
         }
     }
 
+    /// Send on or off (a custom view does not follow its bar item's isEnabled).
+    private func setSend(_ on: Bool) {
+        sendButton.isEnabled = on
+        sendControl.isEnabled = on
+    }
+
     /// Only Cancel is left, with why.
     private func stop(_ why: String) {
         note.text = why
@@ -124,7 +140,7 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
         table.isHidden = true
         words.isHidden = true
         summary.isHidden = true
-        sendButton.isEnabled = false
+        setSend(false)
     }
 
     // MARK: what is shared
@@ -243,19 +259,19 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
         thumbs.isHidden = thumbs.arrangedSubviews.count <= 1
         if fullText().utf8.count > Self.textMax {
             summary.text = "Too many words: FEMME takes at most 32 KB of text at once."
-            sendButton.isEnabled = false
+            setSend(false)
         } else if files.count > ShareCore.filesMax {
             summary.text = "Too many files: FEMME takes at most \(ShareCore.filesMax) at once."
-            sendButton.isEnabled = false
+            setSend(false)
         } else if bytes > ShareCore.bytesMax {
             summary.text = "Too big: FEMME takes at most 1 GB at once."
-            sendButton.isEnabled = false
+            setSend(false)
         } else if files.isEmpty && texts.isEmpty && (words.text ?? "").isEmpty {
             summary.text = unread > 0 ? "FEMME could not read what you share." : "Nothing here FEMME can send."
-            sendButton.isEnabled = false
+            setSend(false)
         } else {
             summary.text = parts.isEmpty ? "Your words" : parts.joined(separator: " and ")
-            sendButton.isEnabled = targets != nil && chosen != nil
+            setSend(targets != nil && chosen != nil)
         }
     }
 
@@ -309,7 +325,7 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
             return
         }
         ShareCore.setLastTarget(target.sid)
-        sendButton.isEnabled = false
+        setSend(false)
         // no Cancel while the pieces are cut: the share would go out all the same
         navigationItem.leftBarButtonItem?.isEnabled = false
         words.isEnabled = false
@@ -327,7 +343,7 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
                     self.summary.text = "Not sent: there is not enough room on this phone."
                     self.navigationItem.leftBarButtonItem?.isEnabled = true
                     self.words.isEnabled = true
-                    self.sendButton.isEnabled = true
+                    self.setSend(true)
                 }
             }
         }
@@ -392,13 +408,23 @@ final class ShareNavigation: UINavigationController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        // the app's colours, not iOS blue: Send and the tick in the app's accent pink, light and
-        // dark (white on it stays readable)
-        view.tintColor = .femmeAccent
+        // the app's colours, not iOS blue: the tick in the pink of the app's Send
+        view.tintColor = .femmeDeep
     }
 }
 
 extension UIColor {
-    /// The app's accent (lib/ui/theme.dart `accent`, 0xD45BB6).
-    static let femmeAccent = UIColor(red: 0xD4 / 255, green: 0x5B / 255, blue: 0xB6 / 255, alpha: 1)
+    /// The fill of the app's one thing to do (lib/ui/theme.dart `deepC`): 0xB53094 in light, the
+    /// neon 0xFF4FB4 in dark.
+    static let femmeDeep = UIColor {
+        $0.userInterfaceStyle == .dark
+            ? UIColor(red: 0xFF / 255, green: 0x4F / 255, blue: 0xB4 / 255, alpha: 1)
+            : UIColor(red: 0xB5 / 255, green: 0x30 / 255, blue: 0x94 / 255, alpha: 1)
+    }
+    /// What stands on it (`onDeepC`): white in light, the app's dark ink 0x1A0F16 in dark.
+    static let femmeOnDeep = UIColor {
+        $0.userInterfaceStyle == .dark
+            ? UIColor(red: 0x1A / 255, green: 0x0F / 255, blue: 0x16 / 255, alpha: 1)
+            : .white
+    }
 }
