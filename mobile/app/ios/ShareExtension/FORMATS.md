@@ -73,7 +73,7 @@ sharing" and offers only Cancel.
   `sending` share: what the box does not have and iOS does not carry goes again (at most 32 MB of a
   share in flight at once, each piece counted at least 1 MB, under the 64 MB the whole box takes:
   a share of photos goes in one go, a big video 32 MB at a time; after a piece was cut off, one
-  piece at a time), else the share becomes `failed`. A share the sheet saw arrive
+  piece at a time until Retry or `sent`), else the share becomes `failed`. A share the sheet saw arrive
   (its process heard the box's last answer and may not write) goes once more and comes back
   `done` (`dup`). `sending` and `failed` shares older than 14 days from `created` are `expired`.
 

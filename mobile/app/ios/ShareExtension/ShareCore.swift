@@ -460,29 +460,28 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
     /// Cancels everything and ends the session for good.
     func close() {
         lock.lock()
+        defer { lock.unlock() }
         closed = true
-        lock.unlock()
         session.invalidateAndCancel()
     }
 
     @discardableResult
     private func upload(_ k: Int, _ file: URL, after delay: TimeInterval = 0) -> Bool {
-        lock.lock()
-        let isClosed = closed
-        lock.unlock()
-        guard !isClosed, let status = ShareCore.readStatus(id), let token = ShareCore.token(),
+        guard let status = ShareCore.readStatus(id), let token = ShareCore.token(),
             let url = URL(string: status.base + "/api/share")
         else { return false }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        // made under the same lock close() invalidates under: never a task on an ended session
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed else { return false }
         let task = session.uploadTask(with: req, fromFile: file)
         task.taskDescription = "\(k)"
         if delay > 0 { task.earliestBeginDate = Date().addingTimeInterval(delay) }
-        lock.lock()
         queued.insert(k)
-        lock.unlock()
         task.resume()
         return true
     }
@@ -534,7 +533,17 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
         let ok = json["ok"] as? Bool == true
         guard writes else {
             // the sheet's process: remembers what the box has and puts up the next, writes nothing
-            guard code == 200, ok else { return }
+            guard code == 200, ok else {
+                // cut, busy or the box's own trouble: the same piece again in 30 s, so it is in
+                // flight when the sheet is gone and the app hears its answer (401, 403, 413:
+                // the app finds out at its next look)
+                if [0, 408, 429].contains(code) || code >= 500,
+                    let file = ShareCore.pieceFiles(id)[k]
+                {
+                    upload(k, file, after: 30)
+                }
+                return
+            }
             lock.lock()
             if json["done"] as? Bool == true {
                 overHere = true
@@ -564,6 +573,7 @@ final class ShareUploader: NSObject, URLSessionDataDelegate {
                 s.state = "sent"
                 s.have = s.pieces
                 s.error = nil
+                s.narrow = nil
             case 200 where ok:
                 var acked = Set(s.acked ?? []).union([k])
                 if let missing = json["missing"] as? [Int] {
