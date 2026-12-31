@@ -173,6 +173,10 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   - `Attached:` pictures 100 % wide, tap = lightbox; videos with ▶;
   - compaction fold row.
 - A `↓ new` pill when new items land while scrolled up. Never auto-scrolls while your finger is on it.
+- **What is being read stays where it is.** Scrolled up (more than 40 pt from the foot), an answer
+  that grows or a message that comes in below moves nothing in view; at the foot the newest words
+  stay in view. A message of one's own brings the end back into view, as on the desktop
+  (`ui/chat/hold.dart`).
 - The `…` menu's `Fork` makes a copy of the chat on its own engine, in its folder, and opens it at
   once (the original untouched; the copy keeps its model). It is listed for any headless chat that
   has its conversation (Claude, Codex, pi, Antigravity, opencode), and absent on a shell or a

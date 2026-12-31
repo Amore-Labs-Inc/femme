@@ -1,6 +1,6 @@
 /// The transcript list: newest at the bottom (a reversed list, so it stays at the end while
-/// text streams and keeps its place when older rows load at the top), a `↓` pill when
-/// scrolled up, older history on reaching the top.
+/// text streams and keeps its place when older rows load at the top; [HeldList] keeps it while
+/// something grows below), a `↓` pill when scrolled up, older history on reaching the top.
 library;
 
 import 'package:flutter/cupertino.dart';
@@ -8,7 +8,9 @@ import 'package:flutter/cupertino.dart';
 import '../../net/models.dart' hide Row;
 import '../../net/wire.dart';
 import '../../state/chat.dart';
+import '../../state/store.dart';
 import '../femme.dart';
+import 'hold.dart';
 import 'look.dart';
 import 'media.dart';
 import 'rows.dart';
@@ -63,16 +65,39 @@ class _TranscriptViewState extends State<TranscriptView> {
     super.dispose();
   }
 
+  bool get _isAtFoot =>
+      !_scroll.hasClients || _scroll.position.pixels <= footReach;
+
   void _onScroll() {
-    final p = _scroll.position;
-    final away = p.pixels > 150;
-    if (away != _away) {
-      setState(() {
-        _away = away;
-        _seen = _count;
-      });
-    }
-    if (p.extentAfter < 400) _loadOlder();
+    _checkAway();
+    if (_scroll.position.extentAfter < 400) _loadOlder();
+  }
+
+  /// Also when the text below grew while he reads further up: he is then further from the end
+  /// without having scrolled.
+  void _checkAway() {
+    if (_isAtFoot) _seen = _count;
+    final away = _scroll.position.pixels > 150;
+    if (away != _away) setState(() => _away = away);
+  }
+
+  /// The messages on their way when the list was last built.
+  Set<String>? _sent;
+
+  /// One he sends brings him to the end, as on the desktop: he wants to see it arrive.
+  void _followSent(Store store) {
+    final now = {
+      for (final o in store.outbox)
+        if (o.sid == widget.sid) o.op,
+    };
+    final before = _sent;
+    _sent = now;
+    if (before == null || before.containsAll(now)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _scroll.hasClients && _scroll.position.pixels > 0) {
+        _toEnd();
+      }
+    });
   }
 
   Future<void> _loadOlder() async {
@@ -163,7 +188,11 @@ class _TranscriptViewState extends State<TranscriptView> {
     final entries = layout(view, body: body, endedTasks: c.endedTasks);
     final chips = agentChips(all, body);
     _count = entries.length;
-    if (widget.parent == null) _fillCheck();
+    if (_isAtFoot) _seen = _count;
+    if (widget.parent == null) {
+      _fillCheck();
+      _followSent(store);
+    }
 
     final rows = <Widget>[
       _olderHeader(
@@ -200,15 +229,20 @@ class _TranscriptViewState extends State<TranscriptView> {
 
     final list = Stack(
       children: [
-        CupertinoScrollbar(
-          controller: _scroll,
-          child: ListView.builder(
+        NotificationListener<ScrollMetricsNotification>(
+          onNotification: (n) {
+            if (n.depth == 0 && mounted) _checkAway();
+            return false;
+          },
+          child: CupertinoScrollbar(
             controller: _scroll,
-            reverse: true,
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            itemCount: rows.length,
-            findChildIndexCallback: (k) => keyIndex[k],
-            itemBuilder: (_, i) => rows[rows.length - 1 - i],
+            child: HeldList.builder(
+              controller: _scroll,
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              itemCount: rows.length,
+              findChildIndexCallback: (k) => keyIndex[k],
+              itemBuilder: (_, i) => rows[rows.length - 1 - i],
+            ),
           ),
         ),
         if (_away)
