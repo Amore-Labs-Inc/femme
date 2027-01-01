@@ -2385,6 +2385,46 @@ async fn server_info_says_the_version_and_the_commit_deployed() {
     assert_eq!(c.call(Req::ServerInfo).await, info(None));
 }
 
+/// The first message of a chat an app opens is the user's like any later one: it is saved under the
+/// id of the request, which is how it is told from what FEMME writes itself. So the chat is not put
+/// away once it has been quiet for a while.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_message_of_a_new_chat_is_saved_as_the_users() {
+    let rig = rig().await;
+    let dev = rig.enroll("laptop");
+    let mut c = rig.desktop(&dev, Cursors::default()).await;
+    let create = Req::SessionCreate {
+        effort: None,
+        parent: None,
+        cwd: rig.home().display().to_string(),
+        agent: Agent::Claude,
+        mode: Mode::Headless,
+        label: None,
+        name: None,
+        prompt: Some("look at this".into()),
+        model: None,
+        resume: None,
+        fork: false,
+    };
+    let op = OpId::new();
+    let Ok(Resp::Session(sid)) = c.call_op(op, create).await else {
+        panic!("no session")
+    };
+    let page = Req::TranscriptPage {
+        sid,
+        before_seq: 0,
+        limit: 50,
+    };
+    let Ok(Resp::Page { items, .. }) = c.call(page).await else {
+        panic!("no transcript")
+    };
+    let said = items.iter().find(|i| i.kind == ItemKind::UserMessage);
+    let body = said.expect("its first message").body.as_deref().unwrap();
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(body["text"], "look at this");
+    assert_eq!(body["op"], op.to_string());
+}
+
 /// A `Prompt` with attachments over the wire, to a headless fake claude: the uploads become files
 /// under the state folder, and the agent and the transcript get the text with their paths.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

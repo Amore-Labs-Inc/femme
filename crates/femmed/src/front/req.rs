@@ -5,8 +5,8 @@
 use std::path::Path;
 
 use femme_proto::rpc::{
-    Err as WireErr, ErrCode, GoogleOp, IssueField, KeyOp, PushPlatform, PushRules, Req, Resp,
-    MAX_BLOB_PUT, MAX_FS_WRITE,
+    Err as WireErr, ErrCode, GoogleOp, IssueField, KeyOp, PromptHow, PushPlatform, PushRules, Req,
+    Resp, MAX_BLOB_PUT, MAX_FS_WRITE,
 };
 use femme_proto::state::{Agent, Mode};
 use femme_proto::{OpId, Sid};
@@ -193,7 +193,7 @@ pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, Wire
             parent,
         } => {
             create(
-                ctx, cwd, agent, mode, label, name, prompt, model, resume, fork, effort, parent,
+                ctx, op, cwd, agent, mode, label, name, prompt, model, resume, fork, effort, parent,
             )
             .await
         }
@@ -650,6 +650,7 @@ fn may_resume(agent: Agent, fork: bool) -> bool {
 #[allow(clippy::too_many_arguments)] // one per field of the request
 async fn create(
     ctx: &Ctx,
+    op: OpId,
     cwd: String,
     agent: Agent,
     mode: Mode,
@@ -732,7 +733,9 @@ async fn create(
             handle: info.handle.clone(),
             no: MAIN,
         };
-        if let Err(e) = d.prompt(&pane, &text).await {
+        // under the request's id, as any message of a client: one without is FEMME's own
+        let how = PromptHow::Queue;
+        if let Err(e) = d.prompt_attached(&pane, &text, &[], how, Some(op)).await {
             // The session exists (the desktop sees it in its subscription): say so, with the
             // reason. Always `Conflict`, whatever the reason was: it is remembered with the op, so
             // a retry is told the same instead of making a second session (`Busy` and `Internal`
