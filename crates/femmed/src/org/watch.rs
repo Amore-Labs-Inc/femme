@@ -739,6 +739,8 @@ pub(super) fn add(d: &Daemon, v: &Value) -> Said {
         at: now_ms(),
         seq,
         told: event.into_iter().map(|e| e.key).collect(),
+        // it may go on before the first look
+        out: now.state == OUT,
         ..Watch::default()
     };
     let mut said = Ok(());

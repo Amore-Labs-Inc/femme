@@ -270,7 +270,8 @@ while the daemon was away is told after it.
 - A chat that was told to be out of tokens and works again is told once: the one that watches may have
   taken over. A try that fails at the same limit within 20 seconds does not count, and is not told
   either: out of tokens is news once, and again only after the chat has worked in between. The chip
-  has it at once, without the 20 seconds.
+  has it at once, without the 20 seconds. A watch set on a chat that is out already
+  says so in its answer, and wakes when that chat works again.
 - While the watching chat works, or waits for an answer, its news wait. A question that was answered
   and a limit that is over by then are not told any more. Each line says when it happened.
 - The message starts with `(FEMME:` like every note of FEMME's, so it is never taken for the user's.

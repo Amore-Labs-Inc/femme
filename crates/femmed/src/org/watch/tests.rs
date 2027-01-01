@@ -379,6 +379,28 @@ async fn a_claude_chat_that_was_out_before_the_watch_is_not_told_as_out() {
     assert!(got.contains("has tokens again"), "{got}");
 }
 
+/// The watch is set on a chat that is out, and that goes on before anybody looked again.
+#[tokio::test]
+async fn a_chat_that_goes_on_right_after_the_watch_was_set_has_tokens_again() {
+    for agent in [Agent::Claude, Agent::Codex] {
+        let t = Two::new(agent);
+        t.works().await;
+        t.tide
+            .ends(json!({ "Error": "You've hit your usage limit." }));
+        if agent == Agent::Codex {
+            let text = "every account is out of usage: 1 message waits until one has room";
+            let text = json!({ "text": text });
+            row(&t.p.d, t.tide.sid, "x1", ItemKind::Event, text);
+        }
+        assert_eq!(t.watch(true)["state"], "out");
+        status(&t.tide, SessionStatus::Working);
+        let got = t.desk.nth(1).await.text;
+        assert!(got.contains("has tokens again and works"), "{got}");
+        t.desk.answers("Good.");
+        quiet(&t.desk, 1).await;
+    }
+}
+
 /// The line that says until when it waits stands until a try succeeds.
 #[tokio::test]
 async fn a_long_try_that_ends_at_the_same_limit_is_told() {
