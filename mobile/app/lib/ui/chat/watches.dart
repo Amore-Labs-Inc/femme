@@ -51,14 +51,31 @@ class _WatchRowState extends State<WatchRow> {
     }
   }
 
+  void _open(ChatWatch w) {
+    HapticFeedback.selectionClick();
+    if (Femme.of(context).store.session(w.chat) != null) {
+      pushChat(context, w.chat);
+      return;
+    }
+    // a wait can be for a chat of the laptop's own, which only the desktop has
+    _tell(
+      '${w.name} is not on this phone',
+      'It runs on the laptop. You can open it there, in the desktop app.',
+    );
+  }
+
   Future<void> _why(ChatWatch w) {
     HapticFeedback.mediumImpact();
+    return _tell(_said(w), w.note.isEmpty ? 'No reason was given.' : w.note);
+  }
+
+  Future<void> _tell(String title, String words) {
     return showCupertinoDialog<void>(
       context: context,
       barrierDismissible: true,
       builder: (ctx) => AskDialog(
-        title: Text(_said(w)),
-        content: Text(w.note.isEmpty ? 'No reason was given.' : w.note),
+        title: Text(title),
+        content: Text(words),
         actions: [
           AskAction(
             isDefaultAction: true,
@@ -106,10 +123,7 @@ class _WatchRowState extends State<WatchRow> {
               _Chip(
                 w,
                 key: ValueKey('watch-${w.id}'),
-                onOpen: () {
-                  HapticFeedback.selectionClick();
-                  pushChat(context, w.chat);
-                },
+                onOpen: () => _open(w),
                 onHold: () => _why(w),
                 onEnd: w.isWait ? null : () => _end(w),
               ),

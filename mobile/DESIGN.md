@@ -149,7 +149,7 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   box's, the same as on the desktop: trouble first, in each half as they were set, so no chip moves
   when its chat only starts or ends a turn. A name
   is cut at 24 letters. The pill is 32 pt high, what can be tapped 44. A tap opens the watched
-  chat, holding says why it is watched, the x ends it. A `femmed wait` that runs has no x: it ends
+  chat (or says that it runs on the laptop, when the phone does not have it), holding says why it is watched, the x ends it. A `femmed wait` that runs has no x: it ends
   by itself. The row gives way to the list of commands.
 - A tap on the empty part, or a drag, puts the keyboard away. Pull to refresh.
 

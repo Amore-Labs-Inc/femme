@@ -269,6 +269,33 @@ void main() {
     expect(t.widget<ChatScreen>(find.byType(ChatScreen).last).sid, chatId(2));
   });
 
+  testWidgets('a chat of the laptop: a word, and no empty page', (t) async {
+    final m = made(quiet: true, watches: 1);
+    m.org.org = parseOrg(
+      jsonEncode({
+        'rev': 4,
+        'people': <Object>[],
+        'watch': {
+          chatId(1): [
+            {
+              'id': 'w',
+              'chat': chatId(900),
+              'name': 'Lamp test',
+              'state': 'working',
+              'wait': true,
+            },
+          ],
+        },
+      }),
+    );
+    await show(t, m);
+    await t.tap(find.bySemanticsLabel('watching Lamp test · working'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 600));
+    expect(find.text('Lamp test is not on this phone'), findsOneWidget);
+    expect(find.byType(ChatScreen), findsOneWidget);
+  });
+
   testWidgets('gone while the list of commands is up, back after it', (
     t,
   ) async {
