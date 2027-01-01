@@ -26,7 +26,7 @@ use crate::net::{BoxId, Net};
 pub const FIXTURE_ENV: &str = "FEMME_ORG_FIXTURE";
 
 /// How long the daemon holds a request with nothing new to say, in seconds: its limit.
-const WAIT: u32 = 25;
+pub(super) const WAIT: u32 = 25;
 /// How often the fake is looked at.
 const TICK: Duration = Duration::from_millis(150);
 

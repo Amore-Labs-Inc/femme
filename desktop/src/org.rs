@@ -5,6 +5,7 @@
 //! [`corner`] the head in the corner of a chat, [`offer`] the card that offers to move. With no org
 //! on the daemon (it is older than the app) there is nothing to show and the app looks as it did.
 
+mod away;
 pub mod corner;
 pub mod fixture;
 pub mod head;
@@ -18,6 +19,7 @@ mod turned;
 pub(crate) mod unsure;
 pub mod view;
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use femme_proto::Sid;
@@ -48,7 +50,10 @@ pub struct Org {
     /// The switches the user has moved and the answers do not show yet.
     turned: turned::Turned,
     unsure: unsure::Unsure,
+    /// The chats the daemon of this machine puts away ([`away`]).
+    away_here: HashSet<String>,
     _poll: Task<()>,
+    _here: Task<()>,
 }
 
 impl Org {
@@ -71,6 +76,7 @@ impl Org {
             };
             cx.background_executor().timer(wait).await;
         });
+        let here = Self::ask_here(&source, cx);
         Org {
             source,
             data: None,
@@ -78,7 +84,9 @@ impl Org {
             failed: String::new(),
             turned: Default::default(),
             unsure: Default::default(),
+            away_here: Default::default(),
             _poll: poll,
+            _here: here,
         }
     }
 

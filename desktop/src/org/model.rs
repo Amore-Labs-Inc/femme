@@ -3,7 +3,7 @@
 // ponytail: the fields mirror the daemon's JSON, documented in docs/org.md
 #![allow(missing_docs)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::str::FromStr;
 
@@ -483,6 +483,8 @@ pub struct Org {
     pub offers: Vec<Offer>,
     pub rounds: HashMap<String, Vec<Round>>,
     pub talks: HashMap<String, Vec<Talk>>,
+    /// The chats the lists put away, by their ids.
+    pub archive: HashSet<String>,
 }
 
 /// Where a chat stands in the org.
