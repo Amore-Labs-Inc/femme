@@ -255,6 +255,87 @@ async fn codex_out_on_every_account_is_told_and_a_move_to_another_is_not() {
     quiet(&t.desk, 1).await;
 }
 
+/// The line FEMME keeps in a chat of Codex about its accounts.
+fn account_line(t: &Two, text: &str) {
+    let text = json!({ "text": text });
+    row(&t.p.d, t.tide.sid, "x1", ItemKind::Event, text);
+}
+
+#[tokio::test]
+async fn an_old_line_about_the_accounts_is_no_wait() {
+    let t = Two::new(Agent::Codex);
+    let old = "every account is out of usage: account 1 resets first, 17:02 UTC on Fri 25 Dec";
+    account_line(&t, old);
+    t.watch(false);
+    t.works().await;
+    t.tide.answers("There are 4 boats.");
+    let got = t.desk.nth(1).await.text;
+    assert!(got.contains("ended its turn"), "{got}");
+    assert_eq!(t.shown()[0]["state"], "idle");
+    t.desk.answers("I see.");
+    quiet(&t.desk, 1).await;
+}
+
+#[tokio::test]
+async fn a_limit_that_a_try_hid_is_told_when_the_try_fails() {
+    let t = Two::new(Agent::Codex);
+    t.watch(true);
+    status(&t.desk, SessionStatus::Working);
+    t.works().await;
+    t.tide
+        .ends(json!({ "Error": "You’ve hit your usage limit." }));
+    account_line(
+        &t,
+        "every account is out of usage: 1 message waits until one has room",
+    );
+    quiet(&t.desk, 0).await;
+    // the one that watches rests just while a try runs
+    status(&t.tide, SessionStatus::Working);
+    until(|| t.shown()[0]["state"] == "working").await;
+    status(&t.desk, SessionStatus::Idle);
+    until(|| t.p.d.org.read(|st| st.watches[0].news.is_empty())).await;
+    assert!(t.desk.got().is_empty());
+    status(&t.tide, SessionStatus::Idle);
+    let got = t.desk.nth(1).await.text;
+    assert!(got.contains("is out of tokens and stands still"), "{got}");
+    t.desk.answers("I take over.");
+    quiet(&t.desk, 1).await;
+}
+
+#[tokio::test]
+async fn a_chat_that_cannot_be_read_is_not_closed() {
+    let t = Two::new(Agent::Claude);
+    t.watch(false);
+    for sid in [t.tide.sid, t.desk.sid] {
+        let agent = |from: &str, to: &str| {
+            let sql = format!("update sessions set agent = replace(agent, '{from}', '{to}')");
+            let sql = format!("{sql} where id = x'{:032x}'", sid.0);
+            t.p.d.write(|tx, _| Ok(tx.execute_batch(&sql)?)).unwrap();
+        };
+        let is = if sid == t.tide.sid {
+            "claude"
+        } else {
+            "antigravity"
+        };
+        agent(is, "nonsense");
+        assert!(!matches!(
+            t.p.d.session(sid),
+            Ok(_) | Err(CoreError::NotFound)
+        ));
+        t.p.d.org.live.wake.notify_one();
+        quiet(&t.desk, 0).await;
+        assert_eq!(
+            t.p.d.org.read(|st| (st.watches.len(), st.watches[0].over)),
+            (1, false)
+        );
+        agent("nonsense", is);
+    }
+    t.works().await;
+    t.tide.answers("There are 4 boats.");
+    let got = t.desk.nth(1).await.text;
+    assert!(got.contains("ended its turn"), "{got}");
+}
+
 #[tokio::test]
 async fn a_chat_that_has_tokens_again_is_told_once() {
     for trouble in [true, false] {

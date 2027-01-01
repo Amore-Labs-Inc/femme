@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 use tokio::time::Instant;
 
 use super::{bad, field, new_id, outbox, rounds, sid_in, Said, State};
+use crate::core::CoreError;
 use crate::daemon::{now_ms, Daemon};
 use crate::headless::handoff::{RECORD, RECORD_END};
 use event::{Event, OUT, WORKING};
@@ -216,7 +217,16 @@ pub(super) fn keep(d: &Daemon) {
 }
 
 fn chat(d: &Daemon, sid: Sid) -> Option<Session> {
-    d.session(sid).ok()
+    open(d, sid).ok().flatten()
+}
+
+/// The chat `sid`, `None` when it is closed. One that cannot be read now is not closed.
+fn open(d: &Daemon, sid: Sid) -> Result<Option<Session>, CoreError> {
+    match d.session(sid) {
+        Ok(s) => Ok(Some(s)),
+        Err(CoreError::NotFound) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// What a chat is called: its name, or its handle.
@@ -265,11 +275,21 @@ fn look(d: &Daemon) -> Instant {
     let mut seen: BTreeMap<Sid, Seen> = BTreeMap::new();
     let mut next = Vec::new();
     for w in &watches {
-        if chat(d, w.by).is_none() {
-            continue;
-        }
+        let on = match (open(d, w.by), open(d, w.on)) {
+            (Ok(None), _) => continue,
+            (Ok(Some(_)), Ok(on)) => on,
+            // it stays as it is, and is looked at again
+            (Err(e), _) | (_, Err(e)) => {
+                tracing::warn!(error = ?e, "a watched chat could not be read");
+                due = due.min(Instant::now() + CALM);
+                let was = d.org.live.with(|n| n.seen.get(&w.on).cloned());
+                seen.extend(was.map(|s| (w.on, s)));
+                next.push(w.clone());
+                continue;
+            }
+        };
         let mut w = w.clone();
-        match chat(d, w.on) {
+        match on {
             _ if w.over => {}
             None => {
                 let what = seen_name(d, w.on);
@@ -420,11 +440,18 @@ fn letters(d: &Daemon, due: &mut Instant, met: &mut BTreeSet<String>) {
             .collect()
     });
     for by in waiting {
-        let Some(s) = chat(d, by) else {
-            d.org.note(|st| {
-                st.letters.remove(&by);
-            });
-            continue;
+        let s = match open(d, by) {
+            Ok(Some(s)) => s,
+            Ok(None) => {
+                d.org.note(|st| {
+                    st.letters.remove(&by);
+                });
+                continue;
+            }
+            Err(_) => {
+                *due = (*due).min(Instant::now() + CALM);
+                continue;
+            }
         };
         if d.not_back(by) {
             *due = (*due).min(Instant::now() + CALM);
@@ -535,7 +562,12 @@ fn write(d: &Daemon, by: Sid) -> Option<Letter> {
             let state = seen.get(&w.on).map_or("", |s| &s.state);
             let news = std::mem::take(&mut w.news);
             w.out |= news.iter().any(|n| Event::is_out(&n.key) && state == OUT);
-            for n in news.into_iter().filter(|n| Event::holds(&n.key, state)) {
+            let (news, past): (Vec<_>, Vec<_>) =
+                news.into_iter().partition(|n| Event::holds(&n.key, state));
+            // a try that runs now may fail at the same limit, which is told then
+            let again = |k: &String| Event::is_out(k) && past.iter().any(|n| n.key == *k);
+            w.told.retain(|k| !again(k));
+            for n in news {
                 let note = match w.note.is_empty() {
                     true => String::new(),
                     false => format!(" (you watch it for: {})", w.note),
