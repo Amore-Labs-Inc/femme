@@ -119,8 +119,9 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
             let all = targets!.targets
             let last = ShareCore.lastTarget()
             chosen = all.contains { $0.sid == last } ? last : nil
-            if all.count > 10 {
-                search.placeholder = "Search"
+            let hasMore = all.contains { $0.more == true }
+            if all.count > 10 || hasMore {
+                search.placeholder = hasMore ? "Search all chats" : "Search"
                 search.searchBarStyle = .minimal
                 search.delegate = self
                 search.sizeToFit()
@@ -301,10 +302,14 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
     // MARK: whom to
 
     /// Managers first, then the rest in targets.json's order (newest first), by the search line.
+    /// Without words in it the ones marked `more` are left out, but for the one already ticked.
     private func filter(_ text: String) {
         let all = targets?.targets ?? []
         let q = text.trimmingCharacters(in: .whitespaces)
-        let hits = q.isEmpty ? all : all.filter { $0.name.localizedCaseInsensitiveContains(q) }
+        let hits =
+            q.isEmpty
+            ? all.filter { $0.more != true || $0.sid == chosen }
+            : all.filter { $0.name.localizedCaseInsensitiveContains(q) }
         shown = hits.filter { $0.kind == "manager" } + hits.filter { $0.kind != "manager" }
         table.reloadData()
     }

@@ -30,10 +30,12 @@ share/out/.stage-<ulid>/    written by Swift    the sheet's copies while it is o
 ```json
 {"v": 1, "at": 1767182400, "base": "https://femme.exposureai.org",
  "targets": [{"sid": "01J...", "name": "Desk", "kind": "manager"},
-             {"sid": "01J...", "name": "Fix the login page", "kind": "chat"}]}
+             {"sid": "01J...", "name": "Fix the login page", "kind": "chat"},
+             {"sid": "01J...", "name": "Old price list", "kind": "chat", "more": true}]}
 ```
 
-Managers first, then the newest chats (at most 12 of those). Ids and names only: no message text,
+Managers first, then the newest chats (at most 12 of those), then every other open chat with
+`more`: archived, or older than the 12. Ids and names only: no message text,
 no token. Written after every sync that changes the list; deleted on unpair / box removed (the
 channel's `reset` does that too). Without this file the sheet says "Open FEMME once to set up
 sharing" and offers only Cancel.
@@ -44,7 +46,8 @@ The sid the sheet last sent to, plain text, written whole; the sheet ticks it ne
 first time: Send stays grey until a chat is chosen). `reset` removes it with `targets.json`.
 
 The sheet lists every manager first, then the other targets in `targets.json`'s order (newest
-first), with a search line above when there are more than ten.
+first), with a search line above when there are more than ten or any with `more`. Those are left
+out of the list until words are searched for; only the ticked one always shows.
 
 ## out/<id>/status.json (Swift writes, Dart reads)
 

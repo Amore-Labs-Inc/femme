@@ -82,6 +82,8 @@ enum ShareCore {
         let sid: String
         let name: String
         let kind: String
+        /// Not in the list, only found by searching: archived, or older than those listed.
+        var more: Bool? = nil
     }
 
     struct Targets: Codable {

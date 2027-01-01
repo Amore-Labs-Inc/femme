@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 
 import '../net/link.dart' show linkUrl;
 import '../net/models.dart';
+import 'archive.dart';
 import 'org.dart';
 import 'store.dart';
 
@@ -89,17 +90,20 @@ class Shared {
   int get hashCode => Object.hash(id, state, have, error);
 }
 
-/// Whom the sheet offers: the managers in the box's order, then the [chats] worked on last.
-List<Map<String, String>> shareTargets(
+/// Whom the sheet offers: the managers in the box's order, then the [chats] worked on last. The
+/// rest, the archived ones among them, come after as `more`: the sheet has them for its search
+/// and does not list them.
+List<Map<String, Object>> shareTargets(
   Org? org,
   Iterable<Session> live, {
+  Set<String> archived = const {},
   int chats = 12,
 }) {
-  final out = <Map<String, String>>[];
+  final out = <Map<String, Object>>[];
   final seen = <String>{};
-  void add(String sid, String name, String kind) {
+  void add(String sid, String name, String kind, {bool more = false}) {
     if (name.isEmpty || !seen.add(sid)) return;
-    out.add({'sid': sid, 'name': name, 'kind': kind});
+    out.add({'sid': sid, 'name': name, 'kind': kind, if (more) 'more': true});
   }
 
   for (final p in org?.people ?? const <Manager>[]) {
@@ -116,8 +120,16 @@ List<Map<String, String>> shareTargets(
   final rest =
       live.where((s) => s.agent != Agent.shell && !own.contains(s.id)).toList()
         ..sort((a, b) => b.rev.compareTo(a.rev));
-  for (final s in rest.take(chats)) {
+  final listed = rest
+      .where((s) => !archived.contains(s.id))
+      .take(chats)
+      .toList();
+  for (final s in listed) {
     add(s.id, s.title, 'chat');
+  }
+  // those listed are in `seen` and not added twice
+  for (final s in rest) {
+    add(s.id, s.title, 'chat', more: true);
   }
   return out;
 }
@@ -166,10 +178,10 @@ class ShareIn extends ChangeNotifier {
   }();
 
   /// Tells the sheet whom to offer; writes only when that changed. One write at a time.
-  Future<void> offer(String base, List<Map<String, String>> targets) => _last =
+  Future<void> offer(String base, List<Map<String, Object>> targets) => _last =
       _last.then((_) => _offer(base, targets)).catchError((Object _) {});
 
-  Future<void> _offer(String base, List<Map<String, String>> targets) async {
+  Future<void> _offer(String base, List<Map<String, Object>> targets) async {
     final same = jsonEncode([base, targets]);
     if (same == _written) return;
     final dir = await folder();
@@ -298,7 +310,11 @@ class ShareOffers {
     final host = _host();
     // the managers are still being read: a list without them would drop them from the sheet
     if (host == null || (_org.org == null && !_org.unknown)) return;
-    final targets = shareTargets(_org.org, _store.live);
+    final targets = shareTargets(
+      _org.org,
+      _store.live,
+      archived: archivedOf(_store, _org.org),
+    );
     if (targets.isNotEmpty) _share.offer(shareBase(host), targets).ignore();
   });
 
