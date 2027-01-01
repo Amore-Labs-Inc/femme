@@ -74,11 +74,12 @@ class _WatchRowState extends State<WatchRow> {
   Widget build(BuildContext context) {
     final all = Femme.of(context).org?.org?.watches[widget.sid] ?? const [];
     _ended.retainAll({for (final w in all) w.id});
-    // trouble first; those alike stay in the box's order, which never changes by itself
+    // Trouble first, in each half as they were set (the box's order): a chip does not move when
+    // its chat only starts or ends a turn.
+    final left = all.where((w) => !_ended.contains(w.id));
     final shown = [
-      for (final state in const [...WatchState.values, null])
-        for (final w in all)
-          if (w.state == state && !_ended.contains(w.id)) w,
+      ...left.where(_isTrouble),
+      ...left.where((w) => !_isTrouble(w)),
     ];
     if (shown.isEmpty) return const SizedBox(width: double.infinity);
     return SizedBox(
@@ -121,6 +122,8 @@ class _WatchRowState extends State<WatchRow> {
   }
 }
 
+bool _isTrouble(ChatWatch w) => w.state?.isTrouble ?? false;
+
 String _said(ChatWatch w) =>
     ['watching ${w.name}', if (w.state case final s?) s.word].join(' · ');
 
@@ -151,10 +154,7 @@ class _Chip extends StatelessWidget {
     final strong = quiet.copyWith(color: ink(context));
     final state = w.state;
     // what wants the owner's eye stands out; the word says it, not a colour
-    final isLoud = switch (state) {
-      WatchState.asks || WatchState.stopped || WatchState.out => true,
-      _ => false,
-    };
+    final isLoud = _isTrouble(w);
     return Stack(
       children: [
         // the chip that is seen is lower than what can be tapped

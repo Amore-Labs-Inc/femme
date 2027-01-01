@@ -130,7 +130,7 @@ void main() {
     expect(find.text('watching'), findsOneWidget);
     expect(find.text('Poster quotes from four…'), findsOneWidget);
     final left = [
-      for (final id in ['w3', 'w4', 'w2', 'w0', 'w1'])
+      for (final id in ['w2', 'w3', 'w4', 'w0', 'w1'])
         t.getTopLeft(find.byKey(ValueKey('watch-$id'))).dx,
     ];
     expect(left, [...left]..sort());
@@ -186,11 +186,12 @@ void main() {
     await t.pump();
     await t.pump();
     expect(find.text('Chat number 0'), findsOneWidget);
-    // two alike stand as the box has them
-    expect(
-      t.getTopLeft(find.byKey(const ValueKey('watch-w4'))).dx,
-      lessThan(t.getTopLeft(find.byKey(const ValueKey('watch-w3'))).dx),
-    );
+    // the trouble in front; working or idle, the others stand as the box has them
+    final left = [
+      for (final id in ['w0', 'w4', 'w2', 'w3'])
+        t.getTopLeft(find.byKey(ValueKey('watch-$id'))).dx,
+    ];
+    expect(left, [...left]..sort());
     expect(at(), before);
     await finger.up();
     await t.pumpWidget(const SizedBox());

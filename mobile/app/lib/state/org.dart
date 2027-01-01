@@ -94,7 +94,7 @@ class Manager {
 /// A manager's offer to move the user to another one, in the chat [from].
 typedef MoveOffer = ({String id, String from, String title, String why});
 
-/// How a watched chat does, in the box's words; what somebody should look at comes first.
+/// How a watched chat does, in the box's words.
 enum WatchState {
   out('out of tokens'),
   stopped('stopped'),
@@ -104,6 +104,9 @@ enum WatchState {
 
   const WatchState(this.word);
   final String word;
+
+  /// Somebody should look at it.
+  bool get isTrouble => this == out || this == stopped || this == asks;
 }
 
 /// A chat another one keeps an eye on. [name] is ready to show; [state] is null for a word this
