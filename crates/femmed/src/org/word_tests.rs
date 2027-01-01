@@ -294,8 +294,7 @@ async fn an_older_message_read_late_does_not_take_the_word_from_the_offer() {
                 got.text
             );
             // the older one is still worked on
-            let status = p.d.session(p.opus.sid).unwrap().status;
-            assert_eq!(status, femme_proto::state::SessionStatus::Working);
+            assert_eq!(p.opus.stops(), 0);
         }
     }
 }
@@ -314,6 +313,97 @@ async fn go_does_not_take_along_what_the_agent_had_not_read() {
         super::filing::answer(&p.d, &id, true).await.unwrap();
         let got = desk.nth(1).await.text;
         assert!(got.starts_with("the lease of the flat"), "{late}: {got}");
+    }
+}
+
+/// The agent of `l` reads the message that waits in its chat.
+fn reads_waiting(l: &super::switch_tests::Lead) {
+    let page = |c: &rusqlite::Connection| femme_store::items::page_items(c, l.sid, None, 50);
+    let all = l.d.store.read(page).unwrap();
+    let mut waits = all.into_iter().filter(|i| i.status == ItemStatus::Pending);
+    let mut item = waits.next().unwrap();
+    let mut body: serde_json::Value = serde_json::from_str(item.body.as_deref().unwrap()).unwrap();
+    body["read_at"] = json!(super::at());
+    (item.status, item.body) = (ItemStatus::Completed, Some(body.to_string()));
+    let put = l.d.write_items(|tx, _, _| tx.put_item(&item).map(drop));
+    put.unwrap();
+    let works = |s: &mut femme_proto::state::Session| {
+        s.status = femme_proto::state::SessionStatus::Working;
+    };
+    l.d.update(l.sid, works).unwrap();
+}
+
+async fn presses_go(p: &Pair) {
+    let id = p.d.org.read(|st| st.offers[0].id.clone());
+    super::filing::answer(&p.d, &id, true).await.unwrap();
+}
+
+/// The small model offers by what the user wrote, read or not: whoever works on that stops.
+#[tokio::test]
+async fn go_stops_the_one_that_reads_what_the_small_model_offered_to_move() {
+    let (p, desk) = pair().await;
+    let newest = queued(&p, "and the docs?");
+    super::filing::put(&p.d, p.opus.sid, "desk", WHY, false).unwrap();
+    p.opus.answers("The lease is in the folder.");
+    reads_it(&p, newest).await;
+    presses_go(&p).await;
+    let got = desk.nth(1).await.text;
+    assert!(got.starts_with("and the docs?"), "{got}");
+    assert_eq!(p.opus.stops(), 1, "it would be answered twice");
+}
+
+/// Claude reads what waits at its next step, so mostly still in the turn of the offer.
+#[tokio::test]
+async fn go_does_not_stop_the_one_that_read_more_in_the_turn_of_the_offer() {
+    let (p, desk) = pair().await;
+    let older = queued(&p, "and the docs?");
+    let from = p.opus.sid.to_string();
+    p.does("move", json!({ "from": from, "to": "desk", "why": WHY }))
+        .await;
+    reads_it(&p, older).await;
+    presses_go(&p).await;
+    let got = desk.nth(1).await.text;
+    assert!(got.starts_with("the lease of the flat"), "{got}");
+    assert_eq!(p.opus.stops(), 0, "nobody else has that message");
+}
+
+/// The message behind the offer went to both leads: its round stays, and so does who has read it.
+#[tokio::test]
+async fn go_leaves_a_round_behind_the_offer_alone() {
+    for (alone, read) in [(false, true), (false, false), (true, true), (true, false)] {
+        let p = Pair::new();
+        let desk = p.desk();
+        if alone {
+            p.turn_to("opus").await;
+        }
+        p.say("the lease of the flat").await;
+        p.opus.nth(1).await;
+        p.turn_to(super::solo::FIGHT).await;
+        let before = p.astra.got().len();
+        p.opus.does_not_read();
+        p.astra.does_not_read();
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let round = p.say("and the docs?").await["round"].clone();
+        p.opus.nth(2).await;
+        p.astra.nth(before + 1).await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        offered(&p).await;
+        if read {
+            reads_waiting(&p.opus);
+            reads_waiting(&p.astra);
+        }
+        presses_go(&p).await;
+        let got = desk.nth(1).await.text;
+        assert!(got.starts_with("the lease of the flat"), "{got}");
+        let rounds = p.d.org.read(|st| {
+            let all = st.rounds.values().flatten();
+            all.map(|r| json!(r.id)).collect::<Vec<_>>()
+        });
+        assert_eq!(rounds, [round], "alone: {alone}, read: {read}");
+        // opus rests until it reads on; what went to it alone never was with the other
+        let stops = (p.opus.stops(), p.astra.stops());
+        let astra = usize::from(!alone && !read);
+        assert_eq!(stops, (0, astra), "alone: {alone}, read: {read}");
     }
 }
 

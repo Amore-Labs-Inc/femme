@@ -53,7 +53,7 @@ pub(crate) fn heard(d: &Daemon, sid: Sid, text: &str) {
     if !is_theirs(text) {
         return;
     }
-    let waits = |o: &&Offer| o.from == sid && !o.passed && o.late.is_none();
+    let waits = |o: &&Offer| o.from == sid && o.asked && !o.passed && o.late.is_none();
     let Some(o) = d.org.read(|st| st.offers.iter().find(waits).cloned()) else {
         return;
     };

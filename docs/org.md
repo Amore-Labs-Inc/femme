@@ -53,7 +53,9 @@ an ordinary chat on one model) and a notebook of what the user wants. Every othe
   manager reads after it, closes it once it is answered; until then the word is for the offer. Only
   your own apps answer this way, never another chat.
 - A Go, typed or pressed, takes along what the offer was about: not a message that still waited then.
-  A manager that works on that one by now is not stopped.
+  A manager that has read that one by now is not stopped, and when it went to both leads its round
+  stays. An offer of FEMME's own look is about your newest message, read or not: whoever works on it
+  stops.
 - A Go or Stay that fails says why and leaves the offer open, so it can be given again. After a typed
   one the reason is a line in the chat too; the word itself stands there only once it worked. Nothing is
   stopped in the old chat before the other one is there to take the message. The message keeps its id

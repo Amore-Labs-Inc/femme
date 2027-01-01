@@ -209,7 +209,7 @@ impl State {
 
     /// Takes the newest message out when it went to the lead `sid` alone, and gives it back. `None`
     /// when it was a round. Its row stays in the chat and is no talk again ([`State::left`]). `not`:
-    /// the messages it is not, by their items and what they were sent under.
+    /// the messages it is not, by their items, what they were sent under and the marks of rounds.
     pub(super) fn leave_talk(&mut self, sid: Sid, by: i64, not: &BTreeSet<String>) -> Option<Talk> {
         let (person, i) = self.talk_of(sid, by, not)?;
         let t = self.talks.get_mut(&person)?.remove(i);
@@ -230,7 +230,9 @@ impl State {
         let (person, seat) = self
             .seat_of(sid)
             .map(|(p, s)| (p.id.clone(), s.key.clone()))?;
-        let round = self.rounds.get(&person).and_then(|all| all.last());
+        let about = |r: &&super::Round| !not.contains(&r.mark("round"));
+        let round = self.rounds.get(&person);
+        let round = round.and_then(|all| all.iter().rev().find(about));
         let round = round.map_or(0, |r| r.at);
         let all = self.talks.get(&person)?;
         let is = |t: &Talk| !t.op.iter().chain(&t.items).any(|id| not.contains(id));

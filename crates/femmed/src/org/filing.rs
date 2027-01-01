@@ -550,7 +550,8 @@ fn stays_put(d: &Daemon, to: &str, until: &str) -> String {
 
 /// The user goes elsewhere with their message: whoever works on it here stops, both leads if it
 /// was a round, and the round goes, or the message to one lead alone, which is given back. Also
-/// whether somebody was stopped; not the one that works on a message it read after the offer.
+/// whether somebody was stopped. What is `behind` the offer stays here: its round too, and a lead
+/// that has read it works on.
 async fn leave(d: &Daemon, o: &Offer, behind: &BTreeSet<String>) -> (Option<Talk>, bool) {
     let from = o.from;
     let (talk, sids) = d.org.change(|st| {
@@ -564,8 +565,10 @@ async fn leave(d: &Daemon, o: &Offer, behind: &BTreeSet<String>) -> (Option<Talk
             return (None, vec![from]);
         };
         if let Some(rounds) = st.rounds.get_mut(&id) {
-            if rounds.last().is_some_and(Round::untouched) {
-                if let Some(r) = rounds.pop() {
+            let about = |r: &Round| !behind.contains(&r.mark("round"));
+            if let Some(i) = rounds.iter().rposition(about) {
+                if rounds[i].untouched() {
+                    let r = rounds.remove(i);
                     st.not_owed(&r.id);
                 }
             }
@@ -577,7 +580,7 @@ async fn leave(d: &Daemon, o: &Offer, behind: &BTreeSet<String>) -> (Option<Talk
         let works = d
             .session(sid)
             .is_ok_and(|s| s.status == femme_proto::state::SessionStatus::Working);
-        if works && (o.late.is_none() || sid != from) {
+        if works && !has_read(d, sid, behind) {
             match d.interrupt(sid).await {
                 Ok(()) => stopped = true,
                 Err(e) => tracing::debug!(%sid, %e, "not stopped"),
@@ -595,8 +598,8 @@ fn last_words(d: &Daemon, sid: Sid, by: i64) -> Option<String> {
 }
 
 /// What the user had sent before the offer `o` and its agent had not read then, by their items and
-/// what they were sent under: an agent that offers by itself speaks of what it has read. None when
-/// that leaves nothing the offer could be about.
+/// what they were sent under, and by the mark of a round: an agent that offers by itself speaks of
+/// what it has read. None when that leaves nothing the offer could be about.
 fn behind(d: &Daemon, o: &Offer) -> BTreeSet<String> {
     let read = |i: &Item| match body(d, i)["read_at"].as_i64() {
         Some(at) => at <= o.at,
@@ -606,11 +609,30 @@ fn behind(d: &Daemon, o: &Offer) -> BTreeSet<String> {
         return BTreeSet::new();
     }
     let all = before(d, o.from, o.at).into_iter().filter(|i| !read(i));
-    all.flat_map(|i| {
-        let op = body(d, &i)["op"].as_str().map(str::to_owned);
-        op.into_iter().chain([i.item_id])
-    })
-    .collect()
+    all.flat_map(|i| names(d, &i)).collect()
+}
+
+/// What a message goes by: its item, what it was sent under, and the mark of its round, which is the
+/// same in both leads' chats.
+fn names(d: &Daemon, i: &Item) -> Vec<String> {
+    let op = body(d, i)["op"].as_str().map(str::to_owned);
+    let text = text_of(d, i);
+    let mark = text.split_once(']').map(|(mark, _)| format!("{mark}]"));
+    let mark = mark.filter(|m| m.starts_with("[round "));
+    op.into_iter()
+        .chain(mark)
+        .chain([i.item_id.clone()])
+        .collect()
+}
+
+/// Whether the agent of chat `sid` has read one of `behind` by now.
+fn has_read(d: &Daemon, sid: Sid, behind: &BTreeSet<String>) -> bool {
+    let read = |i: &Item| i.status == ItemStatus::Completed || !body(d, i)["read_at"].is_null();
+    let is_one = |i: &Item| names(d, i).iter().any(|n| behind.contains(n));
+    !behind.is_empty()
+        && before(d, sid, i64::MAX)
+            .iter()
+            .any(|i| read(i) && is_one(i))
 }
 
 fn words(d: &Daemon, sid: Sid, by: i64, counts: impl Fn(&Item) -> bool) -> Option<String> {

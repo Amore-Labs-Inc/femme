@@ -121,7 +121,7 @@ impl Round {
     }
 
     /// What the messages of this round are marked with: `[round k3f9ab]`.
-    fn mark(&self, what: &str) -> String {
+    pub(super) fn mark(&self, what: &str) -> String {
         format!("[{what} {}]", self.tag())
     }
 

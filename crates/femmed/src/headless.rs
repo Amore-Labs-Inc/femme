@@ -308,6 +308,7 @@ impl Head {
             + 'static,
         mut start: impl FnMut() -> Result<(), CoreError> + Send + 'static,
         waits: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+        stops: std::sync::Arc<std::sync::Mutex<usize>>,
     ) -> Head {
         let (tx, mut rx) = mpsc::channel(8);
         tokio::spawn(async move {
@@ -322,6 +323,10 @@ impl Head {
                     } => drop(reply.send(on(text, id, before))),
                     Cmd::StartAgain { reply } => drop(reply.send(start())),
                     Cmd::Waits { reply } => drop(reply.send(waits.lock().unwrap().clone())),
+                    Cmd::Interrupt { reply } => {
+                        *stops.lock().unwrap() += 1;
+                        drop(reply.send(Ok(())));
+                    }
                     _ => {}
                 }
             }
@@ -8482,7 +8487,7 @@ mod tests {
                     .unwrap();
                 Err(CoreError::NotFound)
             };
-            let boss = Head::stand_in(on, || Ok(()), Default::default());
+            let boss = Head::stand_in(on, || Ok(()), Default::default(), Default::default());
             rig.d.sessions.set_head(BOSS, boss);
             with_pane(&rig, BOSS);
             if out {
@@ -8562,7 +8567,7 @@ mod tests {
                 Ok(())
             }
         };
-        let boss = Head::stand_in(on, || Ok(()), Default::default());
+        let boss = Head::stand_in(on, || Ok(()), Default::default(), Default::default());
         rig.d.sessions.set_head(BOSS, boss);
         with_pane(&rig, BOSS);
         let peer = "[from FEMME chat boss01 \"FEMME\"; answer with: femmed send boss01 \"<text>\"]\nfix it";
