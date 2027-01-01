@@ -148,15 +148,20 @@ class Prefs extends ChangeNotifier
   }
 
   Future<void> setPairing(String host, String token) async {
-    if (host != this.host) saveOrg(null);
+    final isOther = host != this.host;
+    if (isOther) saveOrg(null);
     await _sp.setString(_kHost, host);
     await _saveToken(token);
+    // an answer of the old box that was on its way may have been kept meanwhile
+    if (isOther) saveOrg(null);
     notifyListeners();
   }
 
   Future<void> forget() async {
     saveOrg(null);
     await _saveToken(null);
+    // as in [setPairing]: nobody's name stays on a phone that is paired no more
+    saveOrg(null);
     notifyListeners();
   }
 

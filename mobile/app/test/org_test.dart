@@ -506,7 +506,31 @@ void main() {
       await prefs.forget();
       expect(prefs.orgJson, isNull);
     });
+
+    test('an answer that comes while it is unpaired is not kept', () async {
+      SharedPreferences.setMockInitialValues({});
+      final vault = _Slow();
+      final prefs = await Prefs.load(vault: vault);
+      await prefs.setPairing('wss://one.example', 't');
+      vault.meanwhile = () => prefs.saveOrg('{}');
+      await prefs.setPairing('wss://two.example', 'u');
+      expect(prefs.orgJson, isNull);
+      await prefs.forget();
+      expect(prefs.orgJson, isNull);
+    });
   });
+}
+
+/// Something happens while the token is written.
+class _Slow implements TokenVault {
+  void Function()? meanwhile;
+  @override
+  Future<String?> read() async => null;
+  @override
+  Future<void> write(String? token) async {
+    await null;
+    meanwhile?.call();
+  }
 }
 
 class _Kept implements OrgKeeper {
