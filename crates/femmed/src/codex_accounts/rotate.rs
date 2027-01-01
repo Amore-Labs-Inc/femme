@@ -440,6 +440,14 @@ impl CodexAccounts {
         st.book.find(n).is_some_and(|a| !must_leave(&st, a, now))
     }
 
+    /// Whether any account may be run on now.
+    pub(crate) fn any_free(&self) -> bool {
+        let st = self.load();
+        let now = now();
+        let mut all = st.book.accounts.iter();
+        all.any(|a| !must_leave(&st, a, now))
+    }
+
     /// When the first account frees up, when every account is out: the account number and the unix
     /// time its soonest reset comes (see [`free_at`]). `None` when no reset is known.
     pub fn soonest_reset(&self) -> Option<(u32, i64)> {

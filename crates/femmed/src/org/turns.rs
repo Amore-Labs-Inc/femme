@@ -177,7 +177,7 @@ pub(super) fn text_of(d: &Daemon, i: &Item) -> String {
     text_in(&body(d, i), i)
 }
 
-fn end_of(b: &Value) -> End {
+pub(super) fn end_of(b: &Value) -> End {
     match (&b["stop"], b["stop"]["Error"].as_str()) {
         (_, Some(e)) => End::Error(e.to_owned()),
         (Value::String(s), _) if s == "Interrupted" => End::Stopped,

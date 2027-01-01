@@ -217,6 +217,11 @@ pub(crate) fn may_be_users(i: &Item) -> bool {
     !own_step && !from_chat(&i.preview) && !is_note(&i.preview)
 }
 
+/// Whether the message `i` is a step of FEMME's own around a compaction, and no work.
+pub(crate) fn is_step(i: &Item) -> bool {
+    sent::is_ours(&i.item_id) && !super::word::is_answer(i) && i.preview != RESUME
+}
+
 /// Chat `to` got `text`: when another chat sent it, that one's turn has told it something
 /// ([`Daemon::wrote`]).
 pub(crate) fn wrote(d: &Daemon, text: &str, to: Sid) {

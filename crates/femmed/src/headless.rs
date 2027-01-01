@@ -60,7 +60,7 @@ use crate::takeover::{Act, Ev, Phase, Takeover, SIGTERM};
 
 pub(crate) mod backfill;
 pub(crate) mod btw;
-mod codex_account;
+pub(crate) mod codex_account;
 pub(crate) use codex_account::is_wait_line;
 pub(crate) mod convs;
 pub(crate) mod fork;
@@ -643,6 +643,21 @@ impl Daemon {
         }
         self.sessions.head(s.id).ok_or_else(gone)
     }
+}
+
+/// The event of an agent's process that ended and nobody had asked it to.
+fn exit_line(agent: &str, how: &str) -> String {
+    format!("{agent}{EXITED}{how})")
+}
+
+const EXITED: &str = " exited (";
+
+/// How the process ended, when an event's text is an [`exit_line`]. The turn it ended in is stored as
+/// interrupted, as one the user stopped is.
+pub(crate) fn exited(text: &str) -> Option<&str> {
+    let (agent, rest) = text.split_once(EXITED)?;
+    let how = rest.split_once(')')?.0;
+    (agent.len() < 24).then_some(how)
 }
 
 /// Why a message in a lead's own chat did not reach it: only its button starts a lead that gave up.
@@ -3182,7 +3197,7 @@ impl Actor {
             return;
         }
         let tail = tail_of(&std::mem::take(&mut self.stderr), STDERR_MAX);
-        let what = format!("{} exited ({})", agent_label(self.agent), status_text(code));
+        let what = exit_line(agent_label(self.agent), &status_text(code));
         let note = if tail.trim().is_empty() {
             String::new()
         } else {
@@ -5194,6 +5209,15 @@ mod tests {
             [999, 1_000, 36_031, 999_499, 999_500, 1_250_000].map(tokens_short),
             ["999", "1k", "36k", "999k", "1.0M", "1.2M"]
         );
+    }
+
+    #[test]
+    fn an_exit_nobody_asked_for_is_known_by_its_line() {
+        let line = exit_line("Claude", "killed by signal 9");
+        assert_eq!(exited(&line), Some("killed by signal 9"));
+        let whole = format!("{line}; starting it again in 2 s.\nno space left");
+        assert_eq!(exited(&whole), Some("killed by signal 9"));
+        assert_eq!(exited("Claude read your message"), None);
     }
 
     #[test]
