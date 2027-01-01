@@ -94,6 +94,34 @@ void main() {
     },
   );
 
+  test(
+    'the running turn counts a claude-artifacts publish as an artifact call',
+    () {
+      final rows = lay([
+        it('u', ItemKind.userMessage, body: {'text': 'go'}),
+        call('a', 'mcp__claude-artifacts__publish_files', {
+          'files': [
+            {'path': '/tmp/p.html'},
+          ],
+        }),
+        result(
+          'a',
+          '{"seq":1,"url":"https://claude.ai/artifact/A"}',
+          link: {
+            'title': 'Page',
+            'url': 'https://claude.ai/artifact/A',
+            'version': 1,
+          },
+        ),
+        call('b', 'Bash', {'command': '1'}),
+        result('b', ''),
+        call('c', 'Read', {'file_path': '/x'}),
+        result('c', ''),
+      ]);
+      expect((rows[1] as FoldEntry).label, '1 artifact call, ran 1 command');
+    },
+  );
+
   test('notable turn ends; EndTurn has no row', () {
     expect(turnEndNote({'stop': 'EndTurn'}), isNull);
     expect(turnEndNote({'stop': 'Interrupted'})!.text, '· interrupted');

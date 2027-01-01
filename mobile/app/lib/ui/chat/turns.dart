@@ -263,9 +263,12 @@ List<Entry> _foldRuns(
       final folded = run.sublist(0, run.length - 1);
       final names = [
         for (final t in folded)
+          // with the result: an artifact call is named by its result's link
           toolLine(
             call: t.call,
             callBody: t.call == null ? null : body(t.call!),
+            result: t.result,
+            resultBody: t.result == null ? null : body(t.result!),
           ).name,
       ];
       final failed = folded.where((t) => t.failed).length;
