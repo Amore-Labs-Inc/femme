@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:femme_mobile/net/link.dart';
 import 'package:femme_mobile/net/rpc.dart';
 import 'package:femme_mobile/state/offer.dart';
+import 'package:femme_mobile/state/org.dart';
 import 'package:femme_mobile/state/prefs.dart';
 import 'package:femme_mobile/state/store.dart';
 import 'package:femme_mobile/ui/chat/offer.dart';
@@ -41,7 +42,10 @@ class _Box extends Link {
       Resp('BoardApi', <String, dynamic>{'status': status, 'body': body});
 
   Resp _now() => status == 200
-      ? _resp(200, jsonEncode({'rev': rev, 'offers': offers}))
+      ? _resp(
+          200,
+          jsonEncode({'rev': rev, 'people': <Object>[], 'offers': offers}),
+        )
       : _resp(status, '{"error":"not an org route"}');
 
   void set(List<Object?> all) {
@@ -100,25 +104,24 @@ Map<String, Object?> _offer(String id, String from) => {
 
 void main() {
   test('reads the offers, and nothing out of a strange answer', () {
-    final got = parseOffers(
+    final got = parseOrg(
       jsonEncode({
         'rev': 4,
+        'people': <Object>[],
         'offers': [
           _offer('o1', 'a'),
           {'id': 'broken'},
         ],
       }),
     );
-    expect(got.rev, 4);
+    expect(got!.rev, 4);
     expect(got.offers.single, (
       id: 'o1',
       from: 'a',
       title: 'Lemonade stand',
       why: 'the contract is theirs',
     ));
-    for (final body in ['x', '[]', '{"rev":"1"}']) {
-      expect(parseOffers(body).offers, isEmpty, reason: body);
-    }
+    expect(parseOrg('{"rev":4,"people":[],"offers":"x"}')!.offers, isEmpty);
   });
 
   Future<_Box> show(
@@ -132,11 +135,14 @@ void main() {
       ..status = status
       ..rev = rev
       ..refuses = refuses;
+    final org = OrgWatch(box);
+    addTearDown(org.dispose);
     await t.pumpWidget(
       Femme(
         store: Store(),
         link: box,
         prefs: await Prefs.load(),
+        org: org,
         child: const CupertinoApp(
           home: Align(
             alignment: Alignment.bottomCenter,
@@ -281,7 +287,6 @@ void main() {
     final box = await show(t);
     box.passing = const FemmeError('Busy', 'too many requests');
     await set(t, box, const []);
-    await t.pump(const Duration(seconds: 2));
     expect(box.passing, isNull, reason: 'it was asked and refused');
     await set(t, box, [_offer('o2', 'a')]);
     expect(go, findsNothing, reason: 'it rests');
@@ -318,19 +323,21 @@ void main() {
     }
     expect(box.asked, [
       '/api/org/small',
-      '/api/org/small?since=0&wait=${OfferWatch.hold}',
+      '/api/org/small?since=0&wait=${OrgWatch.hold}',
     ]);
     await end(t);
   });
 
   test('Go tells where the message went', () async {
     final box = _Box()..offers = [_offer('o2', 'a')];
-    final w = OfferWatch(box, 'a')..visible(true);
+    final org = OrgWatch(box);
+    final w = OfferWatch(org, box, 'a')..visible(true);
     await Future<void>.delayed(Duration.zero);
     final to = w.answer(true);
     box.answer!.complete((200, '{"round":"r","sid":"z"}'));
     expect(await to, 'z');
     expect(w.offer, null);
     w.dispose();
+    org.dispose();
   });
 }

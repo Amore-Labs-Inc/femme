@@ -6,42 +6,18 @@ import 'package:flutter/foundation.dart';
 import '../net/link.dart';
 import '../net/rpc.dart';
 import 'box.dart';
+import 'org.dart';
 
-/// A manager's offer to move the user to another one, in the chat [from].
-typedef MoveOffer = ({String id, String from, String title, String why});
-
-/// The answer to `GET /api/org/small`: its revision and the open offers.
-({int rev, List<MoveOffer> offers}) parseOffers(String body) {
-  Object? v;
-  try {
-    v = jsonDecode(body);
-  } on FormatException {
-    v = null;
-  }
-  if (v case {'rev': final int rev, 'offers': final List<dynamic> all}) {
-    return (
-      rev: rev,
-      offers: [
-        for (final o in all)
-          if (o case {
-            'id': final String id,
-            'from': final String from,
-            'title': final String title,
-          })
-            (id: id, from: from, title: title, why: '${o['why'] ?? ''}'),
-      ],
-    );
-  }
-  return (rev: 0, offers: const []);
-}
-
-/// The open offer of one chat, as the box has it: it holds the question until something changes, so
-/// an offer comes and goes here at once, whoever answers it. A box too old to know has none.
+/// The open offer of one chat, as the box has it ([OrgWatch] holds the question until something
+/// changes), so an offer comes and goes here at once, whoever answers it. A box too old to know
+/// has none.
 class OfferWatch extends ChangeNotifier {
-  OfferWatch(this._link, this.sid) {
-    _link.state.addListener(_follow);
+  OfferWatch(this._org, this._link, this.sid) {
+    _org.addListener(_follow);
+    _follow();
   }
 
+  final OrgWatch _org;
   final Link _link;
   final String sid;
 
@@ -57,71 +33,17 @@ class OfferWatch extends ChangeNotifier {
   /// takes an offer away while it is being answered, and gives it back when that failed.
   MoveOffer? _heard;
 
-  bool _on = false;
-  bool _unknown = false;
   bool _gone = false;
 
-  /// Tells one run of questions from the next: the answer to an old one is dropped.
-  int _run = 0;
-  bool _asking = false;
-
-  /// How long the box may hold a question, in seconds.
-  static const hold = 25;
-
   /// The chat is on the screen, or not: nothing is asked then.
-  void visible(bool on) {
-    _on = on;
-    _follow();
-  }
+  void visible(bool on) => _org.watch(this, on);
 
   void _follow() {
-    // the next connection may be to a newer box
-    if (!_link.isOnline) _unknown = false;
-    final ask = _on && _link.isOnline && !_unknown && !_gone;
-    if (ask == _asking) return;
-    _asking = ask;
-    _run++;
-    if (ask) _ask(_run).ignore();
+    final org = _org.org;
+    // not known yet is no word of the box's: what is shown stays
+    if (org == null && !_org.unknown) return;
+    _hear(org?.offers.where((o) => o.from == sid).firstOrNull);
   }
-
-  Future<void> _ask(int run) async {
-    int? rev;
-    while (run == _run) {
-      var rest = const Duration(seconds: 1);
-      try {
-        final got = parseOffers(
-          await boardCall(
-            _req,
-            'GET',
-            rev == null
-                ? '/api/org/small'
-                : '/api/org/small?since=$rev&wait=$hold',
-          ),
-        );
-        if (run != _run) return;
-        rev = got.rev;
-        _hear(got.offers.where((o) => o.from == sid).firstOrNull);
-      } on Exception catch (e) {
-        if (run != _run) return;
-        // no such read, or no org at all: no card. Anything else may pass
-        if (e is FemmeError && (e.code == 'Http404' || e.code == 'Bad')) {
-          _unknown = true;
-          _hear(null);
-          return _follow();
-        }
-        rev = null;
-        rest = const Duration(seconds: 5);
-      }
-      await Future<void>.delayed(rest);
-    }
-  }
-
-  Future<Resp> _req(Object req) => _link.req(
-    req,
-    timeout: const Duration(seconds: 60),
-    resend: false,
-    track: false,
-  );
 
   void _hear(MoveOffer? o) {
     _heard = o;
@@ -181,8 +103,9 @@ class OfferWatch extends ChangeNotifier {
   @override
   void dispose() {
     _gone = true;
-    _link.state.removeListener(_follow);
-    _follow();
+    _org
+      ..removeListener(_follow)
+      ..watch(this, false);
     super.dispose();
   }
 }

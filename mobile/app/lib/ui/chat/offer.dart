@@ -22,7 +22,10 @@ class _OfferCardState extends State<OfferCard> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _watch ??= OfferWatch(Femme.of(context).link, widget.sid)
+    final f = Femme.of(context);
+    final org = f.org;
+    if (org == null) return;
+    _watch ??= OfferWatch(org, f.link, widget.sid)
       ..addListener(() => setState(() {}));
     _watch!.visible(TickerMode.valuesOf(context).enabled);
   }
@@ -43,9 +46,9 @@ class _OfferCardState extends State<OfferCard> {
 
   @override
   Widget build(BuildContext context) {
-    final w = _watch!;
-    final o = w.offer;
-    if (o == null) return const SizedBox(width: double.infinity);
+    final w = _watch;
+    final o = w?.offer;
+    if (w == null || o == null) return const SizedBox(width: double.infinity);
     return OfferLook(
       title: o.title,
       why: o.why,

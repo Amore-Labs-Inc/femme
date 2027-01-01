@@ -91,6 +91,33 @@ class Manager {
   final List<Seat> seats;
 }
 
+/// A manager's offer to move the user to another one, in the chat [from].
+typedef MoveOffer = ({String id, String from, String title, String why});
+
+/// How a watched chat does, in the box's words.
+enum WatchState {
+  working('working'),
+  idle('idle'),
+  asks('asks'),
+  stopped('stopped'),
+  out('out of tokens');
+
+  const WatchState(this.word);
+  final String word;
+}
+
+/// A chat another one keeps an eye on. [name] is ready to show; [state] is null for a word this
+/// app does not know; [note] says why, and may be empty. [isWait]: it lasts only as long as a
+/// command that runs, and nobody can end it here.
+typedef ChatWatch = ({
+  String id,
+  String chat,
+  String name,
+  WatchState? state,
+  String note,
+  bool isWait,
+});
+
 /// The answer to `GET /api/org/small`.
 @immutable
 class Org {
@@ -99,6 +126,8 @@ class Org {
     required this.people,
     this.filed = const {},
     this.archive = const {},
+    this.offers = const [],
+    this.watches = const {},
   });
 
   final int rev;
@@ -113,6 +142,12 @@ class Org {
   /// under `Archive`, and as open as any other. Which ones is the box's to say, never worked out
   /// here; empty from a box too old to say.
   final Set<String> archive;
+
+  /// The open offers, of every chat.
+  final List<MoveOffer> offers;
+
+  /// What each chat watches, by the watching chat's id; in the box's order.
+  final Map<String, List<ChatWatch>> watches;
 
   Manager? person(String id) => people.where((p) => p.id == id).firstOrNull;
 
@@ -190,6 +225,24 @@ Manager? _person(Object? v) {
   return null;
 }
 
+ChatWatch? _watch(Object? v) {
+  if (v case {
+    'id': final String id,
+    'chat': final String chat,
+    'name': final String name,
+  }) {
+    return (
+      id: id,
+      chat: chat,
+      name: name,
+      state: WatchState.values.asNameMap()[v['state']],
+      note: v['note'] is String ? (v['note'] as String).trim() : '',
+      isWait: v['wait'] == true,
+    );
+  }
+  return null;
+}
+
 /// Reads `GET /api/org/small`; null for an answer that is not one. Parts it does not understand
 /// are left out, one by one: a strange seat costs that seat, not the house.
 Org? parseOrg(String body) {
@@ -217,6 +270,22 @@ Org? parseOrg(String body) {
         if (v['archive'] case final List<dynamic> archive)
           for (final sid in archive)
             if (sid is String) sid,
+      },
+      offers: [
+        if (v['offers'] case final List<dynamic> offers)
+          for (final o in offers)
+            if (o case {
+              'id': final String id,
+              'from': final String from,
+              'title': final String title,
+            })
+              (id: id, from: from, title: title, why: '${o['why'] ?? ''}'),
+      ],
+      watches: {
+        if (v['watch'] case final Map<dynamic, dynamic> watch)
+          for (final e in watch.entries)
+            if ((e.key, e.value) case (final String by, final List<dynamic> of))
+              by: [for (final w in of) ?_watch(w)],
       },
     );
   }
@@ -439,12 +508,13 @@ class OrgWatch extends ChangeNotifier {
   }
 
   Future<void> _ask(int run) async {
-    var rev = org?.rev ?? 0;
+    // null: not known, or not sure after a failure. A box whose org never changed is at 0
+    var rev = org?.rev;
     var failures = 0;
     // The first question of a run is answered at once: the screen may have been away for long.
     var first = true;
     while (run == _run) {
-      final path = first || rev == 0
+      final path = first || rev == null
           ? '/api/org/small'
           : '/api/org/small?since=$rev&wait=$hold';
       first = false;
@@ -454,7 +524,7 @@ class OrgWatch extends ChangeNotifier {
         if (run != _run) return;
         if (got == null) {
           failures++;
-          rev = 0;
+          rev = null;
         } else {
           failures = 0;
           rev = got.rev;
@@ -474,11 +544,11 @@ class OrgWatch extends ChangeNotifier {
           return;
         }
         failures++;
-        rev = 0;
+        rev = null;
       } on Exception {
         if (run != _run) return;
         failures++;
-        rev = 0;
+        rev = null;
       }
       // Never more than one question a second, and slower after each failure (30 s at most).
       final least = Duration(
@@ -493,6 +563,8 @@ class OrgWatch extends ChangeNotifier {
     req,
     timeout: const Duration(seconds: hold + 35),
     resend: false,
+    // one that is cut off is no failure to tell of: it is asked again
+    track: false,
   );
 
   @override
