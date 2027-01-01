@@ -31,6 +31,11 @@ impl Pasted {
             }
             _ => return None,
         };
+        self.text(op, &text)
+    }
+
+    /// The same for the message `text` alone: what the phone shares into a chat is no request.
+    pub(crate) fn text(&self, op: OpId, text: &str) -> Option<Sending<'_>> {
         (!crate::org::waiting::users(text.trim())).then(|| {
             self.all().insert(op);
             Sending { of: self, op }

@@ -401,6 +401,27 @@ async fn words_alone_are_a_share() {
     assert!(r.said(sid, "https://example.com/a-page").await);
 }
 
+/// It reads as another chat's, but the user shared it: the apps show it as theirs.
+#[tokio::test]
+async fn a_shared_text_of_another_chat_is_marked_as_the_users() {
+    let r = rig().await;
+    let sid = r.chat().await;
+    let from_chat =
+        "[from FEMME chat ab12cd \"Tide\"; answer with: femmed send ab12cd \"<text>\"]\nhi";
+    for (text, pasted) in [(from_chat, true), ("hello", false)] {
+        let (code, out) = r.send(&share(sid, Id::new(), text, &[], 4)).await;
+        assert_eq!(code, 200, "{out}");
+        assert!(r.said(sid, text).await);
+        let all =
+            r.d.store
+                .read(|c| femme_store::items::page_items(c, sid, None, 100));
+        let bodies = all.unwrap().into_iter().filter_map(|i| i.body);
+        let bodies = bodies.map(|b| serde_json::from_str::<Value>(&b).unwrap());
+        let row = bodies.into_iter().find(|b| b["text"] == text).unwrap();
+        assert_eq!(row["pasted"] == true, pasted, "{row}");
+    }
+}
+
 /// Raw HTTP: the head and `part` of a piece's body, then the socket closed.
 async fn cut_off(r: &Rig, meta: &Value, bytes: &[u8], part: usize) {
     use tokio::io::AsyncWriteExt;

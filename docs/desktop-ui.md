@@ -196,8 +196,9 @@ Keep it current: when your module's public API changes, edit your section in the
   several rows. It can be selected like any text; a closed row that is selected to its end is copied
   whole. ArrowUp and Esc pass over such a message: it is not yours to edit. What FEMME tells an agent
   under a message of yours is such a row under it. A text of this kind that you paste into an app
-  yourself stays yours; for messages from before 2027-01-01, and over the app's ssh link, that cannot
-  be told, and it is a grey row. The agent reads all of it as before. Code:
+  yourself, or share from the phone, stays yours; for messages from before 2027-01-01, and over the
+  app's ssh link, that cannot be told, and it is a grey row. One over 4 KB is a grey row until its
+  text is loaded, and ArrowUp and Esc pass over it. The agent reads all of it as before. Code:
   `crates/femmed/src/quiet.rs`, `desktop/src/transcript/quiet.rs`.
 - **Watches**: inside a chat of any harness, `femmed watch <chat> [--note "why"] [--only-trouble]`
   keeps an eye on another chat and wakes this one with one line when a turn there ends, fails, ends

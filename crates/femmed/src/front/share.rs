@@ -958,6 +958,7 @@ impl Finish {
         if !tried_before && std::fs::write(&tried, b"").is_err() {
             return no(WRITE.0, WRITE.1);
         }
+        let _pasted = d.pasted.text(id, &text);
         if let Err(e) = d
             .pane_prompt_after(&self.pane, &text, PromptHow::Queue, Some(id), None)
             .await
