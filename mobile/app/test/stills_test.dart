@@ -435,11 +435,12 @@ void main() {
     });
   }
 
-  for (final (name, picks, tall, some) in [
-    ('6p1-photos', <int>[], false, false),
-    ('6p2-photos-picked', [1, 3], false, false),
-    ('6p3-photos-tall', [1, 3, 11], true, false),
-    ('6p4-photos-some', <int>[], false, true),
+  for (final (name, picks, tall, some, watches) in [
+    ('6p1-photos', <int>[], false, false, 0),
+    ('6p2-photos-picked', [1, 3], false, false, 0),
+    ('6p3-photos-tall', [1, 3, 11], true, false, 0),
+    ('6p4-photos-some', <int>[], false, true, 0),
+    ('6p5-photos-watches', [1, 3], false, false, 3),
   ]) {
     testWidgets(name, skip: skip, (t) async {
       PhotoHostState.forget();
@@ -448,7 +449,7 @@ void main() {
         count: some ? 4 : 20000,
       );
       addTearDown(() => PhotoShelf.forTest = null);
-      final m = made(quiet: true, talk: true);
+      final m = made(quiet: true, talk: true, watches: watches);
       m.link.answers['BlobPut'] = Resp('BlobHash', List.filled(32, 7));
       await show(t, m);
       // the made-up pictures decode off the test's clock
@@ -486,6 +487,40 @@ void main() {
       }
       await save(t, name);
       await t.pump(const Duration(seconds: 2));
+    });
+  }
+
+  for (final (name, watches, keyboard) in [
+    ('6x1-watches-one', 1, 0.0),
+    ('6x2-watches-five', 5, 0.0),
+    ('6x3-watches-end', 5, 0.0),
+    ('6x4-watches-keyboard', 3, 336.0),
+  ]) {
+    testWidgets(name, skip: skip, (t) async {
+      await show(
+        t,
+        made(quiet: true, talk: true, watches: watches),
+        keyboard: keyboard,
+      );
+      await t.tap(find.byKey(const ValueKey('home-menu')));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 500));
+      await t.tap(find.byKey(const ValueKey('menu-desk')));
+      for (var i = 0; i < 4; i++) {
+        await t.pump(const Duration(milliseconds: 300));
+      }
+      if (keyboard > 0) {
+        await t.tap(find.byType(CupertinoTextField).last);
+        await t.pump(const Duration(milliseconds: 400));
+      }
+      if (name.endsWith('end')) {
+        await t.drag(
+          find.byKey(const ValueKey('watch-row')),
+          const Offset(-2000, 0),
+        );
+        await t.pump(const Duration(milliseconds: 600));
+      }
+      await save(t, name);
     });
   }
 
