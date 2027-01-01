@@ -4,8 +4,8 @@
 use femme_proto::state::ItemStatus;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, relative, AnyElement, Context, Div, HighlightStyle, InteractiveElement as _,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _,
+    div, px, relative, AnyElement, Context, Div, FontWeight, HighlightStyle,
+    InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
 };
 
 use super::super::attach;
@@ -62,16 +62,14 @@ impl Transcript {
         let open = self.open.contains(&seq);
         let who = HighlightStyle {
             color: Some(ink().into()),
+            font_weight: Some(FontWeight::BOLD),
             ..HighlightStyle::default()
         };
         // closed, a copy of the line has the message, not its first words
-        let says = match open && !q.short {
-            true => q.who.clone(),
-            false => format!("{} · {}", q.who, q.line),
-        };
-        let line = Selectable::new(sel.slot(), says)
-            .highlights([(0..q.who.len(), who)])
-            .when(!open, |l| l.stands_for(format!("{} · {}", q.who, q.text)));
+        let words = (!open || q.short).then_some(&*q.line);
+        let line = Selectable::new(sel.slot(), q.says(words))
+            .highlights(q.chat.iter().map(|chat| (0..chat.len(), who)))
+            .when(!open, |l| l.stands_for(q.whole()));
         let head = div()
             .id(("quiet", seq))
             .flex()

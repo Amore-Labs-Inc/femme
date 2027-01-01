@@ -19,8 +19,8 @@ const HEAD_MAX: usize = 300;
 /// Such a message, as its row shows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Quiet {
-    /// Who says it: FEMME, or the chat by its name, else by its handle.
-    pub who: String,
+    /// The chat that says it, by its name, else by its handle; none is FEMME.
+    pub chat: Option<String>,
     /// What the closed row says, in one line.
     pub line: String,
     /// The line is no beginning of the text: it stays while the row is open.
@@ -29,6 +29,25 @@ pub struct Quiet {
     pub text: String,
     /// When it happened, when that is not when it came.
     pub at: Option<i64>,
+}
+
+impl Quiet {
+    /// The row's own line: who, and `words` of theirs when there are any. What FEMME says in a few
+    /// words needs no name before it. A chat's name may have a dot in it, so a colon ends it.
+    pub fn says(&self, words: Option<&str>) -> String {
+        match (&self.chat, words) {
+            (Some(chat), Some(words)) => format!("{chat}: {words}"),
+            (Some(chat), None) => chat.clone(),
+            (None, Some(words)) if self.short => words.to_owned(),
+            (None, Some(words)) => format!("FEMME · {words}"),
+            (None, None) => "FEMME".to_owned(),
+        }
+    }
+
+    /// Who, and all of it: what a copy of the closed row has.
+    pub fn whole(&self) -> String {
+        format!("{}: {}", self.says(None), self.text)
+    }
 }
 
 /// `text`, a user message with the body `json`, when it is no message of the user's.
@@ -57,7 +76,7 @@ pub fn of(text: &str, json: Option<&str>) -> Option<Quiet> {
     let name = name.trim().trim_matches('"');
     let who = if name.is_empty() { handle } else { name };
     Some(Quiet {
-        who: who.trim_end_matches(']').to_owned(),
+        chat: Some(who.trim_end_matches(']').to_owned()),
         line: line(said),
         short: false,
         text: said.trim().to_owned(),
@@ -87,7 +106,7 @@ fn femme(text: &str) -> Quiet {
     let inner = text.strip_prefix(FEMME).unwrap_or(text).trim_start();
     let inner = inner.strip_suffix(')').unwrap_or(inner);
     Quiet {
-        who: "FEMME".to_owned(),
+        chat: None,
         line: line(inner),
         short: false,
         text: inner.to_owned(),
@@ -132,13 +151,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            (&*q.who, &*q.line),
-            ("FEMME · Opus", "Two things: - one - two")
+            q.says(Some(&q.line)),
+            "FEMME · Opus: Two things: - one - two"
         );
+        assert_eq!(q.says(None), "FEMME · Opus");
         assert_eq!(q.text, "Two things:\n- one\n- two");
-        assert_eq!(of(&chat("", "hi"), None).unwrap().who, "ab12cd");
+        assert_eq!(of(&chat("", "hi"), None).unwrap().says(None), "ab12cd");
         // the preview of a long one may end in its head
-        assert_eq!(of("[from FEMME chat ab12cd \"Ti", None).unwrap().who, "Ti");
+        let cut = of("[from FEMME chat ab12cd \"Ti", None).unwrap();
+        assert_eq!(cut.says(None), "Ti");
         let long = of(&chat("", &"word ".repeat(900)), None).unwrap();
         assert!(long.line.len() < 320 && long.text.len() > 4000);
         let picture = of(&chat("", "Attached: /tmp/a/map.png"), None).unwrap();
@@ -149,10 +170,10 @@ mod tests {
     fn femmes_own_says_it_in_the_words_of_the_daemon_when_there_are_any() {
         let text = "(FEMME: the user stays here. Answer their last message yourself.)";
         let q = of(text, Some(r#"{"text":"…","read_at":1}"#)).unwrap();
-        assert_eq!((&*q.who, q.at), ("FEMME", None));
+        assert_eq!((q.says(None), q.at), ("FEMME".to_owned(), None));
         assert_eq!(
-            q.line,
-            "the user stays here. Answer their last message yourself."
+            q.says(Some(&q.line)),
+            "FEMME · the user stays here. Answer their last message yourself."
         );
         let b = r#"{"text":"…","short":"Tide ran out of tokens","at":5}"#;
         let q = of(
@@ -160,7 +181,8 @@ mod tests {
             Some(b),
         )
         .unwrap();
-        assert_eq!((&*q.line, q.at), ("Tide ran out of tokens", Some(5)));
+        assert_eq!(q.says(Some(&q.line)), "Tide ran out of tokens");
+        assert_eq!(q.at, Some(5));
         assert_eq!(q.text, "from your watch: at 14:02 UTC Tide is out.");
     }
 
