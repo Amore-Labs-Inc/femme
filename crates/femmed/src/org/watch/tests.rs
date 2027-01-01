@@ -120,7 +120,7 @@ async fn the_end_of_a_turn_wakes_once_and_is_no_word_of_the_users() {
         got,
         format!(
             "(FEMME: from your watch: Tide ({handle}) ended its turn (you watch it for: take over). \
-             `femmed read <chat>` shows what was said.)"
+             `femmed read {handle}` shows what was said there.)"
         )
     );
     let item = |c: &_| femme_store::items::page_items(c, t.desk.sid, None, 50);
@@ -462,7 +462,7 @@ async fn a_closed_chat_ends_its_watches() {
     close(t.tide.sid);
     let got = t.desk.nth(1).await.text;
     assert!(
-        got.contains("was closed: your watch on it is over"),
+        got.ends_with("was closed: your watch on it is over (you watch it for: take over).)"),
         "{got}"
     );
     assert!(t.shown().is_null());

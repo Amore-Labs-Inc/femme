@@ -466,6 +466,18 @@ fn arrived(
 /// that no restart falls in between.
 fn write(d: &Daemon, by: Sid) -> Option<Letter> {
     let seen = d.org.live.with(|n| n.seen.clone());
+    let on = d.org.read(|st| {
+        let of = st
+            .watches
+            .iter()
+            .filter(|w| w.by == by && !w.news.is_empty());
+        of.map(|w| w.on).collect::<Vec<_>>()
+    });
+    // a chat that is closed has nothing to be read with
+    let open: Vec<String> = on
+        .iter()
+        .filter_map(|s| Some(chat(d, *s)?.handle))
+        .collect();
     let mut out = None;
     d.org.note(|st| {
         let mut lines = Vec::new();
@@ -486,7 +498,7 @@ fn write(d: &Daemon, by: Sid) -> Option<Letter> {
         }
         let letter = Letter {
             op: OpId::new().to_string(),
-            text: told(&lines),
+            text: told(&lines, &open),
             sent: false,
             tries: 0,
         };
@@ -496,15 +508,20 @@ fn write(d: &Daemon, by: Sid) -> Option<Letter> {
     out
 }
 
-/// What the watching chat reads. It begins as all notes of FEMME's do ([`super::waiting`]).
-fn told(lines: &[String]) -> String {
+/// What the watching chat reads; `open`: the handles of the chats it can read more in. It begins as
+/// all notes of FEMME's do ([`super::waiting`]).
+fn told(lines: &[String], open: &[String]) -> String {
+    let read = match open {
+        [] => String::new(),
+        [one] => format!(" `femmed read {one}` shows what was said there."),
+        _ => " `femmed read <chat>` shows what was said in one.".to_owned(),
+    };
     match lines {
-        [one] => {
-            format!("(FEMME: from your watch: {one}. `femmed read <chat>` shows what was said.)")
-        }
+        [one] => format!("(FEMME: from your watch: {one}.{read})"),
         many => format!(
-            "(FEMME: from your watches:\n- {}\n`femmed read <chat>` shows what was said.)",
-            many.join("\n- ")
+            "(FEMME: from your watches:\n- {}\n{})",
+            many.join("\n- "),
+            read.trim()
         ),
     }
 }
