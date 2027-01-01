@@ -5,11 +5,12 @@ import '../../state/box.dart';
 import '../../state/org.dart';
 import '../desk.dart';
 import '../femme.dart';
+import '../theme.dart';
 import '../widgets.dart';
 import 'look.dart';
 
-/// The chats this one keeps an eye on, over its message box: one row of chips that scrolls
-/// sideways. None: nothing, and no room taken.
+/// The chats this one keeps an eye on, over its message box: one row that scrolls sideways, the
+/// word once and a chip each, in the box's order (trouble first). None: nothing, and no room taken.
 class WatchRow extends StatefulWidget {
   const WatchRow({super.key, required this.sid});
   final String sid;
@@ -85,8 +86,21 @@ class _WatchRowState extends State<WatchRow> {
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 16),
         child: Row(
-          spacing: 8,
+          spacing: 6,
           children: [
+            // each chip says it whole to who listens
+            ExcludeSemantics(
+              child: Padding(
+                padding: const EdgeInsets.only(right: 2),
+                child: Text(
+                  'watching',
+                  style: small(
+                    context,
+                    color: FemmeColors.onDeskC.resolveFrom(context),
+                  ),
+                ),
+              ),
+            ),
             for (final w in shown)
               _Chip(
                 w,
@@ -108,6 +122,12 @@ class _WatchRowState extends State<WatchRow> {
 String _said(ChatWatch w) =>
     ['watching ${w.name}', if (w.state case final s?) s.word].join(' · ');
 
+/// A worker's title can be a whole sentence; its beginning says which one it is.
+String _short(String name) {
+  final all = name.characters;
+  return all.length <= 24 ? name : '${all.take(23).toString().trimRight()}…';
+}
+
 class _Chip extends StatelessWidget {
   const _Chip(
     this.w, {
@@ -125,7 +145,7 @@ class _Chip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final quiet = TextStyle(fontSize: 14, color: muted(context));
+    final quiet = TextStyle(fontSize: 13, color: muted(context));
     final strong = quiet.copyWith(color: ink(context));
     final state = w.state;
     // what wants the owner's eye stands out; the word says it, not a colour
@@ -137,12 +157,12 @@ class _Chip extends StatelessWidget {
       children: [
         // the chip that is seen is lower than what can be tapped
         Positioned.fill(
-          top: 5,
-          bottom: 5,
+          top: 6,
+          bottom: 6,
           child: DecoratedBox(
             decoration: BoxDecoration(
               color: paper(context),
-              borderRadius: BorderRadius.circular(17),
+              borderRadius: BorderRadius.circular(16),
             ),
           ),
         ),
@@ -165,26 +185,14 @@ class _Chip extends StatelessWidget {
                     onLongPress: onHold,
                     child: Padding(
                       padding: EdgeInsets.fromLTRB(
-                        14,
-                        9,
-                        onEnd == null ? 14 : 0,
-                        9,
+                        12,
+                        10,
+                        onEnd == null ? 12 : 0,
+                        10,
                       ),
                       child: Row(
                         children: [
-                          Text('watching ', style: quiet),
-                          ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxWidth: MediaQuery.textScalerOf(context)
-                                  .scale(150),
-                            ),
-                            child: Text(
-                              w.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: strong,
-                            ),
-                          ),
+                          Text(_short(w.name), style: strong),
                           if (state != null) ...[
                             Text(' · ', style: quiet),
                             Text(
@@ -209,7 +217,7 @@ class _Chip extends StatelessWidget {
                     onPressed: onEnd,
                     child: Icon(
                       CupertinoIcons.xmark,
-                      size: 13,
+                      size: 12,
                       color: muted(context),
                       semanticLabel: 'stop watching ${w.name}',
                     ),

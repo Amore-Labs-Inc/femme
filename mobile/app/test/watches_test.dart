@@ -117,7 +117,7 @@ void main() {
     await show(t, made(quiet: true, watches: 5));
     for (final said in [
       'watching FEMME · Astra · working',
-      'watching Poster quotes · idle',
+      'watching Poster quotes from four printers · idle',
       'watching Release notes · asks',
       'watching Lamp test · out of tokens',
       'watching k3x9ab · stopped',
@@ -126,8 +126,70 @@ void main() {
     }
     expect(find.byKey(const ValueKey('unwatch-w0')), findsOneWidget);
     expect(find.byKey(const ValueKey('unwatch-w1')), findsNothing);
+    // the word once, a long title cut, trouble first
+    expect(find.text('watching'), findsOneWidget);
+    expect(find.text('Poster quotes from four…'), findsOneWidget);
+    final left = [
+      for (final id in ['w3', 'w4', 'w2', 'w0', 'w1'])
+        t.getTopLeft(find.byKey(ValueKey('watch-$id'))).dx,
+    ];
+    expect(left, [...left]..sort());
     // one row, whatever their number
     expect(t.getSize(find.byKey(row)).height, 44);
+  });
+
+  testWidgets('a new order does not move the row under a finger', (t) async {
+    final m = made(quiet: true, watches: 5);
+    final answer = m.link.later['/api/org/small'] = Completer<Resp>();
+    await show(t, m, width: 402);
+    final finger = await t.startGesture(t.getCenter(find.byKey(row)));
+    await finger.moveBy(const Offset(-40, 0));
+    await finger.moveBy(const Offset(-160, 0));
+    await t.pump();
+    double at() => t
+        .state<ScrollableState>(
+          find.descendant(
+            of: find.byKey(row),
+            matching: find.byType(Scrollable),
+          ),
+        )
+        .position
+        .pixels;
+    final before = at();
+    expect(before, greaterThan(100));
+    m.link.later.remove('/api/org/small');
+    answer.complete(
+      Resp('BoardApi', {
+        'status': 200,
+        'body': jsonEncode({
+          'rev': 4,
+          'people': <Object>[],
+          'watch': {
+            chatId(1): [
+              for (final (i, state) in const [
+                (0, 'out'),
+                (3, 'working'),
+                (4, 'working'),
+                (2, 'idle'),
+              ])
+                {
+                  'id': 'w$i',
+                  'chat': chatId(i + 2),
+                  'name': 'Chat number $i',
+                  'state': state,
+                },
+            ],
+          },
+        }),
+      }),
+    );
+    await t.pump();
+    await t.pump();
+    expect(find.text('Chat number 0'), findsOneWidget);
+    expect(at(), before);
+    await finger.up();
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 5));
   });
 
   testWidgets('the x is a target of its own, away from the chip', (t) async {

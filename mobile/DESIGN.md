@@ -142,11 +142,13 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   chats too, and shows them under the same words without opening anything for good. They open,
   answer and close as any chat; one that is written to comes back by itself. The share sheet leaves
   them out of its list and finds them by its search.
-- **Watches.** What a chat keeps an eye on shows over its message box as small chips, "watching
-  Astra · working": one row that scrolls sideways, nothing and no room taken when there is none (or
-  the box is too old to say). The state is a word (working, idle, asks, stopped, out of tokens); the
-  last three are bold. A tap opens the watched chat, holding says why it is watched, the x ends it.
-  A `femmed wait` that runs has no x: it ends by itself. The row gives way to the list of commands.
+- **Watches.** What a chat keeps an eye on shows over its message box: the word "watching" once,
+  then a small chip each, "Astra · working". One row that scrolls sideways, nothing and no room
+  taken when there is none (or the box is too old to say). The state is a word (out of tokens,
+  stopped, asks, working, idle: the box's order, trouble first); the first three are bold. A name
+  is cut at 24 letters. The pill is 32 pt high, what can be tapped 44. A tap opens the watched
+  chat, holding says why it is watched, the x ends it. A `femmed wait` that runs has no x: it ends
+  by itself. The row gives way to the list of commands.
 - A tap on the empty part, or a drag, puts the keyboard away. Pull to refresh.
 
 ### 2. Chat (a session)

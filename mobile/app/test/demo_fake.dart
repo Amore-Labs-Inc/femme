@@ -225,6 +225,8 @@ class QuietLink extends Link {
   }
 }
 
+const _trouble = ['out', 'stopped', 'asks', 'working', 'idle'];
+
 typedef Made = ({Store store, OrgWatch org, QuietLink link});
 
 /// A box with [managers] managers at [now]. [questions] chats ask something (the first is the
@@ -516,23 +518,29 @@ Made made({
         if (watches > 0)
           'watch': {
             chatId(1): [
-              for (final (i, (name, state, note, wait)) in const [
-                (
-                  'FEMME · Astra',
-                  'working',
-                  'Take over when it runs out of tokens on every account.',
-                  false,
-                ),
-                ('Poster quotes', 'idle', '', true),
-                (
-                  'Release notes',
-                  'asks',
-                  'Say so when it needs a word.',
-                  false,
-                ),
-                ('Lamp test', 'out', 'The long run of tonight.', false),
-                ('k3x9ab', 'stopped', '', false),
-              ].take(watches).indexed)
+              // as the box orders them: trouble first
+              for (final (i, (name, state, note, wait))
+                  in [
+                    (
+                      'FEMME · Astra',
+                      'working',
+                      'Take over when it runs out of tokens on every account.',
+                      false,
+                    ),
+                    ('Poster quotes from four printers', 'idle', '', true),
+                    (
+                      'Release notes',
+                      'asks',
+                      'Say so when it needs a word.',
+                      false,
+                    ),
+                    ('Lamp test', 'out', 'The long run of tonight.', false),
+                    ('k3x9ab', 'stopped', '', false),
+                  ].take(watches).indexed.toList()..sort(
+                    (a, b) => _trouble
+                        .indexOf(a.$2.$2)
+                        .compareTo(_trouble.indexOf(b.$2.$2)),
+                  ))
                 {
                   'id': 'w$i',
                   'chat': chatId(i + 2),
