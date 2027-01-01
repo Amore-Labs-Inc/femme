@@ -229,7 +229,8 @@ archive otherwise:
 
 - the user wrote in it in the last three days. Another chat's message, the task a chat was started
   with by another one, a teammate's message and what FEMME writes itself (a timer, a limit that is
-  over) are not the user's word. An answer given on a question's card, a `/` command and a button are none either;
+  over) are not the user's word, nor are a `/` command and a button. An answer to a question of the
+  chat is;
 - it works, or waits for the user's answer;
 - it holds a message that the agent has not read, or the user's last one never got there;
 - it has a goal that is not met, or something running in the background;
@@ -243,7 +244,8 @@ The apps get it as `archive` in both answers below `filed`, under the same `rev`
 manager's. The daemon looks at a chat when its state changes or a message is saved in it, and at all
 of them once a minute, for what only time moves; `rev` goes up when the archive changed, and no
 session's row does. Without the field (an older daemon) nothing is away. When the user wrote is not
-kept anywhere, it is read from the messages, which have an index of their own.
+kept anywhere, it is read from the messages, which have an index of their own; when they answered a
+question is, in `org.json`.
 
 ## Commands for the agents
 

@@ -143,6 +143,9 @@ pub(crate) struct State {
     pub taken: Vec<(String, Value)>,
     /// The chats the lists put away ([`archive`]), as they were last looked at.
     pub archive: BTreeSet<Sid>,
+    /// When the user last answered a question of a chat: an answer is no message of theirs, and the
+    /// archive asks. Those too old to matter to it are dropped.
+    pub answered: BTreeMap<Sid, i64>,
 }
 
 impl State {
@@ -275,10 +278,21 @@ impl Org {
             return;
         }
         st.rev += 1;
-        if let Err(e) = save(&self.path, &st) {
+        self.save(&st);
+        self.rev.send_replace(st.rev);
+    }
+
+    /// A change that the apps do not see: saved, and nobody is told.
+    pub(crate) fn note(&self, f: impl FnOnce(&mut State)) {
+        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut st);
+        self.save(&st);
+    }
+
+    fn save(&self, st: &State) {
+        if let Err(e) = save(&self.path, st) {
             tracing::error!(%e, "org.json not saved");
         }
-        self.rev.send_replace(st.rev);
     }
 
     /// Where the workers of a test's leads work.

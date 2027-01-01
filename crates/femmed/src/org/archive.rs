@@ -4,8 +4,8 @@
 //! list as soon as the rule holds again.
 //!
 //! Nothing is kept about when the user wrote where: that stands in the chats, and their messages
-//! have an index of their own. Kept is only the outcome, so that the apps hear of a change of it and
-//! of nothing else.
+//! have an index of their own. Their answers to questions have none, so the time of those is kept
+//! ([`answered`]); and the outcome is, so that the apps hear of a change of it and of nothing else.
 
 use std::collections::BTreeSet;
 use std::sync::Mutex;
@@ -51,6 +51,15 @@ impl News {
     }
 }
 
+/// The user answered a question of chat `sid` at `now`: that is talking to it.
+pub(crate) fn answered(d: &Daemon, sid: Sid, now: i64) {
+    d.org.note(|st| {
+        st.answered.retain(|_, at| *at > now - WROTE);
+        st.answered.insert(sid, now);
+    });
+    d.org.news.add(BTreeSet::from([sid]));
+}
+
 /// The chats whose place a change of `rows` may move: another state, or a message.
 pub(crate) fn touched(rows: &[Row]) -> BTreeSet<Sid> {
     let of = |r: &Row| match r {
@@ -83,9 +92,11 @@ pub(super) fn keep(d: &Daemon) {
 
 /// Puts `some` chats, or all, where they belong at `now`. The apps hear of it when one moves.
 pub(super) fn look(d: &Daemon, some: Option<&BTreeSet<Sid>>, now: i64) {
-    let seats: BTreeSet<Sid> = d.org.read(|st| {
+    let stay: BTreeSet<Sid> = d.org.read(|st| {
         let seats = st.people.iter().flat_map(|p| &p.seats);
-        seats.filter_map(|s| s.sid).collect()
+        let answered = st.answered.iter().filter(|(_, at)| **at > now - WROTE);
+        let answered = answered.map(|(sid, _)| *sid);
+        seats.filter_map(|s| s.sid).chain(answered).collect()
     });
     let away = d.store.read(|c| {
         let chats = match some {
@@ -98,7 +109,7 @@ pub(super) fn look(d: &Daemon, some: Option<&BTreeSet<Sid>>, now: i64) {
         };
         let mut away = BTreeSet::new();
         for s in chats {
-            if s.closed.is_none() && !seats.contains(&s.id) && !listed(c, &s, now)? {
+            if s.closed.is_none() && !stay.contains(&s.id) && !listed(c, &s, now)? {
                 away.insert(s.id);
             }
         }
@@ -120,7 +131,7 @@ pub(super) fn look(d: &Daemon, some: Option<&BTreeSet<Sid>>, now: i64) {
     });
 }
 
-/// Whether the open chat `s`, which is no manager's own, stands on the list at `now`.
+/// Whether the open chat `s`, which is no manager's own and where the user answered nothing, stands on the list at `now`.
 fn listed(c: &Connection, s: &Session, now: i64) -> femme_store::Result<bool> {
     // What is typed in a terminal is not known here.
     if s.mode == Mode::Tui || at_work(s) {

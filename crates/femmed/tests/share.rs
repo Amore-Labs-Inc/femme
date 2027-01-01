@@ -99,7 +99,8 @@ impl Rig {
         sid
     }
 
-    /// Whether the chat's transcript has a user message that says `want`.
+    /// Whether the chat's transcript has a user message that says `want`, under the id of a client:
+    /// a share is the user's own word.
     async fn said(&self, sid: femme_proto::Sid, want: &str) -> bool {
         for _ in 0..100 {
             let items = self
@@ -110,7 +111,9 @@ impl Rig {
             if items.iter().any(|i| {
                 let body: Value =
                     serde_json::from_str(i.body.as_deref().unwrap_or("null")).unwrap();
-                i.kind == femme_proto::state::ItemKind::UserMessage && body["text"] == want
+                i.kind == femme_proto::state::ItemKind::UserMessage
+                    && body["text"] == want
+                    && body["op"].is_string()
             }) {
                 return true;
             }

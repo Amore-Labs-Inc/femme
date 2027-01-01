@@ -4631,10 +4631,22 @@ impl Daemon {
     /// Raw input to a headless session: it answers the question the session waits on, or it is
     /// `Busy`.
     pub(crate) async fn headless_input(&self, sid: Sid, bytes: &[u8]) -> Result<(), CoreError> {
-        let head = self.sessions.head(sid).ok_or_else(gone)?;
+        self.sessions.head(sid).ok_or_else(gone)?;
         let q = self.pending_question(sid)?.ok_or(CoreError::Busy)?;
         let a = answer_from_input(bytes, &q).ok_or(CoreError::Busy)?;
-        head.answer(&q.request_id, a).await
+        self.give_answer(sid, &q.request_id, a).await
+    }
+
+    /// Hands the agent the user's answer, which counts as their word in the chat; closing the card
+    /// does not.
+    async fn give_answer(&self, sid: Sid, id: &str, answer: Answer) -> Result<(), CoreError> {
+        let says = answer != Answer::Cancel;
+        let head = self.sessions.head(sid).ok_or_else(gone)?;
+        head.answer(id, answer).await?;
+        if says {
+            crate::org::archive::answered(self, sid, crate::daemon::now_ms());
+        }
+        Ok(())
     }
 
     pub(crate) async fn interrupt_session(&self, sid: Sid) -> Result<(), CoreError> {
@@ -4720,11 +4732,7 @@ impl Daemon {
                 "only a headless session has questions to answer".into(),
             ));
         }
-        self.sessions
-            .head(sid)
-            .ok_or_else(gone)?
-            .answer(request_id, answer)
-            .await
+        self.give_answer(sid, request_id, answer).await
     }
 
     pub(crate) async fn switch_model(&self, sid: Sid, model: &str) -> Result<(), CoreError> {

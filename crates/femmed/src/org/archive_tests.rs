@@ -255,6 +255,25 @@ async fn one_that_was_at_work_stays_for_six_hours() {
 }
 
 #[tokio::test]
+async fn an_answer_to_a_question_counts_as_a_message_does() {
+    let r = Rig::new();
+    let sid = r.chat(|_| ());
+    assert!(r.away(sid));
+    let rev = r.rev();
+    archive::answered(&r.p.d, sid, r.now);
+    assert_eq!(r.rev(), rev, "the answer alone is no news for the apps");
+    assert!(!r.away_at(sid, r.now + WROTE - 1));
+    // it outlives a restart, and is forgotten once it is too old to matter
+    let p = r.p.killed(|_| ());
+    look(&p.d, None, r.now + WROTE - 1);
+    assert_eq!(view(&p.d)["archive"], json!([]));
+    assert!(r.away_at(sid, r.now + WROTE));
+    let other = r.chat(|_| ());
+    archive::answered(&r.p.d, other, r.now + WROTE);
+    assert_eq!(r.p.d.org.read(|st| st.answered.len()), 1);
+}
+
+#[tokio::test]
 async fn managers_and_terminals_never_go() {
     let r = Rig::new();
     let later = r.now + 100 * WROTE;

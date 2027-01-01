@@ -263,6 +263,11 @@ async fn a_question_blocks_the_session_until_an_answer_and_the_first_answer_wins
     let body: Value = serde_json::from_str(q.body.as_deref().unwrap()).unwrap();
     assert_eq!(body["answered"], serde_json::json!({"Option": 0}), "{body}");
 
+    // it counts as the user's word, and is kept for the archive
+    let org = std::fs::read(b.dir.path().join("state/org.json")).unwrap();
+    let org: Value = serde_json::from_slice(&org).unwrap();
+    assert!(org["answered"][sid.to_string()].is_i64(), "{org}");
+
     // first answer wins: the same question answered again is a conflict, and so is a stray one
     assert!(matches!(
         d.answer(sid, &request_id, Answer::Option(1)).await,
