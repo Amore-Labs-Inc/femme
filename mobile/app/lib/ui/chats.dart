@@ -3,6 +3,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../net/models.dart' hide Row;
 import '../net/rpc.dart';
+import '../state/archive.dart';
+import '../state/org.dart';
+import 'archive.dart';
 import 'femme.dart';
 import 'new_chat.dart';
 import 'theme.dart';
@@ -109,6 +112,7 @@ class _ChatsTabState extends State<ChatsTab> {
   Set<String> _folded = {};
   final _starting = <String>{};
   SharedPreferences? _sp;
+  OrgWatch? _org;
 
   @override
   void initState() {
@@ -123,7 +127,16 @@ class _ChatsTabState extends State<ChatsTab> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // which chats are archived, and whose they are, is asked while this page shows
+    _org = Femme.of(context).org
+      ?..watch(this, TickerMode.valuesOf(context).enabled);
+  }
+
+  @override
   void dispose() {
+    _org?.watch(this, false);
     _search.dispose();
     super.dispose();
   }
@@ -163,9 +176,54 @@ class _ChatsTabState extends State<ChatsTab> {
   Widget build(BuildContext context) {
     final f = Femme.of(context);
     final link = f.link.state.value;
-    final projects = groupByProject(f.store.live, query: _search.text);
-    final count = projects.fold(0, (n, p) => n + p.sessions.length);
+    final away = archivedOf(f.store, f.org?.org);
+    final isSearching = _search.text.trim().isNotEmpty;
+    final projects = groupByProject(
+      f.store.live.where((s) => !away.contains(s.id)),
+      query: _search.text,
+    );
+    final archived = [
+      for (final p in groupByProject(
+        f.store.live.where((s) => away.contains(s.id)),
+        query: _search.text,
+      ))
+        ...p.sessions,
+    ]..sort((a, b) => b.rev.compareTo(a.rev));
+    final count = projects.fold(
+      archived.length,
+      (n, p) => n + p.sessions.length,
+    );
     final muted = FemmeColors.mutedC.resolveFrom(context);
+    Widget row(Session s) => SessionActions(
+      session: s,
+      child: ListRow(
+        leading: StatusDot(statusColor(s), label: statusWord(s)),
+        leadingSize: 8,
+        title: Text(s.title),
+        subtitle: Text(sessionSubtitle(s)),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // pushes about this chat are off on this phone
+            if (f.push?.isMuted(s.id) ?? false)
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: Icon(
+                  CupertinoIcons.bell_slash,
+                  size: 14,
+                  color: muted,
+                  semanticLabel: 'notifications off',
+                ),
+              ),
+            const RowChevron(),
+          ],
+        ),
+        onTap: () {
+          tapHaptic();
+          pushChat(context, s.id);
+        },
+      ),
+    );
     return TabPage(
       title: 'Chats',
       status: '$count live · ${linkLine(link)}',
@@ -191,7 +249,7 @@ class _ChatsTabState extends State<ChatsTab> {
             ),
           ),
         ),
-        if (projects.isEmpty)
+        if (projects.isEmpty && archived.isEmpty)
           emptyLine(_search.text.isEmpty ? 'No sessions yet.' : 'No matches.'),
         for (final p in projects)
           SliverToBoxAdapter(
@@ -255,43 +313,28 @@ class _ChatsTabState extends State<ChatsTab> {
                     onTap: () => _toggle(p.dir),
                   )
                 else
-                  for (final s in p.sessions)
-                    SessionActions(
-                      session: s,
-                      child: ListRow(
-                        leading: StatusDot(
-                          statusColor(s),
-                          label: statusWord(s),
-                        ),
-                        leadingSize: 8,
-                        title: Text(s.title),
-                        subtitle: Text(sessionSubtitle(s)),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            // pushes about this chat are off on this phone
-                            if (f.push?.isMuted(s.id) ?? false)
-                              Padding(
-                                padding: const EdgeInsets.only(right: 6),
-                                child: Icon(
-                                  CupertinoIcons.bell_slash,
-                                  size: 14,
-                                  color: muted,
-                                  semanticLabel: 'notifications off',
-                                ),
-                              ),
-                            const RowChevron(),
-                          ],
-                        ),
-                        onTap: () {
-                          tapHaptic();
-                          pushChat(context, s.id);
-                        },
-                      ),
-                    ),
+                  for (final s in p.sessions) row(s),
               ],
             ),
           ),
+        ...archiveSlivers(
+          archived: archived,
+          org: f.org?.org,
+          prefs: f.prefs,
+          isSearching: isSearching,
+          color: muted,
+          // in line with the folders' own headings
+          inset: 20,
+          chats: (chats, _) => SliverToBoxAdapter(
+            child: CupertinoListSection.insetGrouped(
+              backgroundColor: FemmeColors.paperC,
+              decoration: sectionBox(context),
+              // right under its fold: that is its heading
+              margin: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              children: [for (final s in chats) row(s)],
+            ),
+          ),
+        ),
       ],
     );
   }

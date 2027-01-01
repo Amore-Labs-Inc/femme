@@ -1,8 +1,10 @@
 import 'package:flutter/cupertino.dart';
 
 import '../../net/models.dart' hide Row;
+import '../../state/archive.dart';
 import '../../state/org.dart';
 import '../femme.dart';
+import '../archive.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'figure.dart';
@@ -93,10 +95,19 @@ class _MenuPanelState extends State<MenuPanel> {
       for (final m in org?.people ?? const <Manager>[])
         for (final s in m.seats) ?s.sid,
     };
-    final chats = [
+    final all = [
       for (final s in f.store.live)
         if (!own.contains(s.id) && has(s.title)) s,
     ]..sort((a, b) => b.rev.compareTo(a.rev));
+    final away = archivedOf(f.store, org);
+    final chats = [
+      for (final s in all)
+        if (!away.contains(s.id)) s,
+    ];
+    final archived = [
+      for (final s in all)
+        if (away.contains(s.id)) s,
+    ];
 
     Widget head(String t) => Padding(
       padding: const EdgeInsets.fromLTRB(20, 18, 20, 4),
@@ -209,6 +220,34 @@ class _MenuPanelState extends State<MenuPanel> {
         ),
       ),
     );
+
+    Widget chat(Session s) {
+      final unread = !s.needsYou && s.attention == Attention.done;
+      final word = s.needsYou
+          ? 'asks'
+          : s.status == SessionStatus.working
+          ? 'working'
+          : '';
+      return SessionActions(
+        session: s,
+        color: paper,
+        // here a swipe closes the menu, never a chat
+        swipe: false,
+        child: line(
+          key: ValueKey('menu-chat-${s.id}'),
+          title: s.title,
+          word: word,
+          loud: s.needsYou,
+          dot: unread,
+          spoken: unread
+              ? '${s.title}, done'
+              : word.isEmpty
+              ? s.title
+              : '${s.title}, $word',
+          onTap: () => Navigator.of(context).pop((manager: null, sid: s.id)),
+        ),
+      );
+    }
 
     // A swipe to the left puts the menu away, wherever on it the finger starts.
     return GestureDetector(
@@ -329,37 +368,25 @@ class _MenuPanelState extends State<MenuPanel> {
               if (chats.isNotEmpty) SliverToBoxAdapter(child: head('Chats')),
               SliverList.builder(
                 itemCount: chats.length,
-                itemBuilder: (context, i) {
-                  final s = chats[i];
-                  final unread = !s.needsYou && s.attention == Attention.done;
-                  final word = s.needsYou
-                      ? 'asks'
-                      : s.status == SessionStatus.working
-                      ? 'working'
-                      : '';
-                  return SessionActions(
-                    session: s,
-                    color: paper,
-                    // here a swipe closes the menu, never a chat
-                    swipe: false,
-                    child: line(
-                      key: ValueKey('menu-chat-${s.id}'),
-                      title: s.title,
-                      word: word,
-                      loud: s.needsYou,
-                      dot: unread,
-                      spoken: unread
-                          ? '${s.title}, done'
-                          : word.isEmpty
-                          ? s.title
-                          : '${s.title}, $word',
-                      onTap: () =>
-                          Navigator.of(context).pop((manager: null, sid: s.id)),
-                    ),
-                  );
-                },
+                itemBuilder: (context, i) => chat(chats[i]),
               ),
-              if (people.isEmpty && chats.isEmpty)
+              ...archiveSlivers(
+                archived: archived,
+                org: org,
+                prefs: f.prefs,
+                isSearching: q.isNotEmpty,
+                color: muted,
+                inset: 20,
+                // under the fold's own word, past its chevron
+                chats: (chats, inset) => SliverPadding(
+                  padding: EdgeInsets.only(left: inset),
+                  sliver: SliverList.builder(
+                    itemCount: chats.length,
+                    itemBuilder: (context, i) => chat(chats[i]),
+                  ),
+                ),
+              ),
+              if (people.isEmpty && all.isEmpty)
                 SliverToBoxAdapter(
                   child: Padding(
                     padding: const EdgeInsets.all(20),

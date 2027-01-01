@@ -66,7 +66,7 @@ soft grey pill), and one menu that slides in from the left on Home.
 | place | what | why it earns a place |
 |---|---|---|
 | **Home** | almost empty: one figure, one line, a message box for the manager he talks to; one card above the box only while something waits; a button for the menu (managers, `Notes`, then the newest chats) and one for a new chat | the whole reason the app exists; opens here every time |
-| **Chats** | every live session (as the desktop's left sidebar), grouped by folder, search; a session opens to its transcript | finding one when it isn't in the menu |
+| **Chats** | every live session (as the desktop's left sidebar), grouped by folder, then the archive, search; a session opens to its transcript | finding one when it isn't in the menu |
 | **Box** | the machine: disk, memory, load, femmed/deploy state, Claude version, accounts & caps, PRs waiting (merge/fix with Claude), issues queue | the stuff `box-health` and the PRs page cover on the desktop; on the phone it's the "is everything fine" screen |
 | **Me** | pairing (QR from the desktop's accounts page), notification rules (what pushes: blocked always; done optional; per-session mute), appearance, sign out | settings, once |
 
@@ -132,6 +132,16 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   search narrows both by name. A long press on a chat gives its actions, `OK` first when it finished; holding a manager
   whose chat finished offers `OK` too. It looks again at the moment of the press (still
   finished, not asking) and says `ok` once, also when the connection is away.
+- **The archive.** Chats the owner has not written in for a while, and in which nothing waits or
+  runs, are not among the others: the box names them (`archive` in `/api/org/small`; the phone works
+  out nothing, and a box too old to name them has none; only a chat whose own row already says it works or asks,
+  or that has a message on its way, does not wait for the box to take it out). They are one quiet row, `Archive` and how
+  many, the very last of the menu and of the Chats page. Shut until it is opened; in it each manager
+  who has chats there is a fold of their own, in the managers' order, then `Other`; what was open
+  is remembered on the phone, for both places. Nothing archived: no row. A search finds archived
+  chats too, and shows them under the same words without opening anything for good. They open,
+  answer and close as any chat; one that is written to comes back by itself. The share sheet leaves
+  them out of its list and finds them by its search.
 - A tap on the empty part, or a drag, puts the keyboard away. Pull to refresh.
 
 ### 2. Chat (a session)
