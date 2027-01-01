@@ -15,6 +15,7 @@ use femme_proto::Sid;
 use femme_store::{auth, issues, sessions, Store};
 use serde_json::Value;
 
+use crate::claude_accounts::ClaudeAccounts;
 use crate::codex_accounts::CodexAccounts;
 use crate::config::Config;
 use crate::core::{
@@ -48,6 +49,8 @@ pub struct Daemon {
     pub(crate) me: Weak<Daemon>,
     /// The Codex accounts: the chats and the compat layer share this one.
     pub codex_accounts: Arc<CodexAccounts>,
+    /// What cswap last said of Claude's.
+    pub claude_accounts: Arc<ClaudeAccounts>,
     /// The org chart: who the user talks with, and whose each chat is.
     pub(crate) org: crate::org::Org,
     /// The user's notes: who waits for a change of them.
@@ -98,6 +101,7 @@ impl Daemon {
             holders: Default::default(),
             me: me.clone(),
             codex_accounts,
+            claude_accounts: Arc::default(),
             manager_hour,
             wrote: Mutex::default(),
         }))
@@ -462,6 +466,10 @@ impl Core for Daemon {
 
     fn codex_accounts(&self) -> Arc<CodexAccounts> {
         self.codex_accounts.clone()
+    }
+
+    fn claude_accounts(&self) -> Arc<ClaudeAccounts> {
+        self.claude_accounts.clone()
     }
 }
 

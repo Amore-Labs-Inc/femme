@@ -12,6 +12,7 @@
 //! the scheduler's loop; [`front`] is the desktop's way in (QUIC, and the unix socket behind `femmed proxy`).
 
 pub mod apps;
+pub mod claude_accounts;
 pub mod cli;
 mod code;
 pub mod codex_accounts;

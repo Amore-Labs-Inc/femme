@@ -19,6 +19,7 @@ use femme_proto::state::{Agent, Attention, Issue, Mode, PaneKind, SessionStatus}
 use femme_proto::Sid;
 use serde_json::Value;
 
+use crate::claude_accounts::ClaudeAccounts;
 use crate::codex_accounts::CodexAccounts;
 use crate::config::Config;
 
@@ -434,6 +435,11 @@ pub trait Core: Send + Sync + 'static {
 
     /// The daemon's Codex accounts: one instance, shared by the chats and the compat layer.
     fn codex_accounts(&self) -> Arc<CodexAccounts>;
+
+    /// What is known of Claude's accounts: the accounts window tells it what cswap said.
+    fn claude_accounts(&self) -> Arc<ClaudeAccounts> {
+        Arc::default()
+    }
 }
 
 #[cfg(test)]
