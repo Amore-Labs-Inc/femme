@@ -124,9 +124,12 @@ fn distance(secs: i64) -> String {
     format!("in about {n} {unit}")
 }
 
-/// Whether an event's text says that messages wait.
+/// Whether an event's text says that messages wait. Older daemons began a line of another kind the
+/// same way (`…: account 1 resets first, …`), and nobody rewrites those: they say nothing of a wait.
 pub(crate) fn is_wait_line(text: &str) -> bool {
-    text.starts_with(WAITS) || (text.starts_with("account ") && text.contains(PICKED))
+    let waits = text.strip_prefix(WAITS);
+    waits.is_some_and(|rest| rest.contains(" wait"))
+        || (text.starts_with("account ") && text.contains(PICKED))
 }
 
 /// The chat's messages wait until an account has room.
@@ -916,6 +919,8 @@ mod tests {
         );
         assert!(picked.ends_with("in about 2 hours; pick another account to send sooner"));
         assert!(!is_wait_line(WAITED));
+        let old = "every account is out of usage: account 1 resets first, 17:02 UTC on Fri 25 Dec";
+        assert!(!is_wait_line(old));
     }
 
     #[test]
