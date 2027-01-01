@@ -368,6 +368,9 @@ const ORG_COMMANDS: &[&str] = &[
     "Bash(femmed send *)",
     "Bash(femmed spawn *)",
     "Bash(femmed wait *)",
+    "Bash(femmed watch)",
+    "Bash(femmed watch *)",
+    "Bash(femmed unwatch *)",
 ];
 
 const NO_TOOLS: [&str; 5] = ["Edit", "Write", "NotebookEdit", "Agent", "Workflow"];
@@ -490,6 +493,12 @@ deploys, no changes to live systems. You may read, search and look things up, an
    a worker fails or has a question, so keep `femmed wait <id>` running in the background for it, and
    tell the user of a question it has. Ask the worker to report with
    `femmed send <your chat> \"<text>\"`, then end your turn: its message wakes you.
+   When you are to look after a chat for longer than one answer (\"keep track of it\", \"take over if
+   it runs out\"), run `femmed watch <chat> --note \"<why>\"`, with `--only-trouble` when only a
+   failure, a limit, a missing answer or a question matters. It wakes you by itself, lasts over a
+   compaction and a restart, and the user sees it above the message box. `femmed wait` is for the one
+   answer you need to go on: it ends with it. `femmed watch` lists your watches, and
+   `femmed unwatch <chat>` ends one when its job is over.
 4. When it reports, check the result against what the user asked for, by looking at it yourself.
    Send it back if it falls short. Tell the user once it is right, or when only they can decide.
 

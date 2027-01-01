@@ -168,6 +168,7 @@ mentioning it, unless the user asks where it knows something from.
       "branches": ["01M..."] } ],
   "filed": { "<sid>": "femme" },
   "archive": ["<sid>"],
+  "watch": {"<sid>": [...]},
   "offers": [ { "id": "01M...", "from": "<sid>", "to": "cola", "why": "the contract is theirs",
                 "at": 1798136000000 } ],
   "rounds": { "femme": [ { "...": "a round, oldest first, the last 20" } ] } }
@@ -206,7 +207,7 @@ A round:
 | `POST /api/org/fight` | `{round}` | shows each side the other's answer; each takes one shot |
 | `POST /api/org/run` | `{round, winner?}` | the winner (default: the side with more kept lines) briefs a worker; the other checks |
 | `POST /api/org/offer` | `{id, go: bool}` | go: the user's message moves to that person, and the answer's `sid` is the chat it went to; stay: the asking chat answers it |
-| `GET /api/org/small` | `?since=&wait=` | `{rev, people, filed, archive, offers}` for the phone: people without `branches`, each seat with `since` (ms: its turn's start, or its last item) and `line` (its newest words or tool call; empty in a blind round), each offer with the person's `title`; no rounds or talks |
+| `GET /api/org/small` | `?since=&wait=` | `{rev, people, filed, archive, watch, offers}` for the phone: people without `branches`, each seat with `since` (ms: its turn's start, or its last item) and `line` (its newest words or tool call; empty in a blind round), each offer with the person's `title`; no rounds or talks |
 | `POST /api/org/file` | `{sid, person}` | files a chat (`person: null`: nowhere) |
 | `POST /api/org/open` | `{person}` | makes sure its seats have chats; answers `{sids}` |
 
@@ -246,6 +247,39 @@ of them once a minute, for what only time moves; `rev` goes up when the archive 
 session's row does. Without the field (an older daemon) nothing is away. When the user wrote is not
 kept anywhere, it is read from the messages, which have an index of their own; when they answered a
 question is, in `org.json`.
+
+## Watches
+
+A chat keeps an eye on another one (`femmed watch`, `crates/femmed/src/org/watch.rs`; what the user
+sees of it is in `docs/desktop-ui.md`). The watches are part of the org's state file, and what
+happened is read from what the watched chat has stored: the end of its newest turn, whether anything
+was said in it, the chat's status, and for Codex the line about messages that wait for an account.
+Each watch keeps what it has told, so one event wakes once, over a restart too, and what happened
+while the daemon was away is told after it.
+
+- Something counts once the chat has rested for 3 seconds, so that one that goes on with the next
+  message has not stopped; a limit after 20, since FEMME may move the chat to another account.
+- While the watching chat works, or waits for an answer, its news wait. A question that was answered
+  and a limit that is over by then are not told any more.
+- The message starts with `(FEMME:` like every note of FEMME's, so it is never taken for the user's.
+  It is sent under an id of its own, which tells the next daemon whether it arrived.
+- `/compact` and FEMME's own steps around it are no turns.
+
+Both `GET /api/org` and `GET /api/org/small` have them under the same `rev`, by the chat that watches;
+a daemon from before has no such field:
+
+    "watch": {"<sid>": [{"id": "...", "chat": "<watched sid>", "name": "Tide", "state": "working",
+                         "note": "...", "trouble": false, "wait": true}]}
+
+`state` is `working`, `idle`, `asks`, `stopped`, `out`, or empty when it is not known yet. `wait` is
+there only for a `femmed wait` that runs now, which has no `×`.
+
+| Call | Body | What it does |
+|---|---|---|
+| `POST /api/org/watch` | `{by, on, note?, trouble?}` | sets a watch, or gives the one that is there a new note; 409 for a ring or more than 20 |
+| `POST /api/org/unwatch` | `{id}` | the user's `×`: the chat hears of it with its next message. One that is gone already is no error |
+| `POST /api/org/unwatch` | `{by, on}` | the chat ends its own watch |
+| `POST /api/org/waits` | `{id, by, chats: [{chat, name, state}]}` | a running `femmed wait` says so every 4 seconds; no chats: it ended |
 
 ## Commands for the agents
 
