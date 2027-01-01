@@ -9,7 +9,7 @@ use std::str::FromStr;
 
 use femme_proto::Sid;
 use gpui::Rgba;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::theme::{muted, rgb8};
 
@@ -88,7 +88,7 @@ fn sids<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Sid>, D::Error> {
 }
 
 /// One chair of a person: an ordinary chat on one model.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Seat {
     pub key: String,
@@ -106,6 +106,7 @@ pub struct Seat {
     pub effort: String,
     #[serde(deserialize_with = "maybe_sid")]
     pub sid: Option<Sid>,
+    #[serde(skip_serializing)]
     pub state: SeatState,
 }
 
@@ -156,7 +157,7 @@ pub fn color(hex: &str) -> Option<Rgba> {
     u32::from_str_radix(digits, 16).ok().map(rgb8)
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Person {
     pub id: String,

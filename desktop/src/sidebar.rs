@@ -623,9 +623,15 @@ impl Sidebar {
         let shown = match &self.net {
             Some(net) => Shown::of(&net.read(cx).model),
             None => Shown::default(),
-        }
-        .filed(org.and_then(|o| o.data()))
-        .archived(|sid| org.is_some_and(|o| o.is_away(sid)));
+        };
+        // who there is, without a chat under anybody yet, says less than "connecting…"
+        let who = org.and_then(|o| match shown.rows.is_empty() {
+            true => o.data(),
+            false => o.for_the_list(),
+        });
+        let shown = shown
+            .filed(who)
+            .archived(|sid| org.is_some_and(|o| o.is_away(sid)));
         if shown != self.shown {
             // A session made current before its row arrived (a `+` answer beats the row) is
             // scrolled to once the row is here.

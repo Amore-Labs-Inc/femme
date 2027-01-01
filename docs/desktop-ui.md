@@ -1045,8 +1045,10 @@ sends nothing anywhere.
   and where nothing is going on. A click opens it and closes it; it is closed at first, and this
   machine remembers which are open (`~/.local/state/femme/archive-open`). Each person has their own;
   the chats of all folders share one at the end of the list, and a folder with no other chat has no
-  heading. Where there is none to put away there is no such row. A chat on screen stays where it is in the list until it is left. The strip of dots leaves
-  the archive out.
+  heading. Where there is none to put away there is no such row. A chat on screen stays where it is in
+  the list until it is left. The strip of dots leaves the archive out. The app starts with the list as
+  it last was, until the daemon has answered: whose each chat is, and the archive, are kept in
+  `~/.local/state/femme/org-list.json` (nothing anybody said is in there).
 - **The select screen** (`org/view/scene.rs`, `org/scene/`): `ctrl-shift-o`, the small tree in the
   sidebar's title bar (on top of the strip when it is folded), or a click on the head in the corner.
   A pixel picture of a house (a bento house at lunch, a coffee house the rest of the day, a Christmas

@@ -9,6 +9,7 @@ mod away;
 pub mod corner;
 pub mod fixture;
 pub mod head;
+mod kept;
 pub mod model;
 pub mod offer;
 pub mod portrait;
@@ -43,6 +44,11 @@ const PAUSE: Duration = Duration::from_millis(500);
 pub struct Org {
     source: Source,
     data: Option<model::Org>,
+    /// The org as it was when the app ran last, until the daemon has answered: for the list of chats
+    /// alone ([`kept`]).
+    early: Option<model::Org>,
+    /// What of it is on the disk.
+    kept: kept::Kept,
     /// What the last action failed with, in words for the user; the next one that works clears it.
     trouble: Option<String>,
     /// Why the last question failed, for the log: said once, not every few seconds.
@@ -77,9 +83,11 @@ impl Org {
             cx.background_executor().timer(wait).await;
         });
         let here = Self::ask_here(&source, cx);
-        Org {
+        let mut org = Org {
             source,
             data: None,
+            early: None,
+            kept: Default::default(),
             trouble: None,
             failed: String::new(),
             turned: Default::default(),
@@ -87,7 +95,9 @@ impl Org {
             away_here: Default::default(),
             _poll: poll,
             _here: here,
-        }
+        };
+        org.start_with_kept();
+        org
     }
 
     /// Takes an answer in; how long to wait before the next question.
@@ -107,11 +117,14 @@ impl Org {
                     };
                 }
                 self.data = Some(org);
+                self.early = None;
+                self.keep_list();
                 cx.notify();
                 Duration::ZERO
             }
             Fetched::Missing => {
-                if self.data.take().is_some() {
+                if self.data.take().or(self.early.take()).is_some() {
+                    self.keep_list();
                     cx.notify();
                 }
                 LOOK_AGAIN

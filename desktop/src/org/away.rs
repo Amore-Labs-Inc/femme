@@ -41,8 +41,8 @@ impl Org {
     /// Whether chat `sid` is in the archive, as its daemon last said.
     pub fn is_away(&self, sid: Sid) -> bool {
         let sid = sid.to_string();
-        let on_the_box = self.data.as_ref().is_some_and(|d| d.archive.contains(&sid));
-        on_the_box || self.away_here.contains(&sid)
+        let org = self.for_the_list();
+        org.is_some_and(|d| d.archive.contains(&sid)) || self.away_here.contains(&sid)
     }
 
     /// Asks the daemon of this machine for as long as the app lives.
@@ -71,6 +71,7 @@ impl Org {
                     let Some(small) = small else { return };
                     if t.away_here != small.archive {
                         t.away_here = small.archive;
+                        t.keep_list();
                         cx.notify();
                     }
                 });
