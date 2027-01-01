@@ -188,6 +188,16 @@ Keep it current: when your module's public API changes, edit your section in the
   ends (or that it waits on a question, failed or was closed), for up to `--timeout` seconds
   (540), then names the ones still working. A spawned chat is in its parent's project even when
   it was started in another folder (`--cwd`); one whose parent is closed is listed on its own.
+- **Quiet rows**: a message that another chat sent (`femmed send`), and a line of FEMME's own, is not
+  drawn as yours. It is one grey row: who says it and the first words, `greenhouse plan · The beds are
+  drawn…`, or for FEMME what happened, `FEMME · stone paths ran out of tokens`, and when. A click
+  opens it whole, a second one closes it. Pictures in it stay visible, and several in a row are
+  several rows. It can be selected like any text; a closed row that is selected to its end is copied
+  whole. ArrowUp and Esc pass over such a message: it is not yours to edit. What FEMME tells an agent
+  under a message of yours is such a row under it. A text of this kind that you paste into an app
+  yourself stays yours; for messages from before 2027-01-01, and over the app's ssh link, that cannot
+  be told, and it is a grey row. The agent reads all of it as before. Code:
+  `crates/femmed/src/quiet.rs`, `desktop/src/transcript/quiet.rs`.
 - **Watches**: inside a chat of any harness, `femmed watch <chat> [--note "why"] [--only-trouble]`
   keeps an eye on another chat and wakes this one with one line when a turn there ends, fails, ends
   without an answer, stands still for want of tokens (and whether another account has room) or

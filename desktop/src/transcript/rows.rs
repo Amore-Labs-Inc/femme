@@ -21,6 +21,7 @@ use super::live::Transcript;
 use super::md_view;
 use super::outbox::Sent;
 use super::question::QuestionBody;
+use super::quiet;
 use super::rating::{self, Rating};
 use super::select::{self, Join, Sel, Selectable, TAIL};
 use super::thumb;
@@ -31,6 +32,9 @@ use crate::theme::{
     work, BODY_SIZE, FONT_MONO, FONT_PIXEL, FONT_UI, META_SIZE,
 };
 use crate::ui::{card, dialog, meta, ruled, st, tb};
+
+#[path = "rows/quiet.rs"]
+mod quiet_row;
 
 /// How opaque a prompt on its way is drawn: it reads as not there yet.
 const SENT_OPACITY: f32 = 0.55;
@@ -332,7 +336,10 @@ impl Transcript {
             ItemKind::UserMessage if handoff => self.handoff_row(seq, sel, cx),
             // The compact note's own row: the hand-off row after it says the same, with the summary.
             ItemKind::Event if before_handoff => div().into_any_element(),
-            ItemKind::UserMessage => self.user_row(seq, sel, cx),
+            ItemKind::UserMessage => match self.quiet_row(seq, sel, cx) {
+                Some(row) => row,
+                None => self.user_row(seq, sel, cx),
+            },
             ItemKind::PeerMessage => self.peer_row(seq, sel),
             ItemKind::AssistantMessage => self.assistant_row(seq, sel, cx),
             ItemKind::Plan => self.plan_row(seq, sel),
@@ -366,56 +373,12 @@ impl Transcript {
     fn user_row(&mut self, seq: u64, sel: &Sel, cx: &mut Context<Self>) -> AnyElement {
         let (text, _) = self.text_of(seq);
         let (text, files) = attach::split(&text);
-        for file in files.iter().filter(|f| f.image) {
-            self.want_thumb(&file.path, (thumb::THUMB, thumb::THUMB), cx);
-        }
-        let (docs, rest): (Vec<_>, Vec<_>) =
-            files.iter().partition(|f| attach::is_markdown(&f.name));
-        // A file that is neither a picture nor markdown (a PDF, a sheet) is a chip that opens it.
-        let (images, others): (Vec<_>, Vec<_>) = rest.into_iter().partition(|f| f.image);
+        let (text, note) = quiet::split_note(&text);
         let bubble =
-            you_card(text, accent_text(), sel)
-                .when(!images.is_empty(), |d| {
-                    d.child(div().flex().flex_wrap().gap(px(8.)).children(
-                        images.iter().enumerate().map(|(i, file)| {
-                            let thumb = self.thumbs.get(&file.path);
-                            let path = file.path.clone();
-                            let menu = cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                                this.thumb_menu(&path, ev.position, window, cx)
-                            });
-                            thumb::attachment(
-                                format!("attached-{seq}-{i}"),
-                                file,
-                                thumb,
-                                menu,
-                                self.items.sid(),
-                                cx,
-                            )
-                        }),
-                    ))
-                })
-                .when(!docs.is_empty(), |d| {
-                    d.child(div().flex().flex_wrap().gap(px(8.)).children(
-                        docs.iter().enumerate().map(|(i, file)| {
-                            let path = file.path.clone();
-                            thumb::doc_chip(format!("attached-doc-{seq}-{i}"), &file.name).on_click(
-                                cx.listener(move |this, _, _, cx| this.open_doc(&path, cx)),
-                            )
-                        }),
-                    ))
-                })
-                .when(!others.is_empty(), |d| {
-                    d.child(div().flex().flex_wrap().gap(px(8.)).children(
-                        others.iter().enumerate().map(|(i, file)| {
-                            let path = file.path.clone();
-                            thumb::doc_chip(format!("attached-file-{seq}-{i}"), &file.name)
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.open_file(&path, cx)),
-                                )
-                        }),
-                    ))
-                });
+            you_card(text.to_owned(), accent_text(), sel).children(self.attached(seq, &files, cx));
         let state = self.delivery_line(seq, cx);
+        // what FEMME told the agent with it
+        let note = note.map(|q| self.quiet_line(seq, &q, None, sel, cx));
         column(
             div()
                 .flex()
@@ -423,8 +386,60 @@ impl Transcript {
                 .items_end()
                 .gap(px(4.))
                 .child(bubble)
-                .when_some(state, |d, line| d.child(line)),
+                .when_some(state, |d, line| d.child(line))
+                .children(note),
         )
+    }
+
+    /// The files attached to message `seq`, a row for each sort: pictures, documents that open here,
+    /// and others.
+    fn attached(
+        &mut self,
+        seq: u64,
+        files: &[attach::Attached],
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
+        for file in files.iter().filter(|f| f.image) {
+            self.want_thumb(&file.path, (thumb::THUMB, thumb::THUMB), cx);
+        }
+        let (docs, rest): (Vec<_>, Vec<_>) =
+            files.iter().partition(|f| attach::is_markdown(&f.name));
+        // A file that is neither a picture nor markdown (a PDF, a sheet) is a chip that opens it.
+        let (images, others): (Vec<_>, Vec<_>) = rest.into_iter().partition(|f| f.image);
+        let row = || div().flex().flex_wrap().gap(px(8.));
+        let mut rows = Vec::new();
+        if !images.is_empty() {
+            rows.push(row().children(images.iter().enumerate().map(|(i, file)| {
+                let thumb = self.thumbs.get(&file.path);
+                let path = file.path.clone();
+                let menu = cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    this.thumb_menu(&path, ev.position, window, cx)
+                });
+                thumb::attachment(
+                    format!("attached-{seq}-{i}"),
+                    file,
+                    thumb,
+                    menu,
+                    self.items.sid(),
+                    cx,
+                )
+            })));
+        }
+        if !docs.is_empty() {
+            rows.push(row().children(docs.iter().enumerate().map(|(i, file)| {
+                let path = file.path.clone();
+                thumb::doc_chip(format!("attached-doc-{seq}-{i}"), &file.name)
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_doc(&path, cx)))
+            })));
+        }
+        if !others.is_empty() {
+            rows.push(row().children(others.iter().enumerate().map(|(i, file)| {
+                let path = file.path.clone();
+                thumb::doc_chip(format!("attached-file-{seq}-{i}"), &file.name)
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_file(&path, cx)))
+            })));
+        }
+        rows
     }
 
     /// Under a message stored before the agent had it (a `Pending` or `Failed` one, or one with
@@ -495,9 +510,13 @@ impl Transcript {
     /// Where the agent read a message stored before it had it: one thin line that scrolls to the
     /// message. Nothing when the message is the row right above (it was read at once).
     fn read_row(&mut self, seq: u64, read: &str, sel: &Sel, cx: &mut Context<Self>) -> AnyElement {
-        let Some(orig) = self.items.by_id(read).map(|e| e.item.seq) else {
+        let orig = self.items.by_id(read);
+        let Some((orig, quiet)) = orig.map(|e| (e.item.seq, quiet::is(&e.item))) else {
             return self.note_row(seq, sel, cx);
         };
+        if quiet {
+            return div().into_any_element();
+        }
         let rows = &self.layout.rows;
         let here = rows.iter().position(|r| r.key == Key::Item(seq));
         let there = rows.iter().position(|r| r.key == Key::Item(orig));

@@ -29,7 +29,9 @@ impl Fresh {
             return false;
         }
         let was = self.is();
-        let mine = item.kind == ItemKind::UserMessage && item.status != ItemStatus::Failed;
+        let mine = item.kind == ItemKind::UserMessage
+            && item.status != ItemStatus::Failed
+            && !crate::transcript::quiet::is(item);
         self.top = Some((item.seq, mine));
         was != self.is()
     }

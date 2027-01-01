@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use femme_proto::state::{Item, ItemKind};
 
-use crate::transcript::{attach, body, outbox};
+use crate::transcript::{attach, body, outbox, quiet};
 
 /// Claude Code's compaction hand-off, which it sends as a user message: not something the user typed.
 const HANDOFF: &str = "This session is being continued from a previous conversation";
@@ -25,7 +25,7 @@ pub struct History {
 impl History {
     /// A row of the session's scope; only a main-thread `UserMessage` is taken.
     pub fn item(&mut self, item: &Item) {
-        if item.kind != ItemKind::UserMessage || item.parent.is_some() {
+        if item.kind != ItemKind::UserMessage || item.parent.is_some() || quiet::is(item) {
             return;
         }
         let (text, whole) = match item.body.as_deref().and_then(body::text) {
@@ -317,7 +317,22 @@ mod tests {
             ..item.clone()
         });
         h.item(&item);
+        // another chat's message stands there as the user's, and is not
+        let text =
+            "[from FEMME chat ab12cd; answer with: femmed send ab12cd \"<text>\"]\nit is done";
+        let theirs = Item {
+            seq: 4,
+            preview: text.into(),
+            body: Some(serde_json::json!({ "text": text }).to_string()),
+            ..item.clone()
+        };
+        h.item(&theirs);
         assert_eq!(h.list(), ["do it"]);
+        let mut fresh = super::super::takeback::Fresh::default();
+        fresh.item(&item);
+        assert!(fresh.is());
+        fresh.item(&theirs);
+        assert!(!fresh.is(), "Esc does not take it back");
         h.reset();
         assert!(h.list().is_empty());
     }
