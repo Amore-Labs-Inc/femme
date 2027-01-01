@@ -87,6 +87,7 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
         note.isHidden = true
         table.dataSource = self
         table.delegate = self
+        table.keyboardDismissMode = .onDrag
 
         let top = UIStackView(arrangedSubviews: [thumbs, summary, words])
         top.axis = .vertical
@@ -104,7 +105,9 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
             table.topAnchor.constraint(equalTo: top.bottomAnchor, constant: 8),
             table.leadingAnchor.constraint(equalTo: g.leadingAnchor),
             table.trailingAnchor.constraint(equalTo: g.trailingAnchor),
-            table.bottomAnchor.constraint(equalTo: g.bottomAnchor),
+            // ends above the keyboard, so that the last rows can be reached while searching
+            // (without one the guide ends at the safe area)
+            table.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
             note.centerYAnchor.constraint(equalTo: table.centerYAnchor),
             note.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 24),
             note.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -24),
