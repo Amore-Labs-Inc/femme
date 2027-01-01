@@ -93,7 +93,8 @@ impl Org {
     /// Takes an answer in; how long to wait before the next question.
     fn take(&mut self, answer: Fetched, cx: &mut Context<Self>) -> Duration {
         match answer {
-            Fetched::Data(mut org) => {
+            Fetched::Data(org) => {
+                let mut org = *org;
                 reset::on_our_clock(&mut org);
                 self.turned
                     .show(&mut org, self.data.as_ref().map_or(0, |d| d.rev));

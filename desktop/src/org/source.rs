@@ -34,7 +34,7 @@ const TICK: Duration = Duration::from_millis(150);
 #[derive(Debug, PartialEq)]
 pub enum Fetched {
     /// The org as it is now.
-    Data(Org),
+    Data(Box<Org>),
     /// The daemon has no org: it is older than this app, or it is switched off.
     Missing,
     /// Why there is no answer.
@@ -89,7 +89,7 @@ impl Source {
                     if since.is_some() {
                         cx.background_executor().timer(TICK).await;
                     }
-                    Fetched::Data(fake.borrow_mut().look(Instant::now()))
+                    Fetched::Data(Box::new(fake.borrow_mut().look(Instant::now())))
                 })
             }
         }
@@ -142,7 +142,7 @@ fn read(answer: Result<Resp, String>) -> Fetched {
         Ok(Resp::BoardApi { status: 404, .. }) => Fetched::Missing,
         Ok(Resp::BoardApi { status, body }) if (200..300).contains(&status) => {
             match model::parse(&body) {
-                Ok(org) => Fetched::Data(org),
+                Ok(org) => Fetched::Data(Box::new(org)),
                 Err(e) => Fetched::Failed(e),
             }
         }
