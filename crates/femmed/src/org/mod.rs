@@ -88,6 +88,11 @@ pub(crate) struct Offer {
     /// card's buttons still answer the offer. Also when it is not known.
     #[serde(default = "yes")]
     pub passed: bool,
+    /// The agent read, in a turn after the one it offered in, a message the user had sent before: a
+    /// `go` is for the offer until that one is answered ([`word::heard`]). The number of the turn end
+    /// that was the last one then.
+    #[serde(default)]
+    pub late: Option<u64>,
     /// The message a Go took out of its chat, until it is delivered: the next Go takes this one.
     #[serde(default)]
     pub kept: Option<Kept>,

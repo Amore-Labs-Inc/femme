@@ -6,6 +6,7 @@
 //! apps show of it (a [`Talk`]) is read back from that chat, so an answer that comes after a
 //! restart, or a message typed in the chat itself, is there too.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use femme_proto::rpc::Attachment;
@@ -207,9 +208,10 @@ impl State {
     }
 
     /// Takes the newest message out when it went to the lead `sid` alone, and gives it back. `None`
-    /// when it was a round. Its row stays in the chat and is no talk again ([`State::left`]).
-    pub(super) fn leave_talk(&mut self, sid: Sid, by: i64) -> Option<Talk> {
-        let (person, i) = self.talk_of(sid, by)?;
+    /// when it was a round. Its row stays in the chat and is no talk again ([`State::left`]). `not`:
+    /// the messages it is not, by their items and what they were sent under.
+    pub(super) fn leave_talk(&mut self, sid: Sid, by: i64, not: &BTreeSet<String>) -> Option<Talk> {
+        let (person, i) = self.talk_of(sid, by, not)?;
         let t = self.talks.get_mut(&person)?.remove(i);
         self.owed.retain(|o| Some(&o.op) != t.op.as_ref());
         self.left.extend(t.op.iter().chain(&t.items).cloned());
@@ -219,14 +221,20 @@ impl State {
     }
 
     /// Where the talk is that [`State::leave_talk`] takes: whose, and which of theirs.
-    pub(super) fn talk_of(&self, sid: Sid, by: i64) -> Option<(String, usize)> {
+    pub(super) fn talk_of(
+        &self,
+        sid: Sid,
+        by: i64,
+        not: &BTreeSet<String>,
+    ) -> Option<(String, usize)> {
         let (person, seat) = self
             .seat_of(sid)
             .map(|(p, s)| (p.id.clone(), s.key.clone()))?;
         let round = self.rounds.get(&person).and_then(|all| all.last());
         let round = round.map_or(0, |r| r.at);
         let all = self.talks.get(&person)?;
-        let i = all.iter().rposition(|t| t.asked() && t.at <= by)?;
+        let is = |t: &Talk| !t.op.iter().chain(&t.items).any(|id| not.contains(id));
+        let i = all.iter().rposition(|t| t.asked() && t.at <= by && is(t))?;
         if all[i].at <= round || all[i].seat != seat {
             return None;
         }

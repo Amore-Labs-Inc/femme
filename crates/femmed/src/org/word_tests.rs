@@ -233,6 +233,121 @@ async fn only_the_next_message_answers() {
     assert_eq!(says(&p, "go").await, None, "it answers the last question");
 }
 
+/// A message of the user's that waits behind the turn of the agent.
+fn queued(p: &Pair, text: &str) -> Item {
+    let item = Item {
+        sid: p.opus.sid,
+        item_id: "queued".into(),
+        seq: 0,
+        rev: 0,
+        kind: ItemKind::UserMessage,
+        status: ItemStatus::Pending,
+        preview: text.into(),
+        body: Some(json!({ "text": text }).to_string()),
+        blob_hash: None,
+        ts: super::at(),
+        parent: None,
+    };
+    // the one before is what the agent works on
+    let was = items(p).into_iter().map(|(i, _)| i);
+    for mut i in was.filter(|i| i.kind == ItemKind::UserMessage) {
+        i.status = ItemStatus::Completed;
+        let put = p.d.write_items(|tx, _, _| tx.put_item(&i).map(drop));
+        put.unwrap();
+    }
+    let put = p.d.write_items(|tx, _, _| tx.put_item(&item).map(drop));
+    put.unwrap();
+    item
+}
+
+/// The agent reads it, and works on it.
+async fn reads_it(p: &Pair, mut item: Item) {
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let body = json!({ "text": item.preview, "read_at": super::at() });
+    (item.status, item.body) = (ItemStatus::Completed, Some(body.to_string()));
+    let put = p.d.write_items(|tx, _, _| tx.put_item(&item).map(drop));
+    put.unwrap();
+    super::word::heard(&p.d, p.opus.sid, &item.preview);
+    let works = |s: &mut femme_proto::state::Session| {
+        s.status = femme_proto::state::SessionStatus::Working;
+    };
+    p.d.update(p.opus.sid, works).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+}
+
+/// The user wrote it before the offer, the agent reads it after: until it is answered, the word can
+/// only be for the offer, and a go takes along what that was about.
+#[tokio::test]
+async fn an_older_message_read_late_does_not_take_the_word_from_the_offer() {
+    for (word, there) in [("go", 1), ("stay", 0)] {
+        let (p, desk) = pair().await;
+        let older = queued(&p, "and the docs?");
+        offered(&p).await;
+        assert!(super::word::open(&p.d, p.opus.sid).is_some());
+        reads_it(&p, older).await;
+        assert_eq!(says(&p, word).await, Some(Ok(())), "{word}");
+        assert_eq!((offers(&p), desk.got().len()), (0, there), "{word}");
+        if let Some(got) = desk.got().first() {
+            assert!(
+                got.text.starts_with("the lease of the flat"),
+                "{}",
+                got.text
+            );
+            // the older one is still worked on
+            let status = p.d.session(p.opus.sid).unwrap().status;
+            assert_eq!(status, femme_proto::state::SessionStatus::Working);
+        }
+    }
+}
+
+/// Also by the card's button, and while it still waits.
+#[tokio::test]
+async fn go_does_not_take_along_what_the_agent_had_not_read() {
+    for late in [true, false] {
+        let (p, desk) = pair().await;
+        let older = queued(&p, "and the docs?");
+        offered(&p).await;
+        if late {
+            reads_it(&p, older).await;
+        }
+        let id = p.d.org.read(|st| st.offers[0].id.clone());
+        super::filing::answer(&p.d, &id, true).await.unwrap();
+        let got = desk.nth(1).await.text;
+        assert!(got.starts_with("the lease of the flat"), "{late}: {got}");
+    }
+}
+
+/// Once it is answered, the word may be for that answer.
+#[tokio::test]
+async fn the_answer_to_an_older_message_closes_the_offer_for_words() {
+    let (p, desk) = pair().await;
+    let older = queued(&p, "and the docs?");
+    offered(&p).await;
+    reads_it(&p, older).await;
+    p.opus.answers("They are written. Shall I push them?");
+    assert_eq!(says(&p, "go").await, None);
+    assert!(desk.got().is_empty());
+    let again = p.killed(|_| ());
+    assert_eq!(says(&again, "go").await, None, "nor after a restart");
+    assert_eq!(offers(&again), 1, "the card still answers it");
+}
+
+/// Read in the turn of the offer, it is behind what that turn ends with.
+#[tokio::test]
+async fn a_message_read_in_the_turn_of_the_offer_leaves_it_open() {
+    let (p, desk) = pair().await;
+    let older = queued(&p, "and the docs?");
+    let from = p.opus.sid.to_string();
+    p.does("move", json!({ "from": from, "to": "desk", "why": WHY }))
+        .await;
+    reads_it(&p, older).await;
+    p.opus
+        .answers("The docs are written. The rest is the desk's: go or stay?");
+    assert_eq!(says(&p, "go").await, Some(Ok(())));
+    let got = desk.nth(1).await.text;
+    assert!(got.starts_with("the lease of the flat"), "{got}");
+}
+
 #[tokio::test]
 async fn another_chats_message_does_not_use_up_the_users_next_one() {
     let (p, desk) = pair().await;

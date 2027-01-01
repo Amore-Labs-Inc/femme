@@ -49,7 +49,11 @@ an ordinary chat on one model) and a notebook of what the user wants. Every othe
   or `stay` (also `git` or `kal`, in any case, with `.` or `!`), then does what the button does.
   After Go, typed or pressed, a line in the chat says where your message went. Anything else you
   write there is a message as always and closes the offer for words: a later `go` is a message too,
-  and only the card still answers the offer. Only your own apps answer this way, never another chat.
+  and only the card still answers the offer. A message you had sent before the offer, and that the
+  manager reads after it, closes it once it is answered; until then the word is for the offer. Only
+  your own apps answer this way, never another chat.
+- A Go, typed or pressed, takes along what the offer was about: not a message that still waited then.
+  A manager that works on that one by now is not stopped.
 - A Go or Stay that fails says why and leaves the offer open, so it can be given again. After a typed
   one the reason is a line in the chat too; the word itself stands there only once it worked. Nothing is
   stopped in the old chat before the other one is there to take the message. The message keeps its id

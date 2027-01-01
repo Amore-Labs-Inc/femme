@@ -3,6 +3,7 @@
 
 use femme_proto::state::{Item, ItemKind, ItemStatus};
 use femme_proto::{OpId, Sid};
+use femme_store::items;
 use serde_json::{json, Value};
 
 use super::filing;
@@ -24,17 +25,50 @@ pub(super) fn reads(text: &str) -> Option<bool> {
 
 /// The offer the user's next message in `sid` may answer: one its agent told them of, with nothing
 /// from them since. A later `go` is the answer to something else.
-pub(super) fn open(d: &Daemon, sid: Sid) -> Option<Offer> {
+pub(crate) fn open(d: &Daemon, sid: Sid) -> Option<Offer> {
     let open = |o: &&Offer| o.from == sid && o.asked && !o.passed;
-    d.org.read(|st| st.offers.iter().find(open).cloned())
+    let o = d.org.read(|st| st.offers.iter().find(open).cloned())?;
+    // what it read after the offer is answered by now
+    let answered = |last| last_end(d, sid).is_some_and(|i| i.seq != last);
+    (!o.late.is_some_and(answered)).then_some(o)
 }
 
-/// The user wrote `text` in chat `sid`, or its agent read it only now: from here on a `go` answers
-/// that, and no offer made before.
-pub(crate) fn wrote(d: &Daemon, sid: Sid, text: &str) {
+/// How the last turn of chat `sid` ended.
+fn last_end(d: &Daemon, sid: Sid) -> Option<Item> {
+    let newest = |c: &rusqlite::Connection| items::newest_of(c, sid, &[ItemKind::TurnEnd], 1);
+    d.store.read(newest).unwrap_or_default().pop()
+}
+
+/// Whether `text` is something a later `go` of the user's could answer.
+fn is_theirs(text: &str) -> bool {
     // an effort is no question that a `go` could answer: the app sets it back behind a message
     let sets = crate::headless::effort_switch(text).is_some();
-    if sets || text.starts_with("(FEMME:") || super::waiting::from_chat(text) {
+    !sets && !text.starts_with("(FEMME:") && !super::waiting::from_chat(text)
+}
+
+/// The agent of chat `sid` read `text`, which the user may have sent before the offer it made since.
+/// Read in the turn of the offer, it is behind what that turn ends with, and that asks go or stay.
+/// Read later, it begins a turn of its own, and once that is over a `go` is for its answer.
+pub(crate) fn heard(d: &Daemon, sid: Sid, text: &str) {
+    if !is_theirs(text) {
+        return;
+    }
+    let waits = |o: &&Offer| o.from == sid && !o.passed && o.late.is_none();
+    let Some(o) = d.org.read(|st| st.offers.iter().find(waits).cloned()) else {
+        return;
+    };
+    if let Some(end) = last_end(d, sid).filter(|i| i.ts >= o.at) {
+        d.org.note(|st| {
+            if let Some(o) = st.offers.iter_mut().find(|x| x.id == o.id) {
+                o.late = Some(end.seq);
+            }
+        });
+    }
+}
+
+/// The user wrote `text` in chat `sid`: from here on a `go` answers that, and no offer made before.
+pub(crate) fn wrote(d: &Daemon, sid: Sid, text: &str) {
+    if !is_theirs(text) {
         return;
     }
     d.org.change_if(|st| {

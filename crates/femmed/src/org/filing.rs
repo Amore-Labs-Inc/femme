@@ -1,15 +1,16 @@
 //! Which person a chat belongs to, the offers to move the user to someone, and the small model
 //! both this and the rounds ask for a quick judgement.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
-use femme_proto::state::{Agent, ItemKind};
+use femme_proto::state::{Agent, Item, ItemKind, ItemStatus};
 use femme_proto::{OpId, Sid};
 use serde_json::{json, Value};
 
 use super::rounds::{oops, ready, say, send};
 use super::solo::Talk;
-use super::turns::text_of;
+use super::turns::{body, text_of};
 use super::{at, bad, new_id, Kept, Offer, Round, Said, State};
 use crate::core::Core;
 use crate::daemon::Daemon;
@@ -337,6 +338,7 @@ pub(super) fn put(d: &Daemon, from: Sid, to: &str, why: &str, asked: bool) -> Sa
             at: at(),
             asked,
             passed: false,
+            late: None,
             kept: None,
             taken: false,
         });
@@ -442,11 +444,16 @@ pub(super) async fn answer(d: &Daemon, id: &str, go: bool) -> Said {
         Some(kept) => kept,
         None => {
             // before it is stopped: a message still on its way is not in the chat
-            let (talk, works) = leave(d, o.from, o.at).await;
+            let behind = behind(d, &o);
+            let (talk, works) = leave(d, &o, &behind).await;
             stopped = works;
             let (text, blobs) = match talk {
                 Some(t) => (t.text, t.blobs),
-                None => (last_words(d, o.from, o.at).unwrap_or_default(), Vec::new()),
+                None => {
+                    let about = |i: &Item| !behind.contains(&i.item_id);
+                    let text = words(d, o.from, o.at, about);
+                    (text.unwrap_or_default(), Vec::new())
+                }
             };
             let op = OpId::new().to_string();
             let kept = Kept { text, blobs, op };
@@ -511,7 +518,9 @@ async fn waits(d: &Daemon, from: Sid, by: i64) -> Option<String> {
 /// What the user reads when nothing they wrote before the offer is found any more: a later message is
 /// not what it was about.
 fn lost(d: &Daemon, o: &Offer) -> Option<String> {
-    let talk = d.org.read(|st| st.talk_of(o.from, o.at).is_some());
+    let talk = d
+        .org
+        .read(|st| st.talk_of(o.from, o.at, &BTreeSet::new()).is_some());
     if talk || last_words(d, o.from, o.at).is_some_and(|t| !t.is_empty()) {
         return None;
     }
@@ -541,10 +550,11 @@ fn stays_put(d: &Daemon, to: &str, until: &str) -> String {
 
 /// The user goes elsewhere with their message: whoever works on it here stops, both leads if it
 /// was a round, and the round goes, or the message to one lead alone, which is given back. Also
-/// whether somebody was stopped.
-async fn leave(d: &Daemon, from: Sid, by: i64) -> (Option<Talk>, bool) {
+/// whether somebody was stopped; not the one that works on a message it read after the offer.
+async fn leave(d: &Daemon, o: &Offer, behind: &BTreeSet<String>) -> (Option<Talk>, bool) {
+    let from = o.from;
     let (talk, sids) = d.org.change(|st| {
-        if let Some(t) = st.leave_talk(from, by) {
+        if let Some(t) = st.leave_talk(from, o.at, behind) {
             return (Some(t), vec![from]);
         }
         let Some((id, sids)) = st.seat_of(from).map(|(p, _)| {
@@ -567,7 +577,7 @@ async fn leave(d: &Daemon, from: Sid, by: i64) -> (Option<Talk>, bool) {
         let works = d
             .session(sid)
             .is_ok_and(|s| s.status == femme_proto::state::SessionStatus::Working);
-        if works {
+        if works && (o.late.is_none() || sid != from) {
             match d.interrupt(sid).await {
                 Ok(()) => stopped = true,
                 Err(e) => tracing::debug!(%sid, %e, "not stopped"),
@@ -581,19 +591,45 @@ async fn leave(d: &Daemon, from: Sid, by: i64) -> (Option<Talk>, bool) {
 /// after an offer is not what it was about. Not a command: an app puts an `/effort` of its own behind
 /// a message.
 fn last_words(d: &Daemon, sid: Sid, by: i64) -> Option<String> {
-    let items = d
-        .store
-        .read(|c| femme_store::items::page_items(c, sid, None, 1000))
-        .unwrap_or_default();
-    items
-        .iter()
-        .filter(|i| i.kind == ItemKind::UserMessage && i.parent.is_none())
-        .filter(|i| !crate::sent::is_ours(&i.item_id))
-        .filter(|i| i.ts <= by)
-        .map(|i| text_of(d, i))
+    words(d, sid, by, |_| true)
+}
+
+/// What the user had sent before the offer `o` and its agent had not read then, by their items and
+/// what they were sent under: an agent that offers by itself speaks of what it has read. None when
+/// that leaves nothing the offer could be about.
+fn behind(d: &Daemon, o: &Offer) -> BTreeSet<String> {
+    let read = |i: &Item| match body(d, i)["read_at"].as_i64() {
+        Some(at) => at <= o.at,
+        None => i.status == ItemStatus::Completed,
+    };
+    if !o.asked || words(d, o.from, o.at, read).is_none() {
+        return BTreeSet::new();
+    }
+    let all = before(d, o.from, o.at).into_iter().filter(|i| !read(i));
+    all.flat_map(|i| {
+        let op = body(d, &i)["op"].as_str().map(str::to_owned);
+        op.into_iter().chain([i.item_id])
+    })
+    .collect()
+}
+
+fn words(d: &Daemon, sid: Sid, by: i64, counts: impl Fn(&Item) -> bool) -> Option<String> {
+    let all = before(d, sid, by).into_iter().filter(counts);
+    all.map(|i| text_of(d, &i))
         .filter(|t| !t.starts_with("(FEMME:") && !t.starts_with("[from FEMME chat"))
         .find(|t| !crate::sent::is_command(d, t))
         .map(|t| unmarked(&t).to_owned())
+}
+
+/// The messages a chat had at the time `by`, newest first.
+fn before(d: &Daemon, sid: Sid, by: i64) -> Vec<Item> {
+    let items = d
+        .store
+        .read(|c| femme_store::items::page_items(c, sid, None, 1000));
+    let mut all = items.unwrap_or_default();
+    all.retain(|i| i.kind == ItemKind::UserMessage && i.parent.is_none() && i.ts <= by);
+    all.retain(|i| !crate::sent::is_ours(&i.item_id));
+    all
 }
 
 /// How the note starts that goes with a message the user was moved with.
