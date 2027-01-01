@@ -219,6 +219,29 @@ pub fn newest_of(
     all(conn, &sql, params![id_blob(sid), limit], item_from_row)
 }
 
+/// Hands the user's messages of a session to `each`, newest first, until it returns false. By their
+/// own index (`items_user`): what came between them is not read.
+pub fn each_user_message(
+    conn: &Connection,
+    sid: Sid,
+    mut each: impl FnMut(Item) -> Result<bool>,
+) -> Result<()> {
+    let mut stmt = conn.prepare_cached(&of_kinds(&[ItemKind::UserMessage], "", " DESC"))?;
+    let mut rows = stmt.query([id_blob(sid)])?;
+    while let Some(row) = rows.next()? {
+        if !each(item_from_row(row)?)? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// The id of the first message of a session that stands as the user's.
+pub fn first_user_message(conn: &Connection, sid: Sid) -> Result<Option<String>> {
+    let sql = of_kinds(&[ItemKind::UserMessage], "", " LIMIT 1");
+    one(conn, &sql, [id_blob(sid)], |r| Ok(r.get("item_id")?))
+}
+
 /// The id of a session's oldest item. It stays while the transcript grows; another one means that
 /// the transcript was cleared ([`Tx::delete_items`]) and its `seq`s began again.
 pub fn oldest_item(conn: &Connection, sid: Sid) -> Result<Option<String>> {
