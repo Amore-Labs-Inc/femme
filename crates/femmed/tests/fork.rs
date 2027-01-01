@@ -8,8 +8,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use common::{headless, pane_of, wait_for, Box_};
+use femme_proto::rpc::PromptHow;
 use femme_proto::state::{Agent, Item, ItemKind, Mode, Session, SessionStatus};
-use femme_proto::Sid;
+use femme_proto::{OpId, Sid};
 use femme_store::{items, sessions};
 use femmed::core::{Core, CoreError, CreateSession, SessionInfo};
 use femmed::daemon::Daemon;
@@ -209,7 +210,16 @@ async fn a_fork_command_makes_the_copy_prompts_it_and_leaves_a_note() {
     idle(&d, parent.sid).await;
     let before = said(&d, parent.sid);
 
-    d.prompt(&pane_of(&parent), "/fork hello").await.unwrap();
+    let op = OpId::new();
+    d.prompt_attached(
+        &pane_of(&parent),
+        "/fork hello",
+        &[],
+        PromptHow::Queue,
+        Some(op),
+    )
+    .await
+    .unwrap();
     let open = d.store.read(|c| sessions::list_sessions(c, false)).unwrap();
     let copy = open
         .iter()
@@ -225,6 +235,14 @@ async fn a_fork_command_makes_the_copy_prompts_it_and_leaves_a_note() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(said(&d, copy.id).contains(&(ItemKind::UserMessage, "hello".into())));
+    // as the user's own words: under the id the line was sent with
+    let all = d
+        .store
+        .read(|c| items::page_items(c, copy.id, None, 100))
+        .unwrap();
+    let hello = all.iter().find(|i| i.preview == "hello").unwrap();
+    let body: Value = serde_json::from_str(hello.body.as_deref().unwrap()).unwrap();
+    assert_eq!(body["op"], op.to_string());
 
     let mut want = before;
     want.push((ItemKind::Event, "forked into t · fork".into()));

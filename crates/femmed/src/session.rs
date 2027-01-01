@@ -837,9 +837,9 @@ impl Daemon {
     }
 
     /// `/fork [prompt]` typed in headless chat `s`: a copy of its conversation as a chat of its
-    /// own (same engine, folder, model and effort), given `first` when there is one. The chat
-    /// itself only gets a row that says so.
-    async fn fork_chat(&self, s: &Session, first: &str) -> Result<(), CoreError> {
+    /// own (same engine, folder, model and effort), given `first` when there is one, under the
+    /// `op` the line came with: those are the user's words. The chat itself only gets a row that says so.
+    async fn fork_chat(&self, s: &Session, first: &str, op: Option<OpId>) -> Result<(), CoreError> {
         let Some(conv) = s.agent_sid.clone() else {
             let why = "/fork: the session has no conversation yet";
             return Err(CoreError::Bad(why.into()));
@@ -869,7 +869,7 @@ impl Daemon {
             no: MAIN,
         };
         // boxed: `pane_prompt` is where this is called from
-        Box::pin(self.pane_prompt(&pane, first, PromptHow::Queue, None)).await
+        Box::pin(self.pane_prompt(&pane, first, PromptHow::Queue, op)).await
     }
 
     pub(crate) async fn end_session(&self, sid: Sid) -> Result<(), CoreError> {
@@ -982,7 +982,7 @@ impl Daemon {
         // every engine's chat forks; none of the others has a `/fork` of its own to take it
         if s.mode == Mode::Headless {
             if let Some(first) = headless::fork::prompt(text) {
-                return self.fork_chat(&s, first).await;
+                return self.fork_chat(&s, first, op).await;
             }
         }
         if s.mode == Mode::Headless {
