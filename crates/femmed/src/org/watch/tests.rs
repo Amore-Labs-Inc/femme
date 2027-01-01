@@ -302,6 +302,64 @@ async fn a_limit_that_a_try_hid_is_told_when_the_try_fails() {
     quiet(&t.desk, 1).await;
 }
 
+/// FEMME tries it again when it expects room, and says in the chat until when it waits then.
+#[tokio::test]
+async fn a_chat_that_stays_out_is_told_once() {
+    let wait = |n| format!("every account is out of usage: 1 message waits until {n}:11 UTC");
+    for known in [false, true] {
+        let t = Two::new(Agent::Codex);
+        let line = |t: &Two, n: u32, text: &str| {
+            let text = json!({ "text": text });
+            row(&t.p.d, t.tide.sid, &format!("x{n}"), ItemKind::Event, text);
+        };
+        let out = |t: &Two, n: u32| {
+            t.tide
+                .ends(json!({ "Error": "You’ve hit your usage limit." }));
+            line(t, n, &wait(n));
+        };
+        let over = |t: &Two, n: u32| line(t, n, "messages waited here for an account");
+        if known {
+            t.works().await;
+            out(&t, 13);
+        }
+        t.watch(true);
+        if !known {
+            t.works().await;
+            out(&t, 13);
+            t.desk.nth(1).await;
+            t.desk.answers("I take over.");
+        }
+        let told = usize::from(!known);
+        quiet(&t.desk, told).await;
+        // a try an hour later, and one more over a restart
+        over(&t, 13);
+        status(&t.tide, SessionStatus::Working);
+        out(&t, 14);
+        quiet(&t.desk, told).await;
+        assert_eq!(t.shown()[0]["state"], "out");
+        // what it was told before is not counted here
+        let t = t.restarted();
+        keep(&t.p.d);
+        over(&t, 14);
+        out(&t, 15);
+        quiet(&t.desk, 0).await;
+        // it works again, and then the next limit is news
+        over(&t, 15);
+        t.works().await;
+        t.tide.answers("There are 4 boats.");
+        let got = t.desk.nth(1).await.text;
+        assert!(got.contains("has tokens again"), "{got}");
+        t.desk.answers("Good.");
+        t.works().await;
+        out(&t, 16);
+        let got = t.desk.nth(2).await.text;
+        assert!(
+            got.contains("is out of tokens") && got.contains("16:11 UTC"),
+            "{got}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_chat_that_cannot_be_read_is_not_closed() {
     let t = Two::new(Agent::Claude);

@@ -320,6 +320,12 @@ fn look(d: &Daemon) -> Instant {
                     }
                 }
                 seen.insert(s.id, now);
+                let known = |e: &Event| Event::is_out(&e.key) && w.told.contains(&e.key);
+                // it stood like this when the watch was set, maybe by a daemon from before `out`
+                let unheard = w.news.iter().any(|n| Event::is_out(&n.key));
+                if event.as_ref().is_some_and(known) && !unheard {
+                    w.out = true;
+                }
                 if let Some(e) = event.filter(|e| !w.told.contains(&e.key)) {
                     let long = if e.slow { CALM_LIMIT } else { CALM };
                     let key = format!("{}/{}", w.id, e.key);
@@ -411,6 +417,13 @@ impl Watch {
             if self.trouble {
                 return;
             }
+        }
+        if Event::is_out(&e.key) {
+            // a try that failed at the same limit says nothing new of a chat that stands still
+            if self.out {
+                return;
+            }
+            self.news.retain(|n| !Event::is_out(&n.key));
         }
         self.say(e.key, format!("{} {}", called(s), e.what), e.at);
     }
