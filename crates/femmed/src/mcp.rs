@@ -419,7 +419,7 @@ impl Server {
             .map_or(0, |i| i.seq);
         let req = Req::Prompt {
             sid,
-            text: format!("[{who}, a teammate, {via}]\n{text}"),
+            text: crate::guest::said(&who, via, &text),
             attachments: Vec::new(),
             how: PromptHow::Queue,
         };

@@ -28,6 +28,8 @@ use crate::config::Config;
 
 /// How long a guest's chat waits, idle after new work, before it compacts.
 pub(crate) const QUIET: Duration = Duration::from_secs(15 * 60);
+/// What stands between a guest's name and how the message came.
+const MATE: &str = ", a teammate, ";
 /// A conversation smaller than this is not worth compacting.
 const SMALL: u64 = 20_000;
 /// How often the compactor looks.
@@ -42,6 +44,17 @@ pub(crate) fn name(name: &str) -> Option<&str> {
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     ok.then_some(name)
+}
+
+/// What a guest, or a teammate who writes through one, says in a chat: their name stands over it.
+pub(crate) fn said(who: &str, via: &str, text: &str) -> String {
+    format!("[{who}{MATE}{via}]\n{text}")
+}
+
+/// Whether `text` is such a message, and not the owner's.
+pub(crate) fn is_theirs(text: &str) -> bool {
+    let first = text.lines().next().unwrap_or_default();
+    first.starts_with('[') && first.ends_with(']') && first.contains(MATE)
 }
 
 /// Where every guest's chats are, and the folder of guest `name`.
