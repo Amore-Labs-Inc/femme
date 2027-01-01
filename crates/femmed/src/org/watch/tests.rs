@@ -405,6 +405,70 @@ async fn a_chat_that_goes_on_right_after_the_watch_was_set_has_tokens_again() {
     }
 }
 
+const QUOTA: &str =
+    "\n⚠ Individual quota reached. Please upgrade your subscription to increase your \
+                     limits. Resets in 50h15m5s.\n";
+
+/// agy ends such a turn like a good one.
+#[tokio::test]
+async fn an_antigravity_chat_whose_quota_is_used_up_is_out() {
+    let t = Two::new(Agent::Antigravity);
+    t.watch(true);
+    t.works().await;
+    t.tide.says("I count them.");
+    t.tide.answers(QUOTA);
+    let got = t.desk.nth(1).await.text;
+    let why = "hit its limit and stands still: Individual quota reached. Resets in 50h15m5s (you";
+    assert!(got.contains(why), "{got}");
+    assert_eq!(t.shown()[0]["state"], "out");
+    t.desk.answers("I take over.");
+    // the same again is no news, a turn that does its work is
+    t.works().await;
+    t.tide.answers(QUOTA);
+    quiet(&t.desk, 1).await;
+    t.works().await;
+    t.tide.answers("There are 4 boats.");
+    let got = t.desk.nth(2).await.text;
+    assert!(got.contains("has tokens again"), "{got}");
+}
+
+#[tokio::test]
+async fn a_chat_that_only_writes_about_a_quota_is_not_out() {
+    let quoted = format!("The other chat stopped with this:{QUOTA}");
+    let after = format!("{QUOTA}That is what it says.");
+    for (agent, text) in [
+        (Agent::Antigravity, &*quoted),
+        (Agent::Antigravity, &*after),
+        (Agent::Claude, QUOTA),
+    ] {
+        let t = Two::new(agent);
+        t.watch(true);
+        t.works().await;
+        t.tide.answers(text);
+        quiet(&t.desk, 0).await;
+        assert_eq!(t.shown()[0]["state"], "idle", "{text}");
+    }
+}
+
+/// The turn says on which engine it ran: the chat may have moved since.
+#[tokio::test]
+async fn a_quota_counts_by_the_engine_of_the_turn() {
+    for (agent, engine, state) in [
+        (Agent::Codex, "Antigravity", "out"),
+        (Agent::Antigravity, "Claude", "idle"),
+    ] {
+        let t = Two::new(agent);
+        t.watch(true);
+        t.works().await;
+        t.tide.says(QUOTA);
+        let end = json!({ "stop": "EndTurn", "engine": engine });
+        row(&t.p.d, t.tide.sid, "e1", ItemKind::TurnEnd, end);
+        status(&t.tide, SessionStatus::Idle);
+        quiet(&t.desk, usize::from(state == "out")).await;
+        assert_eq!(t.shown()[0]["state"], state);
+    }
+}
+
 /// The line that says until when it waits stands until a try succeeds.
 #[tokio::test]
 async fn a_long_try_that_ends_at_the_same_limit_is_told() {

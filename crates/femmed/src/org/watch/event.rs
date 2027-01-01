@@ -7,7 +7,7 @@ use femme_store::items;
 
 use crate::daemon::{now_ms, Daemon};
 use crate::headless::codex_account::is_wait_line;
-use crate::org::turns::{body, end_of, End};
+use crate::org::turns::{body, end_of, text_of, End};
 use crate::org::waiting;
 
 /// How a watched chat stands, in the words the apps show.
@@ -158,7 +158,7 @@ fn rests(
     let Some(end) = end else {
         return (IDLE, None);
     };
-    let how = end_of(&body(d, &end));
+    let how = how_of(d, s, &end);
     let state = match &how {
         End::Error(e) if is_limit(e) => OUT,
         End::Error(_) | End::Stopped => STOPPED,
@@ -172,11 +172,57 @@ fn rests(
             return (state, Some(event));
         }
         last = turn.before.map(|b| {
-            let how = end_of(&body(d, &b));
+            let how = how_of(d, s, &b);
             (b, how)
         });
     }
     (state, None)
+}
+
+/// How the turn of chat `s` that `end` closes ended. Antigravity closes one that its quota broke off
+/// like any other, and writes why as a message of its own behind everything else.
+fn how_of(d: &Daemon, s: &Session, end: &Item) -> End {
+    let b = body(d, end);
+    let how = end_of(&b);
+    // the chat may run on another engine by now
+    let agy = match b["engine"].as_str() {
+        Some(engine) => engine == "Antigravity",
+        None => s.agent == Agent::Antigravity,
+    };
+    if !agy || !matches!(how, End::Well) {
+        return how;
+    }
+    let page = d
+        .store
+        .read(|c| items::page_items(c, s.id, Some(end.seq), 20));
+    let last = page.unwrap_or_default();
+    let last = last.into_iter().find(|i| i.parent.is_none());
+    let last = last.filter(|i| i.kind == ItemKind::AssistantMessage);
+    match last.and_then(|i| agy_quota(&text_of(d, &i))) {
+        Some(why) => End::Error(why),
+        None => how,
+    }
+}
+
+/// What agy says of a quota that is used up, when `text` is that message: agy writes each error of its
+/// own as a line between two breaks with `⚠ ` in front (`⚠ Individual quota reached. Please upgrade
+/// your subscription to increase your limits. Resets in 50h15m5s.`, and the same of a `Third-party
+/// quota`). Without the advice: the watching chat cannot follow it.
+fn agy_quota(text: &str) -> Option<String> {
+    let said = text.strip_prefix("\n⚠ ")?.strip_suffix('\n')?;
+    let (what, more) = said.split_once('.').unwrap_or((said, ""));
+    // whose quota is one word, and nothing stands around it
+    let (_, hit) = what.split_once(' ')?;
+    if said.contains('\n') || hit != "quota reached" {
+        return None;
+    }
+    let resets = more
+        .find("Resets in ")
+        .map(|at| more[at..].trim_end_matches('.'));
+    Some(match resets {
+        Some(resets) => format!("{what}. {resets}"),
+        None => what.to_owned(),
+    })
 }
 
 /// What a chat did in one turn.
@@ -337,6 +383,29 @@ mod tests {
             "Failed to authenticate: this login reached its time limit and cannot be used",
         ] {
             assert!(!is_limit(e), "{e}");
+        }
+    }
+
+    #[test]
+    fn agys_own_warning_is_told_from_words_about_it() {
+        let advice = "Please upgrade your subscription to increase your limits.";
+        let is = format!("\n⚠ Individual quota reached. {advice} Resets in 50h15m5s.\n");
+        let said = agy_quota(&is).unwrap();
+        assert_eq!(said, "Individual quota reached. Resets in 50h15m5s");
+        assert!(is_limit(&said));
+        let other = agy_quota("\n⚠ Third-party quota reached\n");
+        assert_eq!(other.as_deref(), Some("Third-party quota reached"));
+        let line = is.trim();
+        for no in [
+            line.to_owned(),
+            format!("The other chat wrote:{is}"),
+            format!("{is}That is what it says."),
+            format!("\n⚠ The print shop says: individual quota reached. {advice}\nShall I?\n"),
+            format!("`{line}`"),
+            "\n⚠ The quota is nearly used up.\n".to_owned(),
+            "\n⚠ Print shop: individual quota reached\n".to_owned(),
+        ] {
+            assert_eq!(agy_quota(&no), None, "{no:?}");
         }
     }
 
