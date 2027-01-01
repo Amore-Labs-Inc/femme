@@ -65,9 +65,21 @@ impl Rig {
     }
 
     fn put(&self, sid: Sid, kind: ItemKind, status: ItemStatus, body: Value, ago: i64) {
+        self.put_as(new_id(), sid, kind, status, body, ago);
+    }
+
+    fn put_as(
+        &self,
+        item_id: String,
+        sid: Sid,
+        kind: ItemKind,
+        status: ItemStatus,
+        body: Value,
+        ago: i64,
+    ) {
         let item = Item {
             sid,
-            item_id: new_id(),
+            item_id,
             seq: 0,
             rev: 0,
             kind,
@@ -148,6 +160,18 @@ async fn what_others_write_is_not_the_users_word() {
     let done = ItemStatus::Completed;
     let own = json!({ "text": "Work on issue 7.", "echo": "u", "read_at": 1 });
     r.put(sid, ItemKind::UserMessage, done, own, late);
+    // nor do FEMME's own steps around a compaction, by their mark, whatever they say
+    for text in ["/effort low", "/compact", crate::headless::RESUME] {
+        let step = json!({ "text": text, "op": "01OP" });
+        r.put_as(
+            crate::sent::our_id(),
+            sid,
+            ItemKind::UserMessage,
+            done,
+            step,
+            late,
+        );
+    }
     let peer = json!({ "text": "are you there?" });
     r.put(sid, ItemKind::PeerMessage, done, peer, late);
     assert!(r.away(sid));

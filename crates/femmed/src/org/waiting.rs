@@ -197,6 +197,26 @@ pub(crate) fn users(text: &str) -> bool {
     !from_chat(text) && !text.starts_with("(FEMME:")
 }
 
+/// Whether `text` is a machine's: a background task's result, a note of FEMME's, or a compaction's
+/// summary, which is no message.
+fn is_note(text: &str) -> bool {
+    let notes = [
+        "<task-notification>",
+        "(FEMME:",
+        "This session is being continued",
+    ];
+    notes.iter().any(|n| text.starts_with(n))
+}
+
+/// Whether the saved message `i` can be the user's: no step of FEMME's own around a compaction
+/// ([`sent::is_ours`]), no note and no other chat's. What [`Waiting`] goes by, for who reads the
+/// messages later. The task another chat started this one with is not told by it.
+pub(crate) fn may_be_users(i: &Item) -> bool {
+    // the word that answers an offer has such an id too, and they typed it
+    let own_step = sent::is_ours(&i.item_id) && !super::word::is_answer(i);
+    !own_step && !from_chat(&i.preview) && !is_note(&i.preview)
+}
+
 /// Chat `to` got `text`: when another chat sent it, that one's turn has told it something
 /// ([`Daemon::wrote`]).
 pub(crate) fn wrote(d: &Daemon, text: &str, to: Sid) {
@@ -287,13 +307,7 @@ fn whose(d: &Daemon, sid: Sid, text: &str, peer: bool, task: impl FnOnce() -> bo
     if text == RESUME_PROMPT {
         return Whose::Resume;
     }
-    // a compaction's summary is no message
-    let notes = [
-        "<task-notification>",
-        "(FEMME:",
-        "This session is being continued",
-    ];
-    if peer || notes.iter().any(|n| text.starts_with(n)) {
+    if peer || is_note(text) {
         return Whose::Other;
     }
     let sender = sender(text);

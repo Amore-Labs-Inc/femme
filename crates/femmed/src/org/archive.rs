@@ -192,10 +192,11 @@ fn wrote(c: &Connection, s: &Session, since: i64) -> femme_store::Result<bool> {
     Ok(found)
 }
 
-/// Whether the user wrote message `i`: a client sent it (it has the id of that), and it does not say
-/// that another chat, a teammate or FEMME is behind it.
+/// Whether the user wrote message `i`, as [`waiting`] tells it. That one takes a message for theirs
+/// when in doubt, for a push too many is fine; here a client must have sent it too (it has the id of
+/// that, which a timer's has not), and no teammate through a guest's chat.
 fn users(c: &Connection, i: &Item) -> femme_store::Result<bool> {
-    if !waiting::users(&i.preview) || crate::guest::is_theirs(&i.preview) {
+    if !waiting::may_be_users(i) || crate::guest::is_theirs(&i.preview) {
         return Ok(false);
     }
     let body = match (&i.body, i.blob_hash) {
