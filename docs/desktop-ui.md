@@ -195,8 +195,9 @@ Keep it current: when your module's public API changes, edit your section in the
   `--only-trouble` leaves out the turns that end well and those you stopped. It lasts over
   compactions and restarts until `femmed unwatch <chat>`, your `×`, or one of the two is closed;
   `femmed watch` alone lists the chat's own. What happens while the watching chat works comes as one
-  message when its turn ends. Above the message box of a chat that watches stands a chip for each:
-  `watching Tide · working` (or `idle`, `asks`, `stopped`, `out of tokens`). Its note is the tooltip,
+  message when its turn ends. Above the message box of a chat that watches stands `watching` and a
+  small chip for each: `Tide · working` (or `idle`, `asks`, `stopped`, `out of tokens`), what needs a
+  look first. Its note is the tooltip,
   a click opens the watched chat, and the `×` ends the watch: the chat is not woken for that, it
   hears of it with its next message. A `femmed wait` shows the same way while it runs, without the
   `×`; one that was killed is gone within 12 seconds. The chips stay in one row; those that do not

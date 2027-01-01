@@ -42,11 +42,6 @@ impl State {
             State::Unknown => "",
         }
     }
-
-    /// Somebody should look at it.
-    pub fn is_trouble(self) -> bool {
-        matches!(self, State::Asks | State::Stopped | State::Out)
-    }
 }
 
 /// A watched chat, as the daemon says it.
@@ -139,6 +134,5 @@ mod tests {
         };
         assert_eq!((a.state.word(), a.chat()), ("out of tokens", None));
         assert!(b.state == State::Unknown && b.wait && b.chat().is_some());
-        assert!(!b.state.is_trouble() && a.state.is_trouble());
     }
 }

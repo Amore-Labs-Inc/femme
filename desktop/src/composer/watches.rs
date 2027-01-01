@@ -1,6 +1,7 @@
 //! What the chat on show keeps an eye on (docs/org.md, "Watches"): a small chip for each watched
-//! chat, in one row over the input. The daemon says what there is and how each stands; a chip that
-//! does not fit stands behind a `+3`. With nothing watched there is no row at all.
+//! chat, in one row over the input. The daemon says what there is, how each stands and in which
+//! order (what needs a look first); a chip that does not fit stands behind a `+3`. With nothing
+//! watched there is no row at all.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -69,12 +70,6 @@ fn color(state: State) -> Rgba {
         State::Asks => warn_text(),
         State::Stopped | State::Out => bad(),
     }
-}
-
-/// Those that somebody should look at first: what does not fit is the quiet rest.
-fn in_order(mut all: Vec<Watched>) -> Vec<Watched> {
-    all.sort_by_key(|w| !w.state.is_trouble());
-    all
 }
 
 /// How many chips of these widths fit into `room`, beside a `+3` of width `more` when not all do.
@@ -206,7 +201,7 @@ impl Composer {
         let (Some(org), Some(sid)) = (&self.watches.org, self.session) else {
             return Vec::new();
         };
-        in_order(org.read(cx).watched_by(sid).to_vec())
+        org.read(cx).watched_by(sid).to_vec()
     }
 
     fn end_watch(&mut self, by: Sid, id: &str, cx: &mut Context<Self>) {
@@ -339,18 +334,6 @@ mod tests {
         assert_eq!(says(State::Unknown), "Tide");
         let long = short("The one that counts all boats of the harbour");
         assert_eq!(long, "The one that counts all…");
-    }
-
-    #[test]
-    fn what_needs_a_look_comes_first_and_the_rest_keeps_its_place() {
-        let all = [
-            watched("1", "Tide", State::Working),
-            watched("2", "Reef", State::Idle),
-            watched("3", "Foam", State::Out),
-            watched("4", "Kelp", State::Asks),
-        ];
-        let ids: Vec<String> = in_order(all.into()).into_iter().map(|w| w.id).collect();
-        assert_eq!(ids, ["3", "4", "1", "2"]);
     }
 
     #[test]
