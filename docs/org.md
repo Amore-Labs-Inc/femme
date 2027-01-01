@@ -167,6 +167,7 @@ mentioning it, unless the user asks where it knows something from.
                    "state": "none|asleep|idle|working|waiting" } ],
       "branches": ["01M..."] } ],
   "filed": { "<sid>": "femme" },
+  "archive": ["<sid>"],
   "offers": [ { "id": "01M...", "from": "<sid>", "to": "cola", "why": "the contract is theirs",
                 "at": 1798136000000 } ],
   "rounds": { "femme": [ { "...": "a round, oldest first, the last 20" } ] } }
@@ -205,7 +206,7 @@ A round:
 | `POST /api/org/fight` | `{round}` | shows each side the other's answer; each takes one shot |
 | `POST /api/org/run` | `{round, winner?}` | the winner (default: the side with more kept lines) briefs a worker; the other checks |
 | `POST /api/org/offer` | `{id, go: bool}` | go: the user's message moves to that person, and the answer's `sid` is the chat it went to; stay: the asking chat answers it |
-| `GET /api/org/small` | `?since=&wait=` | `{rev, people, filed, offers}` for the phone: people without `branches`, each seat with `since` (ms: its turn's start, or its last item) and `line` (its newest words or tool call; empty in a blind round), each offer with the person's `title`; no rounds or talks |
+| `GET /api/org/small` | `?since=&wait=` | `{rev, people, filed, archive, offers}` for the phone: people without `branches`, each seat with `since` (ms: its turn's start, or its last item) and `line` (its newest words or tool call; empty in a blind round), each offer with the person's `title`; no rounds or talks |
 | `POST /api/org/file` | `{sid, person}` | files a chat (`person: null`: nowhere) |
 | `POST /api/org/open` | `{person}` | makes sure its seats have chats; answers `{sids}` |
 
@@ -218,6 +219,31 @@ A talk, in `talks` per person: `{ "id", "seat", "text", "files", "at", "state":
 switch (`fight` or a seat's `key`).
 
 An error is `{ "error": "words for the user" }` with a 4xx status.
+
+## The archive
+
+Most open chats are workers somebody else started and the user never spoke to. The lists of the apps put
+those away under a row `Archive`; which they are is worked out in the daemon (`org/archive.rs`), so
+that every app says the same. An open chat stands on the list while one of these holds, and is in the
+archive otherwise:
+
+- the user wrote in it in the last three days. Another chat's message, the task a chat was started
+  with by another one, a teammate's message and what FEMME writes itself (a timer, a limit that is
+  over) are not the user's word. An answer given on a question's card, a `/` command and a button are none either;
+- it works, or waits for the user's answer;
+- it holds a message that the agent has not read, or the user's last one never got there;
+- it has a goal that is not met, or something running in the background;
+- something happened in it in the last six hours: a worker that is done does not vanish at once;
+- it is a manager's own, or runs in a terminal (what is typed there is not known).
+
+Nothing is closed, changed or deleted by it: a chat in the archive opens, answers and is found as
+before, and is back on the list as soon as one of these holds again. `femmed chats` shows all.
+
+The apps get it as `archive` in both answers below `filed`, under the same `rev`: open chats only, never a
+manager's. The daemon looks at a chat when its state changes or a message is saved in it, and at all
+of them once a minute, for what only time moves; `rev` goes up when the archive changed, and no
+session's row does. Without the field (an older daemon) nothing is away. When the user wrote is not
+kept anywhere, it is read from the messages, which have an index of their own.
 
 ## Commands for the agents
 

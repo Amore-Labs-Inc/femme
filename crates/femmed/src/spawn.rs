@@ -155,11 +155,22 @@ fn here(
     Ok(cwd.to_string_lossy().into_owned())
 }
 
+const NOTE: &str = "(FEMME: you were started by chat ";
+const LOCAL_NOTE: &str =
+    "(FEMME: you run on the user's laptop and were started from their server by chat ";
+
+/// Whether `text` is the task of a spawned chat, by the note under it. The laptop's daemon does not
+/// know the chat that started one there, and has nothing else to tell it by.
+pub(crate) fn is_task(text: &str) -> bool {
+    let last = text.rsplit("\n\n").next().unwrap_or_default();
+    last.starts_with(NOTE) || last.starts_with(LOCAL_NOTE)
+}
+
 /// What a spawned chat is told under its task: the chat that started it, and the commands that
 /// reach it.
 fn spawned_note(parent: &str) -> String {
     format!(
-        "(FEMME: you were started by chat {parent}. To tell it something or ask it, run \
+        "{NOTE}{parent}. To tell it something or ask it, run \
          `femmed send {parent} \"<text>\"`; it can message you, stop you or close you. \
          `femmed chats` lists the open chats.)"
     )
@@ -168,7 +179,7 @@ fn spawned_note(parent: &str) -> String {
 /// [`spawned_note`] for a chat on the laptop.
 fn local_note(parent: &str) -> String {
     format!(
-        "(FEMME: you run on the user's laptop and were started from their server by chat {parent}. \
+        "{LOCAL_NOTE}{parent}. \
          To tell it something or ask it, run `femmed send {parent} \"<text>\"`; it is the only chat of \
          the server you can write to, and it can message you, stop you or close you. End your turn \
          with your whole report too: that is what it reads when a message does not get through.)"

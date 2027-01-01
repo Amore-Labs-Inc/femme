@@ -11,8 +11,12 @@
 //! | `turns.rs` | a chat read as turns: what it was asked, what it said, how that ended |
 //! | `filing.rs` | which person a chat belongs to, and the offers to move there |
 //! | `word.rs` | an offer answered with `go` or `stay`, in an app without the card |
+//! | `archive.rs` | which chats the lists put away, and the one rule for it |
 //! | `cli.rs` | `femmed org` |
 
+pub(crate) mod archive;
+#[cfg(test)]
+mod archive_tests;
 pub(crate) mod cli;
 mod filing;
 pub(crate) mod hour;
@@ -137,6 +141,8 @@ pub(crate) struct State {
     pub left: Vec<String>,
     /// The newest messages that came with an id of the app's, and what they were answered.
     pub taken: Vec<(String, Value)>,
+    /// The chats the lists put away ([`archive`]), as they were last looked at.
+    pub archive: BTreeSet<Sid>,
 }
 
 impl State {
@@ -216,6 +222,7 @@ pub(crate) struct Org {
     outcomes: outbox::Outcomes,
     /// The chats that said where they stand since this daemon started.
     back: Mutex<BTreeSet<Sid>>,
+    pub(crate) news: std::sync::Arc<archive::News>,
 }
 
 impl Org {
@@ -243,6 +250,7 @@ impl Org {
             lanes: Default::default(),
             outcomes: Default::default(),
             back: Default::default(),
+            news: Default::default(),
         }
     }
 
@@ -530,6 +538,7 @@ async fn small(d: &Daemon, query: &str) -> Value {
             "filed": chats.iter().filter_map(|s| {
                 Some((s.id.to_string(), st.person_of(s.id, parent)?))
             }).collect::<BTreeMap<_, _>>(),
+            "archive": archive::shown(st, &chats),
             // not one that is being answered: another card would only be told so
             "offers": st.offers.iter().filter(|o| !o.taken).map(|o| json!({
                 "id": o.id, "from": o.from.to_string(), "to": o.to, "title": title(&o.to),
@@ -645,6 +654,7 @@ pub(crate) fn view(d: &Daemon) -> Value {
             .collect();
         json!({
             "v": 1, "rev": st.rev, "people": people, "filed": filed, "talks": talks,
+            "archive": archive::shown(st, &chats),
             "offers": st.offers.iter().filter(|o| !o.taken).map(|o| json!({
                 "id": o.id, "from": o.from.to_string(), "to": o.to, "why": o.why, "at": o.at,
             })).collect::<Vec<_>>(),
@@ -764,6 +774,7 @@ pub(crate) fn furnish(d: &Daemon) {
 /// none is taken in. The second look is
 /// for chats that take a while to come back.
 pub(crate) fn started(d: &Daemon) {
+    archive::keep(d);
     outbox::resume(d);
     let me = d.me.clone();
     tokio::spawn(async move {
