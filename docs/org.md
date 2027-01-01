@@ -271,6 +271,9 @@ while the daemon was away is told after it.
   reached. … Resets in 50h15m5s.` as a message of its own behind it. Such a turn counts as out of
   tokens, with the time it names; the same words quoted in an answer, or in a turn on another engine,
   do not. Code: `agy_quota` in `crates/femmed/src/org/watch/event.rs`.
+- A turn that ended because one answer reached the most its model may write at once is trouble too: the
+  chat shows as stopped, and the line names the `femmed send … "go on"` that continues it. Not when it
+  went on by itself. pi, Claude and the agents over ACP (Antigravity, opencode) say so; Codex does not.
 - A chat that was told to be out of tokens and works again is told once: the one that watches may have
   taken over. A try that fails at the same limit within 20 seconds does not count, and is not told
   either: out of tokens is news once, and again only after the chat has worked in between. The chip

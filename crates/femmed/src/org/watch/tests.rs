@@ -469,6 +469,34 @@ async fn a_quota_counts_by_the_engine_of_the_turn() {
     }
 }
 
+/// Mostly in the middle of a thought, and after it said something: that is no answer.
+#[tokio::test]
+async fn an_answer_that_got_too_long_is_trouble() {
+    for agent in [Agent::Pi, Agent::Claude] {
+        let t = Two::new(agent);
+        t.watch(true);
+        t.works().await;
+        t.tide.says("I count them.");
+        t.tide.ends(json!("MaxTokens"));
+        let got = t.desk.nth(1).await.text;
+        let handle = t.p.d.session(t.tide.sid).unwrap().handle;
+        let what = format!(
+            "was cut off in the middle, its answer got too long; `femmed send {handle} \"go on\"` \
+             continues it"
+        );
+        assert!(got.contains(&what), "{got}");
+        assert_eq!(t.shown()[0]["state"], "stopped");
+        t.desk.answers("I tell it to go on.");
+        // one that goes on by itself was not cut off
+        t.works().await;
+        t.tide.ends(json!("MaxTokens"));
+        t.works().await;
+        t.tide.answers("There are 4 boats.");
+        quiet(&t.desk, 1).await;
+        assert_eq!(t.shown()[0]["state"], "idle");
+    }
+}
+
 /// The line that says until when it waits stands until a try succeeds.
 #[tokio::test]
 async fn a_long_try_that_ends_at_the_same_limit_is_told() {

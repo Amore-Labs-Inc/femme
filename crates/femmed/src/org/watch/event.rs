@@ -162,6 +162,7 @@ fn rests(
     let state = match &how {
         End::Error(e) if is_limit(e) => OUT,
         End::Error(_) | End::Stopped => STOPPED,
+        End::Well if cut_off(d, &end) => STOPPED,
         End::Well => IDLE,
     };
     // a turn in which the chat only was set or compacted is none, and the one before it is the last
@@ -202,6 +203,12 @@ fn how_of(d: &Daemon, s: &Session, end: &Item) -> End {
         Some(why) => End::Error(why),
         None => how,
     }
+}
+
+/// Whether the turn ended because one answer reached the most its model may write at once: pi, Claude
+/// and the agents over ACP say so, Codex has no word for it.
+fn cut_off(d: &Daemon, end: &Item) -> bool {
+    body(d, end)["stop"] == "MaxTokens"
 }
 
 /// What agy says of a quota that is used up, when `text` is that message: agy writes each error of its
@@ -308,6 +315,14 @@ fn told(d: &Daemon, s: &Session, end: &Item, how: End, t: &Turn) -> Option<Event
             }
             None => new(false, "was stopped in its turn".to_owned()),
         },
+        End::Well if cut_off(d, end) => new(
+            true,
+            format!(
+                "was cut off in the middle, its answer got too long; `femmed send {} \"go on\"` \
+                 continues it",
+                s.handle
+            ),
+        ),
         End::Well if t.spoke => {
             let more = match s.bg_tasks.is_empty() {
                 true => "",
