@@ -82,6 +82,46 @@ Future<void> _fonts() async {
   }
 }
 
+/// Brings the archive into sight as [how] says it.
+Future<void> _archive(WidgetTester t, String how) async {
+  // a press fades out, a list comes to rest
+  Future<void> rest() async {
+    for (var i = 0; i < 4; i++) {
+      await t.pump(const Duration(milliseconds: 300));
+    }
+  }
+
+  final field = find.byType(CupertinoSearchTextField);
+  if (how == 'found') {
+    await t.enterText(field, 'pri');
+    FocusManager.instance.primaryFocus?.unfocus();
+    return rest();
+  }
+  // held itself: the field and the list around it are built anew while it scrolls
+  final at = t
+      .stateList<ScrollableState>(
+        find.ancestor(of: field, matching: find.byType(Scrollable)),
+      )
+      .last
+      .position;
+  Future<void> foot() async {
+    at.jumpTo(at.maxScrollExtent);
+    await rest();
+    at.jumpTo(at.maxScrollExtent);
+    await rest();
+  }
+
+  await foot();
+  if (how == 'shut') return;
+  await t.tap(find.byKey(const ValueKey('archive')));
+  await rest();
+  await foot();
+  if (how == 'names') return;
+  await t.tap(find.byKey(const ValueKey('archive/femme')));
+  await rest();
+  await foot();
+}
+
 void main() {
   final skip = _dir == null;
   const ratio = 3.0;
@@ -246,6 +286,28 @@ void main() {
     await t.pump(const Duration(milliseconds: 500));
     await save(t, '5-menu');
   });
+
+  // the chats the box put away, in both lists: shut, the managers' names, one of them open, and
+  // found by a search
+  for (final how in const ['shut', 'names', 'open', 'found']) {
+    testWidgets('5a the menu, archive $how', skip: skip, (t) async {
+      await show(t, made(managers: 4, others: 2, archived: 18));
+      await t.tap(find.byKey(const ValueKey('home-menu')));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 500));
+      await _archive(t, how);
+      await save(t, '5a-menu-archive-$how');
+    });
+    testWidgets('9a the place Chats, archive $how', skip: skip, (t) async {
+      await show(t, made(managers: 4, quiet: true, archived: 18));
+      await t.tap(find.byKey(const ValueKey('place-Chats')));
+      for (var i = 0; i < 4; i++) {
+        await t.pump(const Duration(milliseconds: 300));
+      }
+      await _archive(t, how);
+      await save(t, '9a-chats-archive-$how');
+    });
+  }
 
   testWidgets('6 a chat with a long answer', skip: skip, (t) async {
     await show(t, made(quiet: true, talk: true));
