@@ -24,6 +24,7 @@ import 'attachments.dart';
 import 'look.dart';
 import 'media.dart';
 import 'slash.dart';
+import 'watches.dart';
 import '../desk.dart';
 import '../photos/host.dart';
 
@@ -494,7 +495,7 @@ class _ComposerState extends State<Composer> {
     return who == null ? 'Message' : 'Ask ${who.title}';
   }
 
-  Widget _suggestions(BuildContext context) {
+  Widget? _suggestions(BuildContext context) {
     final text = _text.text;
     final step = modelStep(text);
     final List<(String, String?, VoidCallback)> rows = switch (step) {
@@ -517,7 +518,7 @@ class _ComposerState extends State<Composer> {
           ('/$n', null, () => n == 'model' ? _modelSheet() : _setText('/$n ')),
       ],
     };
-    if (rows.isEmpty) return const SizedBox.shrink();
+    if (rows.isEmpty) return null;
     return Container(
       constraints: const BoxConstraints(maxHeight: 280),
       margin: const EdgeInsets.fromLTRB(12, 0, 12, 6),
@@ -627,10 +628,12 @@ class _ComposerState extends State<Composer> {
               onPressed: canSend ? () => _send() : null,
             ),
     );
+    final suggestions = _suggestions(context);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        _suggestions(context),
+        // the list of commands takes the room of the watches while it is up
+        suggestions ?? WatchRow(sid: widget.sid),
         FileChips(_files),
         // The same round box as on the home: + at the left, the one thing to do at the right.
         // With the focus it grows: the words on top, under them + and the chip that says which

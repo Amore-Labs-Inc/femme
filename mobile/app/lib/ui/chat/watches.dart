@@ -1,0 +1,225 @@
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/services.dart';
+
+import '../../state/box.dart';
+import '../../state/org.dart';
+import '../desk.dart';
+import '../femme.dart';
+import '../widgets.dart';
+import 'look.dart';
+
+/// The chats this one keeps an eye on, over its message box: one row of chips that scrolls
+/// sideways. None: nothing, and no room taken.
+class WatchRow extends StatefulWidget {
+  const WatchRow({super.key, required this.sid});
+  final String sid;
+
+  @override
+  State<WatchRow> createState() => _WatchRowState();
+}
+
+class _WatchRowState extends State<WatchRow> {
+  OrgWatch? _org;
+
+  /// Ended here; the box's next answer has them no more.
+  final _ended = <String>{};
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _org = Femme.of(context).org
+      ?..watch(this, TickerMode.valuesOf(context).enabled);
+  }
+
+  @override
+  void dispose() {
+    _org?.watch(this, false);
+    super.dispose();
+  }
+
+  Future<void> _end(ChatWatch w) async {
+    final link = Femme.of(context).link;
+    HapticFeedback.selectionClick();
+    setState(() => _ended.add(w.id));
+    try {
+      await boardCall(link.req, 'POST', '/api/org/unwatch', body: {'id': w.id});
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _ended.remove(w.id));
+      await showProblem(context, 'Still watching ${w.name}', e);
+    }
+  }
+
+  Future<void> _why(ChatWatch w) {
+    HapticFeedback.mediumImpact();
+    return showCupertinoDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => AskDialog(
+        title: Text(_said(w)),
+        content: Text(w.note.isEmpty ? 'No reason was given.' : w.note),
+        actions: [
+          AskAction(
+            isDefaultAction: true,
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final all = Femme.of(context).org?.org?.watches[widget.sid] ?? const [];
+    _ended.retainAll({for (final w in all) w.id});
+    final shown = [
+      for (final w in all)
+        if (!_ended.contains(w.id)) w,
+    ];
+    if (shown.isEmpty) return const SizedBox(width: double.infinity);
+    return SizedBox(
+      width: double.infinity,
+      child: SingleChildScrollView(
+        key: const ValueKey('watch-row'),
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Row(
+          spacing: 8,
+          children: [
+            for (final w in shown)
+              _Chip(
+                w,
+                key: ValueKey('watch-${w.id}'),
+                onOpen: () {
+                  HapticFeedback.selectionClick();
+                  pushChat(context, w.chat);
+                },
+                onHold: () => _why(w),
+                onEnd: w.isWait ? null : () => _end(w),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+String _said(ChatWatch w) =>
+    ['watching ${w.name}', if (w.state case final s?) s.word].join(' · ');
+
+class _Chip extends StatelessWidget {
+  const _Chip(
+    this.w, {
+    super.key,
+    required this.onOpen,
+    required this.onHold,
+    required this.onEnd,
+  });
+  final ChatWatch w;
+  final VoidCallback onOpen;
+  final VoidCallback onHold;
+
+  /// Null: it ends by itself.
+  final VoidCallback? onEnd;
+
+  @override
+  Widget build(BuildContext context) {
+    final quiet = TextStyle(fontSize: 14, color: muted(context));
+    final strong = quiet.copyWith(color: ink(context));
+    final state = w.state;
+    // what wants the owner's eye stands out; the word says it, not a colour
+    final isLoud = switch (state) {
+      WatchState.asks || WatchState.stopped || WatchState.out => true,
+      _ => false,
+    };
+    return Stack(
+      children: [
+        // the chip that is seen is lower than what can be tapped
+        Positioned.fill(
+          top: 5,
+          bottom: 5,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: paper(context),
+              borderRadius: BorderRadius.circular(17),
+            ),
+          ),
+        ),
+        ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 44),
+          child: IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Semantics(
+                  button: true,
+                  label: _said(w),
+                  hint: 'Opens that chat. Hold for why.',
+                  excludeSemantics: true,
+                  onTap: onOpen,
+                  onLongPress: onHold,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onOpen,
+                    onLongPress: onHold,
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        14,
+                        9,
+                        onEnd == null ? 14 : 0,
+                        9,
+                      ),
+                      child: Row(
+                        children: [
+                          Text('watching ', style: quiet),
+                          ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: MediaQuery.textScalerOf(context)
+                                  .scale(150),
+                            ),
+                            child: Text(
+                              w.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: strong,
+                            ),
+                          ),
+                          if (state != null) ...[
+                            Text(' · ', style: quiet),
+                            Text(
+                              state.word,
+                              style: isLoud
+                                  ? strong.copyWith(fontWeight: FontWeight.w600)
+                                  : quiet,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                if (onEnd case final onEnd?) ...[
+                  // between the two nothing happens, so that the one is not hit for the other
+                  const SizedBox(width: 6),
+                  CupertinoButton(
+                    key: ValueKey('unwatch-${w.id}'),
+                    padding: EdgeInsets.zero,
+                    minimumSize: const Size(44, 44),
+                    onPressed: onEnd,
+                    child: Icon(
+                      CupertinoIcons.xmark,
+                      size: 13,
+                      color: muted(context),
+                      semanticLabel: 'stop watching ${w.name}',
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}

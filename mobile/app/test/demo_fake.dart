@@ -233,6 +233,7 @@ typedef Made = ({Store store, OrgWatch org, QuietLink link});
 /// gives its answers a description each (as an agent's own question has them), [others]
 /// adds chats that are nobody's, [quiet] makes every manager idle with nothing waiting, and
 /// [talk] puts a long answer with a table into the first manager's chat ([say] in its place).
+/// [watches] is what the first manager's chat keeps an eye on, at most five.
 /// [archived] adds chats the box has put away: of three managers and of nobody.
 Made made({
   int managers = 7,
@@ -242,6 +243,7 @@ Made made({
   bool meant = false,
   int others = 0,
   int archived = 0,
+  int watches = 0,
   bool quiet = false,
   bool talk = false,
   String say = answer,
@@ -511,6 +513,36 @@ Made made({
         'people': people,
         'filed': filed,
         'archive': away,
+        if (watches > 0)
+          'watch': {
+            chatId(1): [
+              for (final (i, (name, state, note, wait)) in const [
+                (
+                  'FEMME · Astra',
+                  'working',
+                  'Take over when it runs out of tokens on every account.',
+                  false,
+                ),
+                ('Poster quotes', 'idle', '', true),
+                (
+                  'Release notes',
+                  'asks',
+                  'Say so when it needs a word.',
+                  false,
+                ),
+                ('Lamp test', 'out', 'The long run of tonight.', false),
+                ('k3x9ab', 'stopped', '', false),
+              ].take(watches).indexed)
+                {
+                  'id': 'w$i',
+                  'chat': chatId(i + 2),
+                  'name': name,
+                  'state': state,
+                  'note': note,
+                  if (wait) 'wait': true,
+                },
+            ],
+          },
         'offers': [],
       }),
     );
