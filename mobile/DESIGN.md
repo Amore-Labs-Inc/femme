@@ -155,7 +155,9 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   timer) is no bubble but one quiet row, like "conversation compacted · summary": the box's short
   words and when it happened ("Print shop ended its turn, 1:08 PM"), from an older box "FEMME · " and
   the first words. A tap shows all of it. FEMME's note under a message is the same row, and the
-  message above it stays as it is. None of it is offered among the user's earlier prompts.
+  message above it stays as it is. None of it is offered among the user's earlier prompts. Holding
+  a row copies the whole text; one the agent did not get keeps "didn't get this · resend". A text the
+  user pasted that only begins so stays their bubble (the box marks it "pasted").
 - A tap on the empty part, or a drag, puts the keyboard away. Pull to refresh.
 
 ### 2. Chat (a session)

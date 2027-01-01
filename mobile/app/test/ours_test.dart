@@ -5,6 +5,7 @@ import 'package:femme_mobile/ui/chat/composer.dart';
 import 'package:femme_mobile/ui/chat/ours.dart';
 import 'package:femme_mobile/ui/femme.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -114,6 +115,54 @@ void main() {
       find.textContaining('shows what was said there', findRichText: true),
       findsWidgets,
     );
+  });
+
+  testWidgets('pasted by the user: their bubble, and among their prompts', (
+    t,
+  ) async {
+    final m = made(quiet: true);
+    tell(m, [
+      ('UserMessage', 8, {'text': watch, 'pasted': true}),
+    ]);
+    await show(t, m);
+    expect(find.byKey(const ValueKey('user-bubble')), findsOneWidget);
+    expect(find.textContaining('▸'), findsNothing);
+    expect(promptHistory(m.store.items(chatId(1))).first, watch);
+  });
+
+  testWidgets('one the agent did not get can be given again', (t) async {
+    final m = made(quiet: true);
+    tell(m, [
+      ('UserMessage', 8, {'text': watch, 'short': 'Print shop ended its turn'}),
+    ], status: 'Failed');
+    await show(t, m);
+    expect(find.textContaining('▸ Print shop ended its turn'), findsOneWidget);
+    await t.tap(find.textContaining("didn't get this · resend"));
+    await t.pump();
+    expect('${m.link.sent.last}', contains('o901'));
+  });
+
+  testWidgets('holding a row copies the whole text', (t) async {
+    final m = made(quiet: true);
+    tell(m, [
+      ('UserMessage', 8, {'text': watch, 'short': 'Print shop ended its turn'}),
+    ]);
+    String? copied;
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String;
+        }
+        return null;
+      },
+    );
+    await show(t, m);
+    await t.longPress(find.textContaining('▸ Print shop ended its turn'));
+    await t.pump(const Duration(milliseconds: 500));
+    await t.tap(find.text('Copy text'));
+    await t.pump(const Duration(milliseconds: 500));
+    expect(copied, watch);
   });
 
   testWidgets('the message over a note stays the user\'s', (t) async {

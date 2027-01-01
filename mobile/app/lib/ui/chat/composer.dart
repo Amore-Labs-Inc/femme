@@ -38,8 +38,7 @@ List<String> promptHistory(List<Item> items, {int max = 20}) {
     final t = splitNote(splitAttached(i.text).text).said.trim();
     if (t.isEmpty ||
         t.startsWith(compactionPrefix) ||
-        isFemmes(t) ||
-        fromChat(i.text) != null ||
+        ((isFemmes(t) || fromChat(i.text) != null) && !isPasted(i.bodyJson)) ||
         out.contains(t)) {
       continue;
     }

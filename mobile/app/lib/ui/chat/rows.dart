@@ -30,8 +30,7 @@ Widget entryRow(Entry e, List<Item> all) => switch (e) {
   ItemEntry(:final item) => BlobRetry(
     item,
     child: switch (item.kind) {
-      ItemKind.userMessage when isFemmes(item.text) => FemmeRow(item),
-      ItemKind.userMessage => UserBubble(item),
+      ItemKind.userMessage => MessageRow(item),
       ItemKind.peerMessage => PeerCard(item),
       ItemKind.assistantMessage => AssistantRow(item),
       ItemKind.thinking => ThinkingRow(item, ms: e.ms),
@@ -58,6 +57,15 @@ String agentName(Agent a) => switch (a) {
   Agent.opencode => 'opencode',
   Agent.qwen => 'Qwen Code',
 };
+
+/// Gives the agent a message again that it did not get.
+Future<void> resendItem(BuildContext context, Item item) async {
+  final err = await ChatScope.of(context)
+      .run(Req.resend(item.sid, item.itemId));
+  if (err != null && context.mounted) toast(context, 'resend: $err');
+}
+
+String notGot(Agent agent) => "${agentName(agent)} didn't get this · resend";
 
 /// Long-press menu of a message: copy, and resend for one of ours.
 Future<void> messageMenu(
@@ -192,8 +200,7 @@ class UserBubble extends StatelessWidget {
       if (op != null) {
         f.store.retry(op).ignore();
       } else {
-        final err = await c.run(Req.resend(item.sid, item.itemId));
-        if (err != null && context.mounted) toast(context, 'resend: $err');
+        await resendItem(context, item);
       }
     }
 
@@ -204,10 +211,7 @@ class UserBubble extends StatelessWidget {
         OutboxState.failed => ('failed · retry', true),
       },
       ItemStatus.pending => ('queued', false),
-      ItemStatus.failed => (
-        "${agentName(agent)} didn't get this · resend",
-        true,
-      ),
+      ItemStatus.failed => (notGot(agent), true),
       ItemStatus.completed when item.readAt != null => (
         'read ${clock(DateTime.fromMillisecondsSinceEpoch(item.readAt!), h24: isH24(context))}',
         false,
@@ -375,6 +379,7 @@ class FoldLine extends StatelessWidget {
     required this.child,
     this.red = false,
     this.isOneLine = false,
+    this.onLongPress,
   });
   final String id;
   final String label;
@@ -383,6 +388,7 @@ class FoldLine extends StatelessWidget {
 
   /// Closed, a long [label] is cut at the end of the line.
   final bool isOneLine;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -394,6 +400,7 @@ class FoldLine extends StatelessWidget {
         GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: () => c.toggle(id),
+          onLongPress: onLongPress,
           child: Container(
             constraints: const BoxConstraints(minHeight: 36),
             padding: const EdgeInsets.symmetric(horizontal: _side, vertical: 8),

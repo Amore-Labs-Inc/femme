@@ -554,7 +554,11 @@ Made made({
 }
 
 /// Puts [rows] at the end of the first manager's chat: kind, minute after 1 PM today, body.
-void tell(Made m, List<(String, int, Map<String, Object?>)> rows) {
+void tell(
+  Made m,
+  List<(String, int, Map<String, Object?>)> rows, {
+  String status = 'Completed',
+}) {
   final now = DateTime.now();
   final at = DateTime(now.year, now.month, now.day, 13).millisecondsSinceEpoch;
   final sid = chatId(1);
@@ -577,6 +581,7 @@ void tell(Made m, List<(String, int, Map<String, Object?>)> rows) {
                   kind: kind,
                   body: jsonEncode(body),
                 ),
+                'status': status,
                 'preview': body['text'] ?? '',
                 'ts': at + min * 60000 + seq,
               },
