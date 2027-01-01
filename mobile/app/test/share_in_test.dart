@@ -74,10 +74,15 @@ void main() {
     final managers = got.where((t) => t['kind'] == 'manager').toList();
     expect(managers.first['name'], 'Desk');
     expect(got.take(managers.length), managers);
-    expect(got.length, managers.length + 5);
+    expect(got.where((t) => t['more'] != true).length, managers.length + 5);
     expect(got.map((t) => t['sid']).toSet(), hasLength(got.length));
     for (final t in got) {
-      expect(t.keys, ['sid', 'name', 'kind'], reason: 'no words, no key');
+      expect(t.keys, [
+        'sid',
+        'name',
+        'kind',
+        if (t['more'] == true) 'more',
+      ], reason: 'no words, no key');
     }
     m.org.dispose();
     m.store.dispose();
@@ -287,7 +292,7 @@ void main() {
     final prefs = await Prefs.load();
     // the files are read for real, the clock is the test's
     Future<void> read() async {
-      for (var i = 0; i < 12; i++) {
+      for (var i = 0; i < 40; i++) {
         await t.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 5)),
         );

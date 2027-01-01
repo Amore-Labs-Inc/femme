@@ -233,6 +233,7 @@ typedef Made = ({Store store, OrgWatch org, QuietLink link});
 /// gives its answers a description each (as an agent's own question has them), [others]
 /// adds chats that are nobody's, [quiet] makes every manager idle with nothing waiting, and
 /// [talk] puts a long answer with a table into the first manager's chat ([say] in its place).
+/// [archived] adds chats the box has put away: of three managers and of nobody.
 Made made({
   int managers = 7,
   int questions = 1,
@@ -240,6 +241,7 @@ Made made({
   bool long = false,
   bool meant = false,
   int others = 0,
+  int archived = 0,
   bool quiet = false,
   bool talk = false,
   String say = answer,
@@ -250,6 +252,7 @@ Made made({
   final rows = <Object>[];
   final people = <Object>[];
   final filed = <String, String>{};
+  final away = <String>[];
   final items = <String, List<Object>>{};
   var n = 0;
 
@@ -417,6 +420,32 @@ Made made({
     });
   }
 
+  for (var a = 0; a < archived; a++) {
+    final (title, owner) = const [
+      ('Tent hire prices', 'desk'),
+      ('Opening hours of the hall', 'desk'),
+      ('Icon sizes', 'femme'),
+      ('Who has the key', null),
+      ('Lamp test', 'inference'),
+      ('Parking for the vans', 'desk'),
+      ('Old price list', null),
+      ('Chairs, how many', 'desk'),
+      ('Colours of the flyer', 'femme'),
+      ('Bus times', 'desk'),
+      ('Soup for forty', null),
+      ('Microphone hum', 'inference'),
+      ('Names for the choir', 'desk'),
+      ('Login page words', 'femme'),
+      ('Rain plan', 'desk'),
+      ('Bread order', null),
+      ('Crash on start', 'femme'),
+      ('Thank-you letters', 'desk'),
+    ][a % 18];
+    rows.add({'Session': _chat(++n, title)});
+    away.add(chatId(n));
+    if (owner != null) filed[chatId(n)] = owner;
+  }
+
   if (talk) {
     final sid = chatId(1);
     Map<String, dynamic> item(String id, int seq, String kind, Object body) => {
@@ -477,7 +506,13 @@ Made made({
   final link = QuietLink(online: online);
   final org = OrgWatch(link)
     ..org = parseOrg(
-      jsonEncode({'rev': 3, 'people': people, 'filed': filed, 'offers': []}),
+      jsonEncode({
+        'rev': 3,
+        'people': people,
+        'filed': filed,
+        'archive': away,
+        'offers': [],
+      }),
     );
   return (store: store, org: org, link: link);
 }
