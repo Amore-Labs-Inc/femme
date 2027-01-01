@@ -309,6 +309,72 @@ void main() {
     });
   }
 
+  testWidgets('6o what the user did not write', skip: skip, (t) async {
+    final m = made(quiet: true);
+    final now = DateTime.now();
+    final at = DateTime(now.year, now.month, now.day, 13);
+    const wrote =
+        '[from FEMME chat k3x9ab "Print shop"; answer with: '
+        'femmed send k3x9ab "<text>"]\n'
+        '400 posters on thick paper cost 180 euros, 500 cost 205. They can '
+        'print tonight if we say yes before five. The colours of the second '
+        'draft came out too dark, so I had them make a new proof; it lies on '
+        'the table at the entrance. One question is left: matt or glossy?';
+    const ours_ =
+        '(FEMME: from your watch: at 13:08 UTC Print shop (k3x9ab) ended its '
+        'turn (you watch it for: The price of the posters.). `femmed read '
+        'k3x9ab` shows what was said there.)';
+    tell(m, [
+      (
+        'UserMessage',
+        2,
+        {
+          'text': 'Are the posters for the fair ready?',
+          'read_at': at.millisecondsSinceEpoch + 2 * 60000,
+        },
+      ),
+      (
+        'AssistantMessage',
+        2,
+        {
+          'text':
+              'Almost. I asked Print shop for the last price and keep an eye '
+              'on it.',
+        },
+      ),
+      ('TurnEnd', 2, {'stop': 'EndTurn', 'duration_ms': 8000}),
+      ('UserMessage', 8, {'text': ours_, 'short': 'Print shop ended its turn'}),
+      ('UserMessage', 9, {'text': wrote}),
+      (
+        'AssistantMessage',
+        9,
+        {
+          'text':
+              'Then 500, it is only 25 euros more. Matt reads better under '
+              'the lamps. Shall I order?',
+        },
+      ),
+      ('TurnEnd', 9, {'stop': 'EndTurn', 'duration_ms': 8000}),
+      (
+        'UserMessage',
+        15,
+        {
+          'text': 'Yes, order them.',
+          'read_at': at.millisecondsSinceEpoch + 15 * 60000,
+        },
+      ),
+    ]);
+    await show(t, m);
+    await t.tap(find.byKey(const ValueKey('home-menu')));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    await t.tap(find.byKey(const ValueKey('menu-desk')));
+    for (var i = 0; i < 4; i++) {
+      await t.pump(const Duration(milliseconds: 300));
+    }
+    await save(t, '6o-not-the-users');
+  });
+
   testWidgets('6 a chat with a long answer', skip: skip, (t) async {
     await show(t, made(quiet: true, talk: true));
     await t.tap(find.byKey(const ValueKey('home-menu')));
