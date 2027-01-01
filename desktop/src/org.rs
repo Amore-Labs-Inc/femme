@@ -19,6 +19,7 @@ pub mod source;
 mod turned;
 pub(crate) mod unsure;
 pub mod view;
+pub mod watched;
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -58,6 +59,8 @@ pub struct Org {
     unsure: unsure::Unsure,
     /// The chats the daemon of this machine puts away ([`away`]).
     away_here: HashSet<String>,
+    /// What the chats of this machine keep an eye on.
+    watch_here: watched::Watches,
     _poll: Task<()>,
     _here: Task<()>,
 }
@@ -93,6 +96,7 @@ impl Org {
             turned: Default::default(),
             unsure: Default::default(),
             away_here: Default::default(),
+            watch_here: Default::default(),
             _poll: poll,
             _here: here,
         };

@@ -15,6 +15,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use femme_proto::rpc::{Req, Resp};
+use femme_proto::Sid;
 use gpui::{Context, Entity, Task};
 use serde_json::Value;
 
@@ -118,6 +119,26 @@ impl Source {
                 Task::ready(fake.borrow_mut().post(what, &body, Instant::now()))
             }
         }
+    }
+
+    /// The same for something of chat `sid`, whose daemon may be the one of this machine.
+    pub fn post_for<T: 'static>(
+        &self,
+        sid: Sid,
+        what: &str,
+        body: Value,
+        cx: &mut Context<T>,
+    ) -> Task<Result<Value, String>> {
+        let Self::Daemon(net) = self else {
+            return self.post(what, body, cx);
+        };
+        let req = Req::BoardApi {
+            method: "POST".into(),
+            path: format!("/api/org/{what}"),
+            body: body.to_string(),
+        };
+        let sent = net.update(cx, |n, cx| n.try_run_on(n.model.box_of(sid), req, cx));
+        cx.spawn(async move |_, _| said(sent.await))
     }
 }
 

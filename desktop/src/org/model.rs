@@ -11,6 +11,7 @@ use femme_proto::Sid;
 use gpui::Rgba;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use super::watched::Watches;
 use crate::theme::{muted, rgb8};
 
 /// What a seat's chat is doing.
@@ -486,6 +487,8 @@ pub struct Org {
     pub talks: HashMap<String, Vec<Talk>>,
     /// The chats the lists put away, by their ids.
     pub archive: HashSet<String>,
+    /// What each chat keeps an eye on.
+    pub watch: Watches,
 }
 
 /// Where a chat stands in the org.

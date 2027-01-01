@@ -12,15 +12,17 @@ use gpui::{Context, Task};
 use serde::Deserialize;
 
 use super::source::{Source, WAIT};
+use super::watched::Watches;
 use super::{Org, LOOK_AGAIN, PAUSE, RETRY};
 use crate::net::BoxId;
 
-/// What the archive needs of `GET /api/org/small`.
+/// What the archive and the watches ([`super::watched`]) need of `GET /api/org/small`.
 #[derive(Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 struct Small {
     rev: u64,
     archive: HashSet<String>,
+    watch: Watches,
 }
 
 /// What an answer came to, and how long to wait before the next question.
@@ -69,6 +71,10 @@ impl Org {
                 since = small.as_ref().map(|s| s.rev);
                 let taken = this.update(cx, |t, cx| {
                     let Some(small) = small else { return };
+                    if t.watch_here != small.watch {
+                        t.watch_here = small.watch;
+                        cx.notify();
+                    }
                     if t.away_here != small.archive {
                         t.away_here = small.archive;
                         t.keep_list();
