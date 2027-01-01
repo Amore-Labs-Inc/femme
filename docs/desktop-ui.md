@@ -1040,6 +1040,13 @@ sends nothing anywhere.
   any head, so every head breaks out over its top edge. Working: the head moves between two frames.
   Waiting for the user: a yellow `!`. Asleep: greyed, with a `z`, and in full colour again under the
   cursor. A seat with no chat yet is in full colour. A look with no file is a robot in the seat's colour.
+- **The archive** (`sidebar/archive.rs`, docs/org.md "The archive"): the last row of a group in the
+  sidebar, `Archive` and how many chats it holds: the ones the user has not written in for three days
+  and where nothing is going on. A click opens it and closes it; it is closed at first, and this
+  machine remembers which are open (`~/.local/state/femme/archive-open`). A group without any has no such row. Folders
+  in which every chat is away have no heading: their chats are together in one `Archive` at the end of
+  the list. A chat on screen stays where it is in the list until it is left. The strip of dots leaves
+  the archive out.
 - **The select screen** (`org/view/scene.rs`, `org/scene/`): `ctrl-shift-o`, the small tree in the
   sidebar's title bar (on top of the strip when it is folded), or a click on the head in the corner.
   A pixel picture of a house (a bento house at lunch, a coffee house the rest of the day, a Christmas

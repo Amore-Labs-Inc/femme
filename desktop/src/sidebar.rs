@@ -56,6 +56,7 @@ pub const STRIP: f32 = 28.;
 // The strip must be narrower than the list, or collapsing would widen the sidebar.
 const _: () = assert!(STRIP < WIDTH);
 /// Height of a row of the expanded list.
+mod archive;
 mod carry;
 mod ctx;
 mod new;
@@ -207,6 +208,8 @@ struct Group {
     name: String,
     dir: String,
     rows: Vec<Row>,
+    /// Those of its sessions that are in the archive ([`archive::apart`]).
+    away: Vec<Row>,
     /// The group is a person's of the org chart, not a folder.
     person: Option<crate::org::model::Person>,
 }
@@ -235,6 +238,7 @@ fn groups(rows: &[Row]) -> Vec<Group> {
                 name: project_name(&dir),
                 dir,
                 rows: vec![r.clone()],
+                away: Vec::new(),
                 person: None,
             }),
         }
@@ -371,6 +375,8 @@ struct Shown {
     local_up: bool,
     /// Whose each chat is, when the daemon has an org chart.
     filing: Option<org::Filing>,
+    /// The chats among them that a daemon puts away.
+    archive: HashSet<Sid>,
 }
 
 impl Shown {
@@ -380,12 +386,20 @@ impl Shown {
             link: model.link.clone(),
             local_up: matches!(model.local_link, Some(Link::Up(_))),
             filing: None,
+            archive: HashSet::new(),
         }
     }
 
     /// The same with each chat's person, when the daemon has an org chart.
     fn filed(mut self, org: Option<&crate::org::model::Org>) -> Self {
         self.filing = org.map(|o| org::Filing::of(o, &self.rows));
+        self
+    }
+
+    /// The same with the chats that are `away` in the archive.
+    fn archived(mut self, away: impl Fn(Sid) -> bool) -> Self {
+        let sids = self.rows.iter().map(|r| r.sid);
+        self.archive = sids.filter(|s| away(*s)).collect();
         self
     }
 
@@ -504,6 +518,8 @@ pub struct Sidebar {
     _org: Option<Subscription>,
     /// What the org shows over the selected session.
     on_show: OnShow,
+    /// Which chats stand in the archive, and which archives are open (`sidebar/archive.rs`).
+    away: archive::Away,
     /// Redraws on focus in and out, so the cursor shows only while the keyboard is here.
     _focus: Vec<Subscription>,
 }
@@ -542,6 +558,7 @@ impl Sidebar {
             org: None,
             _org: None,
             on_show: OnShow::default(),
+            away: archive::Away::load(),
             menu: None,
             new_menu: None,
             _keys: keys,
@@ -557,6 +574,7 @@ impl Sidebar {
         }
         self.selected = sid;
         self.cursor = sid;
+        self.away.settle(sid, &self.shown.archive);
         self.reveal(sid);
         cx.notify();
     }
@@ -601,12 +619,13 @@ impl Sidebar {
 
     /// Redraws when what the list shows changed.
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let org = self.org.as_ref().and_then(|o| o.read(cx).data());
+        let org = self.org.as_ref().map(|o| o.read(cx));
         let shown = match &self.net {
             Some(net) => Shown::of(&net.read(cx).model),
             None => Shown::default(),
         }
-        .filed(org);
+        .filed(org.and_then(|o| o.data()))
+        .archived(|sid| org.is_some_and(|o| o.is_away(sid)));
         if shown != self.shown {
             // A session made current before its row arrived (a `+` answer beats the row) is
             // scrolled to once the row is here.
@@ -614,6 +633,7 @@ impl Sidebar {
                 .selected
                 .is_some_and(|s| self.shown.rows.iter().any(|r| r.sid == s));
             self.shown = shown;
+            self.away.settle(self.selected, &self.shown.archive);
             if !was_row {
                 self.reveal(self.selected);
             }
@@ -630,21 +650,27 @@ impl Sidebar {
     }
 
     /// Where `sid` is among the children of the scroller: the strip has one dot per session, the
-    /// list a header per project before its rows (none for a folded one's).
+    /// list a header per project before its rows (none for a folded one's) and its archive after them.
     fn place(&self, sid: Sid) -> Option<usize> {
         if self.collapsed {
-            return self.shown.rows.iter().position(|r| r.sid == sid);
+            return self.dots().position(|r| r.sid == sid);
         }
         let mut ix = 0;
         for g in self.listed() {
-            ix += 1;
+            ix += usize::from(g.cwd != archive::REST);
             if self.folded.contains(&g.cwd) {
                 continue;
             }
             if let Some(i) = g.rows.iter().position(|r| r.sid == sid) {
                 return Some(ix + i);
             }
-            ix += g.rows.len();
+            ix += g.rows.len() + usize::from(!g.away.is_empty());
+            if self.away.is_open(&g.cwd) {
+                if let Some(i) = g.away.iter().position(|r| r.sid == sid) {
+                    return Some(ix + i);
+                }
+                ix += g.away.len();
+            }
         }
         None
     }
@@ -666,23 +692,36 @@ impl Sidebar {
 
     /// The projects of the expanded list, without the rows of the chats folded shut.
     fn listed(&self) -> Vec<Group> {
-        let mut groups = self.shown.groups();
+        let away = |r: &Row| self.away.holds(r, &self.shown.archive);
+        let mut groups = archive::apart(self.shown.groups(), away);
         for g in &mut groups {
-            g.rows
-                .retain(|r| r.under.is_none_or(|top| !self.folded_chats.contains(&top)));
+            for rows in [&mut g.rows, &mut g.away] {
+                rows.retain(|r| r.under.is_none_or(|top| !self.folded_chats.contains(&top)));
+            }
         }
         groups
+    }
+
+    /// The rows the strip has a dot for: those of the list, without the archive.
+    fn dots(&self) -> impl Iterator<Item = &Row> {
+        let all = self.shown.rows.iter();
+        all.filter(|r| !self.away.holds(r, &self.shown.archive))
     }
 
     /// The sessions on the list, in its order: the folded projects' are not, nor a folded chat's.
     fn visible(&self) -> Vec<Sid> {
         if self.collapsed {
-            return self.shown.rows.iter().map(|r| r.sid).collect();
+            return self.dots().map(|r| r.sid).collect();
         }
+        let open = |g: Group| {
+            let away = self.away.is_open(&g.cwd).then_some(g.away);
+            g.rows.into_iter().chain(away.into_iter().flatten())
+        };
         self.listed()
             .into_iter()
-            .filter(|g| self.collapsed || !self.folded.contains(&g.cwd))
-            .flat_map(|g| g.rows.into_iter().map(|r| r.sid))
+            .filter(|g| !self.folded.contains(&g.cwd))
+            .flat_map(open)
+            .map(|r| r.sid)
             .collect()
     }
 
@@ -836,8 +875,10 @@ impl Sidebar {
         self.net.is_some() && self.shown.can_create_local()
     }
 
-    /// A row of the expanded list: status dot, title, and the model's tile at the right end.
-    fn entry(&self, r: &Row, focused: bool, cx: &Context<Self>) -> Stateful<Div> {
+    /// A row of the expanded list: status dot, title, and the model's tile at the right end. One of
+    /// an archive stands a step further in.
+    fn entry(&self, r: &Row, away: bool, focused: bool, cx: &Context<Self>) -> Stateful<Div> {
+        let steps = u8::from(away) + u8::from(r.under.is_some());
         let sid = r.sid;
         let on = self.is_selected(sid);
         let cursor = focused && self.cursor == Some(sid);
@@ -873,7 +914,7 @@ impl Sidebar {
             .gap(px(9.))
             .w_full()
             .h(px(ROW_H))
-            .pl(px(if r.under.is_some() { 29. } else { 13. }))
+            .pl(px(13. + 16. * f32::from(steps)))
             .pr(px(8.))
             .on_hover(cx.listener(Self::hover_changed))
             .on_click(cx.listener(move |this, _, _, cx| this.open(sid, cx)))
@@ -1043,12 +1084,20 @@ impl Sidebar {
         let mut rows = Vec::new();
         for g in self.listed() {
             let folded = self.folded.contains(&g.cwd);
-            rows.push(match &g.person {
-                Some(p) => self.person_header(&g, p, folded, cx),
-                None => self.takes_unfiled(self.project(&g, folded, cx), cx),
-            });
-            if !folded {
-                rows.extend(g.rows.iter().map(|r| self.entry(r, focused, cx)));
+            match &g.person {
+                Some(p) => rows.push(self.person_header(&g, p, folded, cx)),
+                None if g.cwd == archive::REST => {}
+                None => rows.push(self.takes_unfiled(self.project(&g, folded, cx), cx)),
+            }
+            if folded {
+                continue;
+            }
+            rows.extend(g.rows.iter().map(|r| self.entry(r, false, focused, cx)));
+            if !g.away.is_empty() {
+                rows.push(self.archive_row(&g, cx));
+                if self.away.is_open(&g.cwd) {
+                    rows.extend(g.away.iter().map(|r| self.entry(r, true, focused, cx)));
+                }
             }
         }
         let foot = ruled_sides(div(), RULE, px(0.), px(0.), px(0.))
@@ -1070,12 +1119,7 @@ impl Sidebar {
 
     /// The collapsed body: one dot per live session.
     fn strip(&self, focused: bool, cx: &Context<Self>) -> Div {
-        let cells = self
-            .shown
-            .rows
-            .iter()
-            .map(|r| self.cell(r, focused, cx))
-            .collect();
+        let cells = self.dots().map(|r| self.cell(r, focused, cx)).collect();
         div()
             .flex()
             .flex_col()

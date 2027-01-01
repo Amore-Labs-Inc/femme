@@ -88,7 +88,14 @@ impl FemmeApp {
             transcript,
             composer,
         });
+        self.tell_splits(cx);
         cx.notify();
+    }
+
+    /// The sidebar keeps the chats on screen where they are in its list.
+    fn tell_splits(&self, cx: &mut Context<Self>) {
+        let sids = self.split_sids();
+        self.sidebar.update(cx, |s, cx| s.set_beside(sids, cx));
     }
 
     /// The chats beside the selected one, in tile order.
@@ -99,6 +106,7 @@ impl FemmeApp {
     /// The `×` of a tile.
     fn close_split(&mut self, sid: Sid, cx: &mut Context<Self>) {
         self.splits.retain(|s| s.sid != sid);
+        self.tell_splits(cx);
         cx.notify();
     }
 
@@ -111,6 +119,7 @@ impl FemmeApp {
         };
         self.splits
             .retain(|s| Some(s.sid) != selected && live.contains(&s.sid));
+        self.tell_splits(cx);
         self.dock.update(cx, |d, cx| d.keep_live(&live, cx));
         self.code.update(cx, |d, cx| d.keep_live(&live, cx));
     }

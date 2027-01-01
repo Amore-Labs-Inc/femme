@@ -83,6 +83,7 @@ impl Filing {
                 name: p.title.clone(),
                 dir: p.title.clone(),
                 rows: Vec::new(),
+                away: Vec::new(),
                 person: Some(p.clone()),
             })
             .collect();
@@ -275,7 +276,9 @@ impl Sidebar {
                     .text_color(ink())
                     .child(person.title.clone()),
             )
-            .when(!g.rows.is_empty(), |d| d.child(chevron))
+            .when(!g.rows.is_empty() || !g.away.is_empty(), |d| {
+                d.child(chevron)
+            })
             // As on a selected row.
             .when(on, |d| {
                 let bar = div().absolute().top_0().bottom_0().left_0();
