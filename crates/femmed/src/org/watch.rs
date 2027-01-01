@@ -319,13 +319,13 @@ fn look(d: &Daemon) -> Instant {
                         w.goes_on(&s);
                     }
                 }
-                seen.insert(s.id, now);
-                let known = |e: &Event| Event::is_out(&e.key) && w.told.contains(&e.key);
                 // it stood like this when the watch was set, maybe by a daemon from before `out`
+                let fresh = event.as_ref().is_some_and(|e| !w.told.contains(&e.key));
                 let unheard = w.news.iter().any(|n| Event::is_out(&n.key));
-                if event.as_ref().is_some_and(known) && !unheard {
+                if now.state == OUT && !fresh && !unheard {
                     w.out = true;
                 }
+                seen.insert(s.id, now);
                 if let Some(e) = event.filter(|e| !w.told.contains(&e.key)) {
                     let long = if e.slow { CALM_LIMIT } else { CALM };
                     let key = format!("{}/{}", w.id, e.key);
@@ -431,6 +431,8 @@ impl Watch {
     /// The watched chat `s` was out of tokens, and works again.
     fn goes_on(&mut self, s: &Session) {
         self.out = false;
+        // a long try that ends at the same limit after all is news again
+        self.told.retain(|k| !Event::is_out(k));
         let line = format!("{} has tokens again and works", called(s));
         self.say("again".into(), line, now_ms());
     }

@@ -360,6 +360,49 @@ async fn a_chat_that_stays_out_is_told_once() {
     }
 }
 
+/// A chat of Claude's says it with the end of its turn alone, which is no news when the watch is set.
+#[tokio::test]
+async fn a_claude_chat_that_was_out_before_the_watch_is_not_told_as_out() {
+    let t = Two::new(Agent::Claude);
+    let limit = json!({ "Error": "You've hit your 5-hour limit" });
+    t.works().await;
+    t.tide.ends(limit.clone());
+    t.watch(true);
+    quiet(&t.desk, 0).await;
+    t.works().await;
+    t.tide.ends(limit);
+    quiet(&t.desk, 0).await;
+    assert_eq!(t.shown()[0]["state"], "out");
+    t.works().await;
+    t.tide.answers("There are 4 boats.");
+    let got = t.desk.nth(1).await.text;
+    assert!(got.contains("has tokens again"), "{got}");
+}
+
+/// The line that says until when it waits stands until a try succeeds.
+#[tokio::test]
+async fn a_long_try_that_ends_at_the_same_limit_is_told() {
+    let t = Two::new(Agent::Codex);
+    t.watch(true);
+    t.works().await;
+    t.tide
+        .ends(json!({ "Error": "You’ve hit your usage limit." }));
+    let text = "every account is out of usage: 1 message waits until one has room";
+    let text = json!({ "text": text });
+    row(&t.p.d, t.tide.sid, "x1", ItemKind::Event, text);
+    t.desk.nth(1).await;
+    t.desk.answers("I take over.");
+    status(&t.tide, SessionStatus::Working);
+    let got = t.desk.nth(2).await.text;
+    assert!(got.contains("has tokens again"), "{got}");
+    t.desk.answers("Good.");
+    status(&t.tide, SessionStatus::Idle);
+    let got = t.desk.nth(3).await.text;
+    assert!(got.contains("is out of tokens"), "{got}");
+    t.desk.answers("Then I go on.");
+    quiet(&t.desk, 3).await;
+}
+
 #[tokio::test]
 async fn a_chat_that_cannot_be_read_is_not_closed() {
     let t = Two::new(Agent::Claude);
