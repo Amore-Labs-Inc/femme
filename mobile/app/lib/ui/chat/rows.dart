@@ -15,6 +15,7 @@ import 'attached.dart';
 import 'look.dart';
 import 'markdown.dart';
 import 'media.dart';
+import 'ours.dart';
 import 'question.dart';
 import 'tool_row.dart';
 import 'transcript.dart' show TranscriptJump;
@@ -29,6 +30,7 @@ Widget entryRow(Entry e, List<Item> all) => switch (e) {
   ItemEntry(:final item) => BlobRetry(
     item,
     child: switch (item.kind) {
+      ItemKind.userMessage when isFemmes(item.text) => FemmeRow(item),
       ItemKind.userMessage => UserBubble(item),
       ItemKind.peerMessage => PeerCard(item),
       ItemKind.assistantMessage => AssistantRow(item),
@@ -178,6 +180,7 @@ class UserBubble extends StatelessWidget {
     final local = item.itemId.startsWith('local:');
     final raw = c.text(item, f.store.textOf);
     final split = splitAttached(raw);
+    final (:said, :note) = splitNote(split.text);
     final op = local ? item.itemId.substring(6) : null;
     final entry = op == null
         ? null
@@ -218,18 +221,18 @@ class UserBubble extends StatelessWidget {
         for (final a in entry.attachments) a.name,
     ];
 
-    return Padding(
+    final bubble = Padding(
       padding: const EdgeInsets.fromLTRB(48, 6, _side, 6),
       child: Opacity(
         opacity: faded ? 0.6 : 1,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
-            if (split.text.isNotEmpty)
+            if (said.isNotEmpty)
               GestureDetector(
                 onLongPress: () => messageMenu(
                   context,
-                  split.text,
+                  said,
                   resend: local ? null : resend,
                   discard: op == null ? null : () => f.store.discard(op),
                 ),
@@ -241,7 +244,7 @@ class UserBubble extends StatelessWidget {
                   ),
                   decoration: userBubble(context),
                   child: Text(
-                    split.text,
+                    said,
                     style: TextStyle(
                       color: ink(context),
                       fontSize: 16,
@@ -266,6 +269,14 @@ class UserBubble extends StatelessWidget {
           ],
         ),
       ),
+    );
+    if (note == null) return bubble;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        bubble,
+        FemmeNote(note, id: '${item.itemId}/note'),
+      ],
     );
   }
 }
@@ -363,11 +374,15 @@ class FoldLine extends StatelessWidget {
     required this.label,
     required this.child,
     this.red = false,
+    this.isOneLine = false,
   });
   final String id;
   final String label;
   final Widget Function() child;
   final bool red;
+
+  /// Closed, a long [label] is cut at the end of the line.
+  final bool isOneLine;
 
   @override
   Widget build(BuildContext context) {
@@ -384,6 +399,8 @@ class FoldLine extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: _side, vertical: 8),
             child: Text(
               '${open ? '▾' : '▸'} $label',
+              maxLines: isOneLine && !open ? 1 : null,
+              overflow: isOneLine && !open ? TextOverflow.ellipsis : null,
               style: mono(
                 context,
                 size: 12,

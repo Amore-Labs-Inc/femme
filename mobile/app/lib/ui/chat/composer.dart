@@ -24,17 +24,23 @@ import 'attachments.dart';
 import 'look.dart';
 import 'media.dart';
 import 'slash.dart';
+import 'ours.dart';
 import 'watches.dart';
 import '../desk.dart';
 import '../photos/host.dart';
 
-/// The session's earlier prompts, newest first, without `Attached:` lines, no repeats.
+/// The user's earlier prompts of this session, newest first, without `Attached:` lines and FEMME's
+/// notes, no repeats; what FEMME or another chat wrote is none of them.
 List<String> promptHistory(List<Item> items, {int max = 20}) {
   final out = <String>[];
   for (final i in items.reversed) {
     if (i.kind != ItemKind.userMessage || i.parent != null) continue;
-    final t = splitAttached(i.text).text.trim();
-    if (t.isEmpty || t.startsWith(compactionPrefix) || out.contains(t)) {
+    final t = splitNote(splitAttached(i.text).text).said.trim();
+    if (t.isEmpty ||
+        t.startsWith(compactionPrefix) ||
+        isFemmes(t) ||
+        fromChat(i.text) != null ||
+        out.contains(t)) {
       continue;
     }
     out.add(t);

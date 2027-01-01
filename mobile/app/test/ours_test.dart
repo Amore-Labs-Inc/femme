@@ -1,0 +1,153 @@
+import 'package:femme_mobile/net/models.dart' show ItemKind;
+import 'package:femme_mobile/state/prefs.dart';
+import 'package:femme_mobile/ui/chat.dart';
+import 'package:femme_mobile/ui/chat/composer.dart';
+import 'package:femme_mobile/ui/chat/ours.dart';
+import 'package:femme_mobile/ui/femme.dart';
+import 'package:flutter/cupertino.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'demo_fake.dart';
+
+const watch =
+    '(FEMME: from your watch: at 13:08 UTC Print shop (k3x9ab) ended its turn. '
+    '`femmed read k3x9ab` shows what was said there.)';
+const other =
+    '[from FEMME chat k3x9ab "Print "the" shop"; answer with: femmed send '
+    'k3x9ab "<text>"]\n400 posters cost 180 euros.';
+const task =
+    'Ask three printers for a price.\n\nOne page, please.\n\n(FEMME: you were '
+    'started by chat k3x9ab. To tell it something, run `femmed send`.)';
+
+Future<void> show(WidgetTester t, Made m) async {
+  t.view
+    ..devicePixelRatio = 1
+    ..physicalSize = const Size(1000, 874);
+  addTearDown(t.view.reset);
+  SharedPreferences.setMockInitialValues({});
+  await t.pumpWidget(
+    Femme(
+      store: m.store,
+      link: m.link,
+      prefs: await Prefs.load(),
+      org: m.org,
+      child: CupertinoApp(home: ChatScreen(sid: chatId(1))),
+    ),
+  );
+  await t.pump(const Duration(milliseconds: 400));
+  addTearDown(() async {
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 5));
+  });
+}
+
+void main() {
+  test('who wrote a message', () {
+    expect(isFemmes(watch), isTrue);
+    expect(isFemmes('What is (FEMME: for?'), isFalse);
+    expect(fromChat(other), (
+      chat: 'k3x9ab',
+      name: 'Print "the" shop',
+      text: '400 posters cost 180 euros.',
+    ));
+    expect(
+      fromChat(
+        '[from FEMME chat k3; answer with: femmed send k3 "<text>"]\nhi',
+      ),
+      (chat: 'k3', name: 'k3', text: 'hi'),
+    );
+    expect(fromChat('Look: $other'), isNull);
+    expect(fromChat('[from FEMME chat k3] hello'), isNull);
+  });
+
+  test(
+    'the note under a message is its last paragraph, if that is FEMME\'s',
+    () {
+      final (:said, :note) = splitNote(task);
+      expect(said, 'Ask three printers for a price.\n\nOne page, please.');
+      expect(note, startsWith('(FEMME: you were started by chat k3x9ab.'));
+      const quoted = 'It said:\n\n(FEMME: hello)\n\nWhat is that?';
+      expect(splitNote(quoted), (said: quoted, note: null));
+      expect(splitNote(watch), (said: watch, note: null));
+    },
+  );
+
+  testWidgets('a line of FEMME\'s is one quiet row; a tap shows all', (
+    t,
+  ) async {
+    final m = made(quiet: true);
+    final now = DateTime.now();
+    tell(m, [
+      (
+        'UserMessage',
+        8,
+        {
+          'text': watch,
+          'short': 'Print shop ended its turn',
+          'at': DateTime(
+            now.year,
+            now.month,
+            now.day,
+            11,
+            30,
+          ).millisecondsSinceEpoch,
+          'read_at': now.millisecondsSinceEpoch,
+        },
+      ),
+      ('UserMessage', 9, {'text': watch}),
+    ]);
+    await show(t, m);
+    // when it happened, where the box says so
+    final short = find.text('▸ Print shop ended its turn, 11:30 AM');
+    expect(short, findsOneWidget);
+    // an older box: the first words, and when it came
+    expect(
+      find.textContaining('▸ FEMME · from your watch: at 13:08 UTC Print shop'),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('user-bubble')), findsNothing);
+    expect(find.textContaining('read '), findsOneWidget, reason: 'the words');
+    await t.tap(short);
+    await t.pump();
+    expect(
+      find.textContaining('shows what was said there', findRichText: true),
+      findsWidgets,
+    );
+  });
+
+  testWidgets('the message over a note stays the user\'s', (t) async {
+    final m = made(quiet: true);
+    tell(m, [
+      ('UserMessage', 8, {'text': task}),
+    ]);
+    await show(t, m);
+    expect(find.byKey(const ValueKey('user-bubble')), findsOneWidget);
+    expect(
+      find.text('Ask three printers for a price.\n\nOne page, please.'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('▸ FEMME · you were started by chat k3x9ab.'),
+      findsOneWidget,
+    );
+  });
+
+  test('among the earlier prompts only what the user wrote', () {
+    final m = made(quiet: true);
+    tell(m, [
+      ('UserMessage', 1, {'text': task}),
+      ('UserMessage', 2, {'text': watch}),
+      ('UserMessage', 3, {'text': other}),
+      ('UserMessage', 4, {'text': 'Yes, order them.'}),
+    ]);
+    final items = [
+      for (final i in m.store.items(chatId(1)))
+        if (i.kind == ItemKind.userMessage && i.seq > 900) i,
+    ];
+    expect(promptHistory(items), [
+      'Yes, order them.',
+      'Ask three printers for a price.\n\nOne page, please.',
+    ]);
+  });
+}

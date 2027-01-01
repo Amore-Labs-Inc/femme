@@ -151,6 +151,11 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   is cut at 24 letters. The pill is 32 pt high, what can be tapped 44. A tap opens the watched
   chat (or says that it runs on the laptop, when the phone does not have it), holding says why it is watched, the x ends it. A `femmed wait` that runs has no x: it ends
   by itself. The row gives way to the list of commands.
+- **What the user did not write.** A message FEMME wrote itself (it begins "(FEMME:": a watch, a
+  timer) is no bubble but one quiet row, like "conversation compacted · summary": the box's short
+  words and when it happened ("Print shop ended its turn, 1:08 PM"), from an older box "FEMME · " and
+  the first words. A tap shows all of it. FEMME's note under a message is the same row, and the
+  message above it stays as it is. None of it is offered among the user's earlier prompts.
 - A tap on the empty part, or a drag, puts the keyboard away. Pull to refresh.
 
 ### 2. Chat (a session)

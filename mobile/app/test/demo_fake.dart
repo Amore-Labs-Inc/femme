@@ -552,3 +552,38 @@ Made made({
     );
   return (store: store, org: org, link: link);
 }
+
+/// Puts [rows] at the end of the first manager's chat: kind, minute after 1 PM today, body.
+void tell(Made m, List<(String, int, Map<String, Object?>)> rows) {
+  final now = DateTime.now();
+  final at = DateTime(now.year, now.month, now.day, 13).millisecondsSinceEpoch;
+  final sid = chatId(1);
+  var seq = 900;
+  for (final (kind, min, body) in rows) {
+    seq++;
+    m.store.apply(
+      _msg(
+        changes(
+          {'Session': sid},
+          600 + seq,
+          [
+            {
+              'Item': {
+                ...itemJson(
+                  sidV: sid,
+                  id: 'o$seq',
+                  seq: seq,
+                  rev: 600 + seq,
+                  kind: kind,
+                  body: jsonEncode(body),
+                ),
+                'preview': body['text'] ?? '',
+                'ts': at + min * 60000 + seq,
+              },
+            },
+          ],
+        ),
+      ),
+    );
+  }
+}
