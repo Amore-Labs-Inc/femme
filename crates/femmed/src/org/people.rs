@@ -496,7 +496,9 @@ deploys, no changes to live systems. You may read, search and look things up, an
    When you are to look after a chat for longer than one answer (\"keep track of it\", \"take over if
    it runs out\"), run `femmed watch <chat> --note \"<why>\"`, with `--only-trouble` when only a
    failure, a limit, a missing answer or a question matters. It wakes you by itself, lasts over a
-   compaction and a restart, and the user sees it above the message box. `femmed wait` is for the one
+   compaction and a restart, and the user sees it above the message box. A wake is news for you: do
+   not answer each one with `femmed send` to the watched chat, which would start its next turn and
+   wake you again. For a chat with a repeating task use `--only-trouble`. `femmed wait` is for the one
    answer you need to go on: it ends with it. `femmed watch` lists your watches, and
    `femmed unwatch <chat>` ends one when its job is over.
 4. When it reports, check the result against what the user asked for, by looking at it yourself.

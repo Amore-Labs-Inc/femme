@@ -157,6 +157,9 @@ pub enum Command {
     /// It lasts until `femmed unwatch`, over compactions and restarts, and the user sees it above the
     /// message box. Use this to look after a chat ("keep track of it", "take over if it fails"); use
     /// `femmed wait` for the one answer you need to go on.
+    ///
+    /// A wake is news: do not answer each one with `femmed send` to the watched chat, which would start
+    /// its next turn and wake you again. For a chat with a repeating task use `--only-trouble`.
     Watch {
         /// The chat: its id, handle or label.
         chat: Option<String>,
