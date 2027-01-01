@@ -167,10 +167,10 @@ void main() {
           'watch': {
             chatId(1): [
               for (final (i, state) in const [
+                (0, 'out'),
                 (4, 'working'),
                 (2, 'idle'),
                 (3, 'working'),
-                (0, 'out'),
               ])
                 {
                   'id': 'w$i',
@@ -186,7 +186,7 @@ void main() {
     await t.pump();
     await t.pump();
     expect(find.text('Chat number 0'), findsOneWidget);
-    // the trouble in front; working or idle, the others stand as the box has them
+    // they stand as the box has them
     final left = [
       for (final id in ['w0', 'w4', 'w2', 'w3'])
         t.getTopLeft(find.byKey(ValueKey('watch-$id'))).dx,

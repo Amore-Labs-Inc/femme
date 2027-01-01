@@ -516,31 +516,35 @@ Made made({
         if (watches > 0)
           'watch': {
             chatId(1): [
-              for (final (i, (name, state, note, wait)) in const [
-                (
-                  'FEMME · Astra',
-                  'working',
-                  'Take over when it runs out of tokens on every account.',
-                  false,
-                ),
-                ('Poster quotes from four printers', 'idle', '', true),
-                (
-                  'Release notes',
-                  'asks',
-                  'Say so when it needs a word.',
-                  false,
-                ),
-                ('Lamp test', 'out', 'The long run of tonight.', false),
-                ('k3x9ab', 'stopped', '', false),
-              ].take(watches).indexed)
-                {
-                  'id': 'w$i',
-                  'chat': chatId(i + 2),
-                  'name': name,
-                  'state': state,
-                  'note': note,
-                  if (wait) 'wait': true,
-                },
+              // as the box orders them: trouble first, in each half as they were set
+              for (final isTrouble in const [true, false])
+                for (final (i, (name, state, note, wait)) in const [
+                  (
+                    'FEMME · Astra',
+                    'working',
+                    'Take over when it runs out of tokens on every account.',
+                    false,
+                  ),
+                  ('Poster quotes from four printers', 'idle', '', true),
+                  (
+                    'Release notes',
+                    'asks',
+                    'Say so when it needs a word.',
+                    false,
+                  ),
+                  ('Lamp test', 'out', 'The long run of tonight.', false),
+                  ('k3x9ab', 'stopped', '', false),
+                ].take(watches).indexed)
+                  if (const {'asks', 'stopped', 'out'}.contains(state) ==
+                      isTrouble)
+                    {
+                      'id': 'w$i',
+                      'chat': chatId(i + 2),
+                      'name': name,
+                      'state': state,
+                      'note': note,
+                      if (wait) 'wait': true,
+                    },
             ],
           },
         'offers': [],

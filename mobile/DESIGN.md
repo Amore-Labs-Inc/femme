@@ -145,8 +145,9 @@ The page is like an assistant app's start: white (dark when the phone is), one t
 - **Watches.** What a chat keeps an eye on shows over its message box: the word "watching" once,
   then a small chip each, "Astra · working". One row that scrolls sideways, nothing and no room
   taken when there is none (or the box is too old to say). The state is a word (working, idle, asks,
-  stopped, out of tokens). The last three are trouble: bold, and first in the row. In each half the
-  chips stand as they were set, so none moves when its chat only starts or ends a turn. A name
+  stopped, out of tokens). The last three are trouble, and bold. The order is the
+  box's, the same as on the desktop: trouble first, in each half as they were set, so no chip moves
+  when its chat only starts or ends a turn. A name
   is cut at 24 letters. The pill is 32 pt high, what can be tapped 44. A tap opens the watched
   chat, holding says why it is watched, the x ends it. A `femmed wait` that runs has no x: it ends
   by itself. The row gives way to the list of commands.
