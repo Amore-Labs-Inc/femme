@@ -120,6 +120,8 @@ pub(crate) struct Letter {
 struct Wait {
     id: String,
     by: Sid,
+    /// When it was first heard of, in milliseconds.
+    at: i64,
     on: Vec<Seen>,
     until: Instant,
 }
@@ -599,37 +601,51 @@ fn hand(d: &Daemon, by: Sid, l: Letter) {
     });
 }
 
-/// The watches as the apps show them, by the chat that watches: the lasting ones first, then what a
-/// running `femmed wait` waits for.
+/// Where a chat in this state stands among the watched: what needs a look first, so that it is
+/// never in what an app has no room for.
+fn rank(state: &str) -> usize {
+    let order = ["out", "stopped", "asks", "working", "idle"];
+    let at = order.iter().position(|s| *s == state);
+    at.unwrap_or(order.len())
+}
+
+/// The watches as the apps show them, by the chat that watches: the lasting ones and what a running
+/// `femmed wait` waits for, by [`rank`] and then by when each was set.
 pub(super) fn shown(d: &Daemon, st: &State, chats: &[Session]) -> Value {
     let open = |sid: Sid| chats.iter().any(|s| s.id == sid);
-    let mut all: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let mut all: BTreeMap<String, Vec<(i64, Value)>> = BTreeMap::new();
     d.org.live.with(|n| {
         for w in st.watches.iter().filter(|w| !w.over && open(w.by)) {
             let seen = n.seen.get(&w.on);
             let called = || chats.iter().find(|s| s.id == w.on).map(name);
             let name = seen.map(|s| s.name.clone()).or_else(called);
-            all.entry(w.by.to_string()).or_default().push(json!({
+            let v = json!({
                 "id": w.id, "chat": w.on.to_string(), "name": name.unwrap_or_default(),
                 "state": seen.map_or("", |s| &s.state), "note": w.note, "trouble": w.trouble,
-            }));
+            });
+            all.entry(w.by.to_string()).or_default().push((w.at, v));
         }
         for w in n.waits.iter().filter(|w| open(w.by)) {
             let of = all.entry(w.by.to_string()).or_default();
             for s in &w.on {
                 let chat = s.chat.to_string();
-                if of.iter().any(|v| v["chat"] == *chat) {
+                if of.iter().any(|(_, v)| v["chat"] == *chat) {
                     continue;
                 }
                 let s = n.seen.get(&s.chat).unwrap_or(s);
-                of.push(json!({
+                let v = json!({
                     "id": format!("{}:{chat}", w.id), "chat": chat, "name": s.name,
                     "state": s.state, "note": "", "wait": true,
-                }));
+                });
+                of.push((w.at, v));
             }
         }
     });
-    json!(all)
+    let sorted = all.into_iter().map(|(by, mut of)| {
+        of.sort_by_key(|(at, v)| (rank(v["state"].as_str().unwrap_or_default()), *at));
+        (by, of.into_iter().map(|(_, v)| v).collect())
+    });
+    json!(sorted.collect::<BTreeMap<String, Vec<Value>>>())
 }
 
 /// Whether a watch of `on` by `by` would close a ring: the chats from `on` on, each watching the
@@ -783,7 +799,14 @@ pub(super) fn waits(d: &Daemon, v: &Value) -> Said {
         let Some(at) = n.waits.iter().position(|w| w.id == id) else {
             let new = !on.is_empty();
             let id = id.to_owned();
-            n.waits.extend(new.then_some(Wait { id, by, on, until }));
+            let at = now_ms();
+            n.waits.extend(new.then_some(Wait {
+                id,
+                by,
+                at,
+                on,
+                until,
+            }));
             return new;
         };
         let changed = n.waits[at].on != on;

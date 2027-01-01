@@ -553,6 +553,31 @@ async fn a_closed_chat_ends_its_watches() {
 }
 
 #[tokio::test]
+async fn what_needs_a_look_is_shown_first_and_then_what_was_set_first() {
+    let t = Two::new(Agent::Claude);
+    let far = |n: u128, state: &str| {
+        let name = format!("{n}{state}");
+        json!({ "chat": Id(n).to_string(), "name": name, "state": state })
+    };
+    let states = ["idle", "", "working", "asks", "stopped", "out", "working"];
+    let chats: Vec<Value> = (70..).zip(states).map(|(n, s)| far(n, s)).collect();
+    let v = json!({ "id": "w1", "by": t.desk.sid.to_string(), "chats": chats });
+    waits(&t.p.d, &v).unwrap();
+    // a lasting one that was set later has no better place for that
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    t.watch(false);
+    let names = || -> Vec<String> {
+        let all = t.shown();
+        let all = all.as_array().unwrap().iter();
+        all.map(|v| v["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    until(|| names()[6] == "Tide").await;
+    let noisy = ["75out", "74stopped", "73asks", "72working", "76working"];
+    assert_eq!(names(), [&noisy[..], &["70idle", "Tide", "71"]].concat());
+}
+
+#[tokio::test]
 async fn a_wait_is_shown_while_it_runs_and_wakes_nobody() {
     let t = Two::new(Agent::Claude);
     let says = |chats: Value| {
@@ -565,11 +590,15 @@ async fn a_wait_is_shown_while_it_runs_and_wakes_nobody() {
         { "chat": far, "name": "Foam", "state": "working" },
     ]);
     says(both.clone());
-    let shown = t.shown();
-    assert_eq!(shown[0]["name"], "Tide");
-    assert_eq!(shown[0]["wait"], true);
+    let tide = || {
+        let all = t.shown();
+        let mut all = all.as_array().unwrap().iter();
+        all.find(|v| v["name"] == "Tide").unwrap().clone()
+    };
+    assert_eq!(tide()["wait"], true);
+    let foam = &t.shown()[0];
     assert_eq!(
-        (&shown[1]["name"], &shown[1]["state"]),
+        (&foam["name"], &foam["state"]),
         (&json!("Foam"), &json!("working"))
     );
     // the apps hear of it once
@@ -579,7 +608,7 @@ async fn a_wait_is_shown_while_it_runs_and_wakes_nobody() {
     says(both.clone());
     assert_eq!(rev(), was);
     t.works().await;
-    until(|| t.shown()[0]["state"] == "working").await;
+    until(|| tide()["state"] == "working").await;
     t.tide.answers("There are 4 boats.");
     quiet(&t.desk, 0).await;
     // it was killed: it says nothing any more
