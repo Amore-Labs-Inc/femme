@@ -235,6 +235,7 @@ fn selection_quads(
 #[derive(Default)]
 struct Latest {
     text: SharedString,
+    whole: Option<SharedString>,
     range: Option<Range<usize>>,
     join: Join,
 }
@@ -269,7 +270,11 @@ impl Retained {
         handle.copy_with(
             move |_| {
                 let l = copy.borrow();
-                copied(&l.text, l.range.as_ref(), l.join)
+                let all = l.range.as_ref() == Some(&(0..l.text.len()));
+                match l.whole.as_ref().filter(|_| all) {
+                    Some(w) => copied(w, Some(&(0..w.len())), l.join),
+                    None => copied(&l.text, l.range.as_ref(), l.join),
+                }
             },
             cx,
         );
@@ -300,6 +305,7 @@ pub struct Selectable {
     highlights: Vec<(Range<usize>, HighlightStyle)>,
     links: Vec<(Range<usize>, String)>,
     join: Join,
+    whole: Option<SharedString>,
 }
 
 impl Selectable {
@@ -313,7 +319,14 @@ impl Selectable {
             highlights: Vec::new(),
             links: Vec::new(),
             join: Join::Block,
+            whole: None,
         }
+    }
+
+    /// The text is a short form of `whole`, which is what a copy of all of it has.
+    pub fn stands_for(mut self, whole: impl Into<SharedString>) -> Self {
+        self.whole = Some(whole.into());
+        self
     }
 
     /// Styles stretches of the text (bold, a background, an underline).
@@ -449,7 +462,12 @@ impl Element for Selectable {
         cx: &mut App,
     ) {
         let layout = self.styled.layout().clone();
-        let run = TextSelectionRun::new(self.text.clone(), layout.clone(), bounds)
+        // cut to the width, the line has other text than it was given, and is selected by that
+        let text = match layout.len() == self.text.len() {
+            true => self.text.clone(),
+            false => layout.text().into(),
+        };
+        let run = TextSelectionRun::new(text.clone(), layout.clone(), bounds)
             .with_document_order(self.slot.order);
         let range = retained
             .handle
@@ -459,7 +477,8 @@ impl Element for Selectable {
             .cloned()
             .flatten();
         *retained.latest.borrow_mut() = Latest {
-            text: self.text.clone(),
+            text,
+            whole: self.whole.clone(),
             range: range.clone(),
             join: self.join,
         };
