@@ -1,5 +1,6 @@
 //! The archive in the list (docs/org.md): the chats a daemon puts away stand apart, under one quiet
-//! row at the end of their group that opens and closes them. Which those are is the daemon's to say;
+//! row at the end of their person's that opens and closes them; those of nobody share one at the end
+//! of the list. Which those are is the daemon's to say;
 //! here is only where they stand. A chat on screen keeps its place while it is there.
 
 use std::collections::{BTreeSet, HashSet};
@@ -17,8 +18,8 @@ use super::{Group, Lane, Row, Sidebar, ROW_H};
 use crate::theme::{ink, muted, BODY_SIZE};
 use crate::ui::{icon, meta, row, Glyph};
 
-/// The group of the chats put away whose folder has no other chat: a heading for each of those
-/// folders would fill the list with what is meant to be out of sight.
+/// The group of the chats put away that are nobody's: a row, or a heading, for each of their folders
+/// would fill the list with what is meant to be out of sight.
 pub(super) const REST: &str = "archive:";
 
 /// The chats put away, and those that keep their place although they are.
@@ -73,18 +74,22 @@ impl Away {
     }
 }
 
-/// The groups with the rows that are `away` apart from the others. A folder with no other row is
-/// none any more: its rows go to one last group ([`REST`]).
+/// The groups with the rows that are `away` apart from the others: a person's at the end of theirs,
+/// those of the folders together in one last group ([`REST`]). A folder with no other row is gone.
 pub(super) fn apart(groups: Vec<Group>, away: impl Fn(&Row) -> bool) -> Vec<Group> {
     let mut rest = Vec::new();
     let mut out = Vec::with_capacity(groups.len());
     for mut g in groups {
         let (gone, here) = std::mem::take(&mut g.rows).into_iter().partition(&away);
         g.rows = on_their_own(here);
-        g.away = on_their_own(gone);
-        if g.person.is_none() && g.rows.is_empty() {
-            rest.append(&mut g.away);
-        } else {
+        let mut gone = on_their_own(gone);
+        if g.person.is_some() {
+            g.away = gone;
+            out.push(g);
+            continue;
+        }
+        rest.append(&mut gone);
+        if !g.rows.is_empty() {
             out.push(g);
         }
     }
@@ -202,25 +207,44 @@ mod tests {
         apart(groups(&nest(rows)), |r| away.contains(&r.sid.0))
     }
 
-    #[test]
-    fn the_chats_put_away_stand_apart_in_their_group() {
-        let rows = vec![row(4, "/a", None), row(3, "/a", None), row(2, "/b", None)];
-        let all = put(&[4], rows.clone());
-        assert_eq!(all.len(), 2);
-        assert_eq!((sids(&all[0].rows), sids(&all[0].away)), (vec![3], vec![4]));
-        assert!(all[1].away.is_empty());
-        // nothing away: the list as it was
-        assert_eq!(put(&[], rows.clone()), groups(&nest(rows)));
+    /// The same rows, all of them one person's.
+    fn persons(away: &[u128], rows: Vec<Row>) -> Vec<Group> {
+        let mut all = groups(&nest(rows));
+        all.truncate(1);
+        all[0].person = Some(Default::default());
+        apart(all, |r| away.contains(&r.sid.0))
     }
 
     #[test]
-    fn folders_with_nothing_else_share_one_archive_at_the_end() {
-        let rows = vec![row(4, "/a", None), row(3, "/b", None), row(2, "/c", None)];
-        let all = put(&[4, 2], rows);
+    fn a_persons_chats_put_away_stand_apart_in_their_group() {
+        let rows = vec![row(4, "/a", None), row(3, "/a", None)];
+        let all = persons(&[4], rows.clone());
+        assert_eq!(all.len(), 1);
+        assert_eq!((sids(&all[0].rows), sids(&all[0].away)), (vec![3], vec![4]));
+        // one with all of them away is there all the same
+        let all = persons(&[4, 3], rows);
+        assert_eq!((all.len(), all[0].away.len()), (1, 2));
+    }
+
+    #[test]
+    fn nobodys_share_one_archive_at_the_end() {
+        let rows = vec![
+            row(5, "/a", None),
+            row(4, "/a", None),
+            row(3, "/b", None),
+            row(2, "/c", None),
+        ];
+        let all = put(&[4, 3], rows.clone());
         let names: Vec<&str> = all.iter().map(|g| &*g.cwd).collect();
-        assert_eq!(names, ["/b", REST]);
-        assert_eq!(sids(&all[1].away), [4, 2]);
-        assert!(all[1].rows.is_empty());
+        assert_eq!(names, ["/a", "/c", REST]);
+        assert_eq!(sids(&all[0].rows), [5]);
+        assert!(all[0].away.is_empty() && all[1].away.is_empty());
+        assert_eq!(
+            (sids(&all[2].rows), sids(&all[2].away)),
+            (vec![], vec![4, 3])
+        );
+        // nothing away: the list as it was
+        assert_eq!(put(&[], rows.clone()), groups(&nest(rows)));
     }
 
     #[test]
@@ -233,14 +257,14 @@ mod tests {
             ]
         };
         // one of its two is away: the count is of what is there
-        let all = put(&[3], chats());
+        let all = persons(&[3], chats());
         assert_eq!(
             (all[0].rows[0].kids, all[0].rows[1].under),
             (1, Some(Id(1)))
         );
         assert_eq!(all[0].away[0].under, None);
         // the starter is away, one it started is not
-        let all = put(&[1, 3], chats());
+        let all = persons(&[1, 3], chats());
         assert_eq!(all[0].rows[0].under, None);
         assert_eq!(
             (all[0].away[0].kids, all[0].away[1].under),
