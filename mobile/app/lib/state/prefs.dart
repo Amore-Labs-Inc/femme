@@ -63,6 +63,7 @@ class Prefs extends ChangeNotifier implements OutboxKeeper, PushKeeper {
   static const _kInstance = 'client_instance';
   static const _kTheme = 'theme';
   static const _kOutbox = 'outbox';
+  static const _kArchive = 'archive.open';
   static const _kPushTopic = 'push.topic';
   static const _kPushOn = 'push.on';
   static const _kPushRules = 'push.rules';
@@ -169,6 +170,20 @@ class Prefs extends ChangeNotifier implements OutboxKeeper, PushKeeper {
   Future<void> setTheme(ThemePref t) async {
     await _sp.setString(_kTheme, t.name);
     notifyListeners();
+  }
+
+  /// What of the archive is open, in the menu and in Chats alike: the whole (`archive`) and each
+  /// manager's part of it. All of it is closed until it was opened once.
+  Set<String> get archiveOpen =>
+      (_sp.getStringList(_kArchive) ?? const []).toSet();
+
+  Future<void> toggleArchive(String fold) async {
+    final open = archiveOpen;
+    if (!open.remove(fold)) open.add(fold);
+    // the cache has it at once: told before the disk does
+    final saved = _sp.setStringList(_kArchive, open.toList());
+    notifyListeners();
+    await saved;
   }
 
   @override

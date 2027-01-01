@@ -94,7 +94,12 @@ class Manager {
 /// The answer to `GET /api/org/small`.
 @immutable
 class Org {
-  const Org({required this.rev, required this.people, this.filed = const {}});
+  const Org({
+    required this.rev,
+    required this.people,
+    this.filed = const {},
+    this.archive = const {},
+  });
 
   final int rev;
 
@@ -103,6 +108,11 @@ class Org {
 
   /// Every open chat that belongs to someone (seats too): chat id to [Manager.id].
   final Map<String, String> filed;
+
+  /// The open chats nobody has talked to for a while and in which nothing waits or runs: listed
+  /// under `Archive`, and as open as any other. Which ones is the box's to say, never worked out
+  /// here; empty from a box too old to say.
+  final Set<String> archive;
 
   Manager? person(String id) => people.where((p) => p.id == id).firstOrNull;
 
@@ -202,6 +212,11 @@ Org? parseOrg(String body) {
           for (final e in filed.entries)
             if (e.key is String && e.value is String)
               e.key as String: e.value as String,
+      },
+      archive: {
+        if (v['archive'] case final List<dynamic> archive)
+          for (final sid in archive)
+            if (sid is String) sid,
       },
     );
   }
