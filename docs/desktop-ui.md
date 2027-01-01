@@ -188,6 +188,21 @@ Keep it current: when your module's public API changes, edit your section in the
   ends (or that it waits on a question, failed or was closed), for up to `--timeout` seconds
   (540), then names the ones still working. A spawned chat is in its parent's project even when
   it was started in another folder (`--cwd`); one whose parent is closed is listed on its own.
+- **Watches**: inside a chat of any harness, `femmed watch <chat> [--note "why"] [--only-trouble]`
+  keeps an eye on another chat and wakes this one with one line when a turn there ends, fails, ends
+  without an answer, hits a limit (and whether another account is free) or waits for an answer;
+  `--only-trouble` leaves out the turns that end well and those you stopped. It lasts over
+  compactions and restarts until `femmed unwatch <chat>`, your `×`, or one of the two is closed;
+  `femmed watch` alone lists the chat's own. What happens while the watching chat works comes as one
+  message when its turn ends. Above the message box of a chat that watches stands a chip for each:
+  `watching Tide · working` (or `idle`, `asks`, `stopped`, `out of tokens`). Its note is the tooltip,
+  a click opens the watched chat, and the `×` ends the watch: the chat is not woken for that, it
+  hears of it with its next message. A `femmed wait` shows the same way while it runs, without the
+  `×`; one that was killed is gone within 12 seconds. The chips stay in one row; those that do not
+  fit are behind a `+3`. Nothing stands there when nothing is watched. A chat on the laptop cannot be
+  watched from the server (`femmed wait` works for it), a chat cannot watch itself, and two cannot
+  watch each other, nor in a ring. Code: `crates/femmed/src/org/watch.rs`,
+  `desktop/src/composer/watches.rs`.
 - **Spawned chats on the laptop**: `femmed spawn --local ...`, in a chat on the server, starts the
   chats in the laptop's own `femmed local` instead: with its files, its programs and its own
   sign-ins. For work that may or can only run there. They stand under the chat that started them,

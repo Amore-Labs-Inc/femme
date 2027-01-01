@@ -8,9 +8,11 @@ use femme_proto::Sid;
 use gpui::{
     div, px, AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, StatefulInteractiveElement as _, StyleRefinement, Styled as _,
+    Subscription,
 };
 
 use super::FemmeApp;
+use crate::composer::watches::OpenWatched;
 use crate::composer::Composer;
 use crate::net;
 use crate::theme::{accent_soft, muted, neon, surface, BODY_SIZE, GUTTER};
@@ -29,6 +31,8 @@ pub(super) struct Split {
     pub(super) sid: Sid,
     transcript: Entity<Transcript>,
     composer: Entity<Composer>,
+    /// A click on a chat it watches.
+    _opens: Subscription,
 }
 
 /// The chats beside the selected one after `add` is asked for: unchanged when it is the selected
@@ -80,12 +84,17 @@ impl FemmeApp {
             let mut c = Composer::new(net, cx);
             c.set_transcript(transcript.clone());
             c.set_dictation(dictation.clone());
+            c.set_org(self.org.clone(), cx);
             c.set_session(Some(sid), cx);
             c
         });
+        let open = |t: &mut Self, _, ev: &OpenWatched, cx: &mut Context<Self>| {
+            t.open_session(ev.0, cx);
+        };
         self.splits.push(Split {
             sid,
             transcript,
+            _opens: cx.subscribe(&composer, open),
             composer,
         });
         self.tell_splits(cx);

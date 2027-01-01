@@ -26,6 +26,7 @@ mod slash;
 mod sniff;
 mod suggest;
 mod takeback;
+pub mod watches;
 mod xp;
 
 use std::collections::HashMap;
@@ -100,6 +101,8 @@ pub struct Composer {
     last_xp: Option<Xp>,
     /// The boxes' accounts, for the limits left of `send`.
     accounts: Option<Entity<limits::Accounts>>,
+    /// The chats this one keeps an eye on.
+    watches: watches::Chips,
     /// When the bar last levelled up.
     level_up: xp::LevelUp,
     previews: Previews,
@@ -339,6 +342,7 @@ impl Composer {
             #[cfg(test)]
             went: Vec::new(),
             suggestion: None,
+            watches: Default::default(),
             pause: None,
             auto: HashMap::new(),
             _subs: subs,
@@ -2290,6 +2294,7 @@ impl Render for Composer {
             )
         });
 
+        let watches = self.watches(window, cx);
         let draft = self.session.and_then(|sid| self.drafts.get(sid));
         let chips = draft.map_or(&[][..], |d| &d.chips[..]);
         let notice = self.stop_line(cx).or_else(|| draft.and_then(|d| d.line()));
@@ -2397,6 +2402,7 @@ impl Render for Composer {
                 }))
             })
             .when_some(picker, |card, picker| card.relative().child(picker))
+            .children(watches)
             .when_some(dictating, |card, (since, writing)| {
                 card.border_color(neon())
                     .child(dictation_strip(since, writing, window))

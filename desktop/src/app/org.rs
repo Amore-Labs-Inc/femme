@@ -14,6 +14,7 @@ use gpui::{
 use gpui_component::tooltip::Tooltip;
 
 use super::FemmeApp;
+use crate::composer::Composer;
 use crate::frame::Centre;
 use crate::net::Net;
 use crate::org::model::Place;
@@ -42,11 +43,13 @@ pub(super) struct OrgUi {
 pub(super) fn install(
     net: Option<Entity<Net>>,
     sidebar: &Entity<Sidebar>,
+    composer: &Entity<Composer>,
     cx: &mut Context<FemmeApp>,
 ) -> (Entity<Org>, Entity<OrgView>) {
     let org = cx.new(|cx| Org::new(net.clone(), cx));
     let view = cx.new(|cx| OrgView::new(org.clone(), net, cx));
     sidebar.update(cx, |s, cx| s.set_org(org.clone(), cx));
+    composer.update(cx, |c, cx| c.set_org(org.clone(), cx));
     (org, view)
 }
 

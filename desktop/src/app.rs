@@ -42,6 +42,7 @@ use crate::appscreen::{AppScreen, ScreenEvent};
 #[cfg(feature = "bench")]
 use crate::bench::{Bench, BenchConfig, PaneStats};
 use crate::board::{Board, BoardEvent};
+use crate::composer::watches::OpenWatched;
 use crate::composer::Composer;
 use crate::connect::Connect;
 use crate::eyecare::EyeCare;
@@ -66,18 +67,18 @@ use crate::ui::{self, ruled, DotGrid};
 
 mod apps;
 pub(crate) mod btw;
+mod calendar;
 pub(crate) mod code_dock;
 mod diffs;
-mod pushes;
+pub(crate) mod dock;
+mod gpanel;
+mod mail;
 mod org;
+mod pushes;
 mod right;
 mod screen;
 mod split;
-pub(crate) mod dock;
 mod tasks;
-mod gpanel;
-mod mail;
-mod calendar;
 
 use right::CLOSE_AFTER;
 
@@ -486,7 +487,7 @@ impl FemmeApp {
         let hole = crate::ui::Hole::default();
         let screen = cx.new(|cx| AppScreen::new(net.clone(), hole.clone(), window, cx));
         composer.update(cx, |c, _| c.set_transcript(transcript.clone()));
-        let (org, org_view) = org::install(net.clone(), &sidebar, cx);
+        let (org, org_view) = org::install(net.clone(), &sidebar, &composer, cx);
         let board = cx.new(Board::new);
         let lightbox = crate::lightbox::Lightbox::install(cx);
         // Synthetic terminals exist for the benchmark only; the app itself has no mock.
@@ -547,6 +548,9 @@ impl FemmeApp {
             cx.subscribe_in(&notes, window, |t, _, ev: &OpenChat, window, cx| {
                 t.screen.update(cx, |s, cx| s.close(window, cx));
                 t.org_view.update(cx, |v, cx| v.close(cx));
+                t.open_session(ev.0, cx)
+            }),
+            cx.subscribe(&composer, |t, _, ev: &OpenWatched, cx| {
                 t.open_session(ev.0, cx)
             }),
             cx.subscribe_in(&notes, window, |t, _, _: &NotesClosed, window, cx| {
@@ -1177,29 +1181,38 @@ impl FemmeApp {
                     None => (None, None),
                 };
                 div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .gap(GUTTER)
-                // Esc from the composer: the selected text of the transcript goes first, then back
-                // from a subagent's thread; only on the main thread with nothing selected does it
-                // go on to the composer, which interrupts the session.
-                .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                    if select::clear(window, cx) || this.transcript.update(cx, |t, cx| t.back(cx)) {
-                        cx.stop_propagation();
-                    }
-                }))
-                // ctrl-c from the composer: the composer's own selection is its to copy; without
-                // one it would take the key and copy nothing, so the transcript's text is copied here.
-                .capture_action(cx.listener(|_, _: &CopyAction, window, cx| {
-                    if select::on_copy(window, cx) {
-                        cx.stop_propagation();
-                    }
-                }))
-                .children(strip)
-                .child(
-                    // The box says when the transcript has the keyboard (F6): it takes PageUp and co.
-                    ruled(div().relative().flex_1().min_h_0().bg(surface()).overflow_hidden())
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .gap(GUTTER)
+                    // Esc from the composer: the selected text of the transcript goes first, then back
+                    // from a subagent's thread; only on the main thread with nothing selected does it
+                    // go on to the composer, which interrupts the session.
+                    .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                        if select::clear(window, cx)
+                            || this.transcript.update(cx, |t, cx| t.back(cx))
+                        {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    // ctrl-c from the composer: the composer's own selection is its to copy; without
+                    // one it would take the key and copy nothing, so the transcript's text is copied here.
+                    .capture_action(cx.listener(|_, _: &CopyAction, window, cx| {
+                        if select::on_copy(window, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .children(strip)
+                    .child(
+                        // The box says when the transcript has the keyboard (F6): it takes PageUp and co.
+                        ruled(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_h_0()
+                                .bg(surface())
+                                .overflow_hidden(),
+                        )
                         .when(
                             self.transcript
                                 .focus_handle(cx)
@@ -1208,11 +1221,11 @@ impl FemmeApp {
                         )
                         .child(self.transcript.clone().cached(full))
                         .children(corner),
-                )
-                .children(self.org_offer(*sid, cx))
-                // The composer sizes itself and draws its own box.
-                .child(div().flex_none().child(self.composer.clone()))
-                .into_any_element()
+                    )
+                    .children(self.org_offer(*sid, cx))
+                    // The composer sizes itself and draws its own box.
+                    .child(div().flex_none().child(self.composer.clone()))
+                    .into_any_element()
             }
             Centre::Terminal(sid) => ruled(div().size_full().bg(surface()).overflow_hidden())
                 .child(match self.terminal.read(cx).main_pane(*sid) {
