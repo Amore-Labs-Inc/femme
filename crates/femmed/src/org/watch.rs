@@ -633,16 +633,14 @@ fn hand(d: &Daemon, by: Sid, l: Letter) {
     });
 }
 
-/// Where a chat in this state stands among the watched: what needs a look first, so that it is
-/// never in what an app has no room for.
-fn rank(state: &str) -> usize {
-    let order = ["out", "stopped", "asks", "working", "idle"];
-    let at = order.iter().position(|s| *s == state);
-    at.unwrap_or(order.len())
+/// Whether somebody should look at a chat in this state. Those are shown first, so that they are
+/// not in what an app has no room for; the others keep their place between working and idle.
+fn is_trouble(state: &str) -> bool {
+    ["out", "stopped", "asks"].contains(&state)
 }
 
 /// The watches as the apps show them, by the chat that watches: the lasting ones and what a running
-/// `femmed wait` waits for, by [`rank`] and then by when each was set.
+/// `femmed wait` waits for, those in trouble first, and in both groups by when each was set.
 pub(super) fn shown(d: &Daemon, st: &State, chats: &[Session]) -> Value {
     let open = |sid: Sid| chats.iter().any(|s| s.id == sid);
     let mut all: BTreeMap<String, Vec<(i64, Value)>> = BTreeMap::new();
@@ -674,7 +672,7 @@ pub(super) fn shown(d: &Daemon, st: &State, chats: &[Session]) -> Value {
         }
     });
     let sorted = all.into_iter().map(|(by, mut of)| {
-        of.sort_by_key(|(at, v)| (rank(v["state"].as_str().unwrap_or_default()), *at));
+        of.sort_by_key(|(at, v)| (!is_trouble(v["state"].as_str().unwrap_or_default()), *at));
         (by, of.into_iter().map(|(_, v)| v).collect())
     });
     json!(sorted.collect::<BTreeMap<String, Vec<Value>>>())

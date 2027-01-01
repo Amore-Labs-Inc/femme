@@ -275,8 +275,8 @@ a daemon from before has no such field:
     "watch": {"<sid>": [{"id": "...", "chat": "<watched sid>", "name": "Tide", "state": "working",
                          "note": "...", "trouble": false, "wait": true}]}
 
-Each list comes in the order the apps show it, so that trouble is never in the `+3`: `out`,
-`stopped`, `asks`, `working`, `idle`, and within one state by when the watch was set.
+Each list comes in the order the apps show it: what needs a look first (`out`, `stopped`, `asks`),
+then the rest (`working`, `idle`), and in both groups by when the watch was set.
 `state` is one of these, or empty when it is not known yet. `wait` is
 there only for a `femmed wait` that runs now, which has no `×`.
 

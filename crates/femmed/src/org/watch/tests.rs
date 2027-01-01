@@ -653,9 +653,10 @@ async fn what_needs_a_look_is_shown_first_and_then_what_was_set_first() {
         all.map(|v| v["name"].as_str().unwrap().to_owned())
             .collect()
     };
-    until(|| names()[6] == "Tide").await;
-    let noisy = ["75out", "74stopped", "73asks", "72working", "76working"];
-    assert_eq!(names(), [&noisy[..], &["70idle", "Tide", "71"]].concat());
+    until(|| names().len() == 8 && t.shown()[7]["state"] == "idle").await;
+    let trouble = ["73asks", "74stopped", "75out"];
+    let rest = ["70idle", "71", "72working", "76working", "Tide"];
+    assert_eq!(names(), [&trouble[..], &rest].concat());
 }
 
 #[tokio::test]
@@ -677,7 +678,7 @@ async fn a_wait_is_shown_while_it_runs_and_wakes_nobody() {
         all.find(|v| v["name"] == "Tide").unwrap().clone()
     };
     assert_eq!(tide()["wait"], true);
-    let foam = &t.shown()[0];
+    let foam = &t.shown()[1];
     assert_eq!(
         (&foam["name"], &foam["state"]),
         (&json!("Foam"), &json!("working"))
