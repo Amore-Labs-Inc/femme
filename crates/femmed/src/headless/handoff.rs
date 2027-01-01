@@ -500,14 +500,16 @@ pub(crate) const RECORD_END: &str = "=== end of the record: the new message to y
 /// `None` when it has neither.
 pub(crate) fn strip(text: &str) -> Option<&str> {
     let own = text.split_once(END).map(|(_, own)| own.trim_start());
-    let rest = own.unwrap_or(text);
-    if !rest.starts_with(RECORD) {
-        return own;
+    let (mut rest, mut met) = (own.unwrap_or(text), own.is_some());
+    // one may stand before another: what a lead missed, and what FEMME had to tell
+    while let Some((_, said)) = rest
+        .starts_with(RECORD)
+        .then(|| rest.split_once(RECORD_END))
+        .flatten()
+    {
+        (rest, met) = (said.trim_start(), true);
     }
-    let after = rest
-        .split_once(RECORD_END)
-        .map(|(_, said)| said.trim_start());
-    after.or(own)
+    met.then_some(rest)
 }
 
 #[cfg(test)]
@@ -537,6 +539,7 @@ mod tests {
     fn a_record_comes_off_alone_and_after_a_preamble() {
         let record = format!("{RECORD}\n\n[The user]\nhi\n\n{RECORD_END}\n\n");
         assert_eq!(strip(&format!("{record}go on")), Some("go on"));
+        assert_eq!(strip(&format!("{record}{record}go on")), Some("go on"));
         let both = format!("{}{record}go on", preamble(Agent::Claude, false, &[]));
         assert_eq!(strip(&both), Some("go on"));
         assert_eq!(strip("go on"), None);
