@@ -150,7 +150,27 @@ pub enum Command {
     Close { chat: String },
     /// Name the chat this runs in, as the sidebar shows it.
     Rename { name: String },
-    /// Print the answer of each chat (ids from `spawn`) as its turn ends.
+    /// Keep an eye on another chat, from inside a chat: a message wakes you when its turn ends, when
+    /// it fails, stops without an answer, hits a limit or waits for an answer. Without a chat: list
+    /// your watches.
+    ///
+    /// It lasts until `femmed unwatch`, over compactions and restarts, and the user sees it above the
+    /// message box. Use this to look after a chat ("keep track of it", "take over if it fails"); use
+    /// `femmed wait` for the one answer you need to go on.
+    Watch {
+        /// The chat: its id, handle or label.
+        chat: Option<String>,
+        /// Why, in a few words: it comes back to you with every message, and the user sees it.
+        #[arg(long)]
+        note: Option<String>,
+        /// Leave out the turns that end well: only what went wrong, and questions.
+        #[arg(long)]
+        only_trouble: bool,
+    },
+    /// End a watch of this chat's (`femmed watch` lists them).
+    Unwatch { chat: String },
+    /// Print the answer of each chat (ids from `spawn`) as its turn ends, then end. It does not
+    /// outlive this command: to look after a chat for longer, use `femmed watch`.
     Wait {
         #[arg(required = true)]
         ids: Vec<String>,
@@ -960,6 +980,15 @@ pub async fn run(cli: Cli) -> ExitCode {
             "close",
             chat("close_chat", serde_json::json!({"chat": c})).await,
         ),
+        Command::Watch {
+            chat,
+            note,
+            only_trouble,
+        } => {
+            let set = crate::org::watch::cli::watch(chat, note, only_trouble).await;
+            finish("watch", set)
+        }
+        Command::Unwatch { chat } => finish("unwatch", crate::org::watch::cli::unwatch(chat).await),
         Command::Wait { ids, timeout } => {
             let limit = Duration::from_secs(timeout);
             finish("wait", crate::spawn::wait(ids, limit).await)

@@ -17,6 +17,7 @@ use femme_proto::Sid;
 use serde_json::Value;
 
 use crate::mcp::Server;
+use crate::org::watch::{self, cli::Shown};
 use crate::{cli, laptop, models};
 
 const ANSWER_WAIT: Duration = Duration::from_secs(20);
@@ -26,7 +27,7 @@ const POLL: Duration = Duration::from_secs(2);
 const RESTART: Duration = Duration::from_secs(15);
 
 /// The chat this process runs in: the one of the Claude above it, else `FEMME_SID`.
-async fn own_sid(client: &Client) -> Option<Sid> {
+pub(crate) async fn own_sid(client: &Client) -> Option<Sid> {
     if let Some(agent_sid) = cli::home_dir().ok().and_then(|h| cli::own_conversation(&h)) {
         let req = Req::SessionOf { agent_sid };
         if let Ok(Resp::Session(sid)) = client.request_timeout(req, ANSWER_WAIT).await {
@@ -371,7 +372,16 @@ pub async fn wait(ids: Vec<String>, limit: Duration) -> anyhow::Result<String> {
     }
     let started = Instant::now();
     let mut lost: Option<Instant> = None;
+    let mut shown = Shown::new(&srv).await;
     while boxes.iter().any(|(_, ids)| !ids.is_empty()) && started.elapsed() < limit {
+        let mut waited = Vec::new();
+        for (srv, ids) in &boxes {
+            for sid in ids {
+                let s = srv.session(*sid).await;
+                waited.push(watch::cli::waited(*sid, s.as_ref()));
+            }
+        }
+        shown.say(&srv, waited).await;
         tokio::time::sleep(POLL).await;
         for (srv, pending) in &mut boxes {
             let mut left = Vec::new();
@@ -390,11 +400,13 @@ pub async fn wait(ids: Vec<String>, limit: Duration) -> anyhow::Result<String> {
             true => match laptop::away().await {
                 None => lost = None,
                 Some(why) => {
+                    shown.say(&srv, Vec::new()).await;
                     anyhow::bail!("{why}. Then run `femmed wait` again on {}", names(&boxes))
                 }
             },
         }
     }
+    shown.say(&srv, Vec::new()).await;
     Ok(match names(&boxes) {
         ids if ids.is_empty() => "all answered".to_owned(),
         ids => format!("still working (run `femmed wait` on them again): {ids}"),

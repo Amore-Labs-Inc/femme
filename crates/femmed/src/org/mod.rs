@@ -12,6 +12,7 @@
 //! | `filing.rs` | which person a chat belongs to, and the offers to move there |
 //! | `word.rs` | an offer answered with `go` or `stay`, in an app without the card |
 //! | `archive.rs` | which chats the lists put away, and the one rule for it |
+//! | `watch.rs` | chats that keep an eye on other chats, and what wakes them |
 //! | `cli.rs` | `femmed org` |
 
 pub(crate) mod archive;
@@ -38,6 +39,7 @@ mod tests;
 mod together_tests;
 mod turns;
 pub(crate) mod waiting;
+pub(crate) mod watch;
 pub(crate) mod word;
 #[cfg(test)]
 mod word_tests;
@@ -146,6 +148,12 @@ pub(crate) struct State {
     /// When the user last answered a question of a chat: an answer is no message of theirs, and the
     /// archive asks. Those too old to matter to it are dropped.
     pub answered: BTreeMap<Sid, i64>,
+    /// Chats that keep an eye on other chats ([`watch`]), oldest first.
+    pub watches: Vec<watch::Watch>,
+    /// The message about its watches that is on its way to a chat.
+    pub letters: BTreeMap<Sid, watch::Letter>,
+    /// What a chat is told in front of its next message: a watch the user took away.
+    pub later: BTreeMap<Sid, Vec<String>>,
 }
 
 impl State {
@@ -226,6 +234,7 @@ pub(crate) struct Org {
     /// The chats that said where they stand since this daemon started.
     back: Mutex<BTreeSet<Sid>>,
     pub(crate) news: std::sync::Arc<archive::News>,
+    pub(crate) live: std::sync::Arc<watch::Live>,
 }
 
 impl Org {
@@ -254,6 +263,7 @@ impl Org {
             outcomes: Default::default(),
             back: Default::default(),
             news: Default::default(),
+            live: Default::default(),
         }
     }
 
@@ -475,6 +485,9 @@ async fn post(d: &Daemon, what: &str, v: &Value) -> Said {
         "again" => solo::again(d, field(v, "talk")?),
         "offer" => word::press(d, field(v, "id")?, v["go"].as_bool().unwrap_or(false)).await,
         "move" => filing::offer(d, sid_in(v, "from")?, field(v, "to")?, field(v, "why")?),
+        "watch" => watch::add(d, v),
+        "unwatch" => watch::remove(d, v),
+        "waits" => watch::waits(d, v),
         "file" => filing::file(d, sid_in(v, "sid")?, v["person"].as_str()),
         "open" => {
             let sids = people::open(d, field(v, "person")?, None).await?;
@@ -552,7 +565,7 @@ async fn small(d: &Daemon, query: &str) -> Value {
             "filed": chats.iter().filter_map(|s| {
                 Some((s.id.to_string(), st.person_of(s.id, parent)?))
             }).collect::<BTreeMap<_, _>>(),
-            "archive": archive::shown(st, &chats),
+            "archive": archive::shown(st, &chats), "watch": watch::shown(d, st, &chats),
             // not one that is being answered: another card would only be told so
             "offers": st.offers.iter().filter(|o| !o.taken).map(|o| json!({
                 "id": o.id, "from": o.from.to_string(), "to": o.to, "title": title(&o.to),
@@ -668,7 +681,7 @@ pub(crate) fn view(d: &Daemon) -> Value {
             .collect();
         json!({
             "v": 1, "rev": st.rev, "people": people, "filed": filed, "talks": talks,
-            "archive": archive::shown(st, &chats),
+            "archive": archive::shown(st, &chats), "watch": watch::shown(d, st, &chats),
             "offers": st.offers.iter().filter(|o| !o.taken).map(|o| json!({
                 "id": o.id, "from": o.from.to_string(), "to": o.to, "why": o.why, "at": o.at,
             })).collect::<Vec<_>>(),
@@ -789,6 +802,7 @@ pub(crate) fn furnish(d: &Daemon) {
 /// for chats that take a while to come back.
 pub(crate) fn started(d: &Daemon) {
     archive::keep(d);
+    watch::keep(d);
     outbox::resume(d);
     let me = d.me.clone();
     tokio::spawn(async move {

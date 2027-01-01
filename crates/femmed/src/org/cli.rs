@@ -86,7 +86,7 @@ pub(crate) async fn ask(
 }
 
 /// The chat named by its id, handle or label.
-fn find<'a>(
+pub(super) fn find<'a>(
     chats: &'a [femme_proto::state::Session],
     name: &str,
 ) -> anyhow::Result<&'a femme_proto::state::Session> {

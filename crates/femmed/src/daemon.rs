@@ -192,6 +192,7 @@ impl Daemon {
                 let mut rows = b.rows;
                 rows.extend(items.into_iter().map(Row::Item));
                 let news = crate::org::archive::touched(&rows);
+                self.org.live.stir(&rows);
                 self.hub.publish(rows);
                 self.org.news.add(news);
             }

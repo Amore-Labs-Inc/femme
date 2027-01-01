@@ -989,10 +989,22 @@ impl Daemon {
             let head = self.head_for(&s).await?;
             let saved = self.save_prompt(&s, text, op)?;
             let echo = saved.as_ref().and_then(|v| v.echo.clone());
+            // not with a command: that is not read by the model
+            let later = saved
+                .is_some()
+                .then(|| crate::org::watch::later(self, s.id))
+                .flatten();
+            let before = match (before, &later) {
+                (Some(b), Some(l)) => Some(b + l),
+                (b, l) => b.or_else(|| l.clone()),
+            };
             let r = head.prompt_as(text, how, echo, before).await;
             // the agent may have it, and the next Go looks for the row
             let stays = r.is_err() && crate::org::word::moves(self, op);
             let r = r.and_then(|r| r);
+            if let (Err(_), Some(l)) = (&r, &later) {
+                crate::org::watch::untold(self, s.id, l);
+            }
             if let (Err(_), Some(v), false) = (&r, &saved, stays) {
                 self.unsave(s.id, &v.item_id);
             }
