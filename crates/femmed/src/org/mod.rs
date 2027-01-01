@@ -19,7 +19,7 @@ pub(crate) mod archive;
 #[cfg(test)]
 mod archive_tests;
 pub(crate) mod cli;
-mod filing;
+pub(crate) mod filing;
 pub(crate) mod hour;
 #[cfg(test)]
 mod notes_tests;

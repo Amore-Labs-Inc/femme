@@ -1,7 +1,7 @@
 //! What the apps need to show a message that the user did not write as a quiet row (docs/desktop-ui.md,
 //! "Quiet rows"): another chat's (`[from FEMME chat …]`) and FEMME's own (`(FEMME: …)`). They know
 //! both by how the text starts. Two things it cannot tell them stand in the message's body:
-//! `short` and `at`, what the row of a watch says and when that happened, and `pasted`, for such a text
+//! `short`, what the row says when the text is worded for the agent, with `at`, when that happened, and `pasted`, for such a text
 //! that came from an app of the user's: that one is the user's.
 
 use std::collections::BTreeSet;
@@ -54,13 +54,21 @@ impl Drop for Sending<'_> {
     }
 }
 
+/// A note of FEMME's that is always the same, in words for the user.
+fn known(text: &str) -> Option<&'static str> {
+    if text.starts_with(crate::org::filing::STAYS) {
+        return Some("you stay here");
+    }
+    (text == crate::scheduler::RESUME_PROMPT).then_some("there are tokens again: it goes on")
+}
+
 /// Puts into the body of `item`, a message to `sid` sent under `op`, what the apps cannot see in
 /// its text.
 pub(crate) fn mark(d: &Daemon, sid: Sid, op: Option<OpId>, item: &mut Item) {
-    let Some(op) = op else { return };
-    let said = crate::org::watch::short(d, sid, op);
-    let pasted = d.pasted.all().contains(&op);
-    if said.is_none() && !pasted {
+    let said = op.and_then(|op| crate::org::watch::short(d, sid, op));
+    let pasted = op.is_some_and(|op| d.pasted.all().contains(&op));
+    let known = known(&item.preview).filter(|_| said.is_none() && !pasted);
+    if said.is_none() && !pasted && known.is_none() {
         return;
     }
     let body = item.body.as_deref().unwrap_or("{}");
@@ -70,8 +78,27 @@ pub(crate) fn mark(d: &Daemon, sid: Sid, op: Option<OpId>, item: &mut Item) {
     if let Some((short, at)) = said {
         (b["short"], b["at"]) = (json!(short), json!(at));
     }
+    if let Some(short) = known {
+        b["short"] = json!(short);
+    }
     if pasted {
         b["pasted"] = json!(true);
     }
     item.body = Some(b.to_string());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_notes_that_are_always_the_same_have_words_for_the_user() {
+        let stays = format!(
+            "{}. Answer their last message yourself.)",
+            crate::org::filing::STAYS
+        );
+        assert_eq!(known(&stays), Some("you stay here"));
+        assert!(known(crate::scheduler::RESUME_PROMPT).is_some());
+        assert_eq!(known("(FEMME: your worker Tide could not go on)"), None);
+    }
 }
