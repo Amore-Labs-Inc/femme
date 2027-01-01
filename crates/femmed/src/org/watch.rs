@@ -87,6 +87,9 @@ pub(crate) struct News {
     /// When it happened, unix ms: it may be read much later.
     #[serde(default)]
     pub at: i64,
+    /// The same in a few words, for the apps.
+    #[serde(default)]
+    pub short: String,
 }
 
 impl News {
@@ -110,6 +113,11 @@ impl News {
 pub(crate) struct Letter {
     pub op: String,
     pub text: String,
+    /// What the apps show of it, and when that happened ([`short`]).
+    #[serde(default)]
+    pub short: String,
+    #[serde(default)]
+    pub at: i64,
     /// The chat took it.
     #[serde(default)]
     pub sent: bool,
@@ -297,6 +305,7 @@ fn look(d: &Daemon) -> Instant {
                     key: "closed".into(),
                     line: format!("{what} was closed: your watch on it is over"),
                     at: now_ms(),
+                    short: format!("{what} was closed"),
                 });
                 w.over = true;
             }
@@ -425,7 +434,8 @@ impl Watch {
             }
             self.news.retain(|n| !Event::is_out(&n.key));
         }
-        self.say(e.key, format!("{} {}", called(s), e.what), e.at);
+        let (short, line) = (e.short(), format!("{} {}", called(s), e.what));
+        self.say(e.key, format!("{} {short}", name(s)), line, e.at);
     }
 
     /// The watched chat `s` was out of tokens, and works again.
@@ -434,13 +444,19 @@ impl Watch {
         // a long try that ends at the same limit after all is news again
         self.told.retain(|k| !Event::is_out(k));
         let line = format!("{} has tokens again and works", called(s));
-        self.say("again".into(), line, now_ms());
+        let short = format!("{} has tokens again", name(s));
+        self.say("again".into(), short, line, now_ms());
     }
 
-    fn say(&mut self, key: String, line: String, at: i64) {
+    fn say(&mut self, key: String, short: String, line: String, at: i64) {
         // the same again, unheard: once is enough
         self.news.retain(|n| n.line != line);
-        self.news.push(News { key, line, at });
+        self.news.push(News {
+            key,
+            line,
+            at,
+            short,
+        });
         let over = self.news.len().saturating_sub(NEWS_KEPT);
         self.news.drain(..over);
     }
@@ -573,6 +589,7 @@ fn write(d: &Daemon, by: Sid) -> Option<Letter> {
     let mut out = None;
     d.org.note(|st| {
         let mut lines = Vec::new();
+        let (mut last, mut chats) = ((String::new(), 0), BTreeSet::new());
         for w in st.watches.iter_mut().filter(|w| w.by == by) {
             let state = seen.get(&w.on).map_or("", |s| &s.state);
             let news = std::mem::take(&mut w.news);
@@ -588,6 +605,10 @@ fn write(d: &Daemon, by: Sid) -> Option<Letter> {
                     false => format!(" (you watch it for: {})", w.note),
                 };
                 lines.push(format!("{}{note}", n.told(now_ms())));
+                chats.insert(w.on);
+                if n.at >= last.1 {
+                    last = (n.short, n.at);
+                }
             }
         }
         st.watches.retain(|w| !(w.by == by && w.over));
@@ -597,6 +618,11 @@ fn write(d: &Daemon, by: Sid) -> Option<Letter> {
         let letter = Letter {
             op: OpId::new().to_string(),
             text: told(&lines, &open),
+            short: match chats.len() {
+                1 => last.0,
+                n => format!("{n} chats have news"),
+            },
+            at: last.1,
             sent: false,
             tries: 0,
         };
@@ -604,6 +630,16 @@ fn write(d: &Daemon, by: Sid) -> Option<Letter> {
         out = Some(letter);
     });
     out
+}
+
+/// What the apps show of the message that goes to chat `by` under `op`, and when that happened, when
+/// it is one about its watches.
+pub(crate) fn short(d: &Daemon, by: Sid, op: OpId) -> Option<(String, i64)> {
+    let op = op.to_string();
+    let l = d
+        .org
+        .read(|st| st.letters.get(&by).filter(|l| l.op == op).cloned())?;
+    (!l.short.is_empty()).then_some((l.short, l.at))
 }
 
 /// What the watching chat reads; `open`: the handles of the chats it can read more in. It begins as

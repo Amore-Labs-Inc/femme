@@ -2643,6 +2643,55 @@ async fn only_the_users_own_app_answers_an_offer_with_a_word() {
     );
 }
 
+/// The apps draw another chat's message and FEMME's own as quiet rows, by how the text starts. One
+/// that the user sent from an app, pasted there, is marked as theirs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_text_of_another_chat_that_the_user_pasted_is_marked() {
+    let rig = rig().await;
+    let dev = rig.enroll("phone");
+    let mut phone = rig.desktop(&dev, Cursors::default()).await;
+    let from_chat =
+        "[from FEMME chat ab12cd \"Tide\"; answer with: femmed send ab12cd \"<text>\"]\nhi";
+    let create = Req::SessionCreate {
+        effort: None,
+        parent: None,
+        cwd: rig.home().display().to_string(),
+        agent: Agent::Claude,
+        mode: Mode::Headless,
+        label: None,
+        name: None,
+        prompt: None,
+        model: None,
+        resume: None,
+        fork: false,
+    };
+    let Ok(Resp::Session(sid)) = phone.call(create).await else {
+        panic!("no session")
+    };
+    let says = |text: &str| Req::Prompt {
+        sid,
+        text: text.into(),
+        attachments: vec![],
+        how: PromptHow::Queue,
+    };
+    let sock = rig.front().sock_path().to_path_buf();
+    let stream = tokio::net::UnixStream::connect(&sock).await.unwrap();
+    let (r, w) = stream.into_split();
+    let mut local = Desktop::hello(mux_client(r, w), Cursors::default()).await;
+    assert_eq!(local.call(says(from_chat)).await, Ok(Resp::Ok));
+    for text in [from_chat, "(FEMME: what is this?)", "hello"] {
+        assert_eq!(phone.call(says(text)).await, Ok(Resp::Ok));
+    }
+    let all = rig.d.store.read(|c| items::page_items(c, sid, None, 100));
+    let all = all.unwrap().into_iter().rev();
+    let all = all.filter(|i| i.kind == ItemKind::UserMessage);
+    let pasted: Vec<bool> = all
+        .map(|i| serde_json::from_str::<serde_json::Value>(&i.body.unwrap()).unwrap())
+        .map(|b| b["pasted"] == true)
+        .collect();
+    assert_eq!(pasted, [false, true, true, false]);
+}
+
 /// The usage log over the wire: what a device does on purpose is written under its name, a
 /// client's own report with it, and what a client asks by itself is not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

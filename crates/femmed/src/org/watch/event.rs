@@ -59,6 +59,16 @@ impl Event {
         key.split(':').next() == Some(OUT)
     }
 
+    /// What follows the chat's name in a few words: the beginning, without the agent's own words.
+    pub(super) fn short(&self) -> String {
+        if Self::is_out(&self.key) {
+            return "ran out of tokens".to_owned();
+        }
+        let head = self.what.split([':', ';', '.', '(']).next();
+        let head = head.unwrap_or_default().trim_end();
+        head.trim_end_matches(" of the user's").to_owned()
+    }
+
     /// Whether it still is so while the chat stands at `state`: a question that was answered and a
     /// limit that is over are no news any more.
     pub(super) fn holds(key: &str, state: &str) -> bool {

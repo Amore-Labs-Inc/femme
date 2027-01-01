@@ -39,6 +39,7 @@ mod notes;
 pub mod notify;
 mod org;
 mod providers;
+mod quiet;
 pub mod router;
 pub mod scheduler;
 mod sent;

@@ -511,8 +511,11 @@ impl Daemon {
             return Ok(None);
         }
         let echo = echo_for(s);
+        // looked up before the store is taken
+        let mut item = saved_item(s.id, text, op, echo.as_deref(), 0);
+        crate::quiet::mark(self, s.id, op, &mut item);
         let id = self.write_items(|tx, now, published| {
-            let item = saved_item(s.id, text, op, echo.as_deref(), now);
+            item.ts = now;
             let stored = tx.put_item(&item)?;
             let id = stored.item_id.clone();
             published.push(stored);

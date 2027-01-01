@@ -129,6 +129,10 @@ async fn the_end_of_a_turn_wakes_once_and_is_no_word_of_the_users() {
     let items = t.p.d.store.read(item).unwrap();
     let mut words = items.iter().filter(|i| i.kind == ItemKind::UserMessage);
     assert!(words.all(|i| !super::super::waiting::may_be_users(i)));
+    // what the apps show of it
+    let b = body_of(&t, 1);
+    assert_eq!(b["short"], "Tide ended its turn");
+    assert!(now_ms() - b["at"].as_i64().unwrap() < 60_000, "{b}");
     t.desk.answers("Good.");
     quiet(&t.desk, 1).await;
     // and the next turn again
@@ -524,6 +528,7 @@ fn news_that_waited_say_when_it_was() {
         key: "end:1".into(),
         line: "Tide ended its turn".into(),
         at,
+        short: String::new(),
     };
     assert_eq!(n.told(at + 3_600_000), "at 14:02 UTC Tide ended its turn");
     let later = n.told(at + 86_400_000);
@@ -582,6 +587,7 @@ async fn what_happens_while_the_watching_chat_works_comes_as_one_message() {
             && got.contains("failed: Internal error"),
         "{got}"
     );
+    assert_eq!(body_of(&t, 1)["short"], "2 chats have news");
     t.desk.answers("I see.");
     quiet(&t.desk, 2).await;
 }
@@ -754,6 +760,15 @@ async fn a_closed_chat_ends_its_watches() {
     add(&t.p.d, &on).unwrap();
     close(t.desk.sid);
     until(|| t.p.d.org.read(|st| st.watches.is_empty())).await;
+}
+
+/// The body of the `n`th message about a watch, oldest first.
+fn body_of(t: &Two, n: usize) -> Value {
+    let page = |c: &_| femme_store::items::page_items(c, t.desk.sid, None, 50);
+    let mut all = t.p.d.store.read(page).unwrap();
+    all.retain(|i| i.preview.starts_with("(FEMME: from your watch"));
+    all.reverse();
+    serde_json::from_str(all[n - 1].body.as_deref().unwrap()).unwrap()
 }
 
 #[tokio::test]

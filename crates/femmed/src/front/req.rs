@@ -154,6 +154,9 @@ fn used(ctx: &Ctx, req: &Req) {
 pub(crate) async fn dispatch(ctx: &Ctx, op: OpId, req: Req) -> Result<Resp, WireErr> {
     used(ctx, &req);
     let d = &ctx.daemon;
+    // on the socket of this machine it may be a chat that speaks
+    let from_app = !ctx.device.is_nil();
+    let _pasted = from_app.then(|| d.pasted.of(op, &req)).flatten();
     match req {
         Req::Subscribe { scope, after } => d
             .hub

@@ -51,6 +51,8 @@ pub struct Daemon {
     pub codex_accounts: Arc<CodexAccounts>,
     /// What cswap last said of Claude's.
     pub claude_accounts: Arc<ClaudeAccounts>,
+    /// What a user's app sends just now that reads as another chat's.
+    pub(crate) pasted: crate::quiet::Pasted,
     /// The org chart: who the user talks with, and whose each chat is.
     pub(crate) org: crate::org::Org,
     /// The user's notes: who waits for a change of them.
@@ -102,6 +104,7 @@ impl Daemon {
             me: me.clone(),
             codex_accounts,
             claude_accounts: Arc::default(),
+            pasted: Default::default(),
             manager_hour,
             wrote: Mutex::default(),
         }))
