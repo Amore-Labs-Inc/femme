@@ -190,7 +190,8 @@ Keep it current: when your module's public API changes, edit your section in the
   it was started in another folder (`--cwd`); one whose parent is closed is listed on its own.
 - **Watches**: inside a chat of any harness, `femmed watch <chat> [--note "why"] [--only-trouble]`
   keeps an eye on another chat and wakes this one with one line when a turn there ends, fails, ends
-  without an answer, hits a limit (and whether another account is free) or waits for an answer;
+  without an answer, stands still for want of tokens (and whether another account has room) or
+  waits for an answer, and once more when one that was out of tokens works again;
   `--only-trouble` leaves out the turns that end well and those you stopped. It lasts over
   compactions and restarts until `femmed unwatch <chat>`, your `×`, or one of the two is closed;
   `femmed watch` alone lists the chat's own. What happens while the watching chat works comes as one

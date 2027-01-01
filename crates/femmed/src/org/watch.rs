@@ -28,7 +28,7 @@ use tokio::time::Instant;
 use super::{bad, field, new_id, outbox, rounds, sid_in, Said, State};
 use crate::daemon::{now_ms, Daemon};
 use crate::headless::handoff::{RECORD, RECORD_END};
-use event::{Event, OUT};
+use event::{Event, OUT, WORKING};
 
 /// How long a chat has to rest before what happened counts: one that goes on with the next message, or
 /// with a turn of its own, has not stopped.
@@ -71,6 +71,9 @@ pub(crate) struct Watch {
     pub told: Vec<String>,
     /// What is still to be told.
     pub news: Vec<News>,
+    /// It was told that the watched chat is out of tokens: when that one goes on, it is told too, as
+    /// the watching chat may have taken over.
+    pub out: bool,
     /// The watched chat was closed: gone once that is told.
     pub over: bool,
 }
@@ -80,6 +83,24 @@ pub(crate) struct News {
     pub key: String,
     /// The line, with the watched chat's name.
     pub line: String,
+    /// When it happened, unix ms: it may be read much later.
+    #[serde(default)]
+    pub at: i64,
+}
+
+impl News {
+    /// The line with its time, as read at `now`.
+    fn told(&self, now: i64) -> String {
+        const DAY: i64 = 86_400_000;
+        let form = match self.at / DAY == now / DAY {
+            true => "%H:%M UTC",
+            false => "%H:%M UTC on %a %d %b",
+        };
+        match chrono::DateTime::from_timestamp_millis(self.at) {
+            Some(at) => format!("at {} {}", at.format(form), self.line),
+            None => self.line.clone(),
+        }
+    }
 }
 
 /// A message about watched chats on its way to the one that watches. It stands in that chat under
@@ -253,6 +274,7 @@ fn look(d: &Daemon) -> Instant {
                 w.news.push(News {
                     key: "closed".into(),
                     line: format!("{what} was closed: your watch on it is over"),
+                    at: now_ms(),
                 });
                 w.over = true;
             }
@@ -265,6 +287,16 @@ fn look(d: &Daemon) -> Instant {
             }
             Some(s) => {
                 let (now, event) = seen_of(d, &s, w.seq);
+                if w.out && now.state == WORKING {
+                    // a try that fails at the same limit is over sooner
+                    let key = format!("{}/again", w.id);
+                    if d.org
+                        .live
+                        .with(|n| n.calm(&key, CALM_LIMIT, &mut due, &mut met))
+                    {
+                        w.goes_on(&s);
+                    }
+                }
                 seen.insert(s.id, now);
                 if let Some(e) = event.filter(|e| !w.told.contains(&e.key)) {
                     let long = if e.slow { CALM_LIMIT } else { CALM };
@@ -296,7 +328,7 @@ fn look(d: &Daemon) -> Instant {
         });
         for w in &mut st.watches {
             if let Some(n) = next.iter().find(|n| n.id == w.id) {
-                (w.seq, w.over) = (n.seq, n.over);
+                (w.seq, w.over, w.out) = (n.seq, n.over, n.out);
                 (w.told, w.news) = (n.told.clone(), n.news.clone());
             }
         }
@@ -349,13 +381,29 @@ impl Watch {
         self.told.push(e.key.clone());
         let over = self.told.len().saturating_sub(TOLD_KEPT);
         self.told.drain(..over);
-        if self.trouble && !e.trouble {
-            return;
+        if !e.trouble {
+            // it had tokens for a whole turn
+            if std::mem::take(&mut self.out) && self.trouble {
+                self.goes_on(s);
+            }
+            if self.trouble {
+                return;
+            }
         }
-        let line = format!("{} {}", called(s), e.what);
+        self.say(e.key, format!("{} {}", called(s), e.what), e.at);
+    }
+
+    /// The watched chat `s` was out of tokens, and works again.
+    fn goes_on(&mut self, s: &Session) {
+        self.out = false;
+        let line = format!("{} has tokens again and works", called(s));
+        self.say("again".into(), line, now_ms());
+    }
+
+    fn say(&mut self, key: String, line: String, at: i64) {
         // the same again, unheard: once is enough
         self.news.retain(|n| n.line != line);
-        self.news.push(News { key: e.key, line });
+        self.news.push(News { key, line, at });
         let over = self.news.len().saturating_sub(NEWS_KEPT);
         self.news.drain(..over);
     }
@@ -484,12 +532,13 @@ fn write(d: &Daemon, by: Sid) -> Option<Letter> {
         for w in st.watches.iter_mut().filter(|w| w.by == by) {
             let state = seen.get(&w.on).map_or("", |s| &s.state);
             let news = std::mem::take(&mut w.news);
+            w.out |= news.iter().any(|n| Event::is_out(&n.key) && state == OUT);
             for n in news.into_iter().filter(|n| Event::holds(&n.key, state)) {
                 let note = match w.note.is_empty() {
                     true => String::new(),
                     false => format!(" (you watch it for: {})", w.note),
                 };
-                lines.push(format!("{}{note}", n.line));
+                lines.push(format!("{}{note}", n.told(now_ms())));
             }
         }
         st.watches.retain(|w| !(w.by == by && w.over));

@@ -75,12 +75,12 @@ pub(crate) async fn watch(
     let (name, state) = (v["name"].as_str(), v["state"].as_str());
     let when = match trouble {
         true => {
-            "when it fails, stops without an answer, hits a limit or waits for an answer, and not \
-             when a turn of it ends well"
+            "when it fails, stops without an answer, runs out of tokens or waits for an answer, and \
+             not when a turn of it ends well"
         }
         false => {
-            "when its turn ends, and when it fails, stops without an answer, hits a limit or waits \
-             for an answer"
+            "when its turn ends, and when it fails, stops without an answer, runs out of tokens or \
+             waits for an answer"
         }
     };
     Ok(format!(

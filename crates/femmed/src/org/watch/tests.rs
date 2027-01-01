@@ -116,10 +116,12 @@ async fn the_end_of_a_turn_wakes_once_and_is_no_word_of_the_users() {
     t.tide.answers("There are 4 boats.");
     let got = t.desk.nth(1).await.text;
     let handle = t.p.d.session(t.tide.sid).unwrap().handle;
+    let (at, line) = got.split_once(" UTC ").unwrap();
+    assert!(at.starts_with("(FEMME: from your watch: at "), "{got}");
     assert_eq!(
-        got,
+        line,
         format!(
-            "(FEMME: from your watch: Tide ({handle}) ended its turn (you watch it for: take over). \
+            "Tide ({handle}) ended its turn (you watch it for: take over). \
              `femmed read {handle}` shows what was said there.)"
         )
     );
@@ -180,7 +182,7 @@ async fn a_failure_a_crash_and_a_limit_are_told_by_name() {
         (
             2,
             "You've hit your 5-hour limit · resets 3am (UTC)",
-            "hit a limit: You've hit your 5-hour limit · resets 3am (UTC) (it has no other account here)",
+            "hit its limit and stands still: You've hit your 5-hour limit · resets 3am (UTC) (you",
             "out",
         ),
     ] {
@@ -245,12 +247,83 @@ async fn codex_out_on_every_account_is_told_and_a_move_to_another_is_not() {
     );
     let got = t.desk.nth(1).await.text;
     assert!(
-        got.contains("no other account is free") && got.contains("15:00 UTC"),
+        got.contains("is out of tokens and stands still") && got.contains("15:00 UTC"),
         "{got}"
     );
     assert_eq!(t.shown()[0]["state"], "out");
     t.desk.answers("I take over.");
     quiet(&t.desk, 1).await;
+}
+
+#[tokio::test]
+async fn a_chat_that_has_tokens_again_is_told_once() {
+    for trouble in [true, false] {
+        let t = Two::new(Agent::Codex);
+        t.watch(trouble);
+        t.works().await;
+        t.tide
+            .ends(json!({ "Error": "You’ve hit your usage limit." }));
+        let line = |text: &str| {
+            let text = json!({ "text": text });
+            row(&t.p.d, t.tide.sid, "x1", ItemKind::Event, text);
+        };
+        line("every account is out of usage: 1 message waits until one has room");
+        t.desk.nth(1).await;
+        t.desk.answers("I take over.");
+        // a try that fails at once is no news
+        status(&t.tide, SessionStatus::Working);
+        tokio::time::sleep(CALM).await;
+        status(&t.tide, SessionStatus::Idle);
+        quiet(&t.desk, 1).await;
+        assert_eq!(t.shown()[0]["state"], "out");
+        line("messages waited here for an account");
+        status(&t.tide, SessionStatus::Working);
+        let got = t.desk.nth(2).await.text;
+        assert!(got.contains("has tokens again and works"), "{got}");
+        assert_eq!(t.shown()[0]["state"], "working");
+        t.desk.answers("Good.");
+        quiet(&t.desk, 2).await;
+    }
+}
+
+#[tokio::test]
+async fn a_short_turn_after_a_limit_says_that_there_are_tokens() {
+    let t = Two::new(Agent::Claude);
+    t.watch(true);
+    let list = json!({ "accounts": [
+        { "usageStatus": "ok", "usage": { "fiveHour": { "pct": 100.0 }, "sevenDay": { "pct": 9.0 } } },
+        { "usageStatus": "ok", "usage": { "fiveHour": { "pct": 2.0 }, "sevenDay": { "pct": 9.0 } } },
+    ]});
+    t.p.d.claude_accounts.heard(&list);
+    t.works().await;
+    t.tide
+        .ends(json!({ "Error": "You've hit your 5-hour limit" }));
+    let got = t.desk.nth(1).await.text;
+    let free = "Another account has room, but it does not go on by itself";
+    assert!(got.contains(free), "{got}");
+    t.desk.answers("I send it on.");
+    t.works().await;
+    t.tide.answers("There are 4 boats.");
+    let got = t.desk.nth(2).await.text;
+    assert!(got.contains("has tokens again"), "{got}");
+    t.desk.answers("Good.");
+    // the next good turn is no news
+    t.works().await;
+    t.tide.answers("Still 4.");
+    quiet(&t.desk, 2).await;
+}
+
+#[test]
+fn news_that_waited_say_when_it_was() {
+    let at = 1_798_812_120_000; // 2027-01-01 14:02 UTC
+    let n = News {
+        key: "end:1".into(),
+        line: "Tide ended its turn".into(),
+        at,
+    };
+    assert_eq!(n.told(at + 3_600_000), "at 14:02 UTC Tide ended its turn");
+    let later = n.told(at + 86_400_000);
+    assert_eq!(later, "at 14:02 UTC on Fri 01 Jan Tide ended its turn");
 }
 
 #[tokio::test]
@@ -300,7 +373,9 @@ async fn what_happens_while_the_watching_chat_works_comes_as_one_message() {
     let got = t.desk.nth(2).await.text;
     assert_eq!(got.matches("ended its turn").count(), 1, "{got}");
     assert!(
-        got.contains("\n- Reef") && got.contains("failed: Internal error"),
+        got.contains("\n- at ")
+            && got.contains(" UTC Reef")
+            && got.contains("failed: Internal error"),
         "{got}"
     );
     t.desk.answers("I see.");

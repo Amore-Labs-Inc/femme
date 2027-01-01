@@ -151,8 +151,8 @@ pub enum Command {
     /// Name the chat this runs in, as the sidebar shows it.
     Rename { name: String },
     /// Keep an eye on another chat, from inside a chat: a message wakes you when its turn ends, when
-    /// it fails, stops without an answer, hits a limit or waits for an answer. Without a chat: list
-    /// your watches.
+    /// it fails, stops without an answer, runs out of tokens or waits for an answer. Without a
+    /// chat: list your watches.
     ///
     /// It lasts until `femmed unwatch`, over compactions and restarts, and the user sees it above the
     /// message box. Use this to look after a chat ("keep track of it", "take over if it fails"); use

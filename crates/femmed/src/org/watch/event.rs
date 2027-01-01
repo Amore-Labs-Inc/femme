@@ -5,7 +5,7 @@ use femme_proto::state::{Agent, Item, ItemKind, ItemStatus, Session, SessionStat
 use femme_proto::Sid;
 use femme_store::items;
 
-use crate::daemon::Daemon;
+use crate::daemon::{now_ms, Daemon};
 use crate::headless::codex_account::is_wait_line;
 use crate::org::turns::{body, end_of, End};
 use crate::org::waiting;
@@ -31,23 +31,32 @@ pub(super) struct Event {
     pub key: String,
     /// The turn's end it is about: what stands up to there is no news any more.
     pub seq: u64,
+    /// When it happened, unix ms.
+    pub at: i64,
     /// What follows the chat's name.
     pub what: String,
     /// More than the ordinary end of a turn.
     pub trouble: bool,
-    /// FEMME may be about to go on by itself (another account): it is looked at for longer first.
+    /// The chat may go on by itself (FEMME moves it to another account): it is looked at for longer
+    /// first.
     pub slow: bool,
 }
 
 impl Event {
-    fn new(kind: &str, item: &str, trouble: bool, what: impl Into<String>) -> Event {
+    fn new(kind: &str, item: &Item, trouble: bool, what: impl Into<String>) -> Event {
         Event {
-            key: format!("{kind}:{item}"),
+            key: format!("{kind}:{}", item.item_id),
             seq: 0,
+            at: item.ts,
             what: what.into(),
             trouble,
             slow: false,
         }
+    }
+
+    /// Whether the chat with this news stands still for want of tokens.
+    pub(super) fn is_out(key: &str) -> bool {
+        key.split(':').next() == Some(OUT)
     }
 
     /// Whether it still is so while the chat stands at `state`: a question that was answered and a
@@ -69,9 +78,13 @@ pub(super) fn read(d: &Daemon, s: &Session, since: u64) -> (&'static str, Option
         all.unwrap_or_default()
     };
     let down = |what: &str| {
-        let at = newest(&[ItemKind::TurnEnd, ItemKind::UserMessage], 1);
-        let at = at.first().map_or("", |i| &i.item_id);
-        (STOPPED, Some(Event::new("down", at, true, what)))
+        let last = newest(&[ItemKind::TurnEnd, ItemKind::UserMessage], 1).pop();
+        // when its agent went is not stored: it is seen at once
+        let event = |i: Item| Event {
+            at: now_ms(),
+            ..Event::new("down", &i, true, what)
+        };
+        (STOPPED, last.map(event))
     };
     match s.status {
         SessionStatus::Starting | SessionStatus::Working => (WORKING, None),
@@ -92,7 +105,7 @@ fn asks(q: &Item) -> Event {
         words if words.is_empty() => "waits for an answer of the user's".to_owned(),
         words => format!("waits for an answer of the user's: “{words}”"),
     };
-    Event::new(ASKS, &q.item_id, true, what)
+    Event::new(ASKS, q, true, what)
 }
 
 /// A chat in which nothing runs.
@@ -102,30 +115,35 @@ fn rests(
     since: u64,
     newest: impl Fn(&[ItemKind], usize) -> Vec<Item>,
 ) -> (&'static str, Option<Event>) {
-    if s.agent == Agent::Codex {
-        let lines = newest(&[ItemKind::Event], LINES);
-        if let Some(l) = lines.iter().find(|i| is_wait_line(&i.preview)) {
-            let what = format!(
-                "hit a limit and no other account is free: {}",
-                short(&l.preview)
-            );
-            return (OUT, Some(Event::new(OUT, &l.item_id, true, what)));
-        }
-    }
     let own = |i: &Item| i.parent.is_none();
     let end = newest(&[ItemKind::TurnEnd], 1).into_iter().find(own);
     let ended = end.as_ref().map_or(0, |e| e.seq);
+    if s.agent == Agent::Codex {
+        let lines = newest(&[ItemKind::Event], LINES);
+        if let Some(l) = lines.iter().find(|i| is_wait_line(&i.preview)) {
+            let what = format!("is out of tokens and stands still: {}", short(&l.preview));
+            // with it the turn that ended at the limit is told
+            let event = Event::new(OUT, l, true, what);
+            return (
+                OUT,
+                Some(Event {
+                    seq: ended,
+                    ..event
+                }),
+            );
+        }
+    }
     // what it was given after its last turn
     let given = newest(&[ItemKind::UserMessage], 1).into_iter().find(own);
     if let Some(m) = given.filter(|m| m.seq > ended.max(since) && m.status == ItemStatus::Failed) {
         let what = "did not get the last message sent to it";
-        return (IDLE, Some(Event::new("missed", &m.item_id, true, what)));
+        return (IDLE, Some(Event::new("missed", &m, true, what)));
     }
     let marks = newest(&[ItemKind::Event], LINES);
     let read = marks.iter().find(|i| crate::sent::read_row(i).is_some());
     if let Some(m) = read.filter(|m| m.seq > ended.max(since)) {
         let what = "stopped in the middle of a turn, without an answer";
-        return (IDLE, Some(Event::new("off", &m.item_id, true, what)));
+        return (IDLE, Some(Event::new("off", m, true, what)));
     }
     let Some(end) = end else {
         return (IDLE, None);
@@ -203,18 +221,28 @@ fn turn(d: &Daemon, sid: Sid, end: &Item) -> Turn {
 /// What is said of the turn `t` of chat `s` that ended with `end`; `None` for one that was no work.
 fn told(d: &Daemon, s: &Session, end: &Item, how: End, t: &Turn) -> Option<Event> {
     let new = |trouble, what: String| {
-        let e = Event::new("end", &end.item_id, trouble, what);
+        let e = Event::new("end", end, trouble, what);
         Some(Event { seq: end.seq, ..e })
     };
     match how {
         End::Error(e) if is_limit(&e) => {
-            let mut what = format!("hit a limit: {}", short(&e));
-            what += match s.agent {
-                Agent::Codex if d.codex_accounts.any_free() => " (another account is free)",
-                Agent::Codex => " (no other account is free)",
-                _ => " (it has no other account here)",
+            let free = match s.agent {
+                Agent::Codex => Some(d.codex_accounts.any_free()),
+                Agent::Claude => d.claude_accounts.any_free(&e),
+                _ => None,
             };
-            new(true, what).map(|e| Event { slow: true, ..e })
+            let free = match free {
+                Some(true) => ". Another account has room, but it does not go on by itself",
+                Some(false) => ". No other account has room",
+                None => "",
+            };
+            let what = format!("hit its limit and stands still: {}{free}", short(&e));
+            let event = Event::new(OUT, end, true, what);
+            Some(Event {
+                seq: end.seq,
+                slow: true,
+                ..event
+            })
         }
         End::Error(e) => new(true, format!("failed: {}", short(&e))),
         End::Stopped => match died(d, s.id, end) {

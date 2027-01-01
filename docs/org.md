@@ -258,9 +258,13 @@ Each watch keeps what it has told, so one event wakes once, over a restart too, 
 while the daemon was away is told after it.
 
 - Something counts once the chat has rested for 3 seconds, so that one that goes on with the next
-  message has not stopped; a limit after 20, since FEMME may move the chat to another account.
+  message has not stopped; a limit after 20, since FEMME may move the chat to another account. One
+  that goes on there by itself was never out. Codex chats do; a Claude chat stands still until the
+  next message, also when cswap has moved the box to an account with room.
+- A chat that was told to be out of tokens and works again is told once: the one that watches may have
+  taken over. A try that fails at the same limit within 20 seconds does not count.
 - While the watching chat works, or waits for an answer, its news wait. A question that was answered
-  and a limit that is over by then are not told any more.
+  and a limit that is over by then are not told any more. Each line says when it happened.
 - The message starts with `(FEMME:` like every note of FEMME's, so it is never taken for the user's.
   It is sent under an id of its own, which tells the next daemon whether it arrived.
 - `/compact` and FEMME's own steps around it are no turns.
