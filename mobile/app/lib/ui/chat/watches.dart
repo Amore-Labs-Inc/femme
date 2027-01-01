@@ -10,7 +10,7 @@ import '../widgets.dart';
 import 'look.dart';
 
 /// The chats this one keeps an eye on, over its message box: one row that scrolls sideways, the
-/// word once and a chip each, in the box's order (trouble first). None: nothing, and no room taken.
+/// word once and a chip each, trouble first. None: nothing, and no room taken.
 class WatchRow extends StatefulWidget {
   const WatchRow({super.key, required this.sid});
   final String sid;
@@ -74,9 +74,11 @@ class _WatchRowState extends State<WatchRow> {
   Widget build(BuildContext context) {
     final all = Femme.of(context).org?.org?.watches[widget.sid] ?? const [];
     _ended.retainAll({for (final w in all) w.id});
+    // trouble first; those alike stay in the box's order, which never changes by itself
     final shown = [
-      for (final w in all)
-        if (!_ended.contains(w.id)) w,
+      for (final state in const [...WatchState.values, null])
+        for (final w in all)
+          if (w.state == state && !_ended.contains(w.id)) w,
     ];
     if (shown.isEmpty) return const SizedBox(width: double.infinity);
     return SizedBox(

@@ -167,10 +167,10 @@ void main() {
           'watch': {
             chatId(1): [
               for (final (i, state) in const [
-                (0, 'out'),
-                (3, 'working'),
                 (4, 'working'),
                 (2, 'idle'),
+                (3, 'working'),
+                (0, 'out'),
               ])
                 {
                   'id': 'w$i',
@@ -186,6 +186,11 @@ void main() {
     await t.pump();
     await t.pump();
     expect(find.text('Chat number 0'), findsOneWidget);
+    // two alike stand as the box has them
+    expect(
+      t.getTopLeft(find.byKey(const ValueKey('watch-w4'))).dx,
+      lessThan(t.getTopLeft(find.byKey(const ValueKey('watch-w3'))).dx),
+    );
     expect(at(), before);
     await finger.up();
     await t.pumpWidget(const SizedBox());
