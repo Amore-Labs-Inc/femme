@@ -99,7 +99,7 @@ class _MenuPanelState extends State<MenuPanel> {
       for (final s in f.store.live)
         if (!own.contains(s.id) && has(s.title)) s,
     ]..sort((a, b) => b.rev.compareTo(a.rev));
-    final away = archivedOf(f.store, org);
+    final away = archivedOf(f.store, f.org?.listed);
     final chats = [
       for (final s in all)
         if (!away.contains(s.id)) s,
@@ -372,7 +372,7 @@ class _MenuPanelState extends State<MenuPanel> {
               ),
               ...archiveSlivers(
                 archived: archived,
-                org: org,
+                org: f.org?.listed,
                 prefs: f.prefs,
                 isSearching: q.isNotEmpty,
                 color: muted,

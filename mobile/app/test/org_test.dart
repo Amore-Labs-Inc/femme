@@ -5,7 +5,9 @@ import 'package:femme_mobile/net/link.dart';
 import 'package:femme_mobile/net/models.dart';
 import 'package:femme_mobile/net/rpc.dart';
 import 'package:femme_mobile/state/org.dart';
+import 'package:femme_mobile/state/prefs.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'fixtures.dart';
 
@@ -19,6 +21,7 @@ class _Box extends Link {
 
   /// A box from before the managers: its daemon refuses the path itself.
   bool refuses = false;
+  List<String> archive = [];
   bool online = true;
   final asked = <String>[];
   final _held = <Completer<Resp>>[];
@@ -30,7 +33,15 @@ class _Box extends Link {
       Resp('BoardApi', <String, dynamic>{'status': status, 'body': body});
 
   Resp _now() => status == 200
-      ? _resp(200, jsonEncode({'rev': rev, 'people': people, 'filed': {}}))
+      ? _resp(
+          200,
+          jsonEncode({
+            'rev': rev,
+            'people': people,
+            'filed': {},
+            'archive': archive,
+          }),
+        )
       : _resp(status, '{"error":"not an org route"}');
 
   void set(Object? all) {
@@ -435,5 +446,76 @@ void main() {
       expect(watch.org?.people.single.id, 'other');
       watch.dispose();
     });
+
+    test(
+      'the lists start with what the box said last, and only they',
+      () async {
+        final kept = _Kept();
+        final box = _Box()
+          ..people = [
+            _personJson('desk', [_seatJson('opus', sid: 'a')]),
+          ]
+          ..archive = ['b'];
+        var watch = OrgWatch(box, keeper: kept)..watch(#home, true);
+        await pumpEventQueue();
+        expect(watch.listed, same(watch.org));
+        expect(kept.saves, 1);
+        // another answer that changes nothing in the lists is not written again
+        box.set(box.people);
+        await pumpEventQueue();
+        expect(kept.saves, 1);
+        watch.dispose();
+
+        // the next start, before the first answer
+        box.online = false;
+        watch = OrgWatch(box, keeper: kept)..watch(#home, true);
+        expect(watch.org, isNull);
+        expect(watch.listed!.archive, {'b'});
+        expect(watch.listed!.people.single.title, 'DESK');
+        expect(watch.listed!.people.single.seats, isEmpty);
+        // another box: the keeper has let go of it
+        kept.orgJson = null;
+        watch.reset();
+        expect(watch.listed, isNull);
+        watch.dispose();
+      },
+    );
+
+    test('a box that became too old: nothing is kept', () async {
+      final kept = _Kept()
+        ..orgJson = '{"rev":0,"people":[],"filed":{},"archive":["b"]}';
+      final watch = OrgWatch(_Box()..refuses = true, keeper: kept)
+        ..watch(#home, true);
+      expect(watch.listed!.archive, {'b'});
+      await pumpEventQueue();
+      expect(watch.listed, isNull);
+      expect(kept.orgJson, isNull);
+      watch.dispose();
+    });
+
+    test('kept for the paired box only', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await Prefs.load();
+      await prefs.setPairing('wss://one.example', 't');
+      prefs.saveOrg('{}');
+      await prefs.setPairing('wss://one.example', 'u');
+      expect(prefs.orgJson, '{}', reason: 'the same box, paired again');
+      await prefs.setPairing('wss://two.example', 'v');
+      expect(prefs.orgJson, isNull);
+      prefs.saveOrg('{}');
+      await prefs.forget();
+      expect(prefs.orgJson, isNull);
+    });
   });
+}
+
+class _Kept implements OrgKeeper {
+  @override
+  String? orgJson;
+  int saves = 0;
+  @override
+  void saveOrg(String? json) {
+    saves++;
+    orgJson = json;
+  }
 }

@@ -223,6 +223,14 @@ Org? parseOrg(String body) {
   return null;
 }
 
+/// Where the lists' part of the box's last answer is kept over a restart ([OrgWatch.listed]).
+abstract interface class OrgKeeper {
+  String? get orgJson;
+
+  /// Null removes it.
+  void saveOrg(String? json);
+}
+
 /// What a floor of the house says, loudest first: a manager shows the loudest of its seats.
 enum FloorState {
   waiting,
@@ -345,14 +353,43 @@ Future<String?> chatOf(Link link, Manager m) async {
 /// box holds it until something changes, and it is asked only while something on screen wants it
 /// ([watch]) and the link is up, so a phone in a pocket asks nothing.
 class OrgWatch extends ChangeNotifier {
-  OrgWatch(this._link) {
+  OrgWatch(this._link, {this._keeper}) {
     _link.state.addListener(_follow);
   }
 
   final Link _link;
+  final OrgKeeper? _keeper;
 
   /// The newest answer; null before the first, and on a box that has none.
   Org? org;
+
+  Org? _last;
+
+  /// What the lists of chats go by: [org], and until the first answer what the last one said the
+  /// last time: whose each chat is and which are archived, so that the lists do not stand open and
+  /// then close. It has no seats: nobody is talked to by it.
+  Org? get listed {
+    if (org != null || _unknown) return org;
+    return _last ??= switch (_keeper?.orgJson) {
+      final json? => parseOrg(json),
+      null => null,
+    };
+  }
+
+  void _keep(Org? o) {
+    _last = null;
+    final json = o == null
+        ? null
+        : jsonEncode({
+            'rev': 0,
+            'people': [
+              for (final p in o.people) {'id': p.id, 'title': p.title},
+            ],
+            'filed': o.filed,
+            'archive': [...o.archive],
+          });
+    if (_keeper != null && json != _keeper.orgJson) _keeper.saveOrg(json);
+  }
 
   /// The box is too old to know managers: the app shows its flat lists.
   bool get unknown => _unknown;
@@ -379,6 +416,8 @@ class OrgWatch extends ChangeNotifier {
     _unknown = false;
     _run++;
     _asking = false;
+    // read anew: it is the keeper's to know whose box it was
+    _last = null;
     if (org != null) {
       org = null;
       notifyListeners();
@@ -420,6 +459,7 @@ class OrgWatch extends ChangeNotifier {
           failures = 0;
           rev = got.rev;
           org = got;
+          _keep(got);
           notifyListeners();
         }
       } on FemmeError catch (e) {
@@ -429,6 +469,7 @@ class OrgWatch extends ChangeNotifier {
           _unknown = true;
           _asking = false;
           if (org != null) org = null;
+          _keep(null);
           notifyListeners();
           return;
         }

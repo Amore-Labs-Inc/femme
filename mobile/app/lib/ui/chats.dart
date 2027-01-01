@@ -176,7 +176,8 @@ class _ChatsTabState extends State<ChatsTab> {
   Widget build(BuildContext context) {
     final f = Femme.of(context);
     final link = f.link.state.value;
-    final away = archivedOf(f.store, f.org?.org);
+    final listed = f.org?.listed;
+    final away = archivedOf(f.store, listed);
     final isSearching = _search.text.trim().isNotEmpty;
     final projects = groupByProject(
       f.store.live.where((s) => !away.contains(s.id)),
@@ -319,7 +320,7 @@ class _ChatsTabState extends State<ChatsTab> {
           ),
         ...archiveSlivers(
           archived: archived,
-          org: f.org?.org,
+          org: listed,
           prefs: f.prefs,
           isSearching: isSearching,
           color: muted,

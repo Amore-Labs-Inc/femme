@@ -5,6 +5,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../net/ids.dart';
+import 'org.dart';
 import 'push.dart';
 
 /// Where the store keeps the prompts not confirmed yet (see `Store`).
@@ -55,7 +56,8 @@ class _SecureVault implements TokenVault {
 
 /// Settings kept on the phone: where the box is, the device token (in the [TokenVault] when the
 /// platform has one), this install's `client_instance`, and the theme.
-class Prefs extends ChangeNotifier implements OutboxKeeper, PushKeeper {
+class Prefs extends ChangeNotifier
+    implements OutboxKeeper, PushKeeper, OrgKeeper {
   Prefs._(this._sp, this.clientInstance, this._vault, this._token);
 
   static const _kHost = 'host';
@@ -64,6 +66,7 @@ class Prefs extends ChangeNotifier implements OutboxKeeper, PushKeeper {
   static const _kTheme = 'theme';
   static const _kOutbox = 'outbox';
   static const _kArchive = 'archive.open';
+  static const _kOrg = 'org.last';
   static const _kPushTopic = 'push.topic';
   static const _kPushOn = 'push.on';
   static const _kPushRules = 'push.rules';
@@ -145,12 +148,14 @@ class Prefs extends ChangeNotifier implements OutboxKeeper, PushKeeper {
   }
 
   Future<void> setPairing(String host, String token) async {
+    if (host != this.host) saveOrg(null);
     await _sp.setString(_kHost, host);
     await _saveToken(token);
     notifyListeners();
   }
 
   Future<void> forget() async {
+    saveOrg(null);
     await _saveToken(null);
     notifyListeners();
   }
@@ -165,6 +170,15 @@ class Prefs extends ChangeNotifier implements OutboxKeeper, PushKeeper {
   void saveOutbox(String? json) {
     (json == null ? _sp.remove(_kOutbox) : _sp.setString(_kOutbox, json))
         .ignore();
+  }
+
+  /// Whose each chat is and which are archived, as the box said last; of the paired box only.
+  @override
+  String? get orgJson => _sp.getString(_kOrg);
+
+  @override
+  void saveOrg(String? json) {
+    (json == null ? _sp.remove(_kOrg) : _sp.setString(_kOrg, json)).ignore();
   }
 
   Future<void> setTheme(ThemePref t) async {

@@ -59,7 +59,7 @@ class _FemmeAppState extends State<FemmeApp> {
   late final LinkClock _clock = LinkClock(_link.state);
   late final BoxWatch _boxWatch = BoxWatch(_link.req, _link.state);
   late final PushSync _push = PushSync(_link.req, _link.state, widget.prefs);
-  late final OrgWatch _org = OrgWatch(_link);
+  late final OrgWatch _org = OrgWatch(_link, keeper: widget.prefs);
   final ShareIn _share = ShareIn();
   late final ShareOffers _offers = ShareOffers(
     _share,
