@@ -9,6 +9,8 @@
 //! marked as its other notes are: nobody takes them for the user's.
 
 mod event;
+#[cfg(test)]
+mod tests;
 
 pub(crate) mod cli;
 

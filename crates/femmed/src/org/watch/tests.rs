@@ -1,0 +1,528 @@
+//! Watches over a whole daemon: what wakes the chat that watches, what does not, and that each thing
+//! is told once, over a restart too.
+
+use femme_proto::state::{Agent, Attention, Mode, Pane, PaneKind};
+use femme_proto::{Id, PaneId};
+
+use super::super::switch_tests::{row, until, Lead, Pair};
+use super::super::{call, view};
+use super::*;
+use crate::session::MAIN;
+
+/// Long enough for anything that is to come.
+const LONG: Duration = Duration::from_millis(700);
+
+fn chat_of(p: &Pair, agent: Agent, label: &str) -> Lead {
+    let s = Session {
+        id: Id(0),
+        handle: String::new(),
+        rev: 0,
+        name: None,
+        owner: "board".into(),
+        agent,
+        mode: Mode::Headless,
+        cwd: "/".into(),
+        label: Some(label.into()),
+        agent_sid: None,
+        model: None,
+        status: SessionStatus::Idle,
+        attention: Attention::None,
+        created: 0,
+        closed: None,
+        permission: None,
+        context: None,
+        effort: None,
+        goal: None,
+        bg_tasks: Vec::new(),
+        parent: None,
+    };
+    let made = p.d.write(|tx, _| {
+        let s = tx.insert_session(&s)?;
+        tx.upsert_pane(&Pane {
+            id: PaneId {
+                sid: s.id,
+                no: MAIN,
+            },
+            rev: 0,
+            kind: PaneKind::Agent,
+            title: String::new(),
+        })?;
+        Ok(s.id)
+    });
+    p.attends(made.unwrap())
+}
+
+/// A chat that watches (`desk`) and one that is watched (`tide`).
+struct Two {
+    p: Pair,
+    desk: Lead,
+    tide: Lead,
+}
+
+impl Two {
+    fn new(agent: Agent) -> Two {
+        let p = Pair::new();
+        let (desk, tide) = (
+            chat_of(&p, Agent::Antigravity, "Desk"),
+            chat_of(&p, agent, "Tide"),
+        );
+        keep(&p.d);
+        Two { p, desk, tide }
+    }
+
+    fn watch(&self, trouble: bool) -> Value {
+        let v = json!({ "by": self.desk.sid.to_string(), "on": self.tide.sid.to_string(),
+            "note": "take over", "trouble": trouble });
+        add(&self.p.d, &v).unwrap()
+    }
+
+    /// The watched chat is given work.
+    async fn works(&self) {
+        send(&self.p.d, self.tide.sid, "count the boats").await;
+    }
+
+    /// The same daemon's files under a new daemon.
+    fn restarted(&self) -> Two {
+        let p = self.p.killed(|_| ());
+        let (desk, tide) = (p.attends(self.desk.sid), p.attends(self.tide.sid));
+        Two { p, desk, tide }
+    }
+
+    fn shown(&self) -> Value {
+        view(&self.p.d)["watch"][self.desk.sid.to_string()].clone()
+    }
+}
+
+async fn send(d: &Daemon, sid: Sid, text: &str) {
+    rounds::send(d, sid, text, &[], None, None).await.unwrap();
+}
+
+fn status(l: &Lead, to: SessionStatus) {
+    l.d.update(l.sid, |s| s.status = to).unwrap();
+}
+
+/// Nothing more comes.
+async fn quiet(l: &Lead, n: usize) {
+    tokio::time::sleep(LONG).await;
+    assert_eq!(l.got().len(), n, "{:#?}", l.got());
+}
+
+#[tokio::test]
+async fn the_end_of_a_turn_wakes_once_and_is_no_word_of_the_users() {
+    let t = Two::new(Agent::Claude);
+    t.watch(false);
+    t.works().await;
+    quiet(&t.desk, 0).await;
+    t.tide.answers("There are 4 boats.");
+    let got = t.desk.nth(1).await.text;
+    let handle = t.p.d.session(t.tide.sid).unwrap().handle;
+    assert_eq!(
+        got,
+        format!(
+            "(FEMME: from your watch: Tide ({handle}) ended its turn (you watch it for: take over). \
+             `femmed read <chat>` shows what was said.)"
+        )
+    );
+    let item = |c: &_| femme_store::items::page_items(c, t.desk.sid, None, 50);
+    let items = t.p.d.store.read(item).unwrap();
+    let mut words = items.iter().filter(|i| i.kind == ItemKind::UserMessage);
+    assert!(words.all(|i| !super::super::waiting::may_be_users(i)));
+    t.desk.answers("Good.");
+    quiet(&t.desk, 1).await;
+    // and the next turn again
+    t.works().await;
+    t.tide.answers("Still 4.");
+    t.desk.nth(2).await;
+}
+
+#[tokio::test]
+async fn a_turn_without_an_answer_is_trouble_and_a_good_one_is_not() {
+    let t = Two::new(Agent::Claude);
+    t.watch(true);
+    t.works().await;
+    t.tide.answers("There are 4 boats.");
+    quiet(&t.desk, 0).await;
+    t.works().await;
+    t.tide.ends(json!("Interrupted"));
+    quiet(&t.desk, 0).await;
+    t.works().await;
+    t.tide.ends(json!("EndTurn"));
+    let got = t.desk.nth(1).await.text;
+    assert!(got.contains("ended its turn without an answer"), "{got}");
+}
+
+#[tokio::test]
+async fn a_chat_that_drops_what_it_read_or_never_gets_it_is_told() {
+    let t = Two::new(Agent::Claude);
+    t.watch(true);
+    t.works().await;
+    status(&t.tide, SessionStatus::Idle);
+    let got = t.desk.nth(1).await.text;
+    assert!(got.contains("stopped in the middle of a turn"), "{got}");
+    t.desk.answers("Hm.");
+    t.tide.ends(json!("EndTurn"));
+    t.desk.nth(2).await;
+    t.desk.answers("Hm.");
+    t.tide.does_not_read();
+    send(&t.p.d, t.tide.sid, "and the sails?").await;
+    t.tide.refuses("and the sails?");
+    status(&t.tide, SessionStatus::Idle);
+    let got = t.desk.nth(3).await.text;
+    assert!(got.contains("did not get the last message"), "{got}");
+}
+
+#[tokio::test]
+async fn a_failure_a_crash_and_a_limit_are_told_by_name() {
+    let t = Two::new(Agent::Claude);
+    t.watch(true);
+    for (n, stop, said, state) in [
+        (1, "Internal error", "failed: Internal error", "stopped"),
+        (
+            2,
+            "You've hit your 5-hour limit · resets 3am (UTC)",
+            "hit a limit: You've hit your 5-hour limit · resets 3am (UTC) (it has no other account here)",
+            "out",
+        ),
+    ] {
+        t.works().await;
+        t.tide.ends(json!({ "Error": stop }));
+        let got = t.desk.nth(n).await.text;
+        assert!(got.contains(said), "{got}");
+        assert_eq!(t.shown()[0]["state"], state);
+        t.desk.answers("I see.");
+    }
+    t.works().await;
+    status(&t.tide, SessionStatus::Crashed);
+    let got = t.desk.nth(3).await.text;
+    assert!(got.contains("crashed"), "{got}");
+    assert_eq!(t.shown()[0]["state"], "stopped");
+}
+
+#[tokio::test]
+async fn an_agent_that_dies_in_its_turn_is_no_stop_of_the_users() {
+    let t = Two::new(Agent::Claude);
+    t.watch(true);
+    t.works().await;
+    t.tide.ends(json!("Interrupted"));
+    // as the daemon says it, right behind that end
+    let line = "Claude exited (killed by signal 9); starting it again in 2 s.";
+    row(
+        &t.p.d,
+        t.tide.sid,
+        "x1",
+        ItemKind::Event,
+        json!({ "text": line }),
+    );
+    let got = t.desk.nth(1).await.text;
+    assert!(
+        got.contains("its agent ended (killed by signal 9)"),
+        "{got}"
+    );
+}
+
+#[tokio::test]
+async fn codex_out_on_every_account_is_told_and_a_move_to_another_is_not() {
+    let t = Two::new(Agent::Codex);
+    t.watch(true);
+    let limit = json!({ "Error": "You’ve hit your usage limit." });
+    t.works().await;
+    t.tide.ends(limit.clone());
+    // FEMME moves it, and it goes on
+    tokio::time::sleep(CALM).await;
+    status(&t.tide, SessionStatus::Working);
+    quiet(&t.desk, 0).await;
+    t.tide.answers("There are 4 boats.");
+    quiet(&t.desk, 0).await;
+    t.works().await;
+    t.tide.ends(limit);
+    let line = "every account is out of usage: 1 message waits until 15:00 UTC, in about 2 hours";
+    row(
+        &t.p.d,
+        t.tide.sid,
+        "x1",
+        ItemKind::Event,
+        json!({ "text": line }),
+    );
+    let got = t.desk.nth(1).await.text;
+    assert!(
+        got.contains("no other account is free") && got.contains("15:00 UTC"),
+        "{got}"
+    );
+    assert_eq!(t.shown()[0]["state"], "out");
+    t.desk.answers("I take over.");
+    quiet(&t.desk, 1).await;
+}
+
+#[tokio::test]
+async fn a_question_is_told_once_and_not_when_it_was_answered_meanwhile() {
+    let t = Two::new(Agent::Claude);
+    t.watch(true);
+    let ask = |id: &str| {
+        let q = json!({ "text": "Which one?" });
+        row(&t.p.d, t.tide.sid, id, ItemKind::Question, q);
+        status(&t.tide, SessionStatus::Blocked);
+    };
+    t.works().await;
+    ask("q1");
+    let got = t.desk.nth(1).await.text;
+    assert!(
+        got.contains("waits for an answer of the user's: “Which one?”"),
+        "{got}"
+    );
+    assert_eq!(t.shown()[0]["state"], "asks");
+    // the chat that watches still works while another is asked and answered
+    status(&t.tide, SessionStatus::Working);
+    ask("q2");
+    tokio::time::sleep(LONG).await;
+    status(&t.tide, SessionStatus::Working);
+    tokio::time::sleep(LONG).await;
+    t.desk.answers("I see.");
+    quiet(&t.desk, 1).await;
+}
+
+#[tokio::test]
+async fn what_happens_while_the_watching_chat_works_comes_as_one_message() {
+    let t = Two::new(Agent::Claude);
+    let reef = chat_of(&t.p, Agent::Claude, "Reef");
+    t.watch(false);
+    let on = json!({ "by": t.desk.sid.to_string(), "on": reef.sid.to_string() });
+    add(&t.p.d, &on).unwrap();
+    send(&t.p.d, t.desk.sid, "hello").await;
+    for _ in 0..2 {
+        t.works().await;
+        t.tide.answers("Done.");
+        tokio::time::sleep(LONG).await;
+    }
+    send(&t.p.d, reef.sid, "and you?").await;
+    reef.ends(json!({ "Error": "Internal error" }));
+    quiet(&t.desk, 1).await;
+    t.desk.answers("Hello.");
+    let got = t.desk.nth(2).await.text;
+    assert_eq!(got.matches("ended its turn").count(), 1, "{got}");
+    assert!(
+        got.contains("\n- Reef") && got.contains("failed: Internal error"),
+        "{got}"
+    );
+    t.desk.answers("I see.");
+    quiet(&t.desk, 2).await;
+}
+
+#[tokio::test]
+async fn femmes_own_steps_are_no_turns() {
+    let t = Two::new(Agent::Claude);
+    t.watch(false);
+    for text in ["/effort low", "/compact"] {
+        let id = crate::sent::our_id();
+        row(
+            &t.p.d,
+            t.tide.sid,
+            &id,
+            ItemKind::UserMessage,
+            json!({ "text": text }),
+        );
+        t.tide.ends(json!("EndTurn"));
+    }
+    quiet(&t.desk, 0).await;
+    // the turn before such a step is told all the same
+    t.works().await;
+    t.tide.says("There are 4 boats.");
+    let end = json!({ "stop": "EndTurn" });
+    row(&t.p.d, t.tide.sid, "e1", ItemKind::TurnEnd, end.clone());
+    let id = crate::sent::our_id();
+    row(
+        &t.p.d,
+        t.tide.sid,
+        &id,
+        ItemKind::UserMessage,
+        json!({ "text": "/compact" }),
+    );
+    t.tide.ends(json!("EndTurn"));
+    t.desk.nth(1).await;
+    t.desk.answers("Good.");
+    quiet(&t.desk, 1).await;
+}
+
+#[tokio::test]
+async fn a_restart_tells_nothing_twice_and_misses_nothing() {
+    let t = Two::new(Agent::Claude);
+    t.watch(false);
+    t.works().await;
+    t.tide.answers("There are 4 boats.");
+    t.desk.nth(1).await;
+    t.desk.answers("Good.");
+    tokio::time::sleep(LONG).await;
+    let t = t.restarted();
+    keep(&t.p.d);
+    quiet(&t.desk, 0).await;
+    assert_eq!(t.shown()[0]["name"], "Tide");
+    // what happened while no daemon looked
+    let t = t.restarted();
+    t.works().await;
+    t.tide.answers("Now 5.");
+    keep(&t.p.d);
+    t.desk.nth(1).await;
+    t.desk.answers("Good.");
+    quiet(&t.desk, 1).await;
+}
+
+#[tokio::test]
+async fn a_message_on_its_way_over_a_restart_arrives_once() {
+    let t = Two::new(Agent::Claude);
+    t.watch(false);
+    // it stands in the chat, and the daemon ends before the agent has read it
+    t.desk.does_not_read();
+    t.works().await;
+    t.tide.answers("There are 4 boats.");
+    t.desk.nth(1).await;
+    let text = t.desk.got()[0].text.clone();
+    let t = t.restarted();
+    keep(&t.p.d);
+    quiet(&t.desk, 0).await;
+    // its agent says that it never got it: then it goes again
+    t.desk.refuses(&text);
+    status(&t.desk, SessionStatus::Idle);
+    assert_eq!(t.desk.nth(1).await.text, text);
+    t.desk.answers("Good.");
+    quiet(&t.desk, 1).await;
+}
+
+#[tokio::test]
+async fn a_chat_that_takes_no_message_gets_its_news_later() {
+    let t = Two::new(Agent::Claude);
+    t.watch(false);
+    *t.desk.down.lock().unwrap() = Some("no agent".into());
+    t.works().await;
+    t.tide.answers("There are 4 boats.");
+    quiet(&t.desk, 0).await;
+    *t.desk.down.lock().unwrap() = None;
+    until(|| t.desk.got().len() == 1).await;
+}
+
+#[tokio::test]
+async fn nobody_watches_itself_or_in_a_ring() {
+    let t = Two::new(Agent::Claude);
+    let reef = chat_of(&t.p, Agent::Claude, "Reef");
+    let set = |by: &Lead, on: &Lead| {
+        add(
+            &t.p.d,
+            &json!({ "by": by.sid.to_string(), "on": on.sid.to_string() }),
+        )
+    };
+    assert_eq!(set(&t.desk, &t.desk).unwrap_err().0, 400);
+    set(&t.desk, &t.tide).unwrap();
+    assert_eq!(set(&t.tide, &t.desk).unwrap_err().0, 409);
+    set(&t.tide, &reef).unwrap();
+    let (status, why) = set(&reef, &t.desk).unwrap_err();
+    assert!(status == 409 && why.contains("through others"), "{why}");
+    // two may watch the same one
+    set(&t.desk, &reef).unwrap();
+    // set again it is the same watch
+    set(&t.desk, &reef).unwrap();
+    assert_eq!(t.shown().as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn the_users_cross_wakes_nobody_and_is_told_with_the_next_message() {
+    let t = Two::new(Agent::Claude);
+    t.watch(false);
+    let id = t.shown()[0]["id"].clone();
+    let body = json!({ "id": id }).to_string();
+    for gone in [true, false] {
+        let (status, said) = call(&t.p.d, "POST", "/api/org/unwatch", &body).await;
+        assert_eq!((status, said), (200, json!({ "gone": gone }).to_string()));
+    }
+    assert!(t.shown().is_null());
+    t.works().await;
+    t.tide.answers("There are 4 boats.");
+    quiet(&t.desk, 0).await;
+    // not lost when that message does not go out
+    *t.desk.down.lock().unwrap() = Some("no agent".into());
+    let sent = rounds::send(&t.p.d, t.desk.sid, "hello", &[], None, None).await;
+    assert!(sent.is_err());
+    *t.desk.down.lock().unwrap() = None;
+    send(&t.p.d, t.desk.sid, "hello").await;
+    let got = t.desk.nth(1).await;
+    assert_eq!(got.text, "hello");
+    let before = got.before.unwrap();
+    assert!(before.contains("took your watch on Tide"), "{before}");
+    let whole = format!("{before}hello");
+    assert_eq!(crate::headless::handoff::strip(&whole), Some("hello"));
+    send(&t.p.d, t.desk.sid, "and?").await;
+    assert_eq!(t.desk.nth(2).await.before, None);
+}
+
+#[tokio::test]
+async fn a_closed_chat_ends_its_watches() {
+    let t = Two::new(Agent::Claude);
+    t.watch(true);
+    let close = |sid| {
+        let closed = t.p.d.write(|tx, now| tx.close_session(sid, now));
+        closed.unwrap();
+    };
+    close(t.tide.sid);
+    let got = t.desk.nth(1).await.text;
+    assert!(
+        got.contains("was closed: your watch on it is over"),
+        "{got}"
+    );
+    assert!(t.shown().is_null());
+    t.desk.answers("I see.");
+    quiet(&t.desk, 1).await;
+    assert!(t.p.d.org.read(|st| st.watches.is_empty()));
+    // and the one who watches
+    let reef = chat_of(&t.p, Agent::Claude, "Reef");
+    let on = json!({ "by": t.desk.sid.to_string(), "on": reef.sid.to_string() });
+    add(&t.p.d, &on).unwrap();
+    close(t.desk.sid);
+    until(|| t.p.d.org.read(|st| st.watches.is_empty())).await;
+}
+
+#[tokio::test]
+async fn a_wait_is_shown_while_it_runs_and_wakes_nobody() {
+    let t = Two::new(Agent::Claude);
+    let says = |chats: Value| {
+        let v = json!({ "id": "w1", "by": t.desk.sid.to_string(), "chats": chats });
+        waits(&t.p.d, &v).unwrap();
+    };
+    let far = Id(77).to_string();
+    let both = json!([
+        { "chat": t.tide.sid.to_string() },
+        { "chat": far, "name": "Foam", "state": "working" },
+    ]);
+    says(both.clone());
+    let shown = t.shown();
+    assert_eq!(shown[0]["name"], "Tide");
+    assert_eq!(shown[0]["wait"], true);
+    assert_eq!(
+        (&shown[1]["name"], &shown[1]["state"]),
+        (&json!("Foam"), &json!("working"))
+    );
+    // the apps hear of it once
+    let rev = || t.p.d.org.read(|st| st.rev);
+    tokio::time::sleep(CALM).await;
+    let was = rev();
+    says(both.clone());
+    assert_eq!(rev(), was);
+    t.works().await;
+    until(|| t.shown()[0]["state"] == "working").await;
+    t.tide.answers("There are 4 boats.");
+    quiet(&t.desk, 0).await;
+    // it was killed: it says nothing any more
+    assert!(t.shown().is_null());
+    assert!(rev() > was);
+    // it ends by itself
+    says(both);
+    says(json!([]));
+    assert!(t.shown().is_null());
+    // one that lasts is shown instead of a wait for the same chat
+    t.watch(false);
+    says(json!([{ "chat": t.tide.sid.to_string() }]));
+    assert_eq!(t.shown().as_array().unwrap().len(), 1);
+    assert!(t.shown()[0]["wait"].is_null());
+}
+
+#[tokio::test]
+async fn an_older_state_file_has_no_watches_and_reads() {
+    let st: State = serde_json::from_str("{\"rev\": 3}").unwrap();
+    assert!(st.watches.is_empty() && st.letters.is_empty() && st.later.is_empty());
+}
