@@ -12,6 +12,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import 'dialer.dart';
 import 'ids.dart';
 import 'models.dart';
 import 'rpc.dart';
@@ -346,11 +347,15 @@ class Link implements Requester {
     return _backoff! + Duration(milliseconds: jitter.round());
   }
 
+  /// One for all, as the one `WebSocket` has of its own.
+  static final _dialer = Dialer();
+
   /// One connection, from dial to close. Returns why it ended.
   Future<String> _session(int gen) async {
     final ws = await WebSocket.connect(
       _url.toString(),
       headers: {'Authorization': 'Bearer $_token'},
+      customClient: _dialer,
     ).timeout(helloTimeout);
     if (gen != _gen) {
       unawaited(ws.close());
