@@ -4,6 +4,7 @@ mod chats;
 mod known;
 mod look;
 mod restore;
+mod stamp;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

@@ -22,7 +22,7 @@
 pub(crate) mod admin;
 mod board;
 mod caps;
-mod fs;
+pub(crate) mod fs;
 mod panes;
 mod prs;
 mod req;

@@ -15,7 +15,8 @@
 //! | `watch.rs` | the long poll |
 //! | `restore.rs` | an old version put back, the only write |
 //!
-//! Everything is read from git and the disk, and only in repositories a chat works in. Whoever gets here may read files with `FsRead` too: both
+//! Everything is read from git and the disk, and only in repositories a chat works in (`stamp` alone
+//! answers for any file `FsRead` would read). Whoever gets here may read files with `FsRead` too: both
 //! are requests of the `ctrl` stream, which only an enrolled device or this machine's own socket has.
 
 mod changes;
@@ -35,6 +36,7 @@ pub(crate) use git::ask as ask_git;
 
 use std::future::Future;
 
+use femme_proto::rpc::ErrCode;
 use femme_proto::Sid;
 use serde_json::{json, Value};
 
@@ -128,6 +130,15 @@ async fn answer(
         ("GET", "watch") => {
             let path = q.get("path").filter(|p| !p.is_empty());
             watch::until(&root().await?, path, q.get("stamp"), gone).await
+        }
+        ("GET", "stamp") => {
+            // Any file the chat may read, in a repository or not.
+            let path = q.need("path")?.to_owned();
+            match crate::front::fs::stamp(d, sid(&q)?, path).await {
+                Ok(stamp) => Ok(json!({ "stamp": stamp })),
+                Err(e) if e.code == ErrCode::NotFound => no(404, e.msg),
+                Err(e) => no(400, e.msg),
+            }
         }
         ("GET", "find") => find::what(d, sid(&q)?, q.need("text")?).await,
         ("POST", "names") => {

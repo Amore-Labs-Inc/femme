@@ -32,6 +32,7 @@ repository (`git lfs install --local`) its files therefore look changed here.
 | `GET /api/code/file?root=&path=&from=&to=[&old=]` | `{"old": Side or null, "new": Side or null}` |
 | `GET /api/code/log?root=[&path=][&limit=]` | `{"commits": [Commit]}`, newest first (50; 200 at most) |
 | `GET /api/code/watch?root=[&path=][&stamp=]` | `{"stamp": "…", "changed": bool}` |
+| `GET /api/code/stamp?sid=&path=` | `{"stamp": text}`: another one once the file was written again. Any file `FsRead` reads, in a repository or not; 404 when it is not there |
 | `GET /api/code/find?sid=&text=` | `{"kind": "file", "root", "path", "line": n or null}` or `{"kind": "commit", "root", "hash"}` |
 | `POST /api/code/names` | body `{"sid", "names": [text]}`; `{"there": [text]}` |
 | `POST /api/code/restore` | body `{"root", "path", "text", "expect"[, "rev", "name"]}`; `{"was": "<blob>" or null}` |

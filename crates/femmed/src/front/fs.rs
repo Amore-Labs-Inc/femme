@@ -1,6 +1,7 @@
 //! `FsList` and `FsRead`: the desktop's file panel looks at a session's folder through the daemon.
 //!
-//! A path is relative to the session's `cwd` (an absolute one is taken as written). Whatever it
+//! A path is relative to the session's `cwd` (an absolute one is taken as written, and `~/` is
+//! home). Whatever it
 //! names is resolved with every symlink followed and must then lie under `$HOME`, or in the
 //! session's own uploads folder (where `Prompt` attachments are saved, which may be outside home
 //! when `FEMME_STATE` is). A `..` anywhere in the path is refused before anything is looked at,
@@ -17,7 +18,7 @@
 use std::cell::Cell;
 use std::fs::{File, OpenOptions};
 use std::io::{Cursor, ErrorKind, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
 use femme_proto::codec::MAX_FRAME;
@@ -101,7 +102,11 @@ impl Scope {
         if path.len() > PATH_MAX || path.contains('\0') {
             return Err(bad("not a path"));
         }
-        let asked = Path::new(path);
+        let in_home = path.strip_prefix("~/").map(|rest| {
+            // Joined as relative whatever it says: `~//etc` is a folder of home.
+            self.home[0].join(rest.trim_start_matches('/'))
+        });
+        let asked = in_home.as_deref().unwrap_or(Path::new(path));
         if asked
             .components()
             .any(|c| matches!(c, Component::ParentDir))
@@ -204,6 +209,20 @@ pub(crate) async fn read(d: &Daemon, sid: Sid, path: String) -> Result<Resp, Wir
     blocking(move || read_file(&scope.resolve(&path)?))
         .await
         .map(Resp::FsData)
+}
+
+/// What changes when the file `path` names does: for a page that shows it and wants to know when to
+/// read it again. Nothing of the file itself, and only where `FsRead` would answer.
+pub(crate) async fn stamp(d: &Daemon, sid: Sid, path: String) -> Result<String, WireErr> {
+    let scope = scope(d, sid)?;
+    blocking(move || stamp_of(&scope.resolve(&path)?)).await
+}
+
+fn stamp_of(file: &Path) -> Result<String, WireErr> {
+    let m = std::fs::metadata(file).map_err(io_err)?;
+    // The inode too: a file written beside the old one and moved over it may keep time and length.
+    let (secs, nanos) = (m.mtime(), m.mtime_nsec());
+    Ok(format!("{secs}.{nanos:09}-{}-{}", m.len(), m.ino()))
 }
 
 /// One `FsWrite`: what the request carries besides its session.
@@ -591,6 +610,29 @@ mod tests {
     }
 
     #[test]
+    fn a_stamp_changes_with_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("report.md");
+        assert_eq!(stamp_of(&file).unwrap_err().code, ErrCode::NotFound);
+        std::fs::write(&file, "one").unwrap();
+        let first = stamp_of(&file).unwrap();
+        assert_eq!(stamp_of(&file).unwrap(), first, "nothing was written");
+
+        std::fs::write(&file, "three").unwrap();
+        let longer = stamp_of(&file).unwrap();
+        assert_ne!(longer, first);
+
+        // The same length and the same time, in a new file moved over the old one.
+        let time = std::fs::metadata(&file).unwrap().modified().unwrap();
+        let beside = dir.path().join("beside");
+        std::fs::write(&beside, "seven").unwrap();
+        let f = File::options().write(true).open(&beside).unwrap();
+        f.set_modified(time).unwrap();
+        std::fs::rename(&beside, &file).unwrap();
+        assert_ne!(stamp_of(&file).unwrap(), longer);
+    }
+
+    #[test]
     fn paths_resolve_under_home_only() {
         let dir = tempfile::tempdir().unwrap();
         let (home, outside) = (dir.path().join("home"), dir.path().join("outside"));
@@ -612,7 +654,19 @@ mod tests {
         let absolute = home.join("proj/a.txt").display().to_string();
         assert_eq!(s.resolve(&absolute).unwrap(), real.join("proj/a.txt"));
 
-        for bad in ["..", "../x", "sub/../a.txt", "a/..", "/home/../etc"] {
+        assert_eq!(s.resolve("~/proj/a.txt").unwrap(), real.join("proj/a.txt"));
+        assert_eq!(s.resolve("~//proj/a.txt").unwrap(), real.join("proj/a.txt"));
+        assert_eq!(code("~/proj/leak"), ErrCode::Bad, "a link out of home");
+        assert_eq!(code("~/nothing"), ErrCode::NotFound);
+
+        for bad in [
+            "..",
+            "../x",
+            "sub/../a.txt",
+            "a/..",
+            "/home/../etc",
+            "~/../x",
+        ] {
             assert_eq!(code(bad), ErrCode::Bad, "{bad}");
         }
         // Symlinks out of home, to a folder or to a file, and absolute paths out of it, are
