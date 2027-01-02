@@ -24,7 +24,7 @@ use crate::ui;
 
 /// Text size and row height, in logical pixels.
 const TEXT_SIZE: f32 = 13.;
-const LINE_HEIGHT: f32 = 18.;
+pub(crate) const LINE_HEIGHT: f32 = 18.;
 /// A line is shown cut after this many bytes (with an ellipsis): a 300 KB line would stall the
 /// text shaper.
 const MAX_LINE_BYTES: usize = 2000;

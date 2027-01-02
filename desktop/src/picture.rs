@@ -395,6 +395,11 @@ impl Shrunk {
         self.made.as_ref()?.as_ref().ok()?.in_box(fit)
     }
 
+    /// The whole picture's own size, once it was read.
+    pub(crate) fn source(&self) -> Option<(u32, u32)> {
+        Some(self.made.as_ref()?.as_ref().ok()?.source)
+    }
+
     /// Whether the picture cannot be drawn.
     pub(crate) fn failed(&self) -> bool {
         matches!(self.made, Some(Err(_)))

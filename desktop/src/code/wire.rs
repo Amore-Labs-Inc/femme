@@ -8,6 +8,9 @@ use gpui::{App, Entity, Task};
 
 use crate::net::{BoxId, Net};
 
+/// How long a file may take to come.
+const READ_LIMIT: Duration = Duration::from_secs(120);
+
 /// How long a call may take; a `watch` is answered after 10 s at the latest.
 const LIMIT: Duration = Duration::from_secs(40);
 
@@ -74,6 +77,29 @@ impl Wire {
                 Task::ready(Ok(Resp::BoardApi { status, body }))
             }
         }
+    }
+
+    /// The file at `path` on the box the chat `sid` runs on.
+    pub(crate) fn read(
+        &self,
+        sid: Sid,
+        path: String,
+        cx: &mut App,
+    ) -> Task<Result<Vec<u8>, String>> {
+        let said = match self {
+            Wire::Net(net) => net.update(cx, |net, cx| {
+                let on = net.model.box_of(sid);
+                net.try_run_for(on, Req::FsRead { sid, path }, READ_LIMIT, cx)
+            }),
+            // Tests: what a call of `read:` and the path answers.
+            _ => self.ask(sid, "GET", format!("read:{path}"), String::new(), cx),
+        };
+        cx.spawn(async move |_| match said.await? {
+            Resp::FsData(data) => Ok(data),
+            Resp::BoardApi { status: 200, body } => Ok(body.into_bytes()),
+            Resp::BoardApi { body, .. } => Err(body),
+            _ => Err("the box answered something else".to_owned()),
+        })
     }
 
     pub(crate) fn get(&self, sid: Sid, path: String, cx: &mut App) -> Task<Result<Resp, String>> {
