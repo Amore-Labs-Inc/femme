@@ -694,6 +694,52 @@ void main() {
       );
     }
 
+    for (final (how, sign) in [
+      ('raw', '\u200F'),
+      ('as a number', '&#x200F;'),
+      ('by its name', '&rlm;'),
+      ('an override, raw', '\u202E'),
+      ('an override, as a number', '&#x202E;'),
+    ]) {
+      for (final where in [
+        'a line',
+        'a cell',
+        'the table page',
+        'a document',
+      ]) {
+        testWidgets('digits as words do not change places with the host: $how, '
+            'in $where', (t) async {
+          tall(t, 900);
+          final line = 'so $sign![10.0.0.1](https://evil.example/a.png)$sign';
+          final table = '| a | b |\n|---|---|\n| $line | x |';
+          switch (where) {
+            case 'a line':
+              await text(t, line);
+            case 'a document':
+              await t.pumpWidget(
+                CupertinoApp(home: MarkdownView(text: '$line\n\n$table')),
+              );
+              await t.pumpAndSettle();
+            default:
+              await text(t, table);
+              if (where == 'the table page') {
+                await t.tap(find.text('x'));
+                await t.pumpAndSettle();
+                expect(find.byType(TablePage), findsOneWidget);
+              }
+          }
+          final drawn = t
+              .renderObjectList<RenderParagraph>(find.byType(RichText))
+              .where((p) => p.text.toPlainText().contains('evil.example'));
+          expect(drawn, hasLength(where == 'a document' ? 2 : 1));
+          for (final p in drawn) {
+            expect(p.text.toPlainText(), isNot(contains('\u202E')));
+            expect(hostAsDrawn(p, 'evil.example'), isNull);
+          }
+        });
+      }
+    }
+
     testWidgets('a picture in the text itself is drawn', (t) async {
       const dot =
           'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwAD'
