@@ -703,6 +703,53 @@ void main() {
     });
   });
 
+  // Written with escapes: what joins the letters and emoji is not seen in an editor either.
+  for (final (what, words) in [
+    (
+      'a family, a rainbow flag and a country\'s',
+      '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466} '
+          '\u{1F3F3}\uFE0F\u200D\u{1F308} \u{1F1F9}\u{1F1F7}',
+    ),
+    ('Turkish', 'İğneyle kuyu kazmak: ışık, çoğu gün, öğle, ŞÜKRÜ'),
+    (
+      'Persian, with the sign that keeps two letters apart',
+      '\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645',
+    ),
+    ('Arabic', '\u0645\u0631\u062D\u0628\u0627 \u0628\u0643 2027'),
+    ('Hebrew', '\u05E9\u05DC\u05D5\u05DD \u05DC\u05DA 2027'),
+  ]) {
+    testWidgets('words stay as they are written: $what', (t) async {
+      Iterable<String> drawn() => t
+          .renderObjectList<RenderParagraph>(find.byType(RichText))
+          .map((p) => p.text.toPlainText());
+      // The marks for right to left and left to right are part of ordinary words.
+      final line = 'a \u200F$words\u200E z';
+      final source =
+          '$line\n\n| $words | b |\n|---|---|\n| $line | y |\n\n'
+          '![$words](https://pics.example/a.png)';
+      await text(t, source);
+      expect(drawn(), contains(line));
+      expect(drawn().where((s) => s.contains(line)), hasLength(2));
+      expect(
+        drawn().where((s) => s.contains('\u2066$words · \u2066pics.example')),
+        isNotEmpty,
+      );
+      await t.pumpWidget(CupertinoApp(home: MarkdownView(text: source)));
+      await t.pumpAndSettle();
+      expect(drawn().where((s) => s.contains(line)), isNotEmpty);
+    });
+  }
+
+  testWidgets('code is drawn without the signs that turn; written as numbers '
+      'they stay', (t) async {
+    await text(t, '```\nif (a\u202E\u2066) b\u200D; // &#x202E;\n```');
+    final code = t
+        .renderObjectList<RenderParagraph>(find.byType(RichText))
+        .map((p) => p.text.toPlainText())
+        .where((s) => s.contains('if (a'));
+    expect(code.single.trim(), 'if (a) b\u200D; // &#x202E;');
+  });
+
   test('what is an address on the web', () {
     expect(webAddress('//a.example/x')?.toString(), 'https://a.example/x');
     expect(webAddress(' http://a.example ')?.host, 'a.example');
