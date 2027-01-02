@@ -513,7 +513,7 @@ void main() {
         await t.pump(const Duration(milliseconds: 300));
       }
       if (name.startsWith('6r2')) {
-        await t.longPress(find.textContaining('· charts.example.org'));
+        await t.longPress(find.textContaining('charts.example.org'));
         for (var i = 0; i < 4; i++) {
           await t.pump(const Duration(milliseconds: 300));
         }

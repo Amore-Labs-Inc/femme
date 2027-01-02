@@ -24,10 +24,19 @@ Uri? webAddress(String src) {
   return isWeb && uri.host.isNotEmpty ? uri : null;
 }
 
-/// What stands for a picture on the web: its words and the host it lies on.
+/// Signs that turn the direction of what follows them.
+final _turning = RegExp('[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]');
+
+/// What stands for a picture on the web: its words and the host it lies on. The words are a
+/// stranger's: a sign among them, or before them in the same line, could draw the host backwards
+/// so that it reads as another. It stands between signs of its own (U+2066, U+2069), which keep
+/// everything outside from turning it.
 String pictureWords(String? alt, Uri address) {
-  final words = (alt ?? '').replaceAll(RegExp(r'\s+'), ' ').trim();
-  return '${words.isEmpty ? 'picture' : words} · ${address.host}';
+  final words = (alt ?? '')
+      .replaceAll(_turning, '')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  return '${words.isEmpty ? 'picture' : words} · \u2066${address.host}\u2069';
 }
 
 /// A picture that is itself a link: a tap follows the link, so it is the link's host that stands

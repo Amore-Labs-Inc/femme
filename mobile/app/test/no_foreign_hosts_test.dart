@@ -20,6 +20,7 @@ import 'package:femme_mobile/ui/notes/notes_page.dart';
 import 'package:femme_mobile/ui/table/in_chat.dart';
 import 'package:femme_mobile/ui/table/page.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -59,6 +60,9 @@ class _Counting extends HttpOverrides {
 const _svg =
     '<svg xmlns="http://www.w3.org/2000/svg"><image '
     'href="https://evil.example/svg.png" width="9" height="9"/></svg>';
+
+/// What stands for a picture: its words, and its host between two signs that keep it from turning.
+String at(String words, String host) => '$words · \u2066$host\u2069';
 
 /// Every way to write a picture.
 final hostile = <String>[
@@ -254,7 +258,7 @@ void main() {
     tall(t);
     await t.pumpWidget(CupertinoApp(home: MarkdownView(text: all)));
     await t.pump(const Duration(seconds: 1));
-    expect(find.textContaining('chart · evil.example'), findsWidgets);
+    expect(find.textContaining(at('chart', 'evil.example')), findsWidgets);
     expect(asked, isEmpty);
   });
 
@@ -269,7 +273,7 @@ void main() {
       ),
     );
     await t.pump(const Duration(seconds: 1));
-    expect(find.textContaining('chart · evil.example'), findsWidgets);
+    expect(find.textContaining(at('chart', 'evil.example')), findsWidgets);
     expect(asked, isEmpty);
     await t.pumpWidget(const SizedBox());
   });
@@ -316,26 +320,26 @@ void main() {
 
     testWidgets('says its words and its host; a tap goes there', (t) async {
       await text(t, hostile.first);
-      await tapOn(t, 'chart · evil.example');
+      await tapOn(t, at('chart', 'evil.example'));
       expect(opened, ['https://evil.example/a.png?secret=1']);
       expect(asked, isEmpty);
     });
 
     testWidgets('names the real host, and a picture without words', (t) async {
       await text(t, '${hostile[5]}\n\n${hostile[6]}');
-      expect(find.text('chart · evil.example'), findsOneWidget);
-      expect(find.text('picture · evil.example'), findsOneWidget);
+      expect(find.text(at('chart', 'evil.example')), findsOneWidget);
+      expect(find.text(at('picture', 'evil.example')), findsOneWidget);
     });
 
     testWidgets('held: the whole address, and nothing opened', (t) async {
       await text(t, hostile.first);
-      await t.longPress(find.text('chart · evil.example'));
+      await t.longPress(find.text(at('chart', 'evil.example')));
       await t.pumpAndSettle();
       expect(find.text('https://evil.example/a.png?secret=1'), findsOneWidget);
       expect(opened, isEmpty);
       await tapOn(t, 'Copy the address');
       expect(copied, ['https://evil.example/a.png?secret=1']);
-      await t.longPress(find.text('chart · evil.example'));
+      await t.longPress(find.text(at('chart', 'evil.example')));
       await t.pumpAndSettle();
       await tapOn(t, 'Open in the browser');
       expect(opened, ['https://evil.example/a.png?secret=1']);
@@ -346,12 +350,12 @@ void main() {
       await text(t, '![chart]($long)');
       t.view.physicalSize = const Size(390, 844);
       await t.pumpAndSettle();
-      await t.longPress(find.text('chart · evil.example'));
+      await t.longPress(find.text(at('chart', 'evil.example')));
       await t.pumpAndSettle();
       expect(find.text(long), findsOneWidget);
       await tapOn(t, 'Cancel');
       expect(find.text(long), findsNothing);
-      await t.longPress(find.text('chart · evil.example'));
+      await t.longPress(find.text(at('chart', 'evil.example')));
       await t.pumpAndSettle();
       await t.ensureVisible(find.text('Copy the address'));
       await t.pumpAndSettle();
@@ -361,7 +365,9 @@ void main() {
 
     testWidgets('a picture that is a link goes where it says', (t) async {
       await text(t, hostile[9]);
-      await t.tapOnText(find.textRange.ofSubstring('build · other.example'));
+      await t.tapOnText(
+        find.textRange.ofSubstring(at('build', 'other.example')),
+      );
       await t.pumpAndSettle();
       expect(opened, ['https://other.example/ci']);
       expect(find.textContaining('evil'), findsNothing);
@@ -380,7 +386,7 @@ void main() {
           await t.pumpAndSettle();
           expect(find.byType(TablePage), findsOneWidget);
         }
-        final link = find.text('chart · evil.example').last;
+        final link = find.text(at('chart', 'evil.example')).last;
         await t.longPress(link);
         await t.pumpAndSettle();
         expect(find.text('https://evil.example/o.png'), findsOneWidget);
@@ -390,6 +396,55 @@ void main() {
         await t.pumpAndSettle();
         expect(opened, ['https://evil.example/o.png']);
         expect(asked, isEmpty);
+      });
+    }
+
+    // U+202E draws what follows it backwards; digits behind Hebrew letters move in front of them
+    for (final (where, text_, host) in const [
+      (
+        'in its words',
+        '![a \u202E b](https://moc.knab.evil.example/a.png)',
+        'moc.knab.evil.example',
+      ),
+      (
+        'before a linked one',
+        'so \u202E [![a](https://x.example/a.png)](https://moc.knab.evil.example)',
+        'moc.knab.evil.example',
+      ),
+      (
+        'in a cell',
+        '| a |\n|---|\n| so \u202E ![a](https://moc.knab.evil.example/a.png) |',
+        'moc.knab.evil.example',
+      ),
+      (
+        'by letters of its own',
+        '![\u05D0\u05D1](https://1bank.example/a.png)',
+        '1bank.example',
+      ),
+    ]) {
+      testWidgets('its host is never drawn backwards: a sign $where', (
+        t,
+      ) async {
+        await text(t, text_);
+        final p = t
+            .renderObjectList<RenderParagraph>(find.byType(RichText))
+            .firstWhere((p) => p.text.toPlainText().contains(host));
+        final from = p.text.toPlainText().indexOf(host);
+        final letters = [
+          for (var i = from; i < from + host.length; i++)
+            p
+                .getBoxesForSelection(
+                  TextSelection(baseOffset: i, extentOffset: i + 1),
+                )
+                .single,
+        ];
+        for (var i = 1; i < letters.length; i++) {
+          expect(
+            letters[i].left,
+            closeTo(letters[i - 1].right, .1),
+            reason: 'letter ${i + 1} stands right behind the one before it',
+          );
+        }
       });
     }
 
