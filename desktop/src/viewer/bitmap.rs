@@ -453,9 +453,6 @@ mod tests {
 
     #[test]
     fn an_svg_does_not_read_the_files_it_names() {
-        let red = std::env::temp_dir().join(format!("femme-svg-{}.png", std::process::id()));
-        let picture = image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]));
-        picture.save(&red).unwrap();
         let svg = |href: &str| {
             format!(
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
@@ -468,9 +465,17 @@ mod tests {
             let at = (d.shown.1 / 2 * d.shown.0 + d.shown.0 / 2) as usize * 4;
             d.image.as_bytes(0).unwrap()[at..at + 4].to_vec()
         };
-        let named = middle(&svg(&red.display().to_string()));
-        std::fs::remove_file(&red).unwrap();
-        assert_eq!(named, [0, 0, 0, 0], "nothing is there");
+        // A picture of ours is there, and would be drawn; /dev/zero would never end.
+        let ours = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/dots-1x.png");
+        assert!(std::path::Path::new(ours).is_file());
+        for named in [
+            ours,
+            "assets/dots-1x.png",
+            "/dev/zero",
+            "https://example.org/a.png",
+        ] {
+            assert_eq!(middle(&svg(named)), [0, 0, 0, 0], "{named}");
+        }
 
         // What it carries itself is drawn.
         let inner =
