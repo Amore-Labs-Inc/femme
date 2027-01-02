@@ -1584,19 +1584,52 @@ fn ios_playable(format: &str, video: Option<&str>, audio: Option<&str>) -> bool 
     container && video_ok && audio_ok
 }
 
+/// What a video may be: a file of its own, in a container that holds its pictures. ffmpeg goes by what
+/// is in a file, not by its name, and would ask for the addresses in a playlist called `clip.mp4`. The
+/// desktop has the same in `video.rs`.
+const ONLY: [&str; 4] = [
+    "-protocol_whitelist",
+    "file",
+    "-format_whitelist",
+    "mov,matroska,avi,mpegts,mpeg,flv,ogg,asf",
+];
+
+/// `ffmpeg` or `ffprobe`, for a file that may be anything.
+fn video_tool(name: &str) -> tokio::process::Command {
+    let mut tool = tokio::process::Command::new(name);
+    tool.args(["-v", "error"])
+        .args(ONLY)
+        .stdin(std::process::Stdio::null());
+    tool
+}
+
+/// Why ffmpeg made nothing of `file`, for the agent that wanted to show it.
+fn not_converted(file: &Path, stderr: &[u8]) -> anyhow::Error {
+    let (file, said) = (file.display(), String::from_utf8_lossy(stderr));
+    // The versions of ffmpeg refuse the same file in different words.
+    let no_video = [
+        "not on whitelist",
+        "Invalid data found when processing input",
+    ];
+    if no_video.iter().any(|w| said.contains(w)) {
+        return anyhow::anyhow!(
+            "{file} is not shown: it is not a video that can be opened. It is damaged, or another kind \
+             of file by a video's name, such as a playlist, which is not followed."
+        );
+    }
+    anyhow::anyhow!("ffmpeg could not convert {file}: {}", said.trim())
+}
+
 /// [`ios_playable`] for the streams of `file`, from ffprobe. A file ffprobe cannot read is not.
 async fn plays_on_ios(file: &Path) -> bool {
-    let Ok(out) = tokio::process::Command::new("ffprobe")
+    let Ok(out) = video_tool("ffprobe")
         .args([
-            "-v",
-            "error",
             "-show_entries",
             "stream=codec_type,codec_name:format=format_name",
             "-of",
             "json",
         ])
         .arg(file)
-        .stdin(std::process::Stdio::null())
         .output()
         .await
     else {
@@ -1626,8 +1659,8 @@ async fn to_mp4(file: &Path) -> anyhow::Result<std::path::PathBuf> {
     std::fs::create_dir_all(&dir)?;
     let stem = file.file_stem().unwrap_or_default().to_string_lossy();
     let out = dir.join(format!("{stem}.mp4"));
-    let ran = tokio::process::Command::new("ffmpeg")
-        .args(["-v", "error", "-y", "-i"])
+    let ran = video_tool("ffmpeg")
+        .args(["-y", "-i"])
         .arg(file)
         .args([
             "-c:v",
@@ -1646,17 +1679,12 @@ async fn to_mp4(file: &Path) -> anyhow::Result<std::path::PathBuf> {
             "+faststart",
         ])
         .arg(&out)
-        .stdin(std::process::Stdio::null())
         .output()
         .await
         .map_err(|e| anyhow::anyhow!("a video needs ffmpeg: {e}"))?;
     if !ran.status.success() {
         let _ = std::fs::remove_dir_all(&dir);
-        anyhow::bail!(
-            "ffmpeg could not convert {}: {}",
-            file.display(),
-            String::from_utf8_lossy(&ran.stderr).trim()
-        );
+        return Err(not_converted(file, &ran.stderr));
     }
     Ok(out)
 }
@@ -1692,15 +1720,8 @@ async fn to_gif(file: &Path) -> anyhow::Result<std::path::PathBuf> {
 async fn gif_in(file: &Path, dir: &Path) -> anyhow::Result<std::path::PathBuf> {
     let stem = file.file_stem().unwrap_or_default().to_string_lossy();
     let out = dir.join(format!("{stem}.gif"));
-    let probe = tokio::process::Command::new("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "csv=p=0",
-        ])
+    let probe = video_tool("ffprobe")
+        .args(["-show_entries", "format=duration", "-of", "csv=p=0"])
         .arg(file)
         .output()
         .await
@@ -1711,8 +1732,8 @@ async fn gif_in(file: &Path, dir: &Path) -> anyhow::Result<std::path::PathBuf> {
         .unwrap_or(60.);
     let fps = (FRAMES / seconds.clamp(1., 60.)).clamp(2., 15.);
     for width in [640, 480, 360] {
-        let ran = tokio::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-y", "-t", "60", "-i"])
+        let ran = video_tool("ffmpeg")
+            .args(["-y", "-t", "60", "-i"])
             .arg(file)
             .args([
                 "-vf",
@@ -1724,16 +1745,12 @@ async fn gif_in(file: &Path, dir: &Path) -> anyhow::Result<std::path::PathBuf> {
                 "0",
             ])
             .arg(&out)
-            .stdin(std::process::Stdio::null())
             .output()
             .await
             .map_err(|e| anyhow::anyhow!("a video needs ffmpeg: {e}"))?;
-        anyhow::ensure!(
-            ran.status.success(),
-            "ffmpeg could not convert {}: {}",
-            file.display(),
-            String::from_utf8_lossy(&ran.stderr).trim()
-        );
+        if !ran.status.success() {
+            return Err(not_converted(file, &ran.stderr));
+        }
         if std::fs::metadata(&out)?.len() as usize <= femme_proto::rpc::MAX_BLOB_PUT {
             return Ok(out);
         }
@@ -1760,7 +1777,56 @@ fn finish(what: &str, out: anyhow::Result<String>) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::ios_playable;
+    use super::{ios_playable, plays_on_ios, to_gif, to_mp4, video_tool};
+
+    #[tokio::test]
+    async fn a_playlist_that_is_called_a_video_is_refused_and_not_followed() {
+        if video_tool("ffmpeg").arg("-version").output().await.is_err() {
+            return;
+        }
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        server.set_nonblocking(true).unwrap();
+        let at = format!("http://{}/a.mp4", server.local_addr().unwrap());
+        let dash = format!(
+            r#"<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static"
+            mediaPresentationDuration="PT5S" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011">
+            <Period><AdaptationSet mimeType="video/mp4"><Representation id="1" bandwidth="1" width="9"
+            height="9" codecs="avc1.42c00d"><BaseURL>{at}</BaseURL><SegmentBase indexRange="0-9"/>
+            </Representation></AdaptationSet></Period></MPD>"#
+        );
+        let hls = format!("#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\n{at}\n#EXT-X-ENDLIST\n");
+        let concat = format!("ffconcat version 1.0\nfile {at}\n");
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("clip.mp4");
+        for list in [dash, hls, concat] {
+            std::fs::write(&clip, list).unwrap();
+            // Who asks that server waits for an answer that never comes.
+            let wait = std::time::Duration::from_secs(20);
+            let plays = tokio::time::timeout(wait, plays_on_ios(&clip)).await;
+            assert_eq!(plays, Ok(false));
+            for made in [to_mp4(&clip).await, to_gif(&clip).await] {
+                let said = made.unwrap_err().to_string();
+                assert!(said.contains("is not a video that can be opened"), "{said}");
+            }
+        }
+        let asked = server.accept().map(|_| ()).map_err(|e| e.kind());
+        assert_eq!(asked, Err(std::io::ErrorKind::WouldBlock));
+
+        // A real one is converted as before.
+        let real = dir.path().join("real.mkv");
+        let drawn = tokio::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc=s=64x48:d=1"])
+            .args(["-c:v", "mpeg4"])
+            .arg(&real)
+            .status()
+            .await;
+        assert!(drawn.unwrap().success());
+        for made in [to_mp4(&real).await, to_gif(&real).await] {
+            let made = made.unwrap();
+            assert!(std::fs::metadata(&made).unwrap().len() > 0);
+            std::fs::remove_dir_all(made.parent().unwrap()).unwrap();
+        }
+    }
 
     #[test]
     fn a_phone_plays_mp4_h264_aac_and_not_webm() {

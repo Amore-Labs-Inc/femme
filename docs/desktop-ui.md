@@ -719,7 +719,7 @@ Keep it current: when your module's public API changes, edit your section in the
   transcript shows a still of it with a ▶, and a click plays it in the lightbox
   (`desktop/src/video.rs`: `ffmpeg` decodes raw frames and the sound, `pw-play` or `paplay` plays
   it). Only a real video file is opened: a playlist by a video's name is refused, as the addresses in
-  it would be fetched. Nothing the app shows is fetched from the web by itself: a picture at a web
+  it would be fetched; `femmed show` refuses it too, and tells the agent so. Nothing the app shows is fetched from the web by itself: a picture at a web
   address is its words, in messages, notes, mail, tasks and pull requests as in documents. A bigger one goes as a silent, looping animated GIF that ffmpeg makes on the box (640 px,
   the first minute, at most 200 frames).
 - **Pictures and memory** (`desktop/src/picture.rs`): a chat draws small copies of its pictures, made
