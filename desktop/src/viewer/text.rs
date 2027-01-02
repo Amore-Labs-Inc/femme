@@ -269,6 +269,38 @@ struct Ready {
     language: Option<&'static str>,
     /// Chunks are still being asked for.
     highlighting: bool,
+    /// Of the view this one took the place of, until the highlighter has been everywhere.
+    before: Option<Colours>,
+}
+
+/// The text of a view and its colours, as far as they got.
+struct Colours {
+    doc: Arc<Doc>,
+    spans: Spans,
+}
+
+impl Ready {
+    /// The colours of line `i`. Where the highlighter was not yet, those the same line had before.
+    fn colours(&self, i: usize) -> &[Span] {
+        if i < self.spans.lines_done() {
+            return self.spans.line(i);
+        }
+        let same = |b: &&Colours| i < b.doc.lines.len() && b.doc.line(i) == self.doc.line(i);
+        let before = self.before.as_ref().filter(same);
+        before.map_or(&[], |b| b.spans.line(i))
+    }
+
+    /// What it knows of the colours, for the view that takes its place.
+    fn give(&mut self) -> Colours {
+        let mine = Colours {
+            doc: self.doc.clone(),
+            spans: std::mem::take(&mut self.spans),
+        };
+        let older = self.before.take();
+        older
+            .filter(|b| b.spans.lines_done() > mine.spans.lines_done())
+            .unwrap_or(mine)
+    }
 }
 
 /// Where the reading stands.
@@ -309,6 +341,7 @@ impl TextView {
                         spans: Spans::default(),
                         highlighter: None,
                         language: None,
+                        before: None,
                     })),
                     Err(why) => State::Failed(why),
                 };
@@ -336,22 +369,17 @@ impl TextView {
         !matches!(self.state, State::Loading)
     }
 
-    /// Whether the colours are there, too.
-    pub(super) fn is_done(&self) -> bool {
-        match &self.state {
-            State::Loading => false,
-            State::Failed(_) => true,
-            State::Ready(r) => !r.highlighting,
+    /// Takes the place of `old` in the same scroll area.
+    pub(super) fn follow_on(&mut self, old: &mut TextView, cx: &mut Context<Self>) {
+        self.see(old.seen, cx);
+        if let (State::Ready(new), State::Ready(old)) = (&mut self.state, &mut old.state) {
+            new.before = new.highlighting.then(|| old.give());
         }
-    }
-
-    pub(super) fn seen(&self) -> Seen {
-        self.seen
     }
 
     /// Takes in what the probe saw of the line column, and asks for a frame if other lines have to
     /// be built.
-    pub(super) fn see(&mut self, seen: Seen, cx: &mut Context<Self>) {
+    fn see(&mut self, seen: Seen, cx: &mut Context<Self>) {
         self.seen = seen;
         let State::Ready(r) = &self.state else {
             return;
@@ -403,6 +431,9 @@ impl TextView {
             Err(_) => false,
         };
         r.highlighting = again;
+        if !again {
+            r.before = None;
+        }
         if again {
             self.next_chunk(cx);
         }
@@ -449,7 +480,7 @@ impl TextView {
                     .child(format!("{}", i + 1))
                     .into_any_element(),
             );
-            let (text, runs) = layout_line(r.doc.line(i), r.spans.line(i));
+            let (text, runs) = layout_line(r.doc.line(i), r.colours(i));
             let line = if runs.is_empty() {
                 div().child(text).into_any_element()
             } else {
@@ -709,6 +740,41 @@ mod tests {
     }
 
     /// `top..bottom` lines of a file on screen.
+    #[test]
+    fn a_line_keeps_its_colours_until_it_has_new_ones() {
+        let ready = |text: &str, lines: usize, before| {
+            let doc = Arc::new(Doc::build(text.as_bytes()));
+            let mut hl = Highlighter::for_file("a.rs", "fn a() {}").unwrap();
+            let spans = hl.run((0..lines).map(|i| doc.line(i)));
+            Ready {
+                doc,
+                spans,
+                highlighter: None,
+                language: None,
+                highlighting: true,
+                before,
+            }
+        };
+        let mut old = ready("fn a() {}\nfn b() {}\nfn c() {}\n", 3, None);
+        let all: Vec<_> = (0..3).map(|i| old.colours(i).len()).collect();
+        assert!(all.iter().all(|n| *n > 0), "{all:?}");
+
+        let mut new = ready(
+            "fn a() {}\nfn b() {}\nlet d;\nfn c() {}\n",
+            0,
+            Some(old.give()),
+        );
+        let now = |r: &Ready| (0..4).map(|i| r.colours(i).len()).collect::<Vec<_>>();
+        assert_eq!(now(&new), [all[0], all[1], 0, 0], "only the same line");
+        // Written once more before the highlighter got as far: what the first one knew goes on.
+        new.spans = ready("fn a() {}\n", 1, None).spans;
+        let last = ready("fn a() {}\nfn b() {}\n", 0, Some(new.give()));
+        assert_eq!(
+            [last.colours(0).len(), last.colours(1).len()],
+            [all[0], all[1]]
+        );
+    }
+
     fn on_screen(top: usize, bottom: usize) -> Seen {
         Seen {
             width: 500.,

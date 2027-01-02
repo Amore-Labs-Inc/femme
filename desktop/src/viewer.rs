@@ -149,21 +149,15 @@ impl FileView {
         }
     }
 
-    /// Whether nothing more comes, colours included.
-    pub(crate) fn is_done(&self, cx: &App) -> bool {
-        match &self.body {
-            Body::Text(view) => view.read(cx).is_done(),
-            _ => self.is_read(cx),
-        }
-    }
-
     /// Takes the place of `old`, which shows an earlier state of the file, in the same scroll area: the
-    /// first frame has the part that is on screen.
+    /// first frame has the part that is on screen, with its colours.
     pub(crate) fn follow_on(&self, old: &Entity<FileView>, cx: &mut App) {
         match (&self.body, &old.read(cx).body) {
             (Body::Text(new), Body::Text(old)) => {
-                let seen = old.read(cx).seen();
-                new.update(cx, |v, cx| v.see(seen, cx));
+                let old = old.clone();
+                new.update(cx, |new, cx| {
+                    old.update(cx, |old, cx| new.follow_on(old, cx))
+                });
             }
             (Body::Pdf(new), Body::Pdf(old)) => {
                 let seen = old.read(cx).seen();

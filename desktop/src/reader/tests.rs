@@ -346,6 +346,9 @@ fn a_text_opens_at_its_line(cx: &mut TestAppContext) {
     assert_eq!(y, px(-196. * crate::viewer::text::LINE_HEIGHT));
     s.update(|p, cx| p.scroll_by_key("home", cx));
     assert_eq!(s.page.read_with(&*s.cx, |p, _| p.offset()), px(0.));
+    s.update(|p, cx| p.scroll_by_key("end", cx));
+    let end = s.page.read_with(&*s.cx, |p, _| p.offset());
+    assert!(end < px(-4500.), "{end:?}");
     assert!(!s.update(|p, cx| p.scroll_by_key("a", cx)));
 }
 

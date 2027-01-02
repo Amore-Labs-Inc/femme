@@ -649,11 +649,11 @@ impl Reader {
         }
     }
 
-    /// Puts the file that was read again on the page `id`, once all of it is there. What is read stays
+    /// Puts the file that was read again on the page `id`, once its lines are there. What is read stays
     /// where it is.
     fn take_next(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(sheet) = self.sheet(id) else { return };
-        let Some(next) = sheet.next.take_if(|n| n.view.read(cx).is_done(cx)) else {
+        let Some(next) = sheet.next.take_if(|n| n.view.read(cx).is_read(cx)) else {
             return;
         };
         if let State::File(old, _) = &sheet.state {
@@ -795,12 +795,13 @@ impl Reader {
             "pagedown" | "space" => now.y - page,
             "pageup" => now.y + page,
             "home" => px(0.),
-            "end" => {
+            "end" if matches!(self.now.state, State::Doc { .. }) => {
                 // How far down that is may be known only on the way.
                 self.now.goal = Some(Goal::End);
                 cx.notify();
                 return true;
             }
+            "end" => end,
             _ => return false,
         };
         self.now.goal = None;
