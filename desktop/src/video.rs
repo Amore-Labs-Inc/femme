@@ -96,9 +96,21 @@ pub fn is_video(name: &str) -> bool {
     })
 }
 
+/// What a video may be: a file of its own, in a container that holds its pictures. ffmpeg goes by what
+/// is in a file, not by its name, and a playlist called `clip.mp4` names addresses: version 6 asks for
+/// them, so that a thumbnail alone would tell a stranger's server that the chat was read.
+const ONLY: [&str; 4] = [
+    "-protocol_whitelist",
+    "file",
+    "-format_whitelist",
+    "mov,matroska,avi,mpegts,mpeg,flv,ogg,asf",
+];
+
 fn ffmpeg() -> Command {
     let mut c = Command::new("ffmpeg");
-    c.args(["-v", "error", "-nostdin"]).stdin(Stdio::null());
+    c.args(["-v", "error", "-nostdin"])
+        .args(ONLY)
+        .stdin(Stdio::null());
     c
 }
 
@@ -156,7 +168,9 @@ fn parse_probe(json: &str) -> Option<Probe> {
 
 fn probe(path: &Path) -> Result<Probe, String> {
     let out = Command::new("ffprobe")
-        .args(["-v", "error", "-of", "json", "-show_entries"])
+        .args(["-v", "error"])
+        .args(ONLY)
+        .args(["-of", "json", "-show_entries"])
         .args(["stream=codec_type,width,height,avg_frame_rate:format=duration"])
         .arg(path)
         .stdin(Stdio::null())
@@ -519,6 +533,35 @@ mod tests {
         assert_eq!(clock(0.), "0:00");
         assert_eq!(clock(63.9), "1:03");
         assert_eq!(clock(3725.), "1:02:05");
+    }
+
+    #[test]
+    fn a_playlist_that_is_called_a_video_is_not_followed() {
+        if ffmpeg().arg("-version").output().is_err() {
+            return;
+        }
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        server.set_nonblocking(true).unwrap();
+        let at = format!("http://{}/a.mp4", server.local_addr().unwrap());
+        let dash = format!(
+            r#"<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static"
+            mediaPresentationDuration="PT5S" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011">
+            <Period><AdaptationSet mimeType="video/mp4"><Representation id="1" bandwidth="1" width="9"
+            height="9" codecs="avc1.42c00d"><BaseURL>{at}</BaseURL><SegmentBase indexRange="0-9"/>
+            </Representation></AdaptationSet></Period></MPD>"#
+        );
+        let hls = format!("#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\n{at}\n#EXT-X-ENDLIST\n");
+        let concat = format!("ffconcat version 1.0\nfile {at}\n");
+        for list in [dash, hls, concat] {
+            let clip = Clip::from_bytes("clip.mp4", list.as_bytes()).unwrap();
+            assert!(clip.poster().is_err() && probe(&clip.path).is_err());
+            // Refused for what it is, before any address in it is looked at.
+            let said = ffmpeg().arg("-i").arg(&clip.path).output().unwrap().stderr;
+            let said = String::from_utf8_lossy(&said).to_lowercase();
+            assert!(!said.contains("protocol"), "{said}");
+        }
+        let asked = server.accept().map(|_| ()).map_err(|e| e.kind());
+        assert_eq!(asked, Err(std::io::ErrorKind::WouldBlock));
     }
 
     #[test]
