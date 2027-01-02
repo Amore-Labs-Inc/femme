@@ -13,6 +13,7 @@ import 'package:femme_mobile/ui/files/reader.dart';
 import 'package:femme_mobile/ui/files/text_view.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -241,6 +242,41 @@ void main() {
     // a whole path means that place and no other
     await follow(t, 'to b');
     expect(find.textContaining('b.md is not there'), findsOneWidget);
+  });
+
+  testWidgets('copied paragraphs stand on lines of their own', (t) async {
+    var copied = '';
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (c) async {
+        if (c.method == 'Clipboard.setData') {
+          copied = (c.arguments as Map)['text'] as String;
+        }
+        return null;
+      },
+    );
+    await t.pumpWidget(
+      const CupertinoApp(
+        home: MarkdownView(
+          text:
+              '# Head\n\nOne **bold** word.\n\nTwo.\n\n- first\n- second\n\n'
+              '```\na\nb\n```\n\nLast.',
+        ),
+      ),
+    );
+    await t.longPressAt(t.getCenter(find.text('Two.')));
+    await t.pumpAndSettle();
+    final region = t.state<SelectableRegionState>(find.byType(SelectableRegion))
+      ..selectAll(SelectionChangedCause.toolbar);
+    await t.pumpAndSettle();
+    region.contextMenuButtonItems
+        .firstWhere((b) => b.type == ContextMenuButtonType.copy)
+        .onPressed!();
+    await t.pumpAndSettle();
+    expect(
+      copied.trim(),
+      'Head\nOne bold word.\nTwo.\n• first\n• second\na\nb\nLast.',
+    );
   });
 
   testWidgets('what cannot be shown is said', (t) async {

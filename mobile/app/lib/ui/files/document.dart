@@ -39,6 +39,7 @@ class MarkdownView extends StatefulWidget {
 }
 
 class MarkdownViewState extends State<MarkdownView> {
+  final _copied = _ByLine();
   final _scroll = ScrollController();
   final _doc = GlobalKey();
   late final List<String> _headings = headingsOf(widget.text);
@@ -59,6 +60,7 @@ class MarkdownViewState extends State<MarkdownView> {
   @override
   void dispose() {
     _scroll.dispose();
+    _copied.dispose();
     super.dispose();
   }
 
@@ -151,10 +153,39 @@ class MarkdownViewState extends State<MarkdownView> {
           onNotification: _grown,
           child: SizeChangedLayoutNotifier(
             // scrolling moves what is drawn; without this it drew a long document anew each frame
-            child: RepaintBoundary(key: _doc, child: Md(widget.text)),
+            child: RepaintBoundary(
+              key: _doc,
+              child: SelectionContainer(
+                delegate: _copied,
+                child: Md(widget.text),
+              ),
+            ),
           ),
         ),
       ),
     ),
   );
+}
+
+/// Copies each paragraph to a line of its own: left to itself Flutter runs the texts of a page
+/// together without a space.
+class _ByLine extends StaticSelectionContainerDelegate {
+  @override
+  SelectedContent? getSelectedContent() {
+    final text = StringBuffer();
+    double? bottom;
+    for (final s in selectables) {
+      final part = s.getSelectedContent()?.plainText ?? '';
+      if (part.isEmpty || s.boundingBoxes.isEmpty) continue;
+      final box = MatrixUtils.transformRect(
+        s.getTransformTo(null),
+        s.boundingBoxes.reduce((a, b) => a.expandToInclude(b)),
+      );
+      // a bullet and its words stand on one line
+      if (bottom != null) text.write(box.top < bottom - 1 ? ' ' : '\n');
+      text.write(part);
+      bottom = box.bottom;
+    }
+    return text.isEmpty ? null : SelectedContent(plainText: '$text');
+  }
 }
