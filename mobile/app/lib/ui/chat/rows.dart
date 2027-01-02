@@ -377,6 +377,7 @@ class FoldLine extends StatelessWidget {
     required this.id,
     required this.label,
     required this.child,
+    this.who = '',
     this.red = false,
     this.isOneLine = false,
     this.onLongPress,
@@ -384,6 +385,9 @@ class FoldLine extends StatelessWidget {
   final String id;
   final String label;
   final Widget Function() child;
+
+  /// Who the line is from, in front of [label]: bold, in the colour of other text.
+  final String who;
   final bool red;
 
   /// Closed, a long [label] is cut at the end of the line.
@@ -404,8 +408,20 @@ class FoldLine extends StatelessWidget {
           child: Container(
             constraints: const BoxConstraints(minHeight: 36),
             padding: const EdgeInsets.symmetric(horizontal: _side, vertical: 8),
-            child: Text(
-              '${open ? '▾' : '▸'} $label',
+            child: Text.rich(
+              TextSpan(
+                text: '${open ? '▾' : '▸'} ',
+                children: [
+                  TextSpan(
+                    text: who,
+                    style: TextStyle(
+                      color: ink(context),
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  TextSpan(text: label),
+                ],
+              ),
               maxLines: isOneLine && !open ? 1 : null,
               overflow: isOneLine && !open ? TextOverflow.ellipsis : null,
               style: mono(

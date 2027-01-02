@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../../net/models.dart' hide Row;
 import '../femme.dart';
+import 'attached.dart';
 import 'look.dart';
 import 'markdown.dart';
 import 'media.dart';
@@ -57,15 +58,16 @@ String _oneLine(String s) => s.replaceAll(RegExp(r'\s+'), ' ').trim();
 String _firstWords(String text) =>
     'FEMME · ${_oneLine(text.substring(_femmes.length))}';
 
-/// A message in the user's place: theirs, or a line of FEMME's own.
+/// A message in the user's place: theirs, another chat's, or a line of FEMME's own.
 class MessageRow extends StatelessWidget {
   const MessageRow(this.item, {super.key});
   final Item item;
 
   @override
   Widget build(BuildContext context) {
+    final isOurs = isFemmes(item.text) || fromChat(item.text) != null;
     final isTheirs =
-        !isFemmes(item.text) ||
+        !isOurs ||
         item.itemId.startsWith('local:') ||
         isPasted(ChatScope.of(context).json(item));
     return isTheirs ? UserBubble(item) : FemmeRow(item);
@@ -96,7 +98,8 @@ Widget _all(BuildContext context, String text) => GestureDetector(
   ),
 );
 
-/// A line of FEMME's own: one quiet row, a tap shows all of it.
+/// A line of FEMME's own, or a message from another chat with its name in front: one quiet row, a
+/// tap shows all of it.
 class FemmeRow extends StatelessWidget {
   const FemmeRow(this.item, {super.key});
   final Item item;
@@ -105,7 +108,10 @@ class FemmeRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = ChatScope.of(context);
     final body = c.json(item);
-    final text = c.text(item, Femme.of(context).store.textOf);
+    final whole = c.text(item, Femme.of(context).store.textOf);
+    final from = fromChat(whole);
+    final text = from?.text ?? whole;
+    final (text: said, :paths) = splitAttached(text);
     final short = switch (body?['short']) {
       final String s when s.trim().isNotEmpty => s.trim(),
       _ => _firstWords(text),
@@ -128,11 +134,27 @@ class FemmeRow extends StatelessWidget {
 
     final row = FoldLine(
       id: item.itemId,
-      label: '$short, $time',
+      who: from?.name ?? '',
+      // the words of a chat fill the line: when they came stands over them once it is open
+      label: from == null
+          ? '$short, $time'
+          : c.isOpen(item.itemId)
+          ? ', $time'
+          : ': ${said.isEmpty ? paths.map(fileName).join(', ') : _oneLine(said)}',
       isOneLine: true,
       onLongPress: () =>
           messageMenu(context, text, resend: isLost ? again : null),
-      child: () => _all(context, text),
+      child: () => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (said.isNotEmpty) _all(context, said),
+          if (paths.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: AttachedFiles(paths: paths),
+            ),
+        ],
+      ),
     );
     if (!isLost) return row;
     final agent =

@@ -130,6 +130,48 @@ void main() {
     expect(promptHistory(m.store.items(chatId(1))).first, watch);
   });
 
+  testWidgets('a message from another chat is one row, its name in front', (
+    t,
+  ) async {
+    final m = made(quiet: true);
+    tell(m, [
+      ('UserMessage', 8, {'text': '$other\n\nAttached: /home/u/price.txt'}),
+    ]);
+    await show(t, m);
+    expect(find.byKey(const ValueKey('user-bubble')), findsNothing);
+    final row = find.text('▸ Print "the" shop: 400 posters cost 180 euros.');
+    expect(row, findsOneWidget);
+    expect(find.textContaining('answer with'), findsNothing);
+    final name = (t.widget<Text>(row).textSpan! as TextSpan).children!.first;
+    expect(name.toPlainText(), 'Print "the" shop');
+    expect(name.style?.fontWeight, FontWeight.w700);
+
+    // open: who and when, then all of it with its files
+    await t.tap(row);
+    await t.pump();
+    expect(
+      find.textContaining(RegExp(r'^▾ Print "the" shop, \d')),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('400 posters', findRichText: true),
+      findsOneWidget,
+    );
+    expect(find.textContaining('price.txt'), findsOneWidget);
+    expect(find.textContaining('Attached:', findRichText: true), findsNothing);
+  });
+
+  testWidgets('another chat\'s words, pasted by the user: their bubble', (
+    t,
+  ) async {
+    final m = made(quiet: true);
+    tell(m, [
+      ('UserMessage', 8, {'text': other, 'pasted': true}),
+    ]);
+    await show(t, m);
+    expect(find.byKey(const ValueKey('user-bubble')), findsOneWidget);
+  });
+
   testWidgets('one the agent did not get can be given again', (t) async {
     final m = made(quiet: true);
     tell(m, [
