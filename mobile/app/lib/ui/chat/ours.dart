@@ -58,6 +58,13 @@ String _oneLine(String s) => s.replaceAll(RegExp(r'\s+'), ' ').trim();
 String _firstWords(String text) =>
     'FEMME · ${_oneLine(text.substring(_femmes.length))}';
 
+/// What a line of FEMME's says in one row: the box's short words, or the first of [text].
+String _short(Map<String, dynamic>? body, String text) =>
+    switch (body?['short']) {
+      final String s when s.trim().isNotEmpty => s.trim(),
+      _ => _firstWords(text),
+    };
+
 /// A message in the user's place: theirs, another chat's, or a line of FEMME's own.
 class MessageRow extends StatelessWidget {
   const MessageRow(this.item, {super.key});
@@ -112,10 +119,6 @@ class FemmeRow extends StatelessWidget {
     final from = fromChat(whole);
     final text = from?.text ?? whole;
     final (text: said, :paths) = splitAttached(text);
-    final short = switch (body?['short']) {
-      final String s when s.trim().isNotEmpty => s.trim(),
-      _ => _firstWords(text),
-    };
     // it can wait for hours while the chat works: when it happened, not when it was given
     final at = switch (body?['at']) {
       final int ms => ms,
@@ -137,7 +140,7 @@ class FemmeRow extends StatelessWidget {
       who: from?.name ?? '',
       // the words of a chat fill the line: when they came stands over them once it is open
       label: from == null
-          ? '$short, $time'
+          ? '${_short(body, whole)}, $time'
           : c.isOpen(item.itemId)
           ? ', $time'
           : ': ${said.isEmpty ? paths.map(fileName).join(', ') : _oneLine(said)}',

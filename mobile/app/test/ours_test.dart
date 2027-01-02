@@ -161,6 +161,19 @@ void main() {
     expect(find.textContaining('Attached:', findRichText: true), findsNothing);
   });
 
+  testWidgets('a word or none from another chat is a row like any', (t) async {
+    final m = made(quiet: true);
+    final head = other.split('\n').first;
+    tell(m, [
+      ('UserMessage', 8, {'text': '$head\nDone.'}),
+      ('UserMessage', 9, {'text': '$head\n'}),
+    ]);
+    await show(t, m);
+    expect(t.takeException(), isNull);
+    expect(find.text('▸ Print "the" shop: Done.'), findsOneWidget);
+    expect(find.text('▸ Print "the" shop: '), findsOneWidget);
+  });
+
   testWidgets('another chat\'s words, pasted by the user: their bubble', (
     t,
   ) async {
