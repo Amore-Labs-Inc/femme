@@ -157,7 +157,17 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   the first words. A tap shows all of it. FEMME's note under a message is the same row, and the
   message above it stays as it is. None of it is offered among the user's earlier prompts. Holding
   a row copies the whole text; one the agent did not get keeps "didn't get this · resend". A text the
-  user pasted that only begins so stays their bubble (the box marks it "pasted").
+  user pasted that only begins so stays their bubble (the box marks it "pasted"). A message
+  from another chat is the same row with the sender's name in front, bold and in the colour of other
+  text ("Print shop: 400 posters on thick paper cost 180…"); opened, it says who and when, and shows
+  all of it with its files.
+- **Links to files.** A link to a file on the box (`file://`, `/…`, `~/…`, or relative to the chat's
+  folder; in a document, to the document's) opens in the app, over the chat and closed as a picture is:
+  by the x, or pulled down at its start. Markdown stands rendered, a picture or a film in the
+  lightbox, everything else in the viewer of its kind. `#heading` and `:12` lead to the place. A
+  document's links open on top of it with a way back, its pictures are drawn in the text and enlarge
+  on a tap, web links go to the browser. What cannot be shown says why in one sentence. It is read
+  anew each time it is opened. The desktop reads links by the same rules (`lib/state/file_link.dart`).
 - A tap on the empty part, or a drag, puts the keyboard away. Pull to refresh.
 
 ### 2. Chat (a session)

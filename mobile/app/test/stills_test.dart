@@ -11,14 +11,17 @@ import 'dart:ui' as ui;
 
 import 'package:femme_mobile/net/rpc.dart';
 import 'package:femme_mobile/state/chat.dart';
+import 'package:femme_mobile/state/file_link.dart';
 import 'package:femme_mobile/state/files.dart';
 import 'package:femme_mobile/state/notes/notes.dart';
 import 'package:femme_mobile/state/prefs.dart';
 import 'package:femme_mobile/state/share_in.dart';
 import 'package:femme_mobile/ui/app.dart';
+import 'package:femme_mobile/ui/chat/markdown.dart';
 import 'package:femme_mobile/ui/chat/transcript.dart';
 import 'package:femme_mobile/ui/femme.dart';
 import 'package:femme_mobile/ui/files/browser.dart';
+import 'package:femme_mobile/ui/files/reader.dart';
 import 'package:femme_mobile/ui/notes/notes_page.dart';
 import 'package:femme_mobile/ui/pair.dart';
 import 'package:femme_mobile/ui/photos/host.dart';
@@ -374,6 +377,111 @@ void main() {
     }
     await save(t, '6o-not-the-users');
   });
+
+  // a document a chat links to, one that it links to in turn, one that is gone
+  for (final name in const [
+    '6q1-link-in-chat',
+    '6q2-document',
+    '6q3-document-on-top',
+    '6q4-not-there',
+  ]) {
+    testWidgets(name, skip: skip, (t) async {
+      final m = made(quiet: true);
+      tell(m, [
+        ('UserMessage', 2, {'text': 'Which paper should we take?'}),
+        (
+          'AssistantMessage',
+          3,
+          {
+            'text':
+                'The matt one. I compared three and wrote it down with the '
+                'prices: [PAPER_REPORT.md](file:///home/u/fair/PAPER_REPORT.md)',
+          },
+        ),
+        ('TurnEnd', 3, {'stop': 'EndTurn', 'duration_ms': 8000}),
+      ]);
+      final chart = await t.runAsync(() async {
+        final to = ui.PictureRecorder();
+        final on = Canvas(to)
+          ..drawColor(const Color(0xFFF4EFE6), BlendMode.src);
+        for (final (i, h) in const [150.0, 260.0, 210.0].indexed) {
+          on.drawRect(
+            Rect.fromLTWH(90.0 + i * 220, 320 - h, 140, h),
+            Paint()
+              ..color = const [
+                Color(0xFF8FA7BF),
+                Color(0xFF5B7F5E),
+                Color(0xFFC98F5A),
+              ][i],
+          );
+        }
+        final image = await to.endRecording().toImage(720, 340);
+        final png = await image.toByteData(format: ui.ImageByteFormat.png);
+        return png!.buffer.asUint8List();
+      });
+      const plan =
+          'The order goes out on Monday. Until then the printer holds the price '
+          'for us.\n\n';
+      final box = FakeBox(
+        files: {
+          '/home/u/fair/PAPER_REPORT.md': utf8.encode(
+            '# Paper for the posters\n\n'
+            'Three kinds under the lamps of the hall. What we do with it is in '
+            '[the plan](plan.md#what-is-left), the old list in '
+            '[offers.md](offers.md).\n\n'
+            '![How well it reads](chart.png)\n\n'
+            '## Prices\n\n'
+            '| Paper | 400 | 500 |\n|---|---|---|\n'
+            '| Glossy | 170 € | 195 € |\n| **Matt** | 180 € | 205 € |\n'
+            '| Rough | 240 € | 280 € |\n\n'
+            '## Why matt\n\n'
+            '- It does not mirror the lamps.\n'
+            '- It can be written on.\n'
+            '- 500 are only 25 € more than 400.\n\n'
+            'The printer keeps two sheets of each for us at the entrance.\n',
+          ),
+          '/home/u/fair/plan.md': utf8.encode(
+            '# Plan for the fair\n\n${plan * 6}## What is left\n\n'
+            '1. Say yes to the printer before five.\n'
+            '2. Fetch the proof at the entrance.\n'
+            '3. Hang the posters on Friday.\n\n${plan * 8}',
+          ),
+          '/home/u/fair/chart.png': chart!,
+        },
+      );
+      await show(t, m);
+      await t.tap(find.byKey(const ValueKey('home-menu')));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 500));
+      await t.tap(find.byKey(const ValueKey('menu-desk')));
+      Future<void> settle() async {
+        for (var i = 0; i < 6; i++) {
+          await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 40)),
+          );
+          await t.pump(const Duration(milliseconds: 300));
+        }
+      }
+
+      await settle();
+      if (name.startsWith('6q1')) return save(t, name);
+      openFile(
+        t.element(find.byType(Md).last),
+        tree: FilesTree(requester: box, sid: 's1'),
+        cwd: '/home/u/desk',
+        from: '/home/u/desk',
+        link: const FileLink('/home/u/fair/PAPER_REPORT.md'),
+      );
+      await settle();
+      if (name.startsWith('6q3')) {
+        await t.tapOnText(find.textRange.ofSubstring('the plan'));
+      } else if (name.startsWith('6q4')) {
+        await t.tapOnText(find.textRange.ofSubstring('offers.md'));
+      }
+      await settle();
+      await save(t, name);
+    });
+  }
 
   testWidgets('6 a chat with a long answer', skip: skip, (t) async {
     await show(t, made(quiet: true, talk: true));
