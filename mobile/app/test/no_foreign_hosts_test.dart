@@ -65,6 +65,62 @@ const _svg =
 String at(String words, String host) =>
     '\u2066$words · \u2066$host\u2069\u2069';
 
+/// What is wrong with [host] as it is drawn in [p]: each letter must stand right behind the one
+/// before it, and the words of the link before all of them. Null when nothing is.
+String? hostAsDrawn(RenderParagraph p, String host) {
+  final plain = p.text.toPlainText();
+  final from = plain.indexOf(host);
+  if (from < 2) return 'not there';
+  TextBox? last;
+  double? left, top;
+  for (var i = from; i < from + host.length; i++) {
+    final boxes = p.getBoxesForSelection(
+      TextSelection(baseOffset: i, extentOffset: i + 1),
+    );
+    if (boxes.length != 1) return 'letter ${i - from + 1} is not drawn once';
+    final box = boxes.single;
+    if (last != null && (box.left - last.right).abs() > .1) {
+      return 'letter ${i - from + 1} does not stand behind the one before it';
+    }
+    left ??= box.left;
+    top ??= box.top;
+    last = box;
+  }
+  // the words: from the first sign of the link to the ' · '
+  final words = p.getBoxesForSelection(
+    TextSelection(
+      baseOffset: plain.lastIndexOf('\u2066', from - 2) + 1,
+      extentOffset: from - ' · \u2066'.length,
+    ),
+  );
+  if (words.isEmpty) return 'no words';
+  for (final w in words) {
+    // on a line above where the room is narrow
+    final isBefore = w.top < top! - 1 || w.right < left!;
+    if (!isBefore) return 'its words stand behind it ($w, host $left $top)';
+  }
+  return null;
+}
+
+/// Every sign that is not seen or that turns what stands around it, and letters that are read from
+/// the right.
+final _signs = <int>[
+  for (final (from, to) in const [
+    (0x01, 0x08), (0x0E, 0x1F), (0x7F, 0x9F), // control signs
+    (0xAD, 0xAD), (0x34F, 0x34F), (0x61C, 0x61C),
+    (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F),
+    (0x200B, 0x200F), (0x2028, 0x202E), (0x2060, 0x206F),
+    (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0),
+    (0xFFF9, 0xFFFB), (0x1D173, 0x1D17A), (0xE0001, 0xE0001),
+    (0xE0020, 0xE0024), (0xE007F, 0xE007F), (0xE0100, 0xE0101),
+    // Hebrew, Arabic, their digits and marks, N'Ko, Adlam, and two with no letter yet
+    (0x5D0, 0x5D1), (0x591, 0x591), (0x627, 0x628), (0x660, 0x661),
+    (0x6F1, 0x6F1), (0x64B, 0x64B), (0x7C1, 0x7CA), (0x1E900, 0x1E900),
+    (0x5FF, 0x5FF), (0x10CFF, 0x10CFF),
+  ])
+    for (var c = from; c <= to; c++) c,
+];
+
 /// Every way to write a picture.
 final hostile = <String>[
   '![chart](https://evil.example/a.png?secret=1)',
@@ -400,9 +456,11 @@ void main() {
       });
     }
 
-    testWidgets('a host in foreign letters is shown by its numbers', (t) async {
+    testWidgets('a host in foreign letters is shown, and opened, as xn--', (
+      t,
+    ) async {
       // the first letter is Cyrillic
-      const host = '\u0430pple.example', ascii = '%D0%B0pple.example';
+      const host = '\u0430pple.example', ascii = 'xn--pple-43d.example';
       await text(
         t,
         '![one](https://$host/a.png)\n\n'
@@ -511,37 +569,7 @@ void main() {
         final p = t
             .renderObjectList<RenderParagraph>(find.byType(RichText))
             .firstWhere((p) => p.text.toPlainText().contains(host));
-        final from = p.text.toPlainText().indexOf(host);
-        final letters = [
-          for (var i = from; i < from + host.length; i++)
-            p
-                .getBoxesForSelection(
-                  TextSelection(baseOffset: i, extentOffset: i + 1),
-                )
-                .single,
-        ];
-        for (var i = 1; i < letters.length; i++) {
-          expect(
-            letters[i].left,
-            closeTo(letters[i - 1].right, .1),
-            reason: 'letter ${i + 1} stands right behind the one before it',
-          );
-        }
-        // the words, from the first sign to the ' · '
-        final plain = p.text.toPlainText();
-        final words = p.getBoxesForSelection(
-          TextSelection(
-            baseOffset: plain.lastIndexOf('\u2066', from - 2) + 1,
-            extentOffset: from - ' · \u2066'.length,
-          ),
-        );
-        expect(words, isNotEmpty);
-        for (final w in words) {
-          // on the line above where the cell is narrow
-          final isBefore =
-              w.bottom <= letters.first.top + 1 || w.right < letters.first.left;
-          expect(isBefore, isTrue, reason: 'its words stand before it');
-        }
+        expect(hostAsDrawn(p, host), isNull);
       });
     }
 
@@ -579,6 +607,93 @@ void main() {
       });
     }
 
+    // a rule, not cases: whatever sign, wherever, however often and however written, the host comes
+    // out whole, and behind its words
+    for (final inCell in [false, true]) {
+      testWidgets(
+        'no sign at all turns it, ${inCell ? 'in a cell' : 'in a line'}',
+        (t) async {
+          tall(t, 20000);
+          final wrong = <String>[];
+          for (final host in ['moc.knab.evil.example', '1.evil.example']) {
+            for (final c in _signs) {
+              final name = 'U+${c.toRadixString(16).toUpperCase()}';
+              final lines = <(String, String)>[];
+              for (final (how, sign) in [
+                ('raw', String.fromCharCode(c)),
+                ('written out', '&#x${c.toRadixString(16)};'),
+              ]) {
+                for (final n in [1, 2, 130]) {
+                  final x = sign * n;
+                  // a letter that is seen fills the line when it stands there 130 times
+                  final isSeen =
+                      c >= 0x591 && c <= 0x7CA && c != 0x61C ||
+                      c == 0x1E900 ||
+                      c == 0x5FF ||
+                      c == 0x10CFF;
+                  if (n == 130 && isSeen) continue;
+                  String link(String words) => inCell
+                      ? '![$words](https://$host/a.png)'
+                      : '[![$words](https://x.example/a.png)](https://$host)';
+                  for (final (where, line) in [
+                    ('before', 'so $x ${link('good.com')}'),
+                    ('at the start of the words', 'so ${link('${x}good.com')}'),
+                    ('in the words', 'so ${link('good${x}bank.com')}'),
+                    ('at their end', 'so ${link('good.com$x')}'),
+                    ('behind', 'so ${link('good.com')} $x'),
+                    ('everywhere', '$x ${link('${x}good${x}bank.com$x')} $x'),
+                  ]) {
+                    lines.add(('$name $how, $n times, $where', line));
+                  }
+                }
+              }
+              await t.pumpWidget(
+                CupertinoApp(
+                  home: CupertinoPageScaffold(
+                    child: SingleChildScrollView(
+                      child: Column(
+                        children: [
+                          for (final (what, line) in lines)
+                            KeyedSubtree(
+                              key: ValueKey(what),
+                              child: Md(
+                                inCell ? '| a |\n|---|\n| $line |' : line,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              );
+              for (final (what, _) in lines) {
+                final said = [
+                  for (final p in t.renderObjectList<RenderParagraph>(
+                    find.descendant(
+                      of: find.byKey(ValueKey(what)),
+                      matching: find.byType(RichText),
+                    ),
+                  ))
+                    if (p.text.toPlainText().contains(host))
+                      hostAsDrawn(p, host),
+                ];
+                if (said.length != 1) {
+                  wrong.add('$host, $what: drawn ${said.length} times');
+                } else if (said.single != null) {
+                  wrong.add('$host, $what: ${said.single}');
+                }
+              }
+            }
+          }
+          expect(
+            wrong.take(20).join('\n'),
+            isEmpty,
+            reason: '${wrong.length} are wrong',
+          );
+        },
+      );
+    }
+
     testWidgets('a picture in the text itself is drawn', (t) async {
       const dot =
           'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwAD'
@@ -591,6 +706,9 @@ void main() {
   test('what is an address on the web', () {
     expect(webAddress('//a.example/x')?.toString(), 'https://a.example/x');
     expect(webAddress(' http://a.example ')?.host, 'a.example');
+    for (final s in ['https://a%2Fb.example/x', 'https://%ff.example/x']) {
+      expect(webAddress(s), isNull, reason: s);
+    }
     for (final s in ['a.png', '/a.png', 'https:', 'http:///x', 'data:,x', '']) {
       expect(webAddress(s), isNull, reason: s);
     }
@@ -599,12 +717,12 @@ void main() {
   test('the host that is shown has no letter that looks like another', () {
     for (final (src, host) in const [
       ('https://good.com@evil.example/a', 'evil.example'),
-      ('https://\u0435xample.com/a', '%D0%B5xample.com'),
-      ('https://a\u202Eb.example/a', 'a%E2%80%AEb.example'),
-      ('https://\uFF45vil.example/a', '%EF%BD%85vil.example'),
+      ('https://\u0435xample.com/a', 'xn--xample-2of.com'),
+      ('https://a\u202Eb.example/a', 'xn--ab-g4t.example'),
+      ('https://\uFF45vil.example/a', 'xn--vil-376s.example'),
     ]) {
       final to = webAddress(src);
-      expect(to!.host, matches(RegExp(r'^[a-zA-Z0-9.%-]+$')), reason: src);
+      expect(to!.host, matches(RegExp(r'^[a-z0-9.-]+$')), reason: src);
       expect(to.host, host, reason: src);
       // what opens is that same address
       expect(Uri.parse('$to').host, to.host);

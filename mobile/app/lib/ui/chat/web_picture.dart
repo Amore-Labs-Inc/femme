@@ -13,20 +13,36 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../state/file_link.dart';
 import '../../state/files.dart';
+import '../../state/punycode.dart';
 import '../desk.dart';
 import 'look.dart';
 
-/// Where [src] lies on the web (`http`, `https`, `//host/…`), or null when it is nothing there.
-/// Foreign letters in a host stand as `%D0%B5`, so none can pass for another.
+/// Where [src] lies on the web (`http`, `https`, `//host/…`), or null when it is nothing there. A
+/// host in foreign letters is in its `xn--` form, here and so wherever it is shown or opened.
 Uri? webAddress(String src) {
   final s = src.trim();
   final uri = Uri.tryParse(s.startsWith('//') ? 'https:$s' : s);
   final isWeb = uri != null && (uri.isScheme('http') || uri.isScheme('https'));
-  return isWeb && uri.host.isNotEmpty ? uri : null;
+  if (!isWeb || uri.host.isEmpty) return null;
+  if (!uri.host.contains('%')) return uri; // foreign letters come as %XX
+  try {
+    final host = asciiHost(Uri.decodeComponent(uri.host));
+    return host == null ? null : uri.replace(host: host);
+  } on ArgumentError {
+    return null; // no UTF-8
+  } on FormatException {
+    return null;
+  }
 }
 
-/// Signs that turn the direction of what follows them.
-final _turning = RegExp('[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]');
+/// Signs that are not seen: those that turn what follows, and those that only fill, of which many
+/// at the end of the words swallowed the ' · ' before the host. The two that join letters and
+/// emoji stay (U+200C, U+200D).
+final _unseen = RegExp(
+  r'(?![\u200C\u200D])[\p{Cc}\p{Cf}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F'
+  r'\u2028\u2029\u2065\u3164\uFFA0\uFFF0-\uFFF8\u{E0000}-\u{E0FFF}]',
+  unicode: true,
+);
 
 /// What stands for a picture on the web: its words, then the host it lies on. The words are a
 /// stranger's, and so is the line around them: signs or Hebrew letters there could draw the host
@@ -34,8 +50,8 @@ final _turning = RegExp('[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]');
 /// between signs of their own (U+2066, U+2069), and the host once more: nothing outside turns them.
 String pictureWords(String? alt, Uri address) {
   final words = (alt ?? '')
-      .replaceAll(_turning, '')
       .replaceAll(RegExp(r'\s+'), ' ')
+      .replaceAll(_unseen, '')
       .trim();
   return '\u2066${words.isEmpty ? 'picture' : words} · '
       '\u2066${address.host}\u2069\u2069';
