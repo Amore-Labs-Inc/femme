@@ -1,6 +1,8 @@
 //! What a file is: its magic bytes first, its extension second, and only then what its content looks
 //! like. Pure functions over a name and the bytes, so every rule here is unit-tested.
 
+use super::svg_alone::{PACKED, PACKED_SAYS};
+
 /// A raster image format the viewer decodes through the `image` crate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Raster {
@@ -94,7 +96,7 @@ pub(crate) fn extension(name: &str) -> String {
 }
 
 /// Classifies a file. Magic bytes win over the extension (a `.jpg` that holds a PNG is a PNG); the
-/// extension only breaks ties where the content cannot: the weak ICO signature and gzip'd SVG.
+/// extension only breaks ties where the content cannot: the weak ICO signature, and the word for a packed SVG.
 pub fn detect(name: &str, data: &[u8]) -> Kind {
     if let Some(raster) = raster_magic(data) {
         return Kind::Raster(raster);
@@ -113,9 +115,8 @@ pub fn detect(name: &str, data: &[u8]) -> Kind {
             Kind::Text
         };
     }
-    if ext == "svgz" && data.starts_with(&[0x1f, 0x8b]) {
-        // usvg inflates gzip by itself.
-        return Kind::Svg;
+    if (ext == "svgz" || ext == "svg") && data.starts_with(&PACKED) {
+        return Kind::Binary(PACKED_SAYS);
     }
     Kind::Binary(binary_label(data))
 }
@@ -389,8 +390,13 @@ mod tests {
     }
 
     #[test]
-    fn svgz_is_gzip_with_the_extension() {
-        assert_eq!(detect("a.svgz", &[0x1f, 0x8b, 8, 0, 0, 0]), Kind::Svg);
+    fn a_packed_svg_is_shown_as_a_file() {
+        for name in ["a.svgz", "a.svg"] {
+            assert_eq!(
+                detect(name, &[0x1f, 0x8b, 8, 0, 0, 0]),
+                Kind::Binary("a packed SVG is not shown")
+            );
+        }
         assert_eq!(
             detect("a.gz", &[0x1f, 0x8b, 8, 0, 0, 0]),
             Kind::Binary("gzip archive")

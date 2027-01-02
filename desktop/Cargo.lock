@@ -1974,6 +1974,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "clap",
+ "data-url",
  "femme-app-abi",
  "femme-app-host",
  "femme-blink",

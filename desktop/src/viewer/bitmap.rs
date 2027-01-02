@@ -129,9 +129,9 @@ fn collect_frames<'a, D: ImageDecoder + AnimationDecoder<'a>>(decoder: D) -> Opt
 
 /// Draws an SVG with gpui's own renderer (resvg, with the system fonts). Files it names are not read.
 pub(crate) fn decode_svg(data: &[u8], renderer: &SvgRenderer) -> Result<Decoded, String> {
-    let data = super::svg_alone::alone(data).map_err(|e| format!("could not read the SVG: {e}"))?;
+    let text = super::svg_alone::alone(data)?;
     let svg = renderer
-        .parse_svg(&data)
+        .parse_svg(text.as_bytes())
         .map_err(|e| format!("could not read the SVG: {e}"))?;
     let draw = |size: SvgSize| {
         renderer
@@ -345,6 +345,7 @@ impl Render for ImageView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
     use image::codecs::gif::GifEncoder;
     use image::{Delay, ImageFormat, Rgba, RgbaImage};
 
@@ -483,6 +484,40 @@ mod tests {
                      height='8' fill='red'/%3E%3C/svg%3E";
         let own = middle(&svg(&format!("data:image/svg+xml,{inner}")));
         assert_eq!(own, [0, 0, 255, 255], "red, as BGRA");
+    }
+
+    /// A red square of 8 by 8 as an SVG, packed once, and that packed again.
+    const PACKED_ONCE: &str = "H4sIAAAAAAAC/22MWwqAIBAAr7LsAVqpnwj1MmmuYA90aTt++d/fwAxj253g2cvRHLLItRCp6qDTcNZEozGGvgJBcxB2OCNwzImlo7c1rvKrYMulOKwxIHnbF/4F2TSSbmoAAAA=";
+    const PACKED_TWICE: &str = "H4sIAAAAAAAC/wFlAJr/H4sIAAAAAAAC/22MWwqAIBAAr7LsAVqpnwj1MmmuYA90aTt++d/fwAxj253g2cvRHLLItRCp6qDTcNZEozGGvgJBcxB2OCNwzImlo7c1rvKrYMulOKwxIHnbF/4F2TSSbmoAAADLNF+/ZQAAAA==";
+
+    fn says_it_is_packed(svg: &[u8]) {
+        let said = decode_svg(svg, &SvgRenderer::new(Arc::new(()))).err();
+        assert_eq!(said.as_deref(), Some("a packed SVG is not shown"));
+    }
+
+    fn holding(packed: &str) -> String {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
+            <image width="8" height="8" href="data:image/svg+xml;base64,{packed}"/></svg>"#
+        )
+    }
+
+    #[test]
+    fn a_packed_svg_is_not_drawn() {
+        says_it_is_packed(&BASE64.decode(PACKED_ONCE).unwrap());
+    }
+
+    #[test]
+    fn an_svg_packed_twice_is_not_drawn() {
+        says_it_is_packed(&BASE64.decode(PACKED_TWICE).unwrap());
+    }
+
+    #[test]
+    fn an_svg_with_a_packed_one_in_it_is_not_drawn() {
+        let one = holding(PACKED_ONCE);
+        says_it_is_packed(one.as_bytes());
+        // And one further in.
+        says_it_is_packed(holding(&BASE64.encode(one)).as_bytes());
     }
 
     #[test]

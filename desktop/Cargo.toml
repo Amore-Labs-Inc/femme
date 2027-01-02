@@ -55,8 +55,9 @@ unicode-segmentation = "1"
 tiny-skia = { version = "0.11.4", features = ["png-format"] }
 ttf-parser = "0.25.1"
 # What gpui reads an SVG with, same version (already in the graph): src/viewer/svg_alone.rs reads it the same
-# way first, to take the files out that it names.
+# way first, to take the files out that it names. data-url is what it reads data: with.
 usvg = { version = "0.46", default-features = false }
+data-url = "0.3"
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "time", "macros", "signal"] }
 mimalloc = "0.1"

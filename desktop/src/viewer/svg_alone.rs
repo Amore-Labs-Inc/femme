@@ -2,33 +2,36 @@
 //! from the machine the app runs on: `/dev/zero` would fill the memory until the app dies, and a
 //! picture out of a chat or a document has no business in other files at all. gpui gives its options
 //! away to nobody, so the names are taken out before it sees the text. Pictures that an SVG carries in
-//! itself (`data:`) stay; usvg itself keeps an SVG inside an SVG from naming files.
+//! itself (`data:`) stay. Nothing is unpacked: an SVG that is packed (svgz), or has a packed one in it, is
+//! not drawn, as usvg would unpack it without a limit and read what nobody has looked at.
 
 use std::borrow::Cow;
 use std::ops::Range;
 
+use data_url::DataUrl;
 use usvg::roxmltree::{Document, ParsingOptions};
 
 /// What an address of a file is replaced with: a picture of nothing, which is left out.
 const NOTHING: &str = "data:,";
 
-/// `data` without the files it names, unpacked when it was packed. What is no SVG comes back as it is:
-/// who reads it says what is wrong with it.
-pub(super) fn alone(data: &[u8]) -> Result<Cow<'_, [u8]>, String> {
-    let data = match data.starts_with(&[0x1f, 0x8b]) {
-        true => match usvg::decompress_svgz(data) {
-            Ok(text) => Cow::Owned(text),
-            Err(_) => return Ok(Cow::Borrowed(data)),
-        },
-        false => Cow::Borrowed(data),
-    };
-    let Ok(text) = std::str::from_utf8(&data) else {
-        return Ok(data);
-    };
-    let names = match files(text) {
-        Some(names) if !names.is_empty() => names,
-        _ => return Ok(data),
-    };
+/// How packed data (gzip) begins, and what is said of an SVG that is, or has such data in it.
+pub(super) const PACKED: [u8; 2] = [0x1f, 0x8b];
+pub(super) const PACKED_SAYS: &str = "a packed SVG is not shown";
+
+/// How many SVGs may be in one another.
+const DEEP: u8 = 4;
+
+/// The text of the SVG `data` without the files it names, or why it is not drawn. What comes out is text
+/// that was read here to its end, so nothing packed can reach usvg.
+pub(super) fn alone(data: &[u8]) -> Result<Cow<'_, str>, String> {
+    if data.starts_with(&PACKED) {
+        return Err(PACKED_SAYS.to_owned());
+    }
+    let text = std::str::from_utf8(data).map_err(|_| cannot("it is not text"))?;
+    let names = files(&read(text).map_err(cannot)?, DEEP)?;
+    if names.is_empty() {
+        return Ok(Cow::Borrowed(text));
+    }
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
     for name in names {
@@ -41,45 +44,59 @@ pub(super) fn alone(data: &[u8]) -> Result<Cow<'_, [u8]>, String> {
     }
     out.push_str(text.get(from..).unwrap_or_default());
     // A name may come from an entity, which is not where it says: only what reads clean is drawn.
-    match files(&out) {
-        Some(left) if left.is_empty() => Ok(Cow::Owned(out.into_bytes())),
-        _ => Err("it names files of this machine".to_owned()),
+    match files(&read(&out).map_err(cannot)?, DEEP)?.is_empty() {
+        true => Ok(Cow::Owned(out)),
+        false => Err(cannot("it names files of this machine")),
     }
 }
 
-/// Where in `text` the names of files are, in order; `None` when it is no XML. It is read as usvg does.
-fn files(text: &str) -> Option<Vec<Range<usize>>> {
+fn cannot(why: impl std::fmt::Display) -> String {
+    format!("could not read the SVG: {why}")
+}
+
+/// Reads `text` as usvg does.
+fn read(text: &str) -> Result<Document<'_>, usvg::roxmltree::Error> {
     let options = ParsingOptions {
         allow_dtd: true,
         ..ParsingOptions::default()
     };
-    let doc = Document::parse_with_options(text, options).ok()?;
-    let reads = |n: &usvg::roxmltree::Node| matches!(n.tag_name().name(), "image" | "feImage");
-    let mut all: Vec<_> = doc
-        .descendants()
-        .filter(reads)
-        .flat_map(|n| n.attributes())
-        .filter(|a| a.name() == "href" && !is_own(a.value()))
-        .map(|a| a.range_value())
-        .collect();
-    all.sort_by_key(|r| r.start);
-    all.dedup();
-    Some(all)
+    Document::parse_with_options(text, options)
 }
 
-/// Whether an address stays in the SVG: data, or a part of it by its id.
-fn is_own(address: &str) -> bool {
-    // What the reader of data takes for blanks, and no more.
-    let address = address.trim_start_matches(|c| c <= ' ');
-    // Without a comma, or with a `#` before it, it is no data, and usvg takes it for a path.
-    let (head, data) = match address.split_once(',') {
-        Some((head, _)) => (head, !head.contains('#')),
-        None => (address, false),
+/// Where in `doc` the names of files are, in order; an error when there is something packed in it. The
+/// SVGs in it are read too, `deep` of them in one another.
+fn files(doc: &Document, deep: u8) -> Result<Vec<Range<usize>>, String> {
+    let reads = |n: &usvg::roxmltree::Node| matches!(n.tag_name().name(), "image" | "feImage");
+    let mut all = Vec::new();
+    for node in doc.descendants().filter(reads) {
+        for a in node.attributes().filter(|a| a.name() == "href") {
+            if !is_own(a.value(), deep)? {
+                all.push(a.range_value());
+            }
+        }
+    }
+    all.sort_by_key(|r| r.start);
+    all.dedup();
+    Ok(all)
+}
+
+/// Whether an address stays in the SVG: data, or a part of it by its id. An error when it is packed.
+fn is_own(address: &str, deep: u8) -> Result<bool, String> {
+    // usvg asks the same reader, and takes for a path what is no data to it.
+    let Ok(url) = DataUrl::process(address) else {
+        return Ok(address.starts_with('#') && !address.contains('/'));
     };
-    let named = head
-        .get(..5)
-        .is_some_and(|s| s.eq_ignore_ascii_case("data:"));
-    named && data || address.starts_with('#') && !address.contains('/')
+    let Ok((data, _)) = url.decode_to_vec() else {
+        return Ok(true);
+    };
+    if data.starts_with(&PACKED) {
+        return Err(PACKED_SAYS.to_owned());
+    }
+    // An SVG in it is read by usvg as this one is.
+    match std::str::from_utf8(&data).map(read) {
+        Ok(Ok(doc)) => Ok(deep > 0 && files(&doc, deep - 1)?.is_empty()),
+        _ => Ok(true),
+    }
 }
 
 #[cfg(test)]
@@ -92,7 +109,11 @@ mod tests {
     fn cleaned(body: &str) -> Result<String, String> {
         let svg = format!("<svg {NS}>{body}</svg>");
         let out = alone(svg.as_bytes())?;
-        Ok(String::from_utf8(out.into_owned()).unwrap())
+        Ok(out.into_owned())
+    }
+
+    fn names(svg: &str) -> Vec<Range<usize>> {
+        files(&read(svg).unwrap(), DEEP).unwrap()
     }
 
     #[test]
@@ -126,19 +147,40 @@ mod tests {
             svg("<image href='/dev/zero'/>", "&e;<rect/>&e;"),
         ];
         for svg in all {
-            assert_eq!(files(&svg).map(|f| f.is_empty()), Some(false), "{svg}");
+            assert!(!names(&svg).is_empty(), "{svg}");
             // Cut out or refused: never handed on.
             if let Ok(out) = alone(svg.as_bytes()) {
-                let out = String::from_utf8(out.into_owned()).unwrap();
-                assert_eq!(files(&out), Some(Vec::new()), "{svg} -> {out}");
+                assert!(names(&out).is_empty(), "{svg} -> {out}");
             }
         }
     }
 
     #[test]
-    fn what_is_no_svg_is_left_to_who_reads_it() {
+    fn svgs_are_not_in_one_another_without_an_end() {
+        let escaped = |data: &str| {
+            data.bytes()
+                .map(|b| format!("%{b:02x}"))
+                .collect::<String>()
+        };
+        let holds = |svg: &str| {
+            let address = format!("data:image/svg+xml,{}", escaped(svg));
+            format!("<svg {NS}><image href='{address}'/></svg>")
+        };
+        let plain = format!("<svg {NS}/>");
+        let once = holds(&plain);
+        assert_eq!(alone(once.as_bytes()).unwrap(), once, "a plain one stays");
+        let mut deep = plain;
+        for _ in 0..DEEP + 2 {
+            deep = holds(&deep);
+        }
+        let empty = format!("<svg {NS}><image href='{NOTHING}'/></svg>");
+        assert_eq!(alone(deep.as_bytes()).unwrap(), empty);
+    }
+
+    #[test]
+    fn only_what_was_read_comes_out() {
         for data in [&b"<svg"[..], b"\xff\xfe", b"\x1f\x8b nothing", b""] {
-            assert_eq!(alone(data).unwrap(), data);
+            assert!(alone(data).is_err(), "{data:?}");
         }
     }
 }
