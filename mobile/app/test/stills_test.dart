@@ -483,6 +483,45 @@ void main() {
     });
   }
 
+  for (final name in const ['6r1-web-pictures', '6r2-web-picture-held']) {
+    testWidgets(name, skip: skip, (t) async {
+      final m = made(quiet: true);
+      tell(m, [
+        ('UserMessage', 2, {'text': 'How did the prices move?'}),
+        (
+          'AssistantMessage',
+          3,
+          {
+            'text':
+                'Paper went up twice this year:\n\n'
+                '![Paper prices in 2026](https://charts.example.org/paper.png?from=2026-01&to=2026-12)\n\n'
+                'The printers I asked:\n\n'
+                '| Printer | Sample |\n|---|---|\n'
+                '| North | ![matt](https://north.example/matt.jpg) |\n'
+                '| Quay | ![gloss](https://quay.example/gloss.jpg) |\n\n'
+                'Quay is the cheaper one.',
+          },
+        ),
+        ('TurnEnd', 3, {'stop': 'EndTurn', 'duration_ms': 8000}),
+      ]);
+      await show(t, m);
+      await t.tap(find.byKey(const ValueKey('home-menu')));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 500));
+      await t.tap(find.byKey(const ValueKey('menu-desk')));
+      for (var i = 0; i < 4; i++) {
+        await t.pump(const Duration(milliseconds: 300));
+      }
+      if (name.startsWith('6r2')) {
+        await t.longPress(find.textContaining('· charts.example.org'));
+        for (var i = 0; i < 4; i++) {
+          await t.pump(const Duration(milliseconds: 300));
+        }
+      }
+      await save(t, name);
+    });
+  }
+
   testWidgets('6 a chat with a long answer', skip: skip, (t) async {
     await show(t, made(quiet: true, talk: true));
     await t.tap(find.byKey(const ValueKey('home-menu')));

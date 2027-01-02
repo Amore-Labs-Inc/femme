@@ -169,6 +169,13 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   on a tap, web links go to the browser. A relative link in a chat that leads nowhere is looked for
   from the top of the chat's repositories. What cannot be shown says why in one sentence. It is read
   anew each time it is opened. The desktop reads links by the same rules (`lib/state/file_link.dart`).
+- **Pictures on the web are never fetched by the app.** A text an agent only read can make it write
+  one with something private in the address, and drawing it would send that away. Wherever Markdown
+  is drawn such a picture is a link, its words and the host it lies on ("chart · example.org"); a
+  tap opens the browser, holding it shows the whole address. A picture inside a link shows the
+  link's host, where a tap goes. Pictures on the box and ones written into the text are drawn. The
+  line to the box follows no redirect either. `test/no_foreign_hosts_test.dart` fails as soon as
+  anything drawn asks a host (`lib/ui/chat/web_picture.dart`, `lib/net/dialer.dart`).
 - A tap on the empty part, or a drag, puts the keyboard away. Pull to refresh.
 
 ### 2. Chat (a session)
