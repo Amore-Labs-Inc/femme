@@ -13,26 +13,16 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../state/file_link.dart';
 import '../../state/files.dart';
-import '../../state/punycode.dart';
 import '../desk.dart';
 import 'look.dart';
 
-/// Where [src] lies on the web (`http`, `https`, `//host/…`), or null when it is nothing there. A
-/// host in foreign letters is in its `xn--` form, here and so wherever it is shown or opened.
+/// Where [src] lies on the web (`http`, `https`, `//host/…`), or null when it is nothing there.
+/// Foreign letters in a host stand as `%D0%B5`, so none can pass for another.
 Uri? webAddress(String src) {
   final s = src.trim();
   final uri = Uri.tryParse(s.startsWith('//') ? 'https:$s' : s);
   final isWeb = uri != null && (uri.isScheme('http') || uri.isScheme('https'));
-  if (!isWeb || uri.host.isEmpty) return null;
-  if (!uri.host.contains('%')) return uri; // foreign letters come as %XX
-  try {
-    final host = asciiHost(Uri.decodeComponent(uri.host));
-    return host == null ? null : uri.replace(host: host);
-  } on ArgumentError {
-    return null; // no UTF-8
-  } on FormatException {
-    return null;
-  }
+  return isWeb && uri.host.isNotEmpty ? uri : null;
 }
 
 /// Signs that turn the direction of what follows them.
