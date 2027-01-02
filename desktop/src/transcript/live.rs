@@ -664,28 +664,12 @@ impl Transcript {
         wants.iter().any(|h| !self.failed.contains(h))
     }
 
-    /// Opens an attached markdown file in the lightbox, rendered: read from the box, then shown.
-    pub(super) fn open_doc(&mut self, path: &str, cx: &mut Context<Self>) {
-        let Some(sid) = self.items.sid() else {
-            return;
-        };
-        let path = path.to_owned();
-        let req = Req::FsRead {
-            sid,
-            path: path.clone(),
-        };
-        self.request(req, cx, move |this, answer, cx| {
-            let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
-            match answer {
-                Ok(Resp::FsData(bytes)) => match String::from_utf8(bytes) {
-                    Ok(text) => crate::lightbox::Lightbox::doc(&name, &text, cx),
-                    Err(_) => this.note = Some(format!("{name}: not UTF-8 text")),
-                },
-                Ok(_) => this.note = Some(format!("{name}: no data")),
-                Err(e) => this.note = Some(format!("{name}: {e}")),
-            }
-            cx.notify();
-        });
+    /// Opens a shown or attached file that is not a picture over the window: a markdown file
+    /// rendered, any other (a PDF, a text file, a spreadsheet) as the files panel would show it.
+    pub(super) fn open_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        if let Some(sid) = self.items.sid() {
+            crate::reader::open_over(sid, path, cx);
+        }
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {

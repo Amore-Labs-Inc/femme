@@ -22,9 +22,12 @@ use gpui_component::resize_handle;
 
 use super::dock::{clamp, fits, half, on_screen, span, Room};
 use super::FemmeApp;
+use crate::code::model::{answer, escaped, Found};
 use crate::code::{names, Panel, ToApp, Wire};
 use crate::composer::disk;
 use crate::frame::Centre;
+use crate::lightbox::Lightbox;
+use crate::reader::{self, address::Kind};
 use crate::sidebar;
 
 /// The part of the centre the code takes in the wide layout when nothing was dragged.
@@ -43,6 +46,8 @@ pub(super) enum Asks {
     Word(EntityId, String),
     /// A link to a file was, with its address as it was written.
     File(EntityId, String),
+    /// The code of this chat, at a file that its page shows.
+    Code(Sid, String),
 }
 
 struct Code {
@@ -237,6 +242,7 @@ impl Global for Installed {}
 
 pub(super) fn install(wire: Wire, cx: &mut App) -> Entity<CodeDock> {
     names::install(wire.clone(), cx);
+    reader::install(wire.clone(), cx);
     let dock = cx.new(|_| CodeDock::new(wire));
     cx.set_global(Installed(dock.clone()));
     dock
@@ -270,6 +276,11 @@ pub(crate) fn clicked(view: EntityId, word: &str, at_once: bool, cx: &mut App) {
 /// A link to the file at `address` was clicked in a text that `view` draws.
 pub(crate) fn followed(view: EntityId, address: &str, cx: &mut App) {
     ask(Asks::File(view, address.to_owned()), cx);
+}
+
+/// The code of the chat `sid` is to open at `path`.
+pub(crate) fn show_code(sid: Sid, path: &str, cx: &mut App) {
+    ask(Asks::Code(sid, path.to_owned()), cx);
 }
 
 fn ask(what: Asks, cx: &mut App) {
@@ -338,7 +349,11 @@ impl FemmeApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let beside = self.splits.iter().map(|s| (s.view(), s.sid)).collect();
+        let mut beside: Vec<_> = self.splits.iter().map(|s| (s.view(), s.sid)).collect();
+        // The words of a page are its chat's.
+        let pages = [super::dock::page(cx), Lightbox::page_on(cx)];
+        let pages = pages.into_iter().flatten();
+        beside.extend(pages.filter_map(|p| Some((p.entity_id(), p.read(cx).sid()?))));
         names::on_screen(self.shown.sid, beside, cx);
         let covered = self.dock.read(cx).is_visible();
         let held = self.code_panel(cx);
@@ -430,17 +445,78 @@ impl FemmeApp {
                 cx.notify();
             }
             Asks::Edits => self.diffs.update(cx, |d, cx| d.open(cx)),
-            Asks::Word(view, word) | Asks::File(view, word) => {
-                let split = self.splits.iter().find(|s| s.shows(*view));
-                let Some(sid) = split.map(|s| s.sid).or(self.shown.sid) else {
+            Asks::Word(view, word) => {
+                let Some(sid) = self.chat_of(*view, cx) else {
                     return;
                 };
-                crate::usage::used("code: open from a message", cx);
-                if let Some(panel) = self.open_code(sid, window, cx) {
-                    panel.update(cx, |p, cx| p.find(word, cx));
+                match reader::named(word) {
+                    // A document is read as one, in a repository too.
+                    Some(wanted) => match reader::of_view(*view, cx) {
+                        Some(page) => page.update(cx, |p, cx| p.turn_to(wanted, cx)),
+                        None => reader::open(sid, wanted, cx),
+                    },
+                    None => self.code_at(sid, word, window, cx),
                 }
             }
+            Asks::Code(sid, path) => {
+                Lightbox::put_away(window, cx);
+                self.code_at(*sid, path, window, cx);
+            }
+            Asks::File(view, address) => self.follow(*view, address, window, cx),
         }
+    }
+
+    /// The chat whose text the view `view` draws.
+    fn chat_of(&self, view: EntityId, cx: &App) -> Option<Sid> {
+        let page = reader::of_view(view, cx).and_then(|p| p.read(cx).sid());
+        let split = || self.splits.iter().find(|s| s.shows(view)).map(|s| s.sid);
+        page.or_else(split).or(self.shown.sid)
+    }
+
+    /// The code of `sid` opens at the file or commit `word`.
+    fn code_at(&mut self, sid: Sid, word: &str, window: &mut Window, cx: &mut Context<Self>) {
+        crate::usage::used("code: open from a message", cx);
+        if let Some(panel) = self.open_code(sid, window, cx) {
+            panel.update(cx, |p, cx| p.find(word, cx));
+        }
+    }
+
+    /// A link to a file was clicked. In a page it is followed there. From a chat, source that one of
+    /// its repositories has opens the code, and every other file a page.
+    fn follow(
+        &mut self,
+        view: EntityId,
+        written: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(page) = reader::of_view(view, cx) {
+            return page.update(cx, |p, cx| p.follow(written, cx));
+        }
+        let Some(sid) = self.chat_of(view, cx) else {
+            return;
+        };
+        let folder = self.net.as_ref().and_then(|net| {
+            let sessions = &net.read(cx).model.sessions;
+            sessions.get(&sid).map(|s| s.cwd.clone())
+        });
+        let Some(wanted) = reader::linked(written, &folder.unwrap_or_default()) else {
+            return;
+        };
+        if Kind::of(&wanted.address.path) != Kind::Code {
+            return reader::open(sid, wanted, cx);
+        }
+        let query = format!("/api/code/find?sid={sid}&text={}", escaped(written));
+        let said = self.code.read(cx).wire.clone().get(sid, query, cx);
+        let written = written.to_owned();
+        self.following = Some(cx.spawn_in(window, async move |this, cx| {
+            let found = answer::<Found>(said.await);
+            this.update_in(cx, |t, window, cx| match found {
+                Ok(Found::File { .. }) => t.code_at(sid, &written, window, cx),
+                _ => reader::open(sid, wanted, cx),
+            })
+            .ok();
+        }));
     }
 
     /// The comments, as one message, into the box of the chat they were written beside. The user

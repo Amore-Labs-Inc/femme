@@ -1,8 +1,9 @@
 //! A picture, a video or a markdown file opened over the whole window, the way the drawing board
 //! opens: a dim backdrop and a card with `‹ name` over what it shows (a picture fitted whole, a
-//! document rendered and scrolling). A left click on a transcript
+//! document rendered and scrolling, which is a page of `crate::reader`). A left click on a transcript
 //! thumbnail or on a picture or video in the files panel opens it; Esc, `‹` or a click on the
-//! backdrop closes it, and the keyboard goes back to whoever had it.
+//! backdrop closes it, and the keyboard goes back to whoever had it. From a file that was opened in a
+//! document `‹` goes back to the document first.
 //!
 //! A video plays in [`crate::video::Player`] with a bar under it: play/pause, the time, a track
 //! to click or drag to a place, and the sound. Keys: space plays and pauses, left and right step
@@ -26,16 +27,15 @@ use gpui::{
 use crate::app::dock::{self, Origin};
 use crate::files::transfer::{downloads_dir, save_new, tilde};
 use crate::picture::{fitted, retire, Copies, Picture};
+use crate::reader::address::name_of;
+use crate::reader::{Opens, Reader};
 use crate::theme::{
-    self, bad, bar, bar_text, ink, muted, neon, panel, paper, BODY_SIZE, FONT_MONO, FONT_PIXEL,
-    FONT_UI, TB_SIZE,
+    self, bad, bar, bar_text, ink, muted, neon, panel, paper, FONT_MONO, FONT_PIXEL, FONT_UI,
+    TB_SIZE,
 };
-use crate::transcript::markdown::{self, Doc};
-use crate::transcript::md_view;
-use crate::transcript::select::{Sel, TAIL};
+use crate::transcript::select;
 use crate::ui::{button, ruled, title_button, Glyph};
 use crate::video::{clock, Clip, Player};
-use crate::viewer::FileView;
 
 /// The card's size as a share of the window, as the board's.
 const CARD_W: f32 = 0.94;
@@ -54,11 +54,12 @@ enum Body {
     /// `ffprobe` and the first frame are on their way.
     Opening,
     Video(Player),
-    /// A markdown file, parsed: drawn rendered, in a scroller of its own.
-    Doc(Doc),
-    /// Any other file (a PDF, source, text), drawn by the files panel's viewer in a scroller of its
-    /// own, with its bytes for `↓`.
-    File(Entity<FileView>, Arc<Vec<u8>>),
+    /// A file that is no picture: a markdown document, a PDF, a text. What redraws the card with it,
+    /// and hears of a picture that it opens.
+    Page {
+        reader: Entity<Reader>,
+        _watch: [Subscription; 2],
+    },
     Failed(String),
 }
 
@@ -71,6 +72,8 @@ struct Open {
     /// The chat and file the picture came from: its "open beside" button needs it. `None` for a
     /// picture from the files panel or the board.
     from: Option<Origin>,
+    /// The page a picture was opened from: `‹` goes back to it.
+    back: Option<Entity<Reader>>,
 }
 
 /// The layer over the window: empty while nothing is open.
@@ -165,24 +168,83 @@ impl Lightbox {
         }
     }
 
-    /// Opens the markdown `text` as a rendered document, called `name`.
-    pub fn doc(name: &str, text: &str, cx: &mut App) {
+    /// Opens the page `reader` of `from`: a markdown file rendered, any other as the files panel
+    /// shows it.
+    pub(crate) fn page(from: Option<Origin>, reader: Entity<Reader>, cx: &mut App) {
         if let Some(this) = installed(cx) {
-            crate::usage::used("lightbox: document", cx);
-            this.update(cx, |t, cx| {
-                t.set(name, Body::Doc(markdown::parse(text)), cx)
-            });
+            crate::usage::used("lightbox: file", cx);
+            this.update(cx, |t, cx| t.show_page(from, reader, cx));
         }
     }
 
-    /// Opens the file `data`, called `name`, as the files panel shows it: a PDF as its pages, text
-    /// and source with line numbers, anything else as a hex dump.
-    pub fn file(name: &str, data: Vec<u8>, cx: &mut App) {
+    fn show_page(&mut self, from: Option<Origin>, reader: Entity<Reader>, cx: &mut Context<Self>) {
+        let watch = [
+            cx.observe(&reader, |_, _, cx| cx.notify()),
+            cx.subscribe(&reader, |t, page, ev: &Opens, cx| t.opened_by(page, ev, cx)),
+        ];
+        let name = reader.read(cx).name();
+        reader.update(cx, |r, cx| r.set_on(true, cx));
+        let body = Body::Page {
+            reader,
+            _watch: watch,
+        };
+        self.set(&name, body, cx);
+        if let Some(open) = self.open.as_mut() {
+            open.from = from;
+        }
+    }
+
+    /// The page opened something that is no page.
+    fn opened_by(&mut self, page: Entity<Reader>, ev: &Opens, cx: &mut Context<Self>) {
+        let from = self.open.as_ref().and_then(|o| o.from.clone());
+        match ev {
+            Opens::Picture { path, image, back } => {
+                let origin = from.map(|o| Origin {
+                    path: path.clone(),
+                    ..o
+                });
+                self.picture(origin, name_of(path), image.clone(), None, cx);
+                if let Some(open) = self.open.as_mut() {
+                    open.back = back.then_some(page);
+                }
+            }
+            Opens::Video { name, clip, .. } => {
+                let (name, clip) = (name.clone(), clip.clone());
+                cx.defer(move |cx| Lightbox::play(&name, clip, cx));
+            }
+        }
+    }
+
+    /// The page over the window.
+    pub(crate) fn page_on(cx: &App) -> Option<Entity<Reader>> {
+        installed(cx)?.read(cx).reader().cloned()
+    }
+
+    fn reader(&self) -> Option<&Entity<Reader>> {
+        match &self.open.as_ref()?.body {
+            Body::Page { reader, .. } => Some(reader),
+            _ => None,
+        }
+    }
+
+    /// Closes what is over the window, for what opens under it.
+    pub(crate) fn put_away(window: &mut Window, cx: &mut App) {
         if let Some(this) = installed(cx) {
-            crate::usage::used("lightbox: file", cx);
-            let kept = Arc::new(data.clone());
-            let view = cx.new(|cx| FileView::new(name.to_owned(), data, cx));
-            this.update(cx, |t, cx| t.set(name, Body::File(view, kept), cx));
+            this.update(cx, |t, cx| t.close(window, cx));
+        }
+    }
+
+    /// `‹`: from a picture to its page, from a page to the one before it, and then closed.
+    fn step_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.open.as_mut().and_then(|o| o.back.take());
+        if let Some(page) = page {
+            let sid = page.read(cx).sid();
+            let path = page.read(cx).path().to_owned();
+            return self.show_page(sid.map(|sid| Origin { sid, path }), page, cx);
+        }
+        let back = self.reader().cloned();
+        if !back.is_some_and(|r| r.update(cx, |r, cx| r.back(cx))) {
+            self.close(window, cx);
         }
     }
 
@@ -224,6 +286,7 @@ impl Lightbox {
             body,
             saved: None,
             from: None,
+            back: None,
         });
         cx.notify();
     }
@@ -242,8 +305,12 @@ impl Lightbox {
             Body::Video(p) => std::fs::read(p.path())
                 .map_err(|e| format!("{}: {e}", p.path().display()))
                 .and_then(|data| save_new(&downloads_dir(), &name, &data)),
-            Body::File(_, data) => save_new(&downloads_dir(), &name, data),
-            Body::Opening | Body::Doc(_) | Body::Failed(_) => return,
+            Body::Page { reader, .. } => {
+                let page = reader.read(cx);
+                let Some(data) = page.data() else { return };
+                save_new(&downloads_dir(), &page.name(), data)
+            }
+            Body::Opening | Body::Failed(_) => return,
         };
         open.saved = Some(saved.map(|at| format!("saved to {}", tilde(&at))));
         cx.notify();
@@ -253,6 +320,9 @@ impl Lightbox {
     /// itself.
     fn forget(&mut self, cx: &mut App) {
         self.scrubbing = false;
+        if let Some(page) = self.reader().cloned() {
+            page.update(cx, |p, cx| p.set_on(false, cx));
+        }
         if let Some(Open {
             body: Body::Video(mut p),
             ..
@@ -296,7 +366,22 @@ impl Lightbox {
     }
 
     fn key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        match ev.keystroke.key.as_str() {
+        // its keys stay here: the composer behind it must not type
+        cx.stop_propagation();
+        let (key, m) = (ev.keystroke.key.as_str(), &ev.keystroke.modifiers);
+        if key == "left" && m.alt {
+            return self.step_back(window, cx);
+        }
+        if let Some(page) = self.reader().cloned() {
+            // The selected text goes first, as in the chat.
+            if key != "escape" {
+                page.update(cx, |p, cx| p.scroll_by_key(key, cx));
+            } else if !select::clear(window, cx) {
+                self.close(window, cx);
+            }
+            return;
+        }
+        match key {
             "escape" => self.close(window, cx),
             "space" => self.with_player(cx, Player::toggle),
             "left" => self.with_player(cx, |p| p.seek(p.position() - STEP)),
@@ -307,8 +392,6 @@ impl Lightbox {
             }),
             _ => {}
         }
-        // its keys stay here: the composer behind it must not type
-        cx.stop_propagation();
     }
 
     /// The place on the track under `at`, in seconds.
@@ -482,7 +565,11 @@ impl Render for Lightbox {
         let Some(open) = &self.open else {
             return div().into_any_element();
         };
-        let name = open.name.clone();
+        // A page goes on to other files under the same bar.
+        let page = self.reader().map(|r| r.read(cx));
+        let name = page.map_or(open.name.clone(), |p| p.name());
+        let has_data = page.is_some_and(|p| p.data().is_some());
+        let steps = open.back.is_some() || page.is_some_and(|p| p.can_go_back());
         let saved = open.saved.clone();
         // A picture of a chat opens beside it when there is room; the button is there only then.
         let beside = match (&open.from, &open.body) {
@@ -491,14 +578,19 @@ impl Render for Lightbox {
             }
             _ => None,
         };
-        let word = match &open.body {
-            Body::Picture { picture, .. } => picture.read(cx).word(),
+        // A file too, with its way back.
+        let page_beside = match (&open.from, &open.body) {
+            (Some(from), Body::Page { reader, .. }) if dock::can_open(cx) => {
+                Some((from.clone(), reader.clone()))
+            }
             _ => None,
         };
-        let can_save = matches!(
-            open.body,
-            Body::Picture { .. } | Body::Video(_) | Body::File(..)
-        );
+        let word = match &open.body {
+            Body::Picture { picture, .. } => picture.read(cx).word(),
+            Body::Page { reader, .. } => reader.read(cx).word().map(str::to_owned),
+            _ => None,
+        };
+        let can_save = has_data || matches!(open.body, Body::Picture { .. } | Body::Video(_));
         let body: AnyElement = match &open.body {
             Body::Picture { picture, .. } => {
                 picture.update(cx, |p, cx| p.keep_moving(window, cx));
@@ -517,28 +609,11 @@ impl Render for Lightbox {
                         .into_any_element()
                 }
             }
-            Body::Doc(doc) => div()
-                .id("lightbox-doc")
+            Body::Page { reader, .. } => div()
                 .flex_1()
                 .min_h(px(0.))
                 .w_full()
-                .overflow_y_scroll()
-                .p(px(16.))
-                .font_family(FONT_UI)
-                .text_size(BODY_SIZE)
-                // Its own selection slots; the transcript's tail row uses TAIL too, and this card
-                // is painted after it (copying picks the later text).
-                .child(md_view::doc(doc, ink(), &Sel::new(0, TAIL)))
-                .into_any_element(),
-            // As tall as its content (viewer.rs): the scroller is ours.
-            Body::File(view, _) => div()
-                .id("lightbox-file")
-                .flex_1()
-                .min_h(px(0.))
-                .w_full()
-                .overflow_y_scroll()
-                .bg(paper())
-                .child(view.clone())
+                .child(reader.clone())
                 .into_any_element(),
             Body::Opening => note("opening the video", muted()).into_any_element(),
             Body::Failed(why) => note(format!("can't play it: {why}"), bad()).into_any_element(),
@@ -558,7 +633,7 @@ impl Render for Lightbox {
             .line_height(relative(1.))
             .child(
                 title_button("lightbox-close", Glyph::Back)
-                    .on_click(cx.listener(|t, _, window, cx| t.close(window, cx))),
+                    .on_click(cx.listener(|t, _, window, cx| t.step_back(window, cx))),
             )
             .child(div().flex_1().truncate().child(name))
             .children(word.map(|w| div().flex_none().text_color(muted()).child(w)))
@@ -573,6 +648,22 @@ impl Render for Lightbox {
                                 t.close(window, cx);
                             }
                         })),
+                )
+            })
+            .when_some(page_beside, |d, (from, page)| {
+                d.child(
+                    dock::beside_button("lightbox-beside", dock::beside_label(false, false), false)
+                        .on_click(cx.listener(move |t, _, window, cx| {
+                            t.close(window, cx);
+                            dock::show_page(from.clone(), page.clone(), cx);
+                        })),
+                )
+            })
+            // `‹` only steps back while there is a page before this one.
+            .when(steps, |d| {
+                d.child(
+                    title_button("lightbox-shut", Glyph::Close)
+                        .on_click(cx.listener(|t, _, window, cx| t.close(window, cx))),
                 )
             })
             .when_some(saved, |d, s| match s {

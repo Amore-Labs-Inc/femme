@@ -1,8 +1,8 @@
-//! A picture beside the chat. The centre's right half holds a docked tile with one picture from a
-//! chat on screen; the chat and its tiles (`split.rs`) keep the left half. The tile is the reusable
-//! docked column of the centre: its content is a picture today, and any other content would be one
-//! more [`Content`] variant. Its state lives as long as the app: a restart clears it, as it clears
-//! the chats beside the selected one.
+//! A picture or a file beside the chat. The centre's right half holds a docked tile with one picture
+//! from a chat on screen, or one file it links to (`crate::reader`); the chat and its tiles
+//! (`split.rs`) keep the left half. The tile is the reusable docked column of the centre: any other
+//! content would be one more [`Content`] variant. Its state lives as long as the app: a restart clears
+//! it, as it clears the chats beside the selected one.
 //!
 //! The chats come first. When the centre gets too narrow for both, when all six tiles are chats, or
 //! when its own chat leaves the screen, the picture steps aside: it stays chosen and comes back by
@@ -34,10 +34,14 @@ use gpui_component::tooltip::Tooltip;
 
 use super::split::MAX_TILES;
 use crate::frame::Centre;
+use crate::lightbox::Lightbox;
 use crate::picture::{dimensions, fitted, from_bgra, retire, Copies, Picture};
+use crate::reader::address::name_of;
+use crate::reader::{Opens, Reader};
 use crate::theme::{muted, panel, GUTTER, STRIP_W};
+use crate::transcript::select;
 use crate::transcript::thumb::cannot_draw;
-use crate::ui::{button_box, button_held, icon, name_bar, win, Glyph};
+use crate::ui::{bar_box, button_box, button_held, icon, win, Glyph};
 use crate::zoom::{
     self, act_of_key, apply, wheel_factor, Act, Pointer, Vec2, View, Zoom, WHEEL_LINE,
 };
@@ -150,14 +154,22 @@ fn closes_on(key: &str) -> bool {
 /// the picture is drawn smoothed and no copy is made per frame.
 const SETTLE: Duration = Duration::from_millis(120);
 
-/// What a docked tile shows. A picture today.
+/// What a docked tile shows.
 enum Content {
     Picture {
         name: SharedString,
         picture: Entity<Picture>,
         zoom: Zoom,
+        /// The page it was opened from.
+        back: Option<(Origin, Entity<Reader>)>,
         /// Redraws the tile when the picture is read, and with each frame of one that moves.
         _watch: Subscription,
+    },
+    /// A file the chat links to.
+    Page {
+        reader: Entity<Reader>,
+        /// Redraws the tile with its page, and hears of a picture that it opens.
+        _watch: [Subscription; 2],
     },
 }
 
@@ -304,6 +316,11 @@ impl Dock {
         if self.visible != was {
             cx.emit(Changed);
         }
+        if let Some(page) = self.page().cloned() {
+            // Under the lightbox it is not read.
+            let on = self.visible && !crate::lightbox::is_showing(cx);
+            page.update(cx, |p, cx| p.set_on(on, cx));
+        }
         if !self.visible {
             self.forget_view(cx);
             if was {
@@ -381,6 +398,7 @@ impl Dock {
                         name: name.to_owned().into(),
                         picture,
                         zoom: Zoom::Fit,
+                        back: None,
                         _watch: watch,
                     },
                 });
@@ -388,6 +406,200 @@ impl Dock {
                 cx.notify();
                 true
             }
+        }
+    }
+
+    /// The page on the tile, drawn or not.
+    fn page(&self) -> Option<&Entity<Reader>> {
+        match &self.tile.as_ref()?.content {
+            Content::Page { reader, .. } => Some(reader),
+            Content::Picture { .. } => None,
+        }
+    }
+
+    /// The page `reader` of `origin`, beside the chat, in the place of what was there.
+    fn show_page(&mut self, origin: Origin, reader: Entity<Reader>, cx: &mut Context<Self>) {
+        self.forget_view(cx);
+        self.pointer = Pointer::default();
+        let from = origin.clone();
+        let watch = [
+            cx.observe(&reader, |_, _, cx| cx.notify()),
+            cx.subscribe(&reader, move |d, page, ev: &Opens, cx| {
+                d.opened_by(&from, page, ev, cx)
+            }),
+        ];
+        self.tile = Some(Tile {
+            origin,
+            content: Content::Page {
+                reader,
+                _watch: watch,
+            },
+        });
+        cx.emit(Changed);
+        cx.notify();
+    }
+
+    /// The page opened something that is no page: a picture takes its place, with the way back to it.
+    fn opened_by(
+        &mut self,
+        from: &Origin,
+        page: Entity<Reader>,
+        ev: &Opens,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            Opens::Picture { path, image, back } => {
+                let origin = Origin {
+                    sid: from.sid,
+                    path: path.clone(),
+                };
+                let picture = Picture::open(image.clone(), None, cx);
+                self.forget_view(cx);
+                let watch = cx.observe(&picture, |_, _, cx| cx.notify());
+                page.update(cx, |p, cx| p.set_on(false, cx));
+                self.tile = Some(Tile {
+                    origin,
+                    content: Content::Picture {
+                        name: name_of(path).to_owned().into(),
+                        picture,
+                        zoom: Zoom::Fit,
+                        back: back.then(|| (from.clone(), page)),
+                        _watch: watch,
+                    },
+                });
+                cx.emit(Changed);
+                cx.notify();
+            }
+            Opens::Video { name, clip, back } => {
+                Lightbox::play(name, clip.clone(), cx);
+                if !back {
+                    self.close(cx);
+                }
+            }
+        }
+    }
+
+    /// One step back: from a picture to its page, from a page to the one before it. Whether there was
+    /// one.
+    fn back(&mut self, cx: &mut Context<Self>) -> bool {
+        match self.tile.as_mut().map(|t| &mut t.content) {
+            Some(Content::Page { reader, .. }) => {
+                let reader = reader.clone();
+                reader.update(cx, |r, cx| r.back(cx))
+            }
+            Some(Content::Picture { back, .. }) => match back.take() {
+                Some((origin, reader)) => {
+                    self.show_page(origin, reader, cx);
+                    true
+                }
+                None => false,
+            },
+            None => false,
+        }
+    }
+
+    fn can_go_back(&self, cx: &App) -> bool {
+        match self.tile.as_ref().map(|t| &t.content) {
+            Some(Content::Page { reader, .. }) => reader.read(cx).can_go_back(),
+            Some(Content::Picture { back, .. }) => back.is_some(),
+            None => false,
+        }
+    }
+
+    /// The button of the way back, where there is one.
+    fn back_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        self.can_go_back(cx).then(|| {
+            button_box("dock-back")
+                .h(px(CLOSE))
+                .px(px(6.))
+                .gap(px(2.))
+                .child(icon(Glyph::Back))
+                .child("back")
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .tooltip(|window, cx| {
+                    Tooltip::new("back to the page before (alt+left)").build(window, cx)
+                })
+                .on_click(cx.listener(|d, _, _, cx| {
+                    d.back(cx);
+                }))
+        })
+    }
+
+    fn close_button(&self, tip: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
+        // A paper button on the dark bar, so it is seen as one before the pointer is on it.
+        button_box("dock-close")
+            .h(px(CLOSE))
+            .px(px(6.))
+            .gap(px(2.))
+            .child(icon(Glyph::Close))
+            .child("close")
+            // The press leaves the keyboard where it is: in a message box, or on this tile.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+            .on_click(cx.listener(|d, _, _, cx| d.close(cx)))
+    }
+
+    /// The bar over a page, and the page.
+    fn draw_page(&self, reader: &Entity<Reader>, cx: &mut Context<Self>) -> (Div, Stateful<Div>) {
+        let page = reader.read(cx);
+        let (name, word, sid) = (page.name(), page.word(), page.sid());
+        let path = page.path().to_owned();
+        // The code of a file is one press away where a repository of the chat has it.
+        let code = sid.filter(|_| crate::code::names::is_there(reader.entity_id(), &path, cx));
+        let tip = SharedString::from(path.clone());
+        let title = div()
+            .id("dock-name")
+            .min_w_0()
+            .flex_1()
+            .truncate()
+            .child(name)
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
+        let head = bar_box()
+            .pr(px(4.))
+            .children(self.back_button(cx))
+            .child(title)
+            .children(word.map(|w| div().flex_none().text_color(muted()).child(w)))
+            .children(code.map(|sid| {
+                button_box("dock-code")
+                    .h(px(CLOSE))
+                    .px(px(7.))
+                    .child("code")
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .tooltip(|window, cx| {
+                        Tooltip::new("this file in the code panel").build(window, cx)
+                    })
+                    .on_click(move |_, _, cx| super::code_dock::show_code(sid, &path, cx))
+            }))
+            .child(self.close_button("close the file", cx));
+        let body = div()
+            .id("dock-body")
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
+            .bg(panel())
+            .overflow_hidden()
+            .child(reader.clone());
+        (head, body)
+    }
+
+    /// A key while the tile has the keyboard; whether it was for the tile.
+    fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let (key, m) = (ev.keystroke.key.as_str(), &ev.keystroke.modifiers);
+        let plain = !(m.control || m.alt || m.platform);
+        if closes_on(key) {
+            // The selected text goes first, as in the chat.
+            if self.page().is_none() || !select::clear(window, cx) {
+                self.close(cx);
+            }
+            return true;
+        }
+        if key == "left" && m.alt {
+            return self.back(cx);
+        }
+        match self.page().cloned() {
+            Some(page) => plain && page.update(cx, |p, cx| p.scroll_by_key(key, cx)),
+            None => act_of_key(key, plain).is_some_and(|a| self.act(a, cx)),
         }
     }
 
@@ -430,7 +642,9 @@ impl Dock {
     /// The box, the picture's size and its zoom, when the picture can be zoomed.
     fn frame(&self, cx: &App) -> Option<(Vec2, Vec2, Zoom)> {
         let boxed = self.box_size()?;
-        let Content::Picture { picture, zoom, .. } = &self.tile.as_ref()?.content;
+        let Content::Picture { picture, zoom, .. } = &self.tile.as_ref()?.content else {
+            return None;
+        };
         Some((boxed, zoomed_size(picture.read(cx))?, *zoom))
     }
 
@@ -545,12 +759,26 @@ impl Render for DockGrip {
 impl Render for Dock {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sf = window.scale_factor();
+        let (head, body) = match self.page().cloned() {
+            Some(page) => self.draw_page(&page, cx),
+            None => match self.draw_picture(window, cx) {
+                Some(drawn) => drawn,
+                None => return div().into_any_element(),
+            },
+        };
+        self.frame_of(head, body, cx).into_any_element()
+    }
+}
+
+impl Dock {
+    /// The bar over a picture, and the picture.
+    fn draw_picture(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(Div, Stateful<Div>)> {
         let sf = self.sf;
         let boxed = self.box_size();
-        let width = clamp(
-            self.width.unwrap_or(half(self.room.centre)),
-            self.room.centre,
-        );
         let body_cell = self.body.clone();
         // The box may start between device pixels: the screen copy is moved onto the device grid, so
         // its pixels are not blended with their neighbours.
@@ -561,15 +789,15 @@ impl Render for Dock {
             ),
             None => (0., 0.),
         };
-        let Some(tile) = self.tile.as_ref() else {
-            return div().into_any_element();
-        };
         let Content::Picture {
             name,
             picture,
             zoom,
             ..
-        } = &tile.content;
+        } = &self.tile.as_ref()?.content
+        else {
+            return None;
+        };
         // Under the lightbox it stands still, as everything there does.
         if !crate::lightbox::is_showing(cx) {
             picture.update(cx, |p, cx| p.keep_moving(window, cx));
@@ -579,15 +807,6 @@ impl Render for Dock {
         let (image, pixels) = (seen.now().cloned(), seen.pixels().cloned());
         let (source, word) = (seen.source(), seen.word());
         let failed = seen.failed().map(str::to_owned);
-        let grip = resize_handle::<DockGrip, DockGrip>("dock-grip", Axis::Horizontal)
-            .inside(HandleEdge::Leading)
-            .on_drag(DockGrip, |grip, _, _, cx| cx.new(|_| grip.clone()))
-            .on_drag_move::<DockGrip>(cx.listener(|d, ev: &DragMoveEvent<DockGrip>, _, cx| {
-                d.pointer.edge();
-                let x = f32::from(ev.event.position.x);
-                d.width = Some(clamp(d.room.right - x, d.room.centre));
-                cx.notify();
-            }));
         let percent = match (boxed, size) {
             (Some(b), Some(s)) => Some((zoom::scale_of(*zoom, b, s) * 100.).round() as u32),
             _ => None,
@@ -643,8 +862,11 @@ impl Render for Dock {
             None => layer,
         };
         // The zoom controls come before the close button; a picture that cannot be zoomed has none.
-        let mut head = name_bar(name.clone())
+        let name = div().min_w_0().flex_1().truncate().child(name.clone());
+        let mut head = bar_box()
             .pr(px(4.))
+            .children(self.back_button(cx))
+            .child(name)
             .children(word.map(|w| div().flex_none().text_color(muted()).child(w)));
         if let Some(p) = percent {
             head = head.child(
@@ -679,19 +901,7 @@ impl Render for Dock {
                     )),
             );
         }
-        // A paper button on the dark bar, so it is seen as one before the pointer is on it.
-        let head = head.child(
-            button_box("dock-close")
-                .h(px(CLOSE))
-                .px(px(6.))
-                .gap(px(2.))
-                .child(icon(Glyph::Close))
-                .child("close")
-                // The press leaves the keyboard where it is: in a message box, or on this tile.
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .tooltip(|window, cx| Tooltip::new("close the picture").build(window, cx))
-                .on_click(cx.listener(|d, _, _, cx| d.close(cx))),
-        );
+        let head = head.child(self.close_button("close the picture", cx));
         // The picture's box: a press in it pans or fits, the wheel and a pinch zoom about the pointer,
         // and a canvas records the box for the next frame's zoom.
         let body = div()
@@ -722,6 +932,27 @@ impl Render for Dock {
             .on_scroll(cx.listener(|d, ev: &ScrollEvent, _, cx| d.wheel(ev, cx)))
             .on_pinch(cx.listener(|d, ev: &PinchEvent, _, cx| d.pinch(ev, cx)))
             .child(layer);
+        Some((head, body))
+    }
+
+    /// The tile around its bar and what it shows, as wide as it was dragged, with the grip.
+    fn frame_of(
+        &mut self,
+        head: Div,
+        body: Stateful<Div>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let centre = self.room.centre;
+        let width = clamp(self.width.unwrap_or(half(centre)), centre);
+        let grip = resize_handle::<DockGrip, DockGrip>("dock-grip", Axis::Horizontal)
+            .inside(HandleEdge::Leading)
+            .on_drag(DockGrip, |grip, _, _, cx| cx.new(|_| grip.clone()))
+            .on_drag_move::<DockGrip>(cx.listener(|d, ev: &DragMoveEvent<DockGrip>, _, cx| {
+                d.pointer.edge();
+                let x = f32::from(ev.event.position.x);
+                d.width = Some(clamp(d.room.right - x, d.room.centre));
+                cx.notify();
+            }));
         // Esc closes it while the tile has the keyboard. Focus is taken by a click on it, and an
         // open floating panel, which intercepts Esc before the keyboard, still gets the key first.
         // The zoom keys act on the picture only while it has the keyboard, never in a message box.
@@ -732,16 +963,9 @@ impl Render for Dock {
             .h_full()
             .w(px(width))
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|d, ev: &KeyDownEvent, _, cx| {
-                let m = &ev.keystroke.modifiers;
-                let plain = !(m.control || m.alt || m.platform);
-                if closes_on(&ev.keystroke.key) {
-                    d.close(cx);
+            .on_key_down(cx.listener(|d, ev: &KeyDownEvent, window, cx| {
+                if d.key(ev, window, cx) {
                     cx.stop_propagation();
-                } else if let Some(a) = act_of_key(&ev.keystroke.key, plain) {
-                    if d.act(a, cx) {
-                        cx.stop_propagation();
-                    }
                 }
             }))
             .on_mouse_move(cx.listener(|d, ev: &MouseMoveEvent, _, cx| d.drag_to(ev, cx)))
@@ -754,7 +978,6 @@ impl Render for Dock {
             )
             .child(win().size_full().overflow_hidden().child(head).child(body))
             .child(grip)
-            .into_any_element()
     }
 }
 
@@ -811,6 +1034,28 @@ pub(crate) fn show_beside(
         return false;
     };
     dock.update(cx, |d, cx| d.offer(origin, name, false, |_| picture, cx))
+}
+
+/// The page of the file at `path` of the chat `sid`, when it is on screen beside it.
+pub(crate) fn page_of(sid: Sid, path: &str, cx: &App) -> Option<Entity<Reader>> {
+    let dock = docked(cx)?;
+    let page = dock.read(cx).page().filter(|_| dock.read(cx).visible)?;
+    let same = page.read(cx).sid() == Some(sid) && page.read(cx).path() == path;
+    same.then(|| page.clone())
+}
+
+/// The page on the tile.
+pub(crate) fn page(cx: &App) -> Option<Entity<Reader>> {
+    docked(cx)?.read(cx).page().cloned()
+}
+
+/// Shows the page `reader` of `origin` beside its chat. False when there is no room.
+pub(crate) fn show_page(origin: Origin, reader: Entity<Reader>, cx: &mut App) -> bool {
+    let Some(dock) = docked(cx).filter(|d| d.read(cx).room.holds()) else {
+        return false;
+    };
+    dock.update(cx, |d, cx| d.show_page(origin, reader, cx));
+    true
 }
 
 /// Whether the picture of `origin` is on screen beside its chat: its button then closes it.
@@ -1131,10 +1376,11 @@ mod tests {
         }
 
         fn picture(&self) -> Entity<Picture> {
-            self.dock.read_with(&*self.cx, |d, _| {
-                let Content::Picture { picture, .. } = &d.tile.as_ref().unwrap().content;
-                picture.clone()
-            })
+            self.dock
+                .read_with(&*self.cx, |d, _| match &d.tile.as_ref().unwrap().content {
+                    Content::Picture { picture, .. } => picture.clone(),
+                    Content::Page { .. } => panic!("a page"),
+                })
         }
 
         fn full(&self) -> Arc<RenderImage> {
@@ -1143,10 +1389,11 @@ mod tests {
         }
 
         fn zoom(&self) -> Zoom {
-            self.dock.read_with(&*self.cx, |d, _| {
-                let Content::Picture { zoom, .. } = &d.tile.as_ref().unwrap().content;
-                *zoom
-            })
+            self.dock
+                .read_with(&*self.cx, |d, _| match &d.tile.as_ref().unwrap().content {
+                    Content::Picture { zoom, .. } => *zoom,
+                    Content::Page { .. } => panic!("a page"),
+                })
         }
 
         fn act(&mut self, a: Act) {
@@ -1332,6 +1579,98 @@ mod tests {
         assert_ne!(panned, before);
         click(&mut s, to, 2);
         assert_eq!(s.zoom(), panned, "not a double click: it stays where it is");
+    }
+
+    /// A page of the chat on the tile: a document with a picture beside it.
+    fn page_stage(cx: &mut TestAppContext) -> (Stage<'_>, Entity<Reader>) {
+        use crate::code::Wire;
+        let s = stage(cx, 1., png(20, 20, RED));
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"/>"#;
+        let wire = Wire::Fake(Rc::new(move |path, _| match path {
+            "read:/w/a.md" => (200, "# A\n\n[b](b.md) ![c](c.svg)".to_owned()),
+            "read:/w/b.md" => (200, "# B".to_owned()),
+            "read:/w/c.svg" => (200, svg.to_owned()),
+            p if p.contains("stamp") => (200, r#"{"stamp":"1"}"#.to_owned()),
+            _ => (404, "no such file or folder".to_owned()),
+        }));
+        s.cx.update(|_, cx| {
+            crate::reader::install(wire, cx);
+            let wanted = crate::reader::linked("a.md", "/w").unwrap();
+            crate::reader::open(CHAT, wanted, cx);
+        });
+        s.cx.run_until_parked();
+        let page = s.cx.update(|_, cx| page(cx)).expect("a page");
+        (s, page)
+    }
+
+    impl Stage<'_> {
+        fn press(&mut self, key: &str) {
+            let focus = self.dock.read_with(&*self.cx, |d, _| d.focus.clone());
+            self.cx.update(|window, cx| window.focus(&focus, cx));
+            self.cx.simulate_keystrokes(key);
+            self.cx.run_until_parked();
+        }
+
+        fn follow(&mut self, page: &Entity<Reader>, link: &str) {
+            page.update(self.cx, |p, cx| p.follow(link, cx));
+            self.cx.run_until_parked();
+        }
+
+        fn has_page(&mut self) -> bool {
+            self.cx.update(|_, cx| page(cx).is_some())
+        }
+
+        fn steps_back(&mut self) -> bool {
+            self.dock.read_with(&*self.cx, |d, cx| d.can_go_back(cx))
+        }
+    }
+
+    #[gpui::test]
+    fn a_file_stands_where_a_picture_does_and_esc_closes_it(cx: &mut TestAppContext) {
+        let (mut s, page) = page_stage(cx);
+        assert_eq!(
+            page.read_with(&*s.cx, |p, _| p.path().to_owned()),
+            "/w/a.md"
+        );
+        assert!(!s.steps_back(), "the picture before it was the chat's");
+        // The same link again: the same page.
+        s.cx.update(|_, cx| {
+            let again = crate::reader::linked("a.md#a", "/w").unwrap();
+            crate::reader::open(CHAT, again, cx);
+        });
+        assert_eq!(s.cx.update(|_, cx| super::page(cx)), Some(page));
+        s.press("escape");
+        assert!(!s.has_page());
+        assert!(!s.dock.read_with(&*s.cx, |d, _| d.visible));
+    }
+
+    #[gpui::test]
+    fn a_picture_of_a_page_has_the_way_back_to_it(cx: &mut TestAppContext) {
+        let (mut s, page) = page_stage(cx);
+        s.follow(&page, "b.md");
+        s.follow(&page, "c.svg");
+        assert!(!s.has_page(), "the picture is there");
+        assert_eq!(s.zoom(), Zoom::Fit);
+        assert!(s.steps_back());
+        s.press("alt-left");
+        assert!(s.has_page());
+        let path = |s: &Stage| page.read_with(&*s.cx, |p, _| p.path().to_owned());
+        assert_eq!(path(&s), "/w/b.md");
+        s.press("alt-left");
+        assert_eq!(path(&s), "/w/a.md");
+        assert!(!s.steps_back());
+        s.press("alt-left");
+        assert!(s.has_page(), "nothing before it: it stays");
+    }
+
+    #[gpui::test]
+    fn a_page_goes_and_comes_with_its_chat(cx: &mut TestAppContext) {
+        let (mut s, page) = page_stage(cx);
+        s.chat(false);
+        assert!(!s.dock.read_with(&*s.cx, |d, _| d.visible));
+        s.chat(true);
+        assert!(s.dock.read_with(&*s.cx, |d, _| d.visible));
+        assert_eq!(s.cx.update(|_, cx| super::page(cx)), Some(page));
     }
 
     #[gpui::test]

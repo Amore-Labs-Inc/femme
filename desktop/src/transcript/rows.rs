@@ -429,7 +429,7 @@ impl Transcript {
             rows.push(row().children(docs.iter().enumerate().map(|(i, file)| {
                 let path = file.path.clone();
                 thumb::doc_chip(format!("attached-doc-{seq}-{i}"), &file.name)
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_doc(&path, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_file(&path, cx)))
             })));
         }
         if !others.is_empty() {
@@ -638,7 +638,7 @@ impl Transcript {
                         docs.iter().enumerate().map(|(i, file)| {
                             let path = file.path.clone();
                             thumb::doc_chip(format!("shown-doc-{seq}-{i}"), &file.name).on_click(
-                                cx.listener(move |this, _, _, cx| this.open_doc(&path, cx)),
+                                cx.listener(move |this, _, _, cx| this.open_file(&path, cx)),
                             )
                         }),
                     ))

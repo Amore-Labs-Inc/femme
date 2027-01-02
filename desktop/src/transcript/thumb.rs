@@ -483,28 +483,6 @@ impl Transcript {
         }
     }
 
-    /// Opens a shown or attached file that is not a picture (a PDF, a text file, a spreadsheet) in
-    /// the lightbox, as the files panel would show it: read from the box, then shown.
-    pub(super) fn open_file(&mut self, path: &str, cx: &mut Context<Self>) {
-        let Some(sid) = self.items.sid() else {
-            return;
-        };
-        let path = path.to_owned();
-        let req = Req::FsRead {
-            sid,
-            path: path.clone(),
-        };
-        self.request(req, cx, move |this, answer, cx| {
-            let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
-            match answer {
-                Ok(Resp::FsData(bytes)) => Lightbox::file(&name, bytes, cx),
-                Ok(_) => this.note = Some(format!("{name}: no data")),
-                Err(e) => this.note = Some(format!("{name}: {e}")),
-            }
-            cx.notify();
-        });
-    }
-
     /// A right click at `at` on the thumbnail of the file at `path`: its menu opens. A file whose
     /// picture is not there (yet) has none. The click leaves the keyboard where it is.
     pub(super) fn thumb_menu(

@@ -402,6 +402,8 @@ pub struct FemmeApp {
     dock: Entity<dock::Dock>,
     /// The code beside the chat, in the same place (`code_dock.rs`).
     code: Entity<code_dock::CodeDock>,
+    /// A link to a file whose place is being looked for.
+    following: Option<Task<()>>,
     /// What the code's wide layout did to the sidebar.
     code_fold: Option<code_dock::Fold>,
     /// The blink reminder (its heart is a layer over everything) and the screen warmth.
@@ -689,6 +691,7 @@ impl FemmeApp {
             lightbox,
             dock,
             code,
+            following: None,
             code_fold: None,
             eyecare,
             dictation,

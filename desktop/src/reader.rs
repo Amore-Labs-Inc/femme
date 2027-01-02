@@ -18,10 +18,13 @@ mod place;
 
 pub(crate) use page::{Opens, Reader};
 
-use gpui::{App, Global};
+use femme_proto::Sid;
+use gpui::{App, Entity, Global};
 
 use self::address::{Address, Kind};
+use crate::app::dock::{self, Origin};
 use crate::code::Wire;
+use crate::lightbox::Lightbox;
 
 struct Installed(Wire);
 
@@ -68,6 +71,43 @@ pub(crate) fn named(word: &str) -> Option<Wanted> {
         address,
         word: Some(Word { text, first: true }),
     })
+}
+
+/// Opens a file for the chat `sid` beside it, or over the window where there is no room.
+pub(crate) fn open(sid: Sid, Wanted { address, word }: Wanted, cx: &mut App) {
+    crate::usage::used("reader: open", cx);
+    if let Some(reader) = dock::page_of(sid, &address.path, cx) {
+        // There already: it is read again, and the place is the link's.
+        return reader.update(cx, |r, cx| r.go(address, cx));
+    }
+    let origin = Origin {
+        sid,
+        path: address.path.clone(),
+    };
+    let reader = Reader::open(sid, address, word, cx);
+    if !dock::show_page(origin.clone(), reader.clone(), cx) {
+        Lightbox::page(Some(origin), reader, cx);
+    }
+}
+
+/// Opens the file at `path` of the chat `sid` over the window: a chip's, as a thumbnail's picture.
+pub(crate) fn open_over(sid: Sid, path: &str, cx: &mut App) {
+    let address = Address {
+        path: path.to_owned(),
+        place: address::Place::Top,
+    };
+    let reader = Reader::open(sid, address, None, cx);
+    let origin = Origin {
+        sid,
+        path: path.to_owned(),
+    };
+    Lightbox::page(Some(origin), reader, cx);
+}
+
+/// The page that the view `view` is, if it is one: a link in it is followed there.
+pub(crate) fn of_view(view: gpui::EntityId, cx: &App) -> Option<Entity<Reader>> {
+    let pages = [dock::page(cx), Lightbox::page_on(cx)];
+    pages.into_iter().flatten().find(|r| r.entity_id() == view)
 }
 
 #[cfg(test)]

@@ -80,6 +80,11 @@ pub fn title_bar(text: impl Into<SharedString>) -> Div {
 
 /// A [`title_bar`] that keeps its text as it is written: a file's name.
 pub fn name_bar(name: impl Into<SharedString>) -> Div {
+    bar_box().child(div().flex_1().min_w_0().truncate().child(name.into()))
+}
+
+/// [`name_bar`] with nothing in it yet, for a bar that has something before its name.
+pub fn bar_box() -> Div {
     div()
         .flex()
         .flex_none()
@@ -92,13 +97,6 @@ pub fn name_bar(name: impl Into<SharedString>) -> Div {
         .font_family(FONT_PIXEL)
         .text_size(TITLE_SIZE)
         .line_height(relative(1.))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .child(name.into()),
-        )
 }
 
 /// `.tb`: the same as [`title_bar`] (the name the first screens used).

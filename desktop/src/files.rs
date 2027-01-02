@@ -401,12 +401,16 @@ impl FilesPanel {
             return;
         }
         // A markdown file opens as a document over the window, rendered rather than as text.
-        if crate::transcript::attach::is_markdown(&name) {
-            if let Ok(text) = std::str::from_utf8(&data) {
-                Lightbox::doc(&name, text, cx);
-                cx.notify();
-                return;
-            }
+        if crate::transcript::attach::is_markdown(&name) && std::str::from_utf8(&data).is_ok() {
+            let (sid, data) = (self.session, data.to_vec());
+            let from = sid.map(|sid| crate::app::dock::Origin {
+                sid,
+                path: path.clone(),
+            });
+            let page = crate::reader::Reader::given(sid, &path, data, cx);
+            Lightbox::page(from, page, cx);
+            cx.notify();
+            return;
         }
         let size = data.len();
         let view = cx.new(|cx| FileView::new(name.clone(), data.to_vec(), cx));
