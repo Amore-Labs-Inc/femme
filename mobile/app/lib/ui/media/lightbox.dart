@@ -20,22 +20,55 @@ Future<void> showLightbox(
   required Uint8List bytes,
   required String name,
   bool video = false,
-}) {
-  return Navigator.of(context, rootNavigator: true).push<void>(
-    PageRouteBuilder<void>(
-      opaque: false,
-      barrierColor: null,
-      transitionDuration: const Duration(milliseconds: 180),
-      reverseTransitionDuration: const Duration(milliseconds: 180),
-      pageBuilder: (_, _, _) =>
-          _Lightbox(bytes: bytes, name: name, video: video),
-      transitionsBuilder: (_, anim, _, child) => FadeTransition(
-        opacity: CurvedAnimation(parent: anim, curve: _curve),
-        child: child,
+}) => openOver(context, _Lightbox(bytes: bytes, name: name, video: video));
+
+/// The same for a file that is still to be read: it opens at once and shows [bytes] when they
+/// are there, or the sentence [why] makes of the error.
+Future<void> showLightboxOf(
+  BuildContext context, {
+  required Future<Uint8List> bytes,
+  required String name,
+  required String Function(Object error) why,
+  bool video = false,
+}) => openOver(
+  context,
+  FutureBuilder(
+    // ignored: it may fail before this page is there to hear of it
+    future: bytes..ignore(),
+    builder: (context, got) => got.hasData
+        ? _Lightbox(bytes: got.data!, name: name, video: video)
+        : Stack(
+            fit: StackFit.expand,
+            children: [
+              const ColoredBox(color: _backdrop),
+              if (got.hasError)
+                _Note(
+                  icon: CupertinoIcons.exclamationmark_triangle,
+                  text: why(got.error!),
+                )
+              else
+                const Center(child: CupertinoActivityIndicator(color: _fg)),
+              _TopBar(name: name, onClose: () => Navigator.of(context).pop()),
+            ],
+          ),
+  ),
+);
+
+/// Opens [page] over everything, the way a picture opens: it fades in where it stands.
+Future<void> openOver(BuildContext context, Widget page) =>
+    Navigator.of(context, rootNavigator: true).push<void>(
+      PageRouteBuilder<void>(
+        opaque: false,
+        barrierColor: null,
+        transitionDuration: const Duration(milliseconds: 180),
+        reverseTransitionDuration: const Duration(milliseconds: 180),
+        pageBuilder: (_, _, _) => page,
+        transitionsBuilder: (_, anim, _, child) => FadeTransition(
+          opacity: CurvedAnimation(parent: anim, curve: _curve),
+          child: child,
+        ),
       ),
-    ),
-  );
-}
+    );
 
 const _curve = Cubic(.32, .72, 0, 1);
 const _backdrop = FemmeColors.night;
@@ -262,14 +295,16 @@ class _LightboxState extends State<_Lightbox>
 class _TopBar extends StatelessWidget {
   const _TopBar({
     required this.name,
-    required this.shareKey,
+    this.shareKey,
     required this.onClose,
-    required this.onShare,
+    this.onShare,
   });
   final String name;
-  final Key shareKey;
+  final Key? shareKey;
   final VoidCallback onClose;
-  final VoidCallback onShare;
+
+  /// Null while there is nothing to share yet.
+  final VoidCallback? onShare;
 
   @override
   Widget build(BuildContext context) {
@@ -305,12 +340,15 @@ class _TopBar extends StatelessWidget {
                   ),
                 ),
               ),
-              _IconButton(
-                key: shareKey,
-                icon: CupertinoIcons.share,
-                label: 'Share',
-                onTap: onShare,
-              ),
+              if (onShare case final onShare?)
+                _IconButton(
+                  key: shareKey,
+                  icon: CupertinoIcons.share,
+                  label: 'Share',
+                  onTap: onShare,
+                )
+              else
+                const SizedBox(width: 44),
             ],
           ),
         ),
