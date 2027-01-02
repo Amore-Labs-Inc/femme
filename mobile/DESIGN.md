@@ -174,7 +174,9 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   is drawn such a picture is a link, its words and the host it lies on ("chart · example.org"); a
   tap opens the browser, holding it shows the whole address. A picture inside a link shows the
   link's host, where a tap goes. Pictures on the box and ones written into the text are drawn. The
-  line to the box follows no redirect either. `test/no_foreign_hosts_test.dart` fails as soon as
+  line to the box follows no redirect either. A film or a sound reaches the player only when it
+  begins like one (`lib/ui/media/player.dart`): a playlist named .mp4 would send it to the web, and
+  the chat opens a film by itself for its first picture. `test/no_foreign_hosts_test.dart` fails as soon as
   anything drawn asks a host (`lib/ui/chat/web_picture.dart`, `lib/net/dialer.dart`).
 - A tap on the empty part, or a drag, puts the keyboard away. Pull to refresh.
 

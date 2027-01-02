@@ -480,6 +480,19 @@ void main() {
           f.path,
     };
     expect(found, {'lib/net/dialer.dart', 'lib/net/link.dart'});
+
+    final player = RegExp(r'VideoPlayerController\.[a-z]');
+    expect(
+      [
+        for (final f in Directory('lib').listSync(recursive: true))
+          if (f is File &&
+              f.path.endsWith('.dart') &&
+              player.hasMatch(f.readAsStringSync()))
+            f.path,
+      ],
+      ['lib/ui/media/player.dart'],
+      reason: 'a film goes through playerOn, which refuses a playlist',
+    );
   });
 
   test('a box that leads on to another host is not followed', () async {

@@ -11,6 +11,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:video_player/video_player.dart';
 
 import '../theme.dart';
+import 'player.dart';
 
 /// Opens a paused, muted controller on [bytes] (named [name], for its extension).
 typedef PosterOpen = Future<VideoPlayerController> Function(
@@ -121,8 +122,7 @@ class PosterCache {
       '${Directory.systemTemp.path}/femme-poster-'
       '${DateTime.now().microsecondsSinceEpoch}$ext',
     );
-    await f.writeAsBytes(bytes, flush: true);
-    final c = VideoPlayerController.file(f);
+    final c = await playerOn(f, bytes);
     _files[c] = f;
     try {
       await c.initialize();

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:video_player/video_player.dart';
 
+import '../media/player.dart';
 import '../theme.dart';
 
 /// The lightbox's backdrop.
@@ -78,8 +79,7 @@ class _MediaViewState extends State<MediaView> {
       final tmp = await Directory.systemTemp.createTemp('femme-files');
       _tmp = tmp;
       final file = File('${tmp.path}/${widget.name}');
-      await file.writeAsBytes(widget.bytes, flush: true);
-      final c = VideoPlayerController.file(file);
+      final c = await playerOn(file, widget.bytes);
       await c.initialize();
       if (!mounted) {
         await c.dispose();

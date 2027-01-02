@@ -12,6 +12,7 @@ import 'package:video_player/video_player.dart';
 
 import '../theme.dart';
 import 'actions.dart';
+import 'player.dart';
 import '../femme.dart';
 
 /// Opens [bytes] (named [name]) full screen; a video when [video]. Dark whatever the theme.
@@ -420,11 +421,6 @@ bool get lightboxMuted => _muted;
 @visibleForTesting
 set lightboxMuted(bool v) => _muted = v;
 
-/// Makes the player for a video's temp file; tests hand a fake.
-@visibleForTesting
-VideoPlayerController Function(File file) lightboxPlayer =
-    VideoPlayerController.file;
-
 /// Plays the bytes from a temp file (video_player cannot play from memory); the file goes
 /// with the view.
 class _VideoView extends StatefulWidget {
@@ -459,14 +455,13 @@ class _VideoViewState extends State<_VideoView> {
         '${Directory.systemTemp.path}/femme-lightbox-'
         '${DateTime.now().microsecondsSinceEpoch}$ext',
       );
-      await f.writeAsBytes(widget.bytes, flush: true);
+      final c = await playerOn(f, widget.bytes);
       _file = f;
+      _c = c;
       if (_disposed) {
         _cleanup();
         return;
       }
-      final c = lightboxPlayer(f);
-      _c = c;
       await c.initialize();
       if (_disposed) return;
       c.addListener(_tick);

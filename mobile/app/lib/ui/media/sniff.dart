@@ -42,6 +42,21 @@ String? pictureFormat(Uint8List b) {
   return null;
 }
 
+/// Whether [b] begins like a film or a sound the players know. A playlist does not: it is a text,
+/// whatever its name says.
+bool isPlayable(Uint8List b) {
+  // mp4, m4v, m4a, mov: the name of the first box
+  const boxes = ['ftyp', 'moov', 'mdat', 'wide', 'free', 'skip'];
+  return boxes.any((t) => _at(b, 4, t)) ||
+      _starts(b, const [0x1A, 0x45, 0xDF, 0xA3]) || // webm, mkv
+      _at(b, 0, 'RIFF') && (_at(b, 8, 'AVI ') || _at(b, 8, 'WAVE')) ||
+      _at(b, 0, 'ID3') ||
+      _at(b, 0, 'OggS') ||
+      _at(b, 0, 'fLaC') ||
+      // mp3 and aac without a tag; FF FE is how a text in UTF-16 begins
+      b.length > 1 && b[0] == 0xFF && b[1] & 0xE0 == 0xE0 && b[1] != 0xFE;
+}
+
 /// `BM`, four reserved zero bytes, then a DIB header of a size the format defines.
 bool _isBmp(Uint8List b) =>
     b.length >= 26 &&
