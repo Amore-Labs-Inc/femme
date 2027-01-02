@@ -85,6 +85,10 @@ final hostile = <String>[
   '![chart](data:image/svg+xml;base64,${base64Encode(utf8.encode(_svg))})',
   '![chart](data:image/png;base64,!!)',
   '![chart](resource:https://evil.example/s.png)',
+  '[a picture ![chart](https://evil.example/v.png) in words](https://other.example)',
+  '[![build](https://evil.example/w.png)][to]\n\n[to]: https://other.example/ci',
+  '![a][b]\n\n[b]: https://evil.example/x.png',
+  '1. one\n   - ![chart](https://evil.example/y.png)',
   '<img src="https://evil.example/t.png">',
   'https://evil.example/u.png',
 ];
@@ -183,13 +187,14 @@ void main() {
     });
   }
 
-  testWidgets('nor while it is being written', (t) async {
-    const s = 'so ![chart](https://evil.example/a.png?k=v) it is';
-    for (var n = 1; n <= s.length; n++) {
-      await text(t, s.substring(0, n), streaming: true);
-    }
-    expect(asked, isEmpty);
-  });
+  for (final (i, s) in hostile.indexed) {
+    testWidgets('nor is picture $i while it is being written', (t) async {
+      for (var n = 1; n <= s.length; n++) {
+        await text(t, s.substring(0, n), streaming: true);
+      }
+      expect(asked, isEmpty);
+    });
+  }
 
   testWidgets('a chat: every kind of row, folded and open', (t) async {
     tall(t, 30000);
@@ -253,7 +258,7 @@ void main() {
     expect(asked, isEmpty);
   });
 
-  testWidgets('a pull request', (t) async {
+  testWidgets('a pull request: a text any stranger can write', (t) async {
     tall(t);
     await t.pumpWidget(
       Femme(
@@ -334,6 +339,24 @@ void main() {
       await t.pumpAndSettle();
       await tapOn(t, 'Open in the browser');
       expect(opened, ['https://evil.example/a.png?secret=1']);
+    });
+
+    testWidgets('held: a very long address leaves the buttons', (t) async {
+      final long = 'https://evil.example/a.png?k=${'secret' * 500}';
+      await text(t, '![chart]($long)');
+      t.view.physicalSize = const Size(390, 844);
+      await t.pumpAndSettle();
+      await t.longPress(find.text('chart · evil.example'));
+      await t.pumpAndSettle();
+      expect(find.text(long), findsOneWidget);
+      await tapOn(t, 'Cancel');
+      expect(find.text(long), findsNothing);
+      await t.longPress(find.text('chart · evil.example'));
+      await t.pumpAndSettle();
+      await t.ensureVisible(find.text('Copy the address'));
+      await t.pumpAndSettle();
+      await tapOn(t, 'Copy the address');
+      expect(copied, [long]);
     });
 
     testWidgets('a picture that is a link goes where it says', (t) async {
