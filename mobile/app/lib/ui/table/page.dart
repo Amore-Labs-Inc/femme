@@ -13,6 +13,7 @@ import 'package:flutter/services.dart';
 
 import '../chat/look.dart';
 import '../chat/web_picture.dart';
+import '../copied.dart';
 import '../theme.dart';
 import 'data.dart';
 import 'in_chat.dart';
@@ -162,6 +163,7 @@ class TableSheet extends StatefulWidget {
 class TableSheetState extends State<TableSheet> with TickerProviderStateMixin {
   final _links = <GestureRecognizer>[];
   final _focus = FocusNode();
+  final _copied = CopiedText();
   late List<TextSpan> _head;
   late List<List<TextSpan>> _rows;
   late List<CellWidth> _need;
@@ -203,6 +205,7 @@ class TableSheetState extends State<TableSheet> with TickerProviderStateMixin {
   void dispose() {
     _letGo();
     _focus.dispose();
+    _copied.dispose();
     _fling.dispose();
     super.dispose();
   }
@@ -492,53 +495,56 @@ class TableSheetState extends State<TableSheet> with TickerProviderStateMixin {
               anchors: s.contextMenuAnchors,
               buttonItems: s.contextMenuButtonItems,
             ),
-        child: RawGestureDetector(
-          behavior: HitTestBehavior.opaque,
-          gestures: {
-            _Fingers: GestureRecognizerFactoryWithHandlers<_Fingers>(
-              _Fingers.new,
-              (g) => g
-                ..onStart = _start
-                ..onUpdate = _update
-                ..onEnd = _end,
-            ),
-          },
-          child: ClipRect(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                OverflowBox(
-                  alignment: Alignment.topLeft,
-                  minWidth: 0,
-                  minHeight: 0,
-                  maxWidth: double.infinity,
-                  maxHeight: double.infinity,
-                  child: Transform(
-                    transform: Matrix4.identity()
-                      ..translateByDouble(at.dx, at.dy, 0, 1)
-                      ..scaleByDouble(scale, scale, 1, 1),
-                    child: sheet,
+        child: SelectionContainer(
+          delegate: _copied,
+          child: RawGestureDetector(
+            behavior: HitTestBehavior.opaque,
+            gestures: {
+              _Fingers: GestureRecognizerFactoryWithHandlers<_Fingers>(
+                _Fingers.new,
+                (g) => g
+                  ..onStart = _start
+                  ..onUpdate = _update
+                  ..onEnd = _end,
+              ),
+            },
+            child: ClipRect(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  OverflowBox(
+                    alignment: Alignment.topLeft,
+                    minWidth: 0,
+                    minHeight: 0,
+                    maxWidth: double.infinity,
+                    maxHeight: double.infinity,
+                    child: Transform(
+                      transform: Matrix4.identity()
+                        ..translateByDouble(at.dx, at.dy, 0, 1)
+                        ..scaleByDouble(scale, scale, 1, 1),
+                      child: sheet,
+                    ),
                   ),
-                ),
-                // there is more to the right
-                if (beyond > 0)
-                  Positioned(
-                    key: const ValueKey('table-more-right'),
-                    top: 0,
-                    bottom: 0,
-                    right: 0,
-                    width: math.min(beyond, 28),
-                    child: IgnorePointer(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            colors: [paper.withValues(alpha: 0), paper],
+                  // there is more to the right
+                  if (beyond > 0)
+                    Positioned(
+                      key: const ValueKey('table-more-right'),
+                      top: 0,
+                      bottom: 0,
+                      right: 0,
+                      width: math.min(beyond, 28),
+                      child: IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              colors: [paper.withValues(alpha: 0), paper],
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
         ),

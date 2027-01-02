@@ -447,6 +447,11 @@ void main() {
         '![\u05D0\u05D1](https://1bank.example/a.png)',
         '1bank.example',
       ),
+      (
+        'by letters of its own, before a digit that stands alone',
+        '![\u05D0\u05D1](https://1.evil.example/a.png)',
+        '1.evil.example',
+      ),
     ]) {
       testWidgets('its host is never drawn backwards: a sign $where', (
         t,
@@ -474,6 +479,40 @@ void main() {
       });
     }
 
+    for (final isPage in [false, true]) {
+      testWidgets('copied ${isPage ? 'from a table' : 'from a document'}, '
+          'without the two signs', (t) async {
+        tall(t, 900);
+        const pic = '![chart](https://evil.example/a.png)';
+        if (isPage) {
+          await text(t, '| a | b |\n|---|---|\n| $pic | x |\n| y | z |');
+          await t.tap(find.text('x'));
+          await t.pumpAndSettle();
+        } else {
+          await t.pumpWidget(
+            const CupertinoApp(home: MarkdownView(text: 'One.\n\n$pic')),
+          );
+          await t.longPress(find.text('One.'));
+          await t.pumpAndSettle();
+        }
+        final region = t.state<SelectableRegionState>(
+          find.byType(SelectableRegion),
+        )..selectAll(SelectionChangedCause.toolbar);
+        await t.pumpAndSettle();
+        region.contextMenuButtonItems
+            .firstWhere((b) => b.type == ContextMenuButtonType.copy)
+            .onPressed!();
+        await t.pumpAndSettle();
+        final lines = copied.single.trim().split('\n')..sort();
+        expect(
+          lines,
+          isPage
+              ? ['a b', 'chart · evil.example x', 'y z']
+              : ['One.', 'chart · evil.example'],
+        );
+      });
+    }
+
     testWidgets('a picture in the text itself is drawn', (t) async {
       const dot =
           'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwAD'
@@ -491,6 +530,21 @@ void main() {
     }
     for (final s in ['a.png', '/a.png', 'https:', 'http:///x', 'data:,x', '']) {
       expect(webAddress(s), isNull, reason: s);
+    }
+  });
+
+  test('the host that is shown has no letter that looks like another', () {
+    for (final (src, host) in const [
+      ('https://good.com@evil.example/a', 'evil.example'),
+      ('https://\u0435xample.com/a', 'xn--xample-2of.com'),
+      ('https://a\u202Eb.example/a', null),
+      ('https://\uFF45vil.example/a', null),
+    ]) {
+      final to = webAddress(src);
+      expect(to!.host, matches(RegExp(r'^[a-z0-9.-]+$')), reason: src);
+      if (host != null) expect(to.host, host, reason: src);
+      // what opens is that same address
+      expect(Uri.parse('$to').host, to.host);
     }
   });
 

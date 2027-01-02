@@ -4,6 +4,7 @@ import 'package:markdown/markdown.dart' as md;
 
 import '../../state/file_link.dart';
 import '../chat/markdown.dart';
+import '../copied.dart';
 import '../table/data.dart';
 
 /// The headings of a document in order, as they are drawn: without their marks.
@@ -39,7 +40,7 @@ class MarkdownView extends StatefulWidget {
 }
 
 class MarkdownViewState extends State<MarkdownView> {
-  final _copied = _ByLine();
+  final _copied = CopiedText();
   final _scroll = ScrollController();
   final _doc = GlobalKey();
   late final List<String> _headings = headingsOf(widget.text);
@@ -165,27 +166,4 @@ class MarkdownViewState extends State<MarkdownView> {
       ),
     ),
   );
-}
-
-/// Copies each paragraph to a line of its own: left to itself Flutter runs the texts of a page
-/// together without a space.
-class _ByLine extends StaticSelectionContainerDelegate {
-  @override
-  SelectedContent? getSelectedContent() {
-    final text = StringBuffer();
-    double? bottom;
-    for (final s in selectables) {
-      final part = s.getSelectedContent()?.plainText ?? '';
-      if (part.isEmpty || s.boundingBoxes.isEmpty) continue;
-      final box = MatrixUtils.transformRect(
-        s.getTransformTo(null),
-        s.boundingBoxes.reduce((a, b) => a.expandToInclude(b)),
-      );
-      // a bullet and its words stand on one line
-      if (bottom != null) text.write(box.top < bottom - 1 ? ' ' : '\n');
-      text.write(part);
-      bottom = box.bottom;
-    }
-    return text.isEmpty ? null : SelectedContent(plainText: '$text');
-  }
 }
