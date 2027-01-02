@@ -6,25 +6,48 @@ import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../state/chat.dart';
+import '../../state/files.dart';
+import '../../state/file_link.dart';
+import '../files/reader.dart';
 import '../media/actions.dart';
 import '../media/lightbox.dart';
 import '../media/poster.dart';
 import '../theme.dart';
 import 'attached.dart';
 import 'look.dart';
+import 'markdown.dart';
 import '../femme.dart';
 import '../desk.dart';
 
 /// Gives rows the [ChatController]; they rebuild when it changes.
 class ChatScope extends InheritedNotifier<ChatController> {
-  const ChatScope({
+  ChatScope({
     super.key,
     required ChatController controller,
-    required super.child,
-  }) : super(notifier: controller);
+    required Widget child,
+  }) : super(
+         notifier: controller,
+         child: FileLinks(
+           open: (context, link) => _openFile(context, controller, link),
+           child: child,
+         ),
+       );
 
   static ChatController of(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<ChatScope>()!.notifier!;
+}
+
+/// Opens the file a link in the chat points at. Read anew each time: it may have changed.
+void _openFile(BuildContext context, ChatController c, FileLink link) {
+  if (link.path.isEmpty) return; // a place in a document, and this is none
+  final cwd = Femme.of(context).store.sessions[c.sid]?.cwd ?? '';
+  openFile(
+    context,
+    tree: FilesTree(requester: c.link, sid: c.sid),
+    cwd: cwd,
+    from: cwd,
+    link: link,
+  );
 }
 
 /// Opens a file from the box in the lightbox (fetched with `FsRead` if not cached).

@@ -6,6 +6,7 @@ import 'package:femme_mobile/ui/files/highlight.dart';
 import 'package:femme_mobile/ui/files/media.dart';
 import 'package:femme_mobile/ui/files/pdf.dart';
 import 'package:femme_mobile/ui/files/text_view.dart';
+import 'package:femme_mobile/ui/files/document.dart';
 import 'package:femme_mobile/ui/files/viewer.dart';
 import 'package:femme_mobile/ui/theme.dart';
 import 'package:femme_mobile/net/rpc.dart';

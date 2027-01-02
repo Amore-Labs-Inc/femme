@@ -341,7 +341,7 @@ class _NotePageState extends State<NotePage> {
                     controller: c,
                     focus: _focus,
                     autofocus: widget.isNew,
-                    onLink: (url) => openLink(url),
+                    onLink: (url) => openLink(context, url),
                   ),
                 ),
               ),

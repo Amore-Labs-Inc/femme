@@ -91,7 +91,7 @@ class ToolRow extends StatelessWidget {
           onTap: () => c.toggle(entry.key),
           onLongPress: line.linkUrl == null
               ? null
-              : () => openLink(line.linkUrl),
+              : () => openLink(context, line.linkUrl),
           child: Container(
             constraints: const BoxConstraints(minHeight: 40),
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -202,7 +202,7 @@ class _Opened extends StatelessWidget {
             CupertinoButton(
               padding: EdgeInsets.zero,
               alignment: Alignment.centerLeft,
-              onPressed: () => openLink(line.linkUrl),
+              onPressed: () => openLink(context, line.linkUrl),
               child: Text(
                 'open ${line.linkUrl} ↗',
                 style: mono(context, size: 12, color: linkText(context)),

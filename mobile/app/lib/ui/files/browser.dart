@@ -88,8 +88,12 @@ class _FilesBrowserState extends State<FilesBrowser> {
     markUsed(context, 'files: view file');
     Navigator.of(context).push(
       CupertinoPageRoute<void>(
-        builder: (_) =>
-            FileViewerPage(tree: widget.tree, path: path, len: e.len),
+        builder: (_) => FileViewerPage(
+          tree: widget.tree,
+          path: path,
+          len: e.len,
+          cwd: widget.cwd,
+        ),
       ),
     );
   }
