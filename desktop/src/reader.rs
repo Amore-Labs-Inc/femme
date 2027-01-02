@@ -15,6 +15,8 @@ mod load;
 pub(crate) use load::Word;
 mod page;
 mod place;
+#[cfg(test)]
+mod tests;
 
 pub(crate) use page::{Opens, Reader};
 
