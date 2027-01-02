@@ -41,6 +41,8 @@ pub(super) enum Asks {
     Edits,
     /// A word of the message drawn by the view with this id was clicked.
     Word(EntityId, String),
+    /// A link to a file was, with its address as it was written.
+    File(EntityId, String),
 }
 
 struct Code {
@@ -265,6 +267,17 @@ pub(crate) fn clicked(view: EntityId, word: &str, at_once: bool, cx: &mut App) {
     });
 }
 
+/// A link to the file at `address` was clicked in a text that `view` draws.
+pub(crate) fn followed(view: EntityId, address: &str, cx: &mut App) {
+    ask(Asks::File(view, address.to_owned()), cx);
+}
+
+fn ask(what: Asks, cx: &mut App) {
+    if let Some(dock) = cx.try_global::<Installed>().map(|g| g.0.clone()) {
+        dock.update(cx, |_, cx| cx.emit(what));
+    }
+}
+
 /// It was the first of two clicks: nothing opens.
 pub(crate) fn unclick(cx: &mut App) {
     if let Some(dock) = cx.try_global::<Installed>().map(|g| g.0.clone()) {
@@ -417,7 +430,7 @@ impl FemmeApp {
                 cx.notify();
             }
             Asks::Edits => self.diffs.update(cx, |d, cx| d.open(cx)),
-            Asks::Word(view, word) => {
+            Asks::Word(view, word) | Asks::File(view, word) => {
                 let split = self.splits.iter().find(|s| s.shows(*view));
                 let Some(sid) = split.map(|s| s.sid).or(self.shown.sid) else {
                     return;

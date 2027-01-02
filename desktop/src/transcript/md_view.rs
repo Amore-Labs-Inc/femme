@@ -23,6 +23,11 @@ pub fn doc(doc: &Doc, color: Rgba, sel: &Sel) -> AnyElement {
     stack(&doc.blocks, color, 8., sel, Join::Block).into_any_element()
 }
 
+/// One block of a document by itself, for a page that builds only what is on screen.
+pub fn one(b: &Block, color: Rgba, sel: &Sel) -> AnyElement {
+    block(b, color, sel, Join::Block)
+}
+
 /// `blocks` one below the other; each of their texts is followed by `join` when copied.
 fn stack(blocks: &[Block], color: Rgba, gap: f32, sel: &Sel, join: Join) -> gpui::Div {
     div()
@@ -90,6 +95,12 @@ fn block(b: &Block, color: Rgba, sel: &Sel, join: Join) -> AnyElement {
             .bg(muted())
             .into_any_element(),
         Block::Table { aligns, head, rows } => table(aligns, head, rows, sel, join),
+        Block::Image { src, alt } => sel.picture(src, alt).unwrap_or_else(|| {
+            let words = format!("[image: {alt}]");
+            Selectable::new(sel.slot(), words)
+                .join(join)
+                .into_any_element()
+        }),
     }
 }
 

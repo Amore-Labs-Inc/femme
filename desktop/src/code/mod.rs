@@ -27,4 +27,4 @@ pub(crate) mod words;
 
 pub(crate) use panel::{Panel, ToApp};
 pub(crate) use wire::Wire;
-pub(crate) use words::{link_of_address, link_of_code, wanted};
+pub(crate) use words::{link_of_code, link_of_commit, wanted};

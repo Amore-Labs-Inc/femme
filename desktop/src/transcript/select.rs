@@ -33,8 +33,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    fill, px, App, Bounds, ClickEvent, ClipboardItem, CursorStyle, DispatchPhase, Element,
-    ElementId, EntityId, GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior,
+    fill, px, AnyElement, App, Bounds, ClickEvent, ClipboardItem, CursorStyle, DispatchPhase,
+    Element, ElementId, EntityId, GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior,
     InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, Rgba, SharedString, StyledText, Subscription, UnderlineStyle,
     Window,
@@ -96,7 +96,11 @@ pub struct Sel {
     row: u64,
     key: u64,
     next: Cell<u64>,
+    pictures: Option<Pictures>,
 }
+
+/// Draws a picture of a document, by its address and its words.
+type Pictures = Rc<dyn Fn(&str, &str) -> AnyElement>;
 
 impl Sel {
     /// The slots of row `ix` of the list, which shows the item `key` ([`TAIL`] for the row after
@@ -107,7 +111,19 @@ impl Sel {
             row: ix as u64,
             key: key.min(TAIL),
             next: Cell::new(0),
+            pictures: None,
         }
+    }
+
+    /// The same for a document that has pictures, which `draw` draws.
+    pub fn with_pictures(mut self, draw: impl Fn(&str, &str) -> AnyElement + 'static) -> Self {
+        self.pictures = Some(Rc::new(draw));
+        self
+    }
+
+    /// The picture at `src`, where the document has pictures.
+    pub fn picture(&self, src: &str, alt: &str) -> Option<AnyElement> {
+        self.pictures.as_ref().map(|draw| draw(src, alt))
     }
 
     /// The next text of the row.
@@ -581,13 +597,14 @@ impl Element for Selectable {
             if up == Some(down.link) && event.click_count == 1 && !dragged(down.at, event.position)
             {
                 let link = &links[down.link].1;
-                match crate::code::wanted(link) {
+                if let Some(word) = crate::code::wanted(link) {
                     // a file or a commit: the code beside the chat
-                    Some(word) => {
-                        let at_once = event.modifiers.secondary(cx);
-                        crate::app::code_dock::clicked(view, word, at_once, cx);
-                    }
-                    None => cx.open_url(link),
+                    let at_once = event.modifiers.secondary(cx);
+                    crate::app::code_dock::clicked(view, word, at_once, cx);
+                } else if let Some(address) = crate::reader::address::wanted(link) {
+                    crate::app::code_dock::followed(view, address, cx);
+                } else {
+                    cx.open_url(link);
                 }
                 // The press began a selection, and its end is not told of the release below: without
                 // this the text would be selected wherever the pointer goes next.

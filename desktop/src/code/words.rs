@@ -92,12 +92,10 @@ pub(crate) fn link_of_code(word: &str) -> Option<String> {
     (is_commit(word) || is_file(word)).then(|| format!("{SCHEME}{word}"))
 }
 
-/// The link of a markdown link's address, when it names a file on the box.
-pub(crate) fn link_of_address(address: &str) -> Option<String> {
-    let file = address
-        .get(..7)
-        .is_some_and(|s| s.eq_ignore_ascii_case("file://"));
-    (file || link_of_code(address).is_some()).then(|| format!("{SCHEME}{address}"))
+/// The link of a markdown link's address, when it is a commit. One that names a file is the reader's
+/// (`crate::reader`).
+pub(crate) fn link_of_commit(address: &str) -> Option<String> {
+    is_commit(address).then(|| format!("{SCHEME}{address}"))
 }
 
 /// What a link of the two above looks for; `None` for any other address.
@@ -161,16 +159,11 @@ mod tests {
     }
 
     #[test]
-    fn a_file_address_is_a_link_and_a_web_one_is_not_ours() {
-        assert_eq!(
-            link_of_address("file:///w/a%20b.go")
-                .as_deref()
-                .and_then(wanted),
-            Some("file:///w/a%20b.go")
-        );
-        assert!(link_of_address("docs/plan.md").is_some());
-        assert!(link_of_address("https://example.org/x.html").is_none());
-        assert!(link_of_address("javascript:alert(1)").is_none());
+    fn an_address_that_is_a_commit_is_ours() {
+        let link = link_of_commit("1bbd415");
+        assert_eq!(link.as_deref().and_then(wanted), Some("1bbd415"));
+        assert_eq!(link_of_commit("docs/plan.md"), None, "the reader's");
+        assert_eq!(link_of_commit("https://example.org/x.html"), None);
         assert_eq!(wanted("https://example.org"), None);
     }
 }

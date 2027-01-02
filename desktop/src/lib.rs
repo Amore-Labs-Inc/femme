@@ -31,6 +31,7 @@ pub mod picture;
 pub mod power;
 pub mod projects;
 pub mod prs;
+pub(crate) mod reader;
 pub mod rng;
 pub mod session;
 pub mod sidebar;

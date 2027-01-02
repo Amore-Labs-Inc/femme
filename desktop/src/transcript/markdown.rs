@@ -11,7 +11,8 @@ use pulldown_cmark::{
     Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd, TextMergeStream,
 };
 
-use crate::code::{link_of_address, link_of_code};
+use crate::code::{link_of_code, link_of_commit};
+use crate::reader::address::{link_in_page, link_of};
 
 /// The inline styles in force over a stretch of text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,7 +56,7 @@ pub struct Inline {
     pub spans: Vec<Span>,
     /// Where a click opens what: the bytes of the text that are a link's words (or a bare
     /// address) and the address, in order, not overlapping. The address a link's words are
-    /// followed by, dim, is not among them, and only web and mail addresses are.
+    /// followed by, dim, is not among them, and only web and mail addresses, files and commits are.
     pub links: Vec<(Range<usize>, String)>,
 }
 
@@ -78,6 +79,26 @@ impl Inline {
                 style,
             }),
         }
+    }
+
+    /// Takes the blanks off the end.
+    fn trim_end(&mut self) {
+        let end = self.text.trim_end().len();
+        self.text.truncate(end);
+        self.spans.retain_mut(|s| {
+            s.range.end = s.range.end.min(end);
+            !s.range.is_empty()
+        });
+    }
+
+    /// The words without what was added to them: the address after a link's.
+    pub fn words(&self) -> String {
+        let added = |at: usize| {
+            let span = self.spans.iter().find(|s| s.range.contains(&at));
+            span.is_some_and(|s| s.style.dim)
+        };
+        let kept = self.text.char_indices().filter(|(at, _)| !added(*at));
+        kept.map(|(_, c)| c).collect()
     }
 
     /// Whether there is no text.
@@ -148,6 +169,13 @@ pub enum Block {
         /// The body rows.
         rows: Vec<Vec<Inline>>,
     },
+    /// A picture beside the document ([`parse_page`] only).
+    Image {
+        /// Its address, as written.
+        src: String,
+        /// The words for who cannot see it.
+        alt: String,
+    },
 }
 
 /// A parsed document.
@@ -190,6 +218,10 @@ struct Builder {
     /// The fenced or indented code being read.
     code: Option<(Option<String>, String)>,
     heading: Option<u8>,
+    /// A file shown as a page of its own, not a message of a chat.
+    page: bool,
+    /// The address of the picture being read, and its words so far.
+    image: Option<(String, String)>,
 }
 
 impl Builder {
@@ -206,6 +238,8 @@ impl Builder {
     fn text(&mut self, t: &str) {
         if let Some((_, code)) = &mut self.code {
             code.push_str(t);
+        } else if let Some((_, alt)) = &mut self.image {
+            alt.push_str(t);
         } else {
             let style = self.style();
             self.cur.push(t, style);
@@ -216,7 +250,7 @@ impl Builder {
     /// (CommonMark only has `<address>`), unless it is in code or in the words of a link.
     fn words(&mut self, t: &str) {
         let mut rest = t;
-        if self.code.is_none() && self.link.is_none() {
+        if self.code.is_none() && self.link.is_none() && self.image.is_none() {
             while let Some(found) = find_url(rest) {
                 self.text(&rest[..found.start]);
                 let url = &rest[found.clone()];
@@ -252,6 +286,7 @@ impl Builder {
             Event::Start(tag) => self.start(tag),
             Event::End(end) => self.end(end),
             Event::Text(t) => self.words(&t),
+            Event::Code(t) if self.image.is_some() => self.text(&t),
             Event::Code(t) => {
                 let style = Style {
                     code: true,
@@ -264,6 +299,8 @@ impl Builder {
                     self.cur.links.push((from..self.cur.text.len(), code));
                 }
             }
+            // After a picture nothing is broken: what follows is a paragraph of its own.
+            Event::SoftBreak | Event::HardBreak if self.page && self.cur.is_empty() => {}
             Event::SoftBreak | Event::HardBreak => self.text("\n"),
             Event::Html(t) | Event::InlineHtml(t) => self.text(&t),
             Event::FootnoteReference(t) => self.text(&format!("[^{t}]")),
@@ -346,6 +383,9 @@ impl Builder {
             Tag::Strikethrough => self.strike += 1,
             Tag::Link { dest_url, .. } => {
                 self.link = Some((dest_url.to_string(), self.cur.text.len()));
+            }
+            Tag::Image { dest_url, .. } if self.page => {
+                self.image = Some((dest_url.to_string(), String::new()));
             }
             Tag::Image { .. } => self.text("[image: "),
             _ => {}
@@ -432,23 +472,62 @@ impl Builder {
                     // The words carry the link style already (it was on while they were read).
                     // Show where the link goes unless the words are the address.
                     // A file's address too: the box may not have it, and then this is all there is.
-                    let code = link_of_address(&url).filter(|_| !opens(&url));
-                    if !url.is_empty() && self.cur.text[from..] != url {
+                    let file = match self.page {
+                        true => link_in_page(&url),
+                        false => link_of(&url),
+                    };
+                    let ours = link_of_commit(&url).or(file);
+                    // On a page such a link always opens something, if only the word that it is not
+                    // there: its address would be noise.
+                    let said = self.page && (ours.is_some() || from == to);
+                    if !url.is_empty() && !said && self.cur.text[from..] != url {
                         let style = Style {
                             dim: true,
                             ..self.style()
                         };
                         self.cur.push(&format!(" ({url})"), style);
                     }
-                    if let Some(link) = code.or_else(|| opens(&url).then_some(url)) {
+                    if let Some(link) = ours.or_else(|| opens(&url).then_some(url)) {
                         if from < to {
                             self.cur.links.push((from..to, link));
                         }
                     }
                 }
             }
-            TagEnd::Image => self.text("]"),
+            TagEnd::Image => match self.image.take() {
+                Some((src, alt)) => self.picture(src, alt),
+                None => self.text("]"),
+            },
             _ => {}
+        }
+    }
+
+    /// A picture of a page: a block of its own when it is a file and stands where a block can, else its
+    /// words, which open it in the browser when it is on the web.
+    fn picture(&mut self, src: String, alt: String) {
+        let file = link_of(&src).is_some();
+        // In the words of a link only when it is all there is of them.
+        let free = match &self.link {
+            Some((_, from)) => *from == self.cur.text.len(),
+            None => true,
+        };
+        if file && free && self.heading.is_none() && self.table.is_none() {
+            self.cur.trim_end();
+            self.flush();
+            if let Some((_, from)) = &mut self.link {
+                *from = 0;
+            }
+            return self.block(Block::Image { src, alt });
+        }
+        let from = self.cur.text.len();
+        let link = Some(src).filter(|s| self.link.is_none() && opens(s));
+        let style = Style {
+            link: self.link.is_some() || link.is_some(),
+            ..self.style()
+        };
+        self.cur.push(&format!("[image: {alt}]"), style);
+        if let Some(link) = link {
+            self.cur.links.push((from..self.cur.text.len(), link));
         }
     }
 }
@@ -519,9 +598,22 @@ fn trim_tail(url: &str) -> &str {
     &url[..end]
 }
 
-/// Parses `src` into blocks.
+/// Parses `src`, a message of a chat, into blocks.
 pub fn parse(src: &str) -> Doc {
-    let mut b = Builder::default();
+    parsed(src, false)
+}
+
+/// Parses `src`, a markdown file shown as a page: its pictures are blocks, and a link to one of its
+/// headings is a link.
+pub fn parse_page(src: &str) -> Doc {
+    parsed(src, true)
+}
+
+fn parsed(src: &str, page: bool) -> Doc {
+    let mut b = Builder {
+        page,
+        ..Builder::default()
+    };
     b.containers.push(Vec::new());
     let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
     // The parser splits a run of text at `~`, `_`, `&amp;`, `[`: a bare address is looked for in
@@ -688,9 +780,9 @@ mod tests {
         assert_eq!(
             links_of(&p),
             [
-                // files: the code beside the chat, never the system's own opener
-                ("a", "femme-code:file:///etc/passwd"),
-                ("c", "femme-code:./README.md"),
+                // files: the reader beside the chat, never the system's own opener
+                ("a", "femme-file:file:///etc/passwd"),
+                ("c", "femme-file:./README.md"),
                 ("f", "HTTPS://Up.example"),
                 ("g", "mailto:me@x.example")
             ]
@@ -720,9 +812,76 @@ mod tests {
             links_of(&p),
             [
                 ("a.rs", "https://x.example"),
-                ("b.rs", "femme-code:file:///w/b.rs")
+                ("b.rs", "femme-file:file:///w/b.rs")
             ]
         );
+        let p = only_paragraph("[that one](1bbd415)");
+        assert_eq!(links_of(&p), [("that one", "femme-code:1bbd415")]);
+    }
+
+    #[test]
+    fn a_page_has_pictures_and_places() {
+        let image = |src: &str, alt: &str| Block::Image {
+            src: src.into(),
+            alt: alt.into(),
+        };
+        let doc = parse_page("before\n![a `big` chart](img/a%20b.png)\nafter\n\n- ![](c.svg)");
+        assert_eq!(
+            doc.blocks,
+            [
+                para("before"),
+                image("img/a%20b.png", "a big chart"),
+                para("after"),
+                Block::List {
+                    ordered: false,
+                    start: 1,
+                    items: vec![ListItem {
+                        task: None,
+                        blocks: vec![image("c.svg", "")]
+                    }]
+                }
+            ]
+        );
+        // a picture that is a link is the picture
+        let doc = parse_page("**see** [![small](a.png)](big.png) here");
+        let [Block::Paragraph(see), pic, Block::Paragraph(here)] = doc.blocks.as_slice() else {
+            panic!("{doc:?}")
+        };
+        assert_eq!((see.text.as_str(), here.text.as_str()), ("see", " here"));
+        assert_eq!(*pic, image("a.png", "small"));
+        assert!(here.links.is_empty());
+
+        // one on the web is not fetched: it is a link
+        let doc = parse_page("![build](https://x.example/b.svg) [top](#top) [b](b.md)");
+        let [Block::Paragraph(p)] = doc.blocks.as_slice() else {
+            panic!("{doc:?}")
+        };
+        assert_eq!(p.text, "[image: build] top b");
+        assert_eq!(
+            links_of(p),
+            [
+                ("[image: build]", "https://x.example/b.svg"),
+                ("top", "femme-file:#top"),
+                ("b", "femme-file:b.md")
+            ]
+        );
+        // where no block can stand, its words do
+        let doc = parse_page("# A ![logo](l.png)\n\n|a|\n|-|\n|![x](x.png)|");
+        let [Block::Heading { text, .. }, Block::Table { rows, .. }] = doc.blocks.as_slice() else {
+            panic!("{doc:?}")
+        };
+        assert_eq!(text.text, "A [image: logo]");
+        assert_eq!(rows[0][0].text, "[image: x]");
+
+        // in a chat nothing of this
+        assert_eq!(only_paragraph("![a](b.png)").text, "[image: a]");
+        assert!(only_paragraph("[top](#top)").links.is_empty());
+    }
+
+    #[test]
+    fn the_words_of_a_heading_are_without_an_address() {
+        let p = only_paragraph("All [the docs](https://example.com/a) here");
+        assert_eq!(p.words(), "All the docs here");
     }
 
     #[test]
@@ -1086,6 +1245,7 @@ mod tests {
                 Block::Quote(_) => "q",
                 Block::Rule => "r",
                 Block::Table { .. } => "t",
+                Block::Image { .. } => "i",
             })
             .collect();
         assert_eq!(kinds, ["h", "p", "l", "c", "q", "p"]);
