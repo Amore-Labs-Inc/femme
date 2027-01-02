@@ -150,7 +150,8 @@ class MarkdownViewState extends State<MarkdownView> {
         child: NotificationListener<SizeChangedLayoutNotification>(
           onNotification: _grown,
           child: SizeChangedLayoutNotifier(
-            child: KeyedSubtree(key: _doc, child: Md(widget.text)),
+            // scrolling moves what is drawn; without this it drew a long document anew each frame
+            child: RepaintBoundary(key: _doc, child: Md(widget.text)),
           ),
         ),
       ),
