@@ -78,10 +78,10 @@ void main() {
     Uint8List hex(String s) =>
         _b([for (final b in s.split(' ')) int.parse(b, radix: 16)]);
     final films = {
-      'a .mov of an iPhone':
+      'a .mov of kind qt, as an iPhone records':
           '00 00 00 14 66 74 79 70 71 74 20 20 00 00 00 00 71 74 20 20 '
           '00 00 00 08 77 69 64 65',
-      'an .mp4 of an iPhone':
+      'an .mp4 of kind mp42':
           '00 00 00 1c 66 74 79 70 6d 70 34 32 00 00 00 01 69 73 6f 6d '
           '6d 70 34 31 6d 70 34 32',
       'an .mp4 of ffmpeg':
