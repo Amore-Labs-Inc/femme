@@ -267,7 +267,7 @@ Keep it current: when your module's public API changes, edit your section in the
   The chats come first: both halves keep 480 px, so in a centre narrower than 966 px (a smaller
   window, a wider sidebar), or with six chats on screen, the picture steps aside and comes back by
   itself when there is room. It also leaves the screen with its chat and returns with it. A hidden picture
-  holds no texture but stays decoded, so it comes back with nothing to read or copy. While it is away, or when there is no room to begin with, the button opens the lightbox. Videos and documents
+  holds no texture but stays decoded, so it comes back with nothing to read or copy. While it is away, or when there is no room to begin with, the button opens the lightbox. Videos
   do not open beside. The co-leads' view draws no pictures, so it has none.
   The picture zooms and pans (`zoom.rs` holds the maths, `app/dock.rs` the tile). The wheel and a
   trackpad pinch zoom about the pointer; `−`, the percentage, `+` and `fit` sit in the title bar, and
@@ -324,7 +324,8 @@ Keep it current: when your module's public API changes, edit your section in the
   calls folded, questions as answerable rows. A link in the markdown, and a bare `http://` or
   `https://` address in its text, opens in the system's browser on a click (the pointer turns to a
   hand over it): the words of a link are the target, not the dim address after them, and only web
-  and mail addresses open (a `file:`, `javascript:` or app-scheme link is shown, not followed).
+  and mail addresses go there. A link to a file opens beside the chat ("A file beside the chat"); a
+  `javascript:` or app-scheme link is shown, not followed.
   An `Artifact` call (Claude Code's page on claude.ai; FEMME's Claude chats run with
   `CLAUDE_CODE_ARTIFACT=1`) is one line, `artifact · <title> ↗`, whose title opens the page; a
   publish that changed an existing page adds `updated · v<N>`. Its folded body is the plain call.
@@ -728,14 +729,36 @@ Keep it current: when your module's public API changes, edit your section in the
   over 8192 px a side or 50 megapixels is scaled down and the title says so (`shown at … of …`); one
   that would take more than 512 MB to read is not read and says that it is too large. Never draw a picture of the user's with
   `img(Arc<Image>)`: gpui keeps it, decoded and as a texture, until the app closes.
+- **A file beside the chat** (`src/reader/`, the tile of `app/dock.rs`): a click on a link to a file in a
+  message opens it in the same tile as a picture, with the same width, `×`, Esc and rules for room;
+  without room it opens over the window (the lightbox). Any way to write a file counts: `file:///…`, an
+  absolute path, `~/…`, a path relative to the chat's folder, with `%20` and the like, and a place at its
+  end: `#heading` (the name GitHub gives it), `#L24`, `:24`, `:24:7`, `:24-31`. A relative one that is not
+  there is looked for in the chat's repositories. The file is read from the machine the chat runs on, and
+  only what the files panel may read: home and the chat's uploads.
+  A markdown file (`.md`, `.markdown`) is rendered, in a repository too, where a `code` button in the bar
+  shows it in the code panel; so is the name of one in code (`` `docs/plan.md` ``). A picture, a PDF, a
+  `.txt` or `.log` opens in its viewer, a video over the window. Source and other files open the code panel
+  when a repository of the chat has them, as before, and the viewer when none has.
+  In the page, text is selected and copied with the mouse, and a click on text does nothing. Its links open
+  other files in the same tile, with `back` (`alt-left`) to the one before at the place it was left;
+  `#heading` goes there; web links open in the browser. Pictures it names by a file are shown, and a click
+  opens one by itself, with `back`; a picture on the web is not fetched, only linked. Arrow keys, page up
+  and down, space, home and end scroll while the tile has the keyboard; the first Esc drops a selection.
+  A page on screen asks every 3 s whether its file was written (`GET /api/code/stamp`), and reads it again
+  then, at the paragraph that was being read. A file that was deleted stays on the page, with `no longer
+  there` in the bar. What cannot be shown is said in a sentence: not there (the page fills by itself once
+  the file is), a folder, outside the home folder, not permitted, too big, or no connection with `try
+  again`. Markdown over 300 KB shows as text.
 - **The lightbox**: a click on a picture or video, in the transcript or the files panel, opens it
   over the whole window like the board. A video has play/pause, the time, a track to click or drag,
   and the sound; space, left/right (5 s) and `m` work too. `↓` in its title saves the file under
   its name in this machine's Downloads folder and says where. Esc, `‹` or the backdrop close it. A picture of a chat has an `open beside`
   button in its bar when it would fit beside the chat: it closes the lightbox and shows the picture there.
-  A markdown file (`.md`, `.markdown`) clicked in the files panel opens the same way, rendered as a
-  document (headings, lists, code blocks, tables; links open in the browser) and scrolling, instead
-  of the panel's plain-text page.
+  A markdown file (`.md`, `.markdown`) clicked in the files panel opens the same way, as the page of "A
+  file beside the chat": rendered (headings, lists, code blocks, tables, pictures) and scrolling, instead
+  of the panel's plain-text page. There `‹` goes back to the page before while there is one, and a `×`
+  closes it at once. A file has the `open beside` button too.
 - **Subagents** (`Agent` tool calls): the transcript shows one thread at a time. While the turn
   has subagents, a 24 px strip sits at the foot of the transcript box, above the composer:
   `‹ main` first, then one chip per subagent (`● description 1m 12s`, grey `done` when its call has

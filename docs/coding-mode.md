@@ -108,7 +108,8 @@ are not sent yet are kept longer (below). A picture opened over it steps in fron
   the sidebar is as it was before. Both widths can be dragged. In a window too narrow for the code
   beside the chat it opens in coding mode, or says that there is no room.
 - **From a message**: a commit's hash or a file's name in code (`` `1bbd415` ``, `` `src/a.rs:12` ``) and
-  a `file://` link open it there, at the line. Such a word is underlined, and a link, only when the box
+  a link to a source file open it there, at the line. A markdown file, a picture, a PDF or a plain text opens as
+  a page instead (docs/desktop-ui.md, "A file beside the chat"), whose `code` button leads here. Such a word is underlined, and a link, only when the box
   finds it in the chat's repositories or its workers' (`names`, once for the words of a screenful; one
   that was not there is asked again when it is drawn after 90 s, then later each time, up to 15 min). A click opens it after 0.4 s, when no
   second one came: a double click selects the word. `ctrl` and a click opens it at once.
