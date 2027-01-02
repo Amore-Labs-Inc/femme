@@ -124,7 +124,7 @@ fn local(address: &str) -> Option<Option<&str>> {
 }
 
 /// Whether an address starts with a scheme (`https:`, `javascript:`). A dot or a slash before the
-/// colon, or a line's number after it (`Makefile:12`), makes it a path.
+/// colon, or a line's number after it (`Makefile:12`, but not `tel:112`), makes it a path.
 fn has_scheme(address: &str) -> bool {
     let Some((head, tail)) = address.split_once(':') else {
         return false;
@@ -133,8 +133,9 @@ fn has_scheme(address: &str) -> bool {
         && head
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-');
+    let calls = ["tel", "sms"].iter().any(|s| head.eq_ignore_ascii_case(s));
     let tail = tail.split('#').next().unwrap_or_default();
-    word && !is_line(tail)
+    word && (calls || !is_line(tail))
 }
 
 /// `12`, `12:5` or `12-20`.
@@ -289,6 +290,8 @@ mod tests {
             "https://example.org/a.md",
             "HTTP://example.org/a.md",
             "mailto:me@example.org",
+            "tel:112",
+            "SMS:12345",
             "javascript:alert(1)",
             "data:text/plain,a",
             "vscode://file/w/a.md:3",
