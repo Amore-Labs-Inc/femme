@@ -7,10 +7,12 @@
 //! |---|---|
 //! | `address.rs` | which file a link names, and the place in it |
 //! | `load.rs` | the file read from the chat's machine, and what is said when it cannot be |
+//! | `laid.rs` | where the blocks of a document are, without drawing them all |
 //! | `place.rs` | the headings and lines of a document, and where it stays when it changes |
 //! | `page.rs` | the page: its history, its pictures, its drawing |
 
 pub(crate) mod address;
+mod laid;
 mod load;
 pub(crate) use load::Word;
 mod page;
@@ -92,18 +94,15 @@ pub(crate) fn open(sid: Sid, Wanted { address, word }: Wanted, cx: &mut App) {
     }
 }
 
-/// Opens the file at `path` of the chat `sid` over the window: a chip's, as a thumbnail's picture.
-pub(crate) fn open_over(sid: Sid, path: &str, cx: &mut App) {
-    let address = Address {
-        path: path.to_owned(),
-        place: address::Place::Top,
-    };
-    let reader = Reader::open(sid, address, None, cx);
-    let origin = Origin {
-        sid,
-        path: path.to_owned(),
-    };
-    Lightbox::page(Some(origin), reader, cx);
+/// The file at `path` of a chat: a chip's.
+pub(crate) fn at(path: &str) -> Wanted {
+    Wanted {
+        address: Address {
+            path: path.to_owned(),
+            place: address::Place::Top,
+        },
+        word: None,
+    }
 }
 
 /// The page that the view `view` is, if it is one: a link in it is followed there.

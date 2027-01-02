@@ -13,9 +13,8 @@ use crate::transcript::attach::image_format;
 use crate::transcript::markdown::{parse_page, Doc};
 use crate::video::Clip;
 
-/// The longest markdown that is rendered: all of a page is laid out when it opens, which takes about a
-/// millisecond a kilobyte. A longer one shows as text, which is never built whole.
-const PAGE_MAX: usize = 300 << 10;
+/// The longest markdown that is rendered. A longer one shows as text.
+const PAGE_MAX: usize = 2 << 20;
 
 /// A file named by a word of a message rather than by where it is.
 #[derive(Clone, Debug, PartialEq, Eq)]

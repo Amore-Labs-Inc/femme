@@ -305,7 +305,7 @@ fn a_page_follows_its_file_and_keeps_its_place(cx: &mut TestAppContext) {
     s.wait();
     assert_eq!(s.says(), "doc 82", "what was read stays");
     let word = s.page.read_with(&*s.cx, |p, _| p.word());
-    assert_eq!(word, Some("no longer there"));
+    assert_eq!(word.as_deref(), Some("no longer there"));
     s.write("/w/report.md", "# Short");
     s.wait();
     assert_eq!(s.says(), "doc 1");
@@ -395,78 +395,158 @@ fn a_file_that_was_read_already_is_not_read_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn only_what_is_near_the_view_is_built_until_text_is_selected(cx: &mut TestAppContext) {
+fn only_what_is_near_the_view_is_built(cx: &mut TestAppContext) {
     use gpui::{point, Modifiers, MouseButton};
     let mut s = stage(cx, &[("/w/a.md", &long(300))], "a.md#part-150", None);
     let builds = |s: &Stage| s.page.read_with(&*s.cx, |p, _| p.builds());
+    let offset = |s: &Stage| s.page.read_with(&*s.cx, |p, _| p.offset());
     assert!(builds(&s) < 80, "{} of 600", builds(&s));
-    let (top, end) = (s.top(), |s: &mut Stage| {
-        s.update(|p, cx| p.scroll_by_key("end", cx));
-        s.page.read_with(&*s.cx, |p, _| p.offset())
-    });
-    assert!(top.contains("150"), "{top}");
-    // It is as long as it is when all of it is built.
-    let culled = end(&mut s);
+    assert!(s.top().contains("150"), "{}", s.top());
+
+    // The end is the end, whatever was thought of the blocks on the way.
+    s.update(|p, cx| p.scroll_by_key("end", cx));
+    let end = offset(&s);
     assert!(s.top().contains("29"), "{}", s.top());
+    s.update(|p, cx| p.scroll_by_key("down", cx));
+    assert_eq!(offset(&s), end);
+
+    // What was in view since the mouse was pressed stays built while it is selected.
+    s.update(|p, cx| p.follow("#part-150", cx));
     let at = point(px(40.), px(200.));
-    s.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
-    s.cx.simulate_mouse_move(
-        point(px(90.), px(300.)),
-        MouseButton::Left,
-        Modifiers::default(),
-    );
+    let (left, none) = (MouseButton::Left, Modifiers::default());
+    s.cx.simulate_mouse_down(at, left, none);
+    s.cx.simulate_mouse_move(point(px(90.), px(300.)), left, none);
     s.settle();
-    assert_eq!(builds(&s), 600);
-    assert_eq!(end(&mut s), culled);
-    s.cx.simulate_mouse_up(
-        point(px(90.), px(300.)),
-        MouseButton::Left,
-        Modifiers::default(),
-    );
-    s.settle();
-    // A click elsewhere: nothing is selected any more.
-    s.cx.simulate_click(at, Modifiers::default());
+    let before = builds(&s);
+    for _ in 0..12 {
+        s.update(|p, cx| p.scroll_by_key("pagedown", cx));
+    }
+    assert!(builds(&s) > before + 60, "{} and {before}", builds(&s));
+    s.cx.simulate_mouse_up(point(px(90.), px(300.)), left, none);
+    s.cx.simulate_click(at, none);
     s.settle();
     assert!(builds(&s) < 80, "{}", builds(&s));
 
-    // Another width: the place is kept, and the page is measured anew.
+    // Another width: the place is kept.
     s.update(|p, cx| p.follow("#part-150", cx));
     let top = s.top();
     s.cx.simulate_resize(size(px(330.), px(400.)));
     s.settle();
     assert_eq!(s.top(), top);
-    assert!(builds(&s) < 80);
 }
 
-/// How long a frame of a long document takes. Run with
+#[gpui::test]
+fn what_is_read_stays_while_what_is_above_it_is_put_right(cx: &mut TestAppContext) {
+    // Blocks whose height is guessed wrong: letters are not as wide as thought.
+    let text: String = (0..200)
+        .map(|i| format!("Part {i} {}\n\n", "wide WORDS ".repeat(i % 17 * 5)))
+        .collect();
+    let mut s = stage(cx, &[("/w/a.md", &text)], "a.md:301", None);
+    assert!(s.top().contains("Part 150 "), "{}", s.top());
+    // Upwards, through blocks that were never drawn, line by line: nothing is skipped.
+    let number = |s: &Stage| {
+        let top = s.top();
+        let from = top.find("Part ").unwrap() + 5;
+        let digits: String = top[from..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        digits.parse::<i32>().unwrap()
+    };
+    let mut last = number(&s);
+    for _ in 0..400 {
+        s.update(|p, cx| p.scroll_by_key("up", cx));
+        let now = number(&s);
+        assert!((0..=4).contains(&(last - now)), "{last}, then {now}");
+        last = now;
+    }
+    assert!(last < 100, "{last}");
+}
+
+/// A made-up report of about `kb` KB with `tables` tables in it.
+fn report(kb: usize, tables: usize) -> String {
+    let words =
+        "Some **bold** and *italic* text with `code` and a [link](other.md) in a paragraph \
+                 that runs on for a while, over more than one line of the page it is on. ";
+    let table = format!("| a | b | c | d |\n|---|--:|---|---|\n{}", {
+        "| a cell with words | 12.5 | and `more` of them | yes |\n".repeat(20)
+    });
+    let code = format!(
+        "```rust\n{}```\n\n",
+        "    println!(\"{i}: {value}\");\n".repeat(12)
+    );
+    let part = kb * 1024 / tables;
+    let section = |n: usize| {
+        let mut out = format!("## Part {n}\n\n{table}\n{code}- one\n- two\n- three\n\n");
+        while out.len() < part {
+            out += &words.repeat(2);
+            out += "\n\n";
+        }
+        out
+    };
+    (0..tables).map(section).collect()
+}
+
+/// How long a long report takes: until it stands, a frame while it scrolls, while its edge is dragged and
+/// while text is selected. Run with
 /// `cargo test --profile quick --lib -- --ignored --nocapture draw_time`.
 #[gpui::test]
 #[ignore]
 fn draw_time(cx: &mut TestAppContext) {
-    let unit = "## A heading\n\nSome **bold** and *italic* text with `code` and a \
-                [link](other.md) in a paragraph that runs on for a while, over more than one line of \
-                the page it is on.\n\n- one item\n- two item with `x`\n- three\n\n\
-                ```rust\nfn main() {\n    println!(\"hi\");\n}\n```\n\n\
-                | a | b | c |\n|---|---|---|\n| 1 | 2 | 3 |\n| 4 | 5 | 6 |\n\n";
-    let sizes = [20, 100, 400];
-    let files: Vec<(String, String)> = sizes
+    use gpui::{point, Modifiers, MouseButton};
+    let files: Vec<(String, String)> = [(6, 2), (50, 10), (200, 30)]
         .iter()
-        .map(|n| (format!("/w/{n}.md"), unit.repeat(*n)))
+        .map(|(kb, tables)| (format!("/w/{kb}.md"), report(*kb, *tables)))
         .collect();
-    let all: Vec<(&str, &str)> = files
+    let all: Vec<_> = files
         .iter()
         .map(|(p, t)| (p.as_str(), t.as_str()))
         .collect();
-    let mut s = stage(cx, &all, "20.md", None);
+    let s = stage(cx, &all, "6.md", None);
     for (path, text) in &files {
-        s.update(|p, cx| p.follow(path, cx));
         let from = std::time::Instant::now();
-        for _ in 0..20 {
-            s.page.update(s.cx, |p, cx| p.scroll_by_key("down", cx));
+        let doc = crate::transcript::markdown::parse_page(text);
+        let parse = from.elapsed();
+        drop(doc);
+        let from = std::time::Instant::now();
+        s.page.update(s.cx, |p, cx| p.follow(path, cx));
+        s.cx.run_until_parked();
+        let open = from.elapsed();
+        let mut worst = Duration::ZERO;
+        let from = std::time::Instant::now();
+        for i in 0..60 {
+            let key = if i % 3 == 0 { "pagedown" } else { "down" };
+            let one = std::time::Instant::now();
+            s.page.update(s.cx, |p, cx| p.scroll_by_key(key, cx));
+            s.cx.run_until_parked();
+            worst = worst.max(one.elapsed());
+        }
+        let scroll = from.elapsed() / 60;
+        let from = std::time::Instant::now();
+        for i in 0..10 {
+            s.cx.simulate_resize(size(px(590. - i as f32), px(400.)));
+        }
+        let drag = from.elapsed() / 10;
+        s.cx.simulate_mouse_down(
+            point(px(40.), px(200.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        let from = std::time::Instant::now();
+        for i in 0..10 {
+            let to = point(px(90. + 20. * i as f32), px(300.));
+            s.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
             s.cx.run_until_parked();
         }
-        let (lines, kb) = (text.lines().count(), text.len() / 1024);
-        let each = from.elapsed() / 20;
-        println!("{} {lines} lines, {kb} KB: {each:?} a frame", s.says());
+        let select = from.elapsed() / 10;
+        let end = point(px(99.), px(300.));
+        s.cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        s.cx.simulate_click(point(px(40.), px(200.)), Modifiers::default());
+        println!(
+            "{} KB, {}: parsed {parse:?}, opens {open:?}, scrolls {scroll:?} (worst {worst:?}), \
+             edge dragged {drag:?}, selecting {select:?} a frame",
+            text.len() / 1024,
+            s.says(),
+        );
     }
 }

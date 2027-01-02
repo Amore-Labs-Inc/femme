@@ -5,9 +5,10 @@
 //! While it is on screen it asks every few seconds whether its file was written, and reads it again
 //! then, at the block that was being read. A file that is not there yet is shown once it is.
 //!
-//! A document is laid out whole once, which says where its blocks are; after that only those near the
-//! view are built, so that a long report scrolls, and the chat beside it is typed in, as if it were
-//! short. While text is being selected it is whole again: what is copied may be longer than the view.
+//! Only the blocks of a document near the view are built, so that a long report opens, scrolls and lets
+//! the chat beside it be typed in as if it were short. How tall the others are is guessed (`laid.rs`) and
+//! put right when they come near, without moving what is read. From where text was selected on, all of
+//! it is built: what is copied may be longer than the view.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -20,17 +21,18 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, img, point, px, relative, AnyElement, App, AppContext as _, AsyncApp, Context, Entity,
     EventEmitter, Image, InteractiveElement as _, IntoElement, MouseButton, ObjectFit,
-    ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, WeakEntity,
-    Window,
+    ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, Subscription, Task, WeakEntity, Window,
 };
 
 use gpui_base::TextSelection;
 
 use super::address::{folder_of, name_of, Address, Place};
+use super::laid::{Laid, EDGE, GAP};
 use super::load::{self, Came, Loaded, Stamped, Word};
 use super::{place, Wanted};
 use crate::code::Wire;
+use crate::files::transfer::{downloads_dir, save_new, tilde};
 use crate::picture::{Fit, Shrunk, Small};
 use crate::theme::{ink, muted, panel, paper, BODY_SIZE, FONT_MONO, FONT_UI, META_SIZE};
 use crate::transcript::attach::image_format;
@@ -47,18 +49,16 @@ const EVERY: Duration = Duration::from_secs(3);
 /// How many pages the way back holds.
 const PAST: usize = 30;
 
-/// The space around a document.
-const EDGE: f32 = 16.;
-
 /// The largest box of a picture in a document, and how many of them are read.
 const PICTURE: (f32, f32) = (760., 620.);
 const PICTURES: usize = 60;
 
-/// The space between two blocks of a document.
-const GAP: f32 = 8.;
-
 /// How far over the edges of the view blocks are built.
 const AROUND: f32 = 600.;
+
+/// How many frames a page may take to get to its place: one that never settles must not be drawn for
+/// ever.
+const TRIES: u8 = 8;
 
 /// How far the arrow keys scroll.
 const STEP: f32 = 48.;
@@ -93,7 +93,8 @@ enum State {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Goal {
     /// This far into a block.
-    Block(usize, Pixels),
+    Block(usize, f32),
+    End,
     /// A line of a text, from 1.
     Line(u32),
 }
@@ -110,30 +111,6 @@ struct Pic {
     _load: Option<Task<()>>,
 }
 
-/// Where the blocks of a document are, from its top, on a page this wide.
-struct Laid {
-    width: Pixels,
-    /// The top of each block and its height.
-    blocks: Vec<(Pixels, Pixels)>,
-}
-
-impl Laid {
-    /// The blocks between `from` and `to`, at least one.
-    fn between(&self, from: Pixels, to: Pixels) -> Range<usize> {
-        let last = self.blocks.len().saturating_sub(1);
-        let first = self.blocks.partition_point(|(top, h)| *top + *h < from);
-        let end = self.blocks.partition_point(|(top, _)| *top <= to);
-        let first = first.min(last);
-        first..end.clamp(first + 1, last + 1)
-    }
-
-    /// The bottom of the block `at`.
-    fn bottom(&self, at: usize) -> Pixels {
-        let (top, h) = self.blocks[at];
-        top + h
-    }
-}
-
 /// One file of the history.
 struct Sheet {
     id: u64,
@@ -143,13 +120,17 @@ struct Sheet {
     /// Where the link goes that opened it, until it is read.
     place: Place,
     goal: Option<Goal>,
+    /// The frames it took so far to get there.
+    tries: u8,
     scroll: ScrollHandle,
-    /// Known once it was drawn whole, until something changes its height.
+    /// Where its blocks are, as far as it is known.
     laid: Option<Laid>,
     pictures: HashMap<String, Pic>,
     stamp: Option<String>,
     /// It was there, and is no more.
     gone: bool,
+    /// Where it was saved on this machine, or why it was not.
+    saved: Option<String>,
     load: Option<Task<()>>,
 }
 
@@ -162,11 +143,13 @@ impl Sheet {
             state: State::Loading,
             place: address.place,
             goal: None,
+            tries: 0,
             scroll: ScrollHandle::new(),
             laid: None,
             pictures: HashMap::new(),
             stamp: None,
             gone: false,
+            saved: None,
             load: None,
         }
     }
@@ -185,7 +168,7 @@ impl Sheet {
             (State::Doc { text, doc }, _) => {
                 let at = place::block_at(&place, text, doc);
                 // A little of what is above it shows.
-                at.map(|at| Goal::Block(at, px(-8.)))
+                at.map(|at| Goal::Block(at, -8.))
             }
             (State::File(..), Place::Line(n)) => Some(Goal::Line(*n)),
             _ => None,
@@ -197,88 +180,106 @@ impl Sheet {
     }
 
     /// The block at the top of the view and how far the view is into it; `None` at the very top.
-    fn reading(&self) -> Option<(usize, Pixels)> {
-        let read = -self.scroll.offset().y;
-        let laid = self.laid.as_ref().filter(|l| !l.blocks.is_empty())?;
+    fn reading(&self) -> Option<(usize, f32)> {
+        let read = -f32::from(self.scroll.offset().y);
+        let laid = self.laid.as_ref().filter(|l| !l.is_empty())?;
         let at = laid.between(read, read).start;
-        (read > px(0.)).then(|| (at, read - laid.blocks[at].0))
+        (read > 0.).then(|| (at, read - laid.top(at)))
     }
 
-    /// Something of the page is about to get taller or shorter: what is read stays where it is.
-    fn hold(&mut self) {
-        if self.goal.is_none() {
-            self.goal = self.reading().map(|(at, into)| Goal::Block(at, into));
+    /// The blocks near the view: these are built.
+    fn near(&mut self) -> Range<usize> {
+        let State::Doc { doc, .. } = &self.state else {
+            return 0..0;
+        };
+        // The width is the last frame's, and a usual one before there was any.
+        let page = self.scroll.bounds().size;
+        let width = Some(f32::from(page.width)).filter(|w| *w > 0.);
+        let laid = self
+            .laid
+            .get_or_insert_with(|| Laid::guess(&doc.blocks, width.unwrap_or(700.)));
+        if laid.is_empty() {
+            return 0..0;
         }
-        self.laid = None;
+        let top = -f32::from(self.scroll.offset().y);
+        laid.between(top - AROUND, top + f32::from(page.height) + AROUND)
     }
 
-    /// The blocks to build in this frame; `None` is all of them.
-    fn near(&self) -> Option<Range<usize>> {
-        let laid = self.laid.as_ref().filter(|l| !l.blocks.is_empty())?;
-        let top = -self.scroll.offset().y;
-        let end = top + self.scroll.bounds().size.height;
-        Some(laid.between(top - px(AROUND), end + px(AROUND)))
-    }
-
-    /// The document was drawn with the blocks `built`. Whether it has to be drawn again: whole, when a
-    /// block is no longer as tall as it was, or the page as wide.
-    fn drawn(&mut self, built: Option<Range<usize>>) -> bool {
+    /// The blocks `built` were drawn. Whether the page has to be drawn again, as they are not as tall as
+    /// it was thought, or the page not as wide. What is read stays where it is.
+    fn drawn(&mut self, built: Range<usize>) -> bool {
         let State::Doc { doc, .. } = &self.state else {
             return false;
         };
-        let page = self.scroll.bounds();
-        let Some(built) = built else {
-            let at = |i| {
-                // Bounds are as if nothing was scrolled.
-                let b = self.scroll.bounds_for_item(i)?;
-                Some((b.top() - page.top(), b.size.height))
-            };
-            let blocks: Option<Vec<_>> = (0..doc.blocks.len()).map(at).collect();
-            self.laid = blocks.map(|blocks| Laid {
-                width: page.size.width,
-                blocks,
-            });
+        let reading = self.reading();
+        let width = f32::from(self.scroll.bounds().size.width);
+        let Some(laid) = self.laid.as_mut().filter(|l| !l.is_empty()) else {
             return false;
         };
-        let Some(laid) = &self.laid else { return true };
-        // What stands for the blocks above is the first child.
-        let before = usize::from(built.start > 0);
-        let same = |i: usize| {
-            let b = self.scroll.bounds_for_item(i - built.start + before);
-            b.is_some_and(|b| (b.size.height - laid.blocks[i].1).abs() < px(0.5))
+        let other = if laid.width == width {
+            // What stands for the blocks above is the first child.
+            let before = usize::from(built.start > 0);
+            let child = |i| self.scroll.bounds_for_item(i + before);
+            let tall = (0..built.len()).map_while(child);
+            laid.drawn(built.start, tall.map(|b| f32::from(b.size.height)))
+        } else {
+            *laid = Laid::guess(&doc.blocks, width);
+            true
         };
-        let still = laid.width == page.size.width && built.clone().all(same);
-        if !still {
-            self.hold();
+        if other && self.goal.is_none() {
+            if let Some((at, into)) = reading {
+                let y = px(-(laid.top(at) + into));
+                self.scroll.set_offset(point(px(0.), y));
+            }
         }
-        !still
+        other
     }
 
-    /// The page was laid out: it goes where it was sent.
-    fn arrive(&mut self) -> bool {
-        let y = match self.goal {
-            None => return false,
-            Some(Goal::Block(at, into)) => {
-                let Some(laid) = &self.laid else { return false };
-                match laid.blocks.get(at) {
-                    Some((top, _)) => -(*top + into),
-                    None => self.scroll.offset().y,
-                }
-            }
-            Some(Goal::Line(n)) => {
+    /// The page was laid out: it goes where it was sent. `still`: nothing on it moved in this frame.
+    /// Whether it has to be drawn again.
+    fn arrive(&mut self, still: bool) -> bool {
+        let Some(goal) = self.goal else { return false };
+        let seen = f32::from(self.scroll.bounds().size.height);
+        // Once nothing moves the page is as long as it was laid out, which rounds as we do not.
+        let whole = |laid: &Laid| match still {
+            true => f32::from(self.scroll.max_offset().y),
+            false => laid.whole() - seen,
+        };
+        let (y, end) = match (goal, &self.laid) {
+            (Goal::Line(n), _) => {
+                let end = f32::from(self.scroll.max_offset().y);
                 // The viewer is as tall as its text only once it has read it.
-                if self.scroll.max_offset().y <= px(0.) {
+                if end <= 0. {
                     return false;
                 }
-                px(-(n.saturating_sub(4) as f32) * LINE_HEIGHT)
+                (n.saturating_sub(4) as f32 * LINE_HEIGHT, end)
             }
+            (Goal::Block(at, into), Some(laid)) if !laid.is_empty() => {
+                let y = laid.top(at.min(self.last())) + into;
+                (y, whole(laid))
+            }
+            (Goal::End, Some(laid)) => (f32::MAX, whole(laid)),
+            _ => return false,
         };
-        self.goal = None;
-        let least = -self.scroll.max_offset().y;
-        let y = y.max(least).min(px(0.));
-        let moved = y != self.scroll.offset().y;
-        self.scroll.set_offset(point(px(0.), y));
-        moved
+        let y = y.min(end).max(0.);
+        let moved = (f32::from(self.scroll.offset().y) + y).abs() > 0.5;
+        self.scroll.set_offset(point(px(0.), px(-y)));
+        // The blocks around the place are as tall as they are only once they were drawn there.
+        self.tries += 1;
+        let there = still && !moved || self.tries > TRIES;
+        if there {
+            self.goal = None;
+            self.tries = 0;
+        }
+        !there
+    }
+
+    /// The last block of the document.
+    fn last(&self) -> usize {
+        match &self.state {
+            State::Doc { doc, .. } => doc.blocks.len().saturating_sub(1),
+            _ => 0,
+        }
     }
 }
 
@@ -289,9 +290,12 @@ pub(crate) struct Reader {
     past: Vec<Sheet>,
     opened: u64,
     sf: f32,
-    /// The mouse was pressed on the page: text may be selected on it until nothing is.
-    selecting: bool,
+    /// The blocks that text may be selected in: those that were near the view since the mouse was
+    /// pressed on the page, until nothing is selected.
+    selecting: Option<Range<usize>>,
     held: bool,
+    /// How many frames in a row a block was not as tall as thought.
+    put_right: u8,
     on: bool,
     _watch: Option<Task<()>>,
 }
@@ -307,8 +311,9 @@ impl Reader {
             past: Vec::new(),
             opened: 0,
             sf: 1.,
-            selecting: false,
+            selecting: None,
             held: false,
+            put_right: 0,
             on: false,
             _watch: None,
         }
@@ -359,8 +364,18 @@ impl Reader {
     }
 
     /// A word about the file, for the bar.
-    pub(crate) fn word(&self) -> Option<&'static str> {
-        self.now.gone.then_some("no longer there")
+    pub(crate) fn word(&self) -> Option<String> {
+        let gone = || self.now.gone.then(|| "no longer there".to_owned());
+        self.now.saved.clone().or_else(gone)
+    }
+
+    /// Saves the file under its name in this machine's Downloads folder, never over another.
+    pub(crate) fn save(&mut self, cx: &mut Context<Self>) {
+        let Some(data) = self.data() else { return };
+        let saved = save_new(&downloads_dir(), self.now.name(), data);
+        self.now.saved =
+            Some(saved.map_or_else(|why| why, |at| format!("saved to {}", tilde(&at))));
+        cx.notify();
     }
 
     /// The bytes of the file, to save them.
@@ -617,7 +632,6 @@ impl Reader {
         cx: &mut Context<Self>,
     ) {
         let Some(sheet) = self.sheet(id) else { return };
-        sheet.hold();
         let Some(pic) = sheet.pictures.get_mut(src) else {
             return;
         };
@@ -652,8 +666,6 @@ impl Reader {
         let src = src.to_owned();
         let watch = cx.observe(&small, move |t, small, cx| {
             let Some(sheet) = t.sheet(id) else { return };
-            // Its box is another one than the room that was kept for it.
-            sheet.hold();
             if let Some(pic) = sheet.pictures.get_mut(&src) {
                 if small.read(cx).failed() {
                     let name = name_of(&pic.path);
@@ -692,7 +704,12 @@ impl Reader {
             "pagedown" | "space" => now.y - page,
             "pageup" => now.y + page,
             "home" => px(0.),
-            "end" => end,
+            "end" => {
+                // How far down that is may be known only on the way.
+                self.now.goal = Some(Goal::End);
+                cx.notify();
+                return true;
+            }
             _ => return false,
         };
         self.now.goal = None;
@@ -778,15 +795,32 @@ impl Render for Reader {
                 self.shrink(id, &src, cx);
             }
         }
-        self.selecting &= self.held || TextSelection::has_selection(window, cx);
-        let built = self.now.near().filter(|_| !self.selecting);
+        let mut built = self.now.near();
+        if !self.held && !TextSelection::has_selection(window, cx) {
+            self.selecting = None;
+        }
+        if let Some(from) = &mut self.selecting {
+            // A page that was read again may be shorter than it was.
+            from.end = from.end.min(self.now.last() + 1);
+            built = built.start.min(from.start)..built.end.max(from.end);
+            if self.held {
+                *from = built.clone();
+            }
+        }
         // Where its blocks are is known once this frame laid them out.
         let (page, id, was) = (cx.entity().downgrade(), self.now.id, built.clone());
         cx.defer(move |cx| {
             let after = |t: &mut Self, cx: &mut Context<Self>| {
-                // Both: it is sent to its place in the frame that is drawn next.
-                if t.now.id == id && (t.now.drawn(was) | t.now.arrive()) {
-                    cx.notify();
+                if t.now.id == id {
+                    let other = t.now.drawn(was);
+                    t.put_right = if other {
+                        t.put_right.saturating_add(1)
+                    } else {
+                        0
+                    };
+                    if t.now.arrive(!other) || (other && t.put_right < TRIES) {
+                        cx.notify();
+                    }
                 }
             };
             page.update(cx, after).ok();
@@ -828,16 +862,14 @@ impl Render for Reader {
                     Sel::new(ROW + i, (sheet.id << 24) + i as u64)
                         .with_pictures(move |src, alt| picture(&page, src, alt, drawn.get(src)))
                 };
-                let all = 0..doc.blocks.len();
-                let near = built.unwrap_or(all.clone());
                 // The room of the blocks that are not built.
-                let room = |h: Pixels| div().flex_none().h((h - px(GAP)).max(px(0.)));
-                let laid = sheet.laid.as_ref();
-                let above = laid.filter(|_| near.start > 0);
-                let above = above.map(|l| room(l.blocks[near.start].0 - px(EDGE)));
-                let below = laid.filter(|_| near.end < all.end);
-                let below = below.map(|l| room(l.bottom(all.end - 1) - l.bottom(near.end - 1)));
-                let blocks = near.map(|i| {
+                let room = |h: f32| div().flex_none().h(px((h - GAP).max(0.)));
+                let laid = sheet.laid.as_ref().filter(|l| !l.is_empty());
+                let above = laid.filter(|_| built.start > 0);
+                let above = above.map(|l| room(l.top(built.start) - EDGE));
+                let below = laid.filter(|_| built.end < doc.blocks.len());
+                let below = below.map(|l| room(l.whole() - EDGE - l.bottom(built.end - 1)));
+                let blocks = built.map(|i| {
                     // Each block has the texts of a row of its own, wherever the view is.
                     let sel = sel(i);
                     let block = md_view::one(&doc.blocks[i], ink(), &sel);
@@ -847,7 +879,10 @@ impl Render for Reader {
                 scroller("page-doc")
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|t, _, _, _| (t.selecting, t.held) = (true, true)),
+                        cx.listener(|t, _, _, _| {
+                            t.held = true;
+                            t.selecting = Some(t.now.near());
+                        }),
                     )
                     .on_mouse_up(MouseButton::Left, cx.listener(|t, _, _, _| t.held = false))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(|t, _, _, _| t.held = false))
@@ -899,7 +934,7 @@ impl Reader {
         }
     }
 
-    pub(super) fn offset(&self) -> Pixels {
+    pub(super) fn offset(&self) -> gpui::Pixels {
         self.now.scroll.offset().y
     }
 
@@ -908,10 +943,8 @@ impl Reader {
         let (State::Doc { doc, .. }, Some(laid)) = (&self.now.state, &self.now.laid) else {
             return String::new();
         };
-        let at = laid
-            .blocks
-            .iter()
-            .position(|b| b.0 + self.offset() >= px(1.));
+        let read = 1. - f32::from(self.offset());
+        let at = (0..doc.blocks.len()).find(|i| laid.top(*i) >= read);
         at.map_or(String::new(), |at| format!("{:?}", doc.blocks[at]))
     }
 
@@ -920,7 +953,11 @@ impl Reader {
         let State::Doc { doc, .. } = &self.now.state else {
             return 0;
         };
-        let near = self.now.near().filter(|_| !self.selecting);
-        near.map_or(doc.blocks.len(), |r| r.len())
+        let near = self.now.laid.as_ref().unwrap();
+        let top = -f32::from(self.offset());
+        let height = f32::from(self.now.scroll.bounds().size.height);
+        let near = near.between(top - AROUND, top + height + AROUND);
+        let from = self.selecting.clone().unwrap_or(near.clone());
+        (near.start.min(from.start)..near.end.max(from.end).min(doc.blocks.len())).len()
     }
 }

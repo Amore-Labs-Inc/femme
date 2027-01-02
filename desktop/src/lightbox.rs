@@ -306,9 +306,8 @@ impl Lightbox {
                 .map_err(|e| format!("{}: {e}", p.path().display()))
                 .and_then(|data| save_new(&downloads_dir(), &name, &data)),
             Body::Page { reader, .. } => {
-                let page = reader.read(cx);
-                let Some(data) = page.data() else { return };
-                save_new(&downloads_dir(), &page.name(), data)
+                let reader = reader.clone();
+                return reader.update(cx, |r, cx| r.save(cx));
             }
             Body::Opening | Body::Failed(_) => return,
         };
@@ -587,7 +586,7 @@ impl Render for Lightbox {
         };
         let word = match &open.body {
             Body::Picture { picture, .. } => picture.read(cx).word(),
-            Body::Page { reader, .. } => reader.read(cx).word().map(str::to_owned),
+            Body::Page { reader, .. } => reader.read(cx).word(),
             _ => None,
         };
         let can_save = has_data || matches!(open.body, Body::Picture { .. } | Body::Video(_));

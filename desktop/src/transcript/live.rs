@@ -664,11 +664,12 @@ impl Transcript {
         wants.iter().any(|h| !self.failed.contains(h))
     }
 
-    /// Opens a shown or attached file that is not a picture over the window: a markdown file
-    /// rendered, any other (a PDF, a text file, a spreadsheet) as the files panel would show it.
+    /// Opens a shown or attached file that is not a picture beside the chat, as a link to it does: a
+    /// markdown file rendered, any other (a PDF, a text file, a spreadsheet) as the files panel would
+    /// show it.
     pub(super) fn open_file(&mut self, path: &str, cx: &mut Context<Self>) {
         if let Some(sid) = self.items.sid() {
-            crate::reader::open_over(sid, path, cx);
+            crate::reader::open(sid, crate::reader::at(path), cx);
         }
     }
 
