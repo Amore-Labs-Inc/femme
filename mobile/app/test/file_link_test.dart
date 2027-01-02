@@ -34,6 +34,8 @@ void main() {
         'https://example.com/a.md',
         'http://localhost:3000/',
         'mailto:a@example.com',
+        'tel:112',
+        'sms:12345',
         'femme://pair',
         '//example.com/a.md',
         '',

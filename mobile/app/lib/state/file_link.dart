@@ -20,7 +20,10 @@ class FileLink {
 }
 
 // No dot, and not digits alone after it: `report.md:12` and `Makefile:12` are a file and a line.
-final _scheme = RegExp(r'^([A-Za-z][A-Za-z0-9+-]*):(?!\d+(?:[:-]\d+)*(?:#|$))');
+// A number to call is no line.
+final _scheme = RegExp(
+  r'^(tel|sms|[A-Za-z][A-Za-z0-9+-]*(?=:(?!\d+(?:[:-]\d+)*(?:#|$)))):',
+);
 final _line = RegExp(r':(\d+)(?:[:-]\d+)*$');
 final _lineMark = RegExp(r'^L(\d+)');
 final _escapes = RegExp('(?:%[0-9A-Fa-f]{2})+');
