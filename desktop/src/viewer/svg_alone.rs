@@ -69,12 +69,17 @@ fn files(text: &str) -> Option<Vec<Range<usize>>> {
 
 /// Whether an address stays in the SVG: data, or a part of it by its id.
 fn is_own(address: &str) -> bool {
-    let address = address.trim_start();
-    let data = address
+    // What the reader of data takes for blanks, and no more.
+    let address = address.trim_start_matches(|c| c <= ' ');
+    // Without a comma, or with a `#` before it, it is no data, and usvg takes it for a path.
+    let (head, data) = match address.split_once(',') {
+        Some((head, _)) => (head, !head.contains('#')),
+        None => (address, false),
+    };
+    let named = head
         .get(..5)
         .is_some_and(|s| s.eq_ignore_ascii_case("data:"));
-    // Without a comma it is no data, and usvg takes it for a path.
-    data && address.contains(',') || address.starts_with('#') && !address.contains('/')
+    named && data || address.starts_with('#') && !address.contains('/')
 }
 
 #[cfg(test)]
@@ -96,14 +101,16 @@ mod tests {
             <filter id="f"><feImage href="#a"/></filter><a href="/w/b.html"><text>/w/é.png</text></a>"##;
         assert_eq!(cleaned(own).unwrap(), format!("<svg {NS}>{own}</svg>"));
 
+        // The last one begins with a hard blank, which is part of a name.
         let named = r#"<image x="1" href="/dev/zero"/><text>é</text><image xlink:href='é.png' y="2"/>
             <filter id="f"><feImage href="../a.png"/></filter><image href="data:x/../a.png"/>
-            <image href=""/><image href="https://example.org/a.png"/>"#;
+            <image href=""/><image href="https://example.org/a.png"/>
+            <image href="data:#,/../a.png"/><image href=" data:,a.png"/>"#;
         let out = cleaned(named).unwrap();
         for gone in ["zero", "é.png", "a.png", "example"] {
             assert!(!out.contains(gone), "{gone}: {out}");
         }
-        assert_eq!(out.matches(NOTHING).count(), 6, "{out}");
+        assert_eq!(out.matches(NOTHING).count(), 8, "{out}");
         assert!(out.contains(r#"<image x="1" href="data:,"/><text>é</text>"#));
         assert!(out.contains(r#"<image xlink:href='data:,' y="2"/>"#));
     }
