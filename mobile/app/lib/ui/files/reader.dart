@@ -64,7 +64,7 @@ Future<String?> _find(FilesTree tree, String written) async {
 /// Why `name` cannot be shown, in one sentence, and whether another try may help.
 ({String text, bool again}) whyNot(String name, Object e) {
   if (e is! FemmeError) {
-    return (text: 'No answer from the box (${errorText(e)}).', again: true);
+    return (text: 'No answer from the box.', again: true);
   }
   final m = e.msg;
   // the box's own words: `crates/femmed/src/front/fs.rs`

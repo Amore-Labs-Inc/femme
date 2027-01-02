@@ -278,7 +278,7 @@ void main() {
       await t.pumpAndSettle();
     }
     await follow(t, 'to off.md');
-    expect(find.textContaining('No answer from the box'), findsOneWidget);
+    expect(find.text('No answer from the box.'), findsOneWidget);
     box.says.remove('off.md');
     box.files = {'off.md': utf8.encode('# Here')};
     await t.tap(find.text('Try again'));
