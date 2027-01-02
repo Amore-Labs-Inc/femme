@@ -589,6 +589,10 @@ impl Render for Lightbox {
             Body::Page { reader, .. } => reader.read(cx).word(),
             _ => None,
         };
+        let behind = match &open.body {
+            Body::Page { reader, .. } => Some(reader.clone()).filter(|r| r.read(cx).is_behind()),
+            _ => None,
+        };
         let can_save = has_data || matches!(open.body, Body::Picture { .. } | Body::Video(_));
         let body: AnyElement = match &open.body {
             Body::Picture { picture, .. } => {
@@ -636,6 +640,12 @@ impl Render for Lightbox {
             )
             .child(div().flex_1().truncate().child(name))
             .children(word.map(|w| div().flex_none().text_color(muted()).child(w)))
+            .when_some(behind, |d, page| {
+                d.child(
+                    dock::beside_button("lightbox-again", "read again", false)
+                        .on_click(move |_, _, cx| page.update(cx, |p, cx| p.read_again(cx))),
+                )
+            })
             .when_some(beside, |d, (from, picture, name)| {
                 d.child(
                     dock::beside_button("lightbox-beside", dock::beside_label(false, false), false)

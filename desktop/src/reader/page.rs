@@ -46,6 +46,10 @@ use crate::viewer::{text::LINE_HEIGHT, FileView};
 /// How often a page on screen asks whether its file was written.
 const EVERY: Duration = Duration::from_secs(3);
 
+/// How many bytes of a file that is written all the time are read for each time it is asked: a growing
+/// log of 30 MB is read again every five minutes, and not every time over somebody's line.
+const AGAIN: usize = 300_000;
+
 /// How many pages the way back holds.
 const PAST: usize = 30;
 
@@ -108,7 +112,16 @@ struct Pic {
     /// The copy that is being made; the one before it stays on the page until then.
     next: Option<(Entity<Shrunk>, Subscription)>,
     failed: Option<String>,
+    /// The file's when it was read.
+    stamp: Option<String>,
     _load: Option<Task<()>>,
+}
+
+/// A text or PDF that was read again, until it can take the place of the one on the page.
+struct Next {
+    view: Entity<FileView>,
+    data: Arc<Vec<u8>>,
+    _ready: Subscription,
 }
 
 /// One file of the history.
@@ -117,6 +130,7 @@ struct Sheet {
     path: String,
     word: Option<Word>,
     state: State,
+    next: Option<Next>,
     /// Where the link goes that opened it, until it is read.
     place: Place,
     goal: Option<Goal>,
@@ -127,6 +141,9 @@ struct Sheet {
     laid: Option<Laid>,
     pictures: HashMap<String, Pic>,
     stamp: Option<String>,
+    /// How often more it is asked for before it is read again, and whether there is something to read.
+    rest: usize,
+    newer: bool,
     /// It was there, and is no more.
     gone: bool,
     /// Where it was saved on this machine, or why it was not.
@@ -141,6 +158,7 @@ impl Sheet {
             path: address.path,
             word,
             state: State::Loading,
+            next: None,
             place: address.place,
             goal: None,
             tries: 0,
@@ -148,6 +166,8 @@ impl Sheet {
             laid: None,
             pictures: HashMap::new(),
             stamp: None,
+            rest: 0,
+            newer: false,
             gone: false,
             saved: None,
             load: None,
@@ -156,6 +176,11 @@ impl Sheet {
 
     fn name(&self) -> &str {
         name_of(&self.path)
+    }
+
+    /// It is being read, or about to be shown.
+    fn is_busy(&self) -> bool {
+        self.load.is_some() || self.next.is_some()
     }
 
     /// Sends the page to the place its link names, once the file is there.
@@ -235,9 +260,9 @@ impl Sheet {
         other
     }
 
-    /// The page was laid out: it goes where it was sent. `still`: nothing on it moved in this frame.
-    /// Whether it has to be drawn again.
-    fn arrive(&mut self, still: bool) -> bool {
+    /// The page was laid out: it goes where it was sent. `still`: nothing on it moved in this frame;
+    /// `read`: a text had its lines in it. Whether it has to be drawn again.
+    fn arrive(&mut self, still: bool, read: bool) -> bool {
         let Some(goal) = self.goal else { return false };
         let seen = f32::from(self.scroll.bounds().size.height);
         // Once nothing moves the page is as long as it was laid out, which rounds as we do not.
@@ -248,8 +273,10 @@ impl Sheet {
         let (y, end) = match (goal, &self.laid) {
             (Goal::Line(n), _) => {
                 let end = f32::from(self.scroll.max_offset().y);
-                // The viewer is as tall as its text only once it has read it.
+                // The viewer is as tall as its text only once it has read it. One that fits the view has
+                // nowhere to go, later neither.
                 if end <= 0. {
+                    self.goal = self.goal.filter(|_| !read);
                     return false;
                 }
                 (n.saturating_sub(4) as f32 * LINE_HEIGHT, end)
@@ -369,6 +396,18 @@ impl Reader {
         self.now.saved.clone().or_else(gone)
     }
 
+    /// Whether the file was written since it was read, and is not read again yet: it is a big one.
+    pub(crate) fn is_behind(&self) -> bool {
+        self.now.newer
+    }
+
+    /// Reads it now.
+    pub(crate) fn read_again(&mut self, cx: &mut Context<Self>) {
+        if !self.now.is_busy() {
+            self.load(cx);
+        }
+    }
+
     /// Saves the file under its name in this machine's Downloads folder, never over another.
     pub(crate) fn save(&mut self, cx: &mut Context<Self>) {
         let Some(data) = self.data() else { return };
@@ -439,6 +478,8 @@ impl Reader {
     pub(crate) fn go(&mut self, address: Address, cx: &mut Context<Self>) {
         self.now.place = address.place;
         self.now.aim();
+        // Who asks for it gets it as it is now.
+        self.now.rest = 0;
         self.look_again(cx);
         cx.notify();
     }
@@ -458,8 +499,7 @@ impl Reader {
         };
         self._watch = Some(cx.spawn(async move |this, cx: &mut AsyncApp| loop {
             let asked = this.update(cx, |t, cx| {
-                let busy = t.now.load.is_some();
-                let asks = (!busy).then(|| load::stamp(&t.wire, sid, &t.now.path, cx));
+                let asks = (!t.now.is_busy()).then(|| load::stamp(&t.wire, sid, &t.now.path, cx));
                 (t.now.id, asks)
             });
             let Ok((id, asks)) = asked else { return };
@@ -475,9 +515,11 @@ impl Reader {
 
     /// What the box said of the file; whether to ask again.
     fn stamped(&mut self, id: u64, said: Stamped, cx: &mut Context<Self>) -> bool {
-        if self.now.id != id || self.now.load.is_some() {
+        if self.now.id != id || self.now.is_busy() {
             return true;
         }
+        let rest = self.now.rest;
+        self.now.rest = rest.saturating_sub(1);
         let there = matches!(self.now.state, State::Doc { .. } | State::File(..));
         match said {
             Stamped::Never => return false,
@@ -495,7 +537,14 @@ impl Reader {
                 if back {
                     cx.notify();
                 }
-                if self.now.stamp.as_ref() != Some(&s) {
+                if self.now.stamp.as_ref() == Some(&s) {
+                    return true;
+                }
+                if rest > 0 {
+                    if !std::mem::replace(&mut self.now.newer, true) {
+                        cx.notify();
+                    }
+                } else {
                     // One that cannot be read is not tried again until it is written again.
                     self.now.stamp = Some(s);
                     self.load(cx);
@@ -509,6 +558,7 @@ impl Reader {
     fn load(&mut self, cx: &mut Context<Self>) {
         let Some(sid) = self.sid else { return };
         let sheet = &mut self.now;
+        sheet.newer = false;
         let (id, path, word) = (sheet.id, sheet.path.clone(), sheet.word.clone());
         let wire = self.wire.clone();
         sheet.load = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
@@ -528,6 +578,7 @@ impl Reader {
         let Some(sheet) = self.sheet(id) else { return };
         sheet.load = None;
         cx.notify();
+        sheet.next = None;
         let Came { path, stamp, what } = match came {
             Ok(came) => came,
             Err(why) => {
@@ -549,6 +600,7 @@ impl Reader {
         }
         match what {
             Loaded::Doc(text, doc) => {
+                sheet.rest = text.len() / AGAIN;
                 if let State::Doc { doc: old, .. } = &sheet.state {
                     let reading = sheet.goal.is_none().then(|| sheet.reading()).flatten();
                     if let Some((at, into)) = reading {
@@ -561,9 +613,21 @@ impl Reader {
                 self.want_pictures(id, cx);
             }
             Loaded::File(data) => {
-                let name = sheet.name().to_owned();
-                let bytes = data.to_vec();
-                sheet.state = State::File(cx.new(|cx| FileView::new(name, bytes, cx)), data);
+                sheet.rest = data.len() / AGAIN;
+                let (name, bytes) = (sheet.name().to_owned(), data.to_vec());
+                let view = cx.new(|cx| FileView::new(name, bytes, cx));
+                if matches!(sheet.state, State::File(..)) {
+                    // A new view has no lines yet, and no height: what is read would be lost.
+                    let ready = cx.observe(&view, move |t, _, cx| t.take_next(id, cx));
+                    sheet.next = Some(Next {
+                        view,
+                        data,
+                        _ready: ready,
+                    });
+                    self.take_next(id, cx);
+                } else {
+                    sheet.state = State::File(view, data);
+                }
             }
             // Its host shows it. The page goes back to what was there before.
             Loaded::Picture(_) | Loaded::Video(_) if !shown => return,
@@ -585,6 +649,21 @@ impl Reader {
         }
     }
 
+    /// Puts the file that was read again on the page `id`, once all of it is there. What is read stays
+    /// where it is.
+    fn take_next(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(sheet) = self.sheet(id) else { return };
+        let Some(next) = sheet.next.take_if(|n| n.view.read(cx).is_done(cx)) else {
+            return;
+        };
+        if let State::File(old, _) = &sheet.state {
+            let old = old.clone();
+            next.view.update(cx, |new, cx| new.follow_on(&old, cx));
+        }
+        sheet.state = State::File(next.view, next.data);
+        cx.notify();
+    }
+
     /// Goes back from a file that is not shown here; whether there was a page to go back to.
     fn leave(&mut self) -> bool {
         let before = self.past.pop();
@@ -595,7 +674,8 @@ impl Reader {
         was
     }
 
-    /// Reads the pictures of the document `id`. The ones on the page stay until the new ones are made.
+    /// Reads the pictures of the document `id`: those it did not have, and those that were written since.
+    /// The ones on the page stay until the new ones are made.
     fn want_pictures(&mut self, id: u64, cx: &mut Context<Self>) {
         let (sid, wire) = (self.sid, self.wire.clone());
         let Some(sheet) = self.sheet(id) else { return };
@@ -615,10 +695,19 @@ impl Reader {
                 pic.failed = Some(format!("{} could not be read.", name_of(&pic.path)));
                 continue;
             };
-            let read = wire.read(sid, address.path, cx);
+            let had = pic.stamp.clone().filter(|_| pic.image.is_some());
+            let (wire, path) = (wire.clone(), address.path);
             pic._load = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
-                let data = read.await;
-                this.update(cx, |t, cx| t.picture_came(id, &src, data, cx))
+                let said = cx.update(|cx| load::stamp(&wire, sid, &path, cx)).await;
+                let stamp = match said {
+                    Stamped::Is(s) => Some(s),
+                    _ => None,
+                };
+                if had.is_some() && had == stamp {
+                    return;
+                }
+                let data = cx.update(|cx| wire.read(sid, path, cx)).await;
+                this.update(cx, |t, cx| t.picture_came(id, &src, stamp, data, cx))
                     .ok();
             }));
         }
@@ -628,6 +717,7 @@ impl Reader {
         &mut self,
         id: u64,
         src: &str,
+        stamp: Option<String>,
         data: Result<Vec<u8>, String>,
         cx: &mut Context<Self>,
     ) {
@@ -635,6 +725,7 @@ impl Reader {
         let Some(pic) = sheet.pictures.get_mut(src) else {
             return;
         };
+        pic.stamp = stamp;
         let name = name_of(&pic.path).to_owned();
         let image = data
             .map_err(|why| load::sentence(&name, &why).0)
@@ -649,7 +740,7 @@ impl Reader {
                 (pic.image, pic.failed) = (Some(image), None);
                 self.shrink(id, src, cx);
             }
-            Err(why) => (pic.small, pic.failed) = (None, Some(why)),
+            Err(why) => (pic.image, pic.small, pic.failed) = (None, None, Some(why)),
         }
     }
 
@@ -809,6 +900,10 @@ impl Render for Reader {
         }
         // Where its blocks are is known once this frame laid them out.
         let (page, id, was) = (cx.entity().downgrade(), self.now.id, built.clone());
+        let read = match &self.now.state {
+            State::File(view, _) => view.read(cx).is_read(cx),
+            _ => false,
+        };
         cx.defer(move |cx| {
             let after = |t: &mut Self, cx: &mut Context<Self>| {
                 if t.now.id == id {
@@ -818,7 +913,7 @@ impl Render for Reader {
                     } else {
                         0
                     };
-                    if t.now.arrive(!other) || (other && t.put_right < TRIES) {
+                    if t.now.arrive(!other, read) || (other && t.put_right < TRIES) {
                         cx.notify();
                     }
                 }

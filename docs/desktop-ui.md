@@ -747,7 +747,10 @@ Keep it current: when your module's public API changes, edit your section in the
   opens one by itself, with `back`; a picture on the web is not fetched, only linked. Arrow keys, page up
   and down, space, home and end scroll while the tile has the keyboard; the first Esc drops a selection.
   A page on screen asks every 3 s whether its file was written (`GET /api/code/stamp`), and reads it again
-  then, at the paragraph that was being read. A file that was deleted stays on the page, with `no longer
+  then, at the paragraph or line that was being read: a log that grows can be read while it does. A file
+  over 300 KB is read again less often the bigger it is (30 MB: every five minutes); until then
+  `read again` in the bar reads it at once. Its pictures are read again only when they were written. A
+  file that was deleted stays on the page, with `no longer
   there` in the bar. What cannot be shown is said in a sentence: not there (the page fills by itself once
   the file is), a folder, outside the home folder, not permitted, too big, or no connection with `try
   again`. Markdown over 2 MB shows as text. Only

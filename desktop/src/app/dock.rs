@@ -544,6 +544,7 @@ impl Dock {
         let page = reader.read(cx);
         let (name, word, sid) = (page.name(), page.word(), page.sid());
         let (path, can_save) = (page.path().to_owned(), page.data().is_some());
+        let behind = page.is_behind();
         // The code of a file is one press away where a repository of the chat has it.
         let code = sid.filter(|_| crate::code::names::is_there(reader.entity_id(), &path, cx));
         let tip = SharedString::from(path.clone());
@@ -559,6 +560,19 @@ impl Dock {
             .children(self.back_button(cx))
             .child(title)
             .children(word.map(|w| div().flex_none().text_color(muted()).child(w)))
+            .children(behind.then(|| {
+                let page = reader.clone();
+                button_box("dock-again")
+                    .h(px(CLOSE))
+                    .px(px(7.))
+                    .child("read again")
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .tooltip(|window, cx| {
+                        Tooltip::new("written since; a big file is read again only now and then")
+                            .build(window, cx)
+                    })
+                    .on_click(move |_, _, cx| page.update(cx, |p, cx| p.read_again(cx)))
+            }))
             .children(code.map(|sid| {
                 button_box("dock-code")
                     .h(px(CLOSE))

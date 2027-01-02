@@ -349,6 +349,89 @@ fn a_text_opens_at_its_line(cx: &mut TestAppContext) {
     assert!(!s.update(|p, cx| p.scroll_by_key("a", cx)));
 }
 
+fn lines(n: usize) -> String {
+    (1..=n).map(|n| format!("line {n}\n")).collect()
+}
+
+#[gpui::test]
+fn a_log_that_grows_stays_where_it_is_read(cx: &mut TestAppContext) {
+    let mut s = stage(cx, &[("/w/run.log", &lines(300))], "run.log:200", None);
+    let offset = |s: &Stage| s.page.read_with(&*s.cx, |p, _| p.offset());
+    let size = |s: &Stage| s.page.read_with(&*s.cx, |p, _| p.data().unwrap().len());
+    let at = offset(&s);
+    assert!(at < px(-3000.), "{at:?}");
+    // Every frame on the way, not only the last one.
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let (page, all) = (s.page.clone(), seen.clone());
+    s.cx.update(|_, cx| {
+        cx.observe(&page, move |p, cx| {
+            all.borrow_mut().push(p.read(cx).offset())
+        })
+        .detach()
+    });
+    for n in 301..306 {
+        s.write("/w/run.log", &lines(n));
+        s.wait();
+        assert_eq!(size(&s), lines(n).len(), "the new one is on the page");
+        assert_eq!(offset(&s), at);
+    }
+    assert!(seen.borrow().iter().all(|y| *y == at), "{seen:?}");
+    // One that is shorter now ends where it ends.
+    s.write("/w/run.log", &lines(3));
+    s.wait();
+    assert_eq!(offset(&s), px(0.));
+}
+
+#[gpui::test]
+fn a_line_of_a_text_that_fits_the_view_is_not_gone_to_later(cx: &mut TestAppContext) {
+    let mut s = stage(cx, &[("/w/run.log", &lines(9))], "run.log:8", None);
+    s.write("/w/run.log", &lines(300));
+    s.wait();
+    assert_eq!(s.page.read_with(&*s.cx, |p, _| p.offset()), px(0.));
+}
+
+#[gpui::test]
+fn a_big_file_is_read_again_only_now_and_then(cx: &mut TestAppContext) {
+    let big = |n: usize| "\0".repeat(1_500_000 + n);
+    let mut s = stage(cx, &[("/w/data.bin", &big(0))], "data.bin", None);
+    let behind = |s: &Stage| s.page.read_with(&*s.cx, |p, _| p.is_behind());
+    let reads = |s: &Stage| s.reads("/w/data.bin");
+    // 1.5 MB: five times, in 15 s, it is only said that there is something newer.
+    for n in 1..4 {
+        s.write("/w/data.bin", &big(n));
+        s.wait();
+        assert_eq!((reads(&s), behind(&s)), (1, true), "{n}");
+    }
+    s.wait();
+    assert_eq!((reads(&s), behind(&s)), (2, false));
+    // At once for who asks.
+    s.write("/w/data.bin", &big(5));
+    s.wait();
+    assert_eq!((reads(&s), behind(&s)), (2, true));
+    s.update(|p, cx| p.read_again(cx));
+    assert_eq!((reads(&s), behind(&s)), (3, false));
+}
+
+#[gpui::test]
+fn a_picture_is_read_again_when_it_was_written(cx: &mut TestAppContext) {
+    let svg =
+        |w: u32| format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="20"/>"#);
+    let files = [("/w/a.md", "![c](c.svg)"), ("/w/c.svg", &svg(40))];
+    let mut s = stage(cx, &files, "a.md", None);
+    assert_eq!(s.reads("/w/c.svg"), 1);
+    // The stand-in gives every file a new stamp with each write: this one keeps the picture's.
+    s.disk
+        .borrow_mut()
+        .files
+        .insert("/w/a.md".into(), "![c](c.svg)\n\nmore".into());
+    s.wait();
+    assert_eq!((s.reads("/w/a.md"), s.reads("/w/c.svg")), (2, 1));
+    s.write("/w/c.svg", &svg(400));
+    s.write("/w/a.md", "![c](c.svg)\n\nmore of it");
+    s.wait();
+    assert_eq!(s.reads("/w/c.svg"), 2);
+}
+
 #[gpui::test]
 fn a_picture_opens_in_the_hosts_own_way(cx: &mut TestAppContext) {
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"/>"#;
