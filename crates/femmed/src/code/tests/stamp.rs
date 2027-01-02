@@ -24,4 +24,18 @@ async fn any_file_the_chat_may_read_has_a_stamp_that_changes_with_it() {
     assert_eq!(b.status("stamp", &of("/etc/hostname")).await, 400);
     assert_eq!(b.status("stamp", &of("../the report.md")).await, 400);
     assert_eq!(b.status("stamp", &of("")).await, 400);
+
+    // Nothing of a file outside home, by a link in it either, and not whether there is one.
+    let outside = b.home.parent().unwrap().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("there.md"), "mine").unwrap();
+    std::os::unix::fs::symlink(&outside, desk.join("way out")).unwrap();
+    std::os::unix::fs::symlink(outside.join("there.md"), desk.join("out.md")).unwrap();
+    for path in ["way out/there.md", "out.md"] {
+        assert_eq!(b.status("stamp", &of(path)).await, 400, "{path}");
+    }
+    let asked = ["there.md", "nothing.md"].map(|n| outside.join(n).display().to_string());
+    let there = b.get("stamp", &of(&asked[0])).await;
+    assert_eq!(there, b.get("stamp", &of(&asked[1])).await);
+    assert_eq!(there.0, 400);
 }
