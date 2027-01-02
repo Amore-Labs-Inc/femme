@@ -74,6 +74,28 @@ void main() {
     }
   });
 
+  test('the first bytes of real films', () {
+    Uint8List hex(String s) =>
+        _b([for (final b in s.split(' ')) int.parse(b, radix: 16)]);
+    final films = {
+      'a .mov of an iPhone':
+          '00 00 00 14 66 74 79 70 71 74 20 20 00 00 00 00 71 74 20 20 '
+          '00 00 00 08 77 69 64 65',
+      'an .mp4 of an iPhone':
+          '00 00 00 1c 66 74 79 70 6d 70 34 32 00 00 00 01 69 73 6f 6d '
+          '6d 70 34 31 6d 70 34 32',
+      'an .mp4 of ffmpeg':
+          '00 00 00 20 66 74 79 70 69 73 6f 6d 00 00 02 00 69 73 6f 6d '
+          '69 73 6f 32 61 76 63 31 6d 70 34 31',
+      'a .webm':
+          '1a 45 df a3 9f 42 86 81 01 42 f7 81 01 42 f2 81 04 42 f3 81 '
+          '08 42 82 84 77 65 62 6d',
+    };
+    for (final MapEntry(key: what, value: head) in films.entries) {
+      expect(isPlayable(hex(head)), isTrue, reason: what);
+    }
+  });
+
   test('refused, it is not written down either', () async {
     final dir = Directory.systemTemp.createTempSync('femme-player');
     addTearDown(() => dir.deleteSync(recursive: true));
