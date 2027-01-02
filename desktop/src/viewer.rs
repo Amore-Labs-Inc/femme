@@ -28,8 +28,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{
-    div, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
-    Window,
+    div, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
+    Styled as _, Window,
 };
 
 pub use kind::{detect, Kind, Raster};
@@ -82,10 +82,17 @@ impl FileView {
                 let kind = kind.clone();
                 Body::Image(cx.new(|cx| bitmap::ImageView::new(kind, Arc::new(data), cx)))
             }
-            Kind::Pdf => Body::Pdf(cx.new(|cx| pdf::PdfView::new(Arc::new(data), cx))),
+            // Who waits for the file to be read watches this view, not the one in it.
+            Kind::Pdf => {
+                let view = cx.new(|cx| pdf::PdfView::new(Arc::new(data), cx));
+                cx.observe(&view, |_, _, cx| cx.notify()).detach();
+                Body::Pdf(view)
+            }
             Kind::Text => {
                 let name = name.clone();
-                Body::Text(cx.new(|cx| text::TextView::new(name, Arc::new(data), cx)))
+                let view = cx.new(|cx| text::TextView::new(name, Arc::new(data), cx));
+                cx.observe(&view, |_, _, cx| cx.notify()).detach();
+                Body::Text(view)
             }
             Kind::Binary(what) => {
                 let mut lines = hex::hex_dump(&data, HEX_BYTES);
@@ -131,6 +138,39 @@ impl FileView {
     /// Whether the file has no bytes.
     pub fn is_empty(&self) -> bool {
         self.len == 0
+    }
+
+    /// Whether it is as tall as it will be: read, or known not to be readable.
+    pub(crate) fn is_read(&self, cx: &App) -> bool {
+        match &self.body {
+            Body::Pdf(view) => view.read(cx).is_read(),
+            Body::Text(view) => view.read(cx).is_read(),
+            Body::Image(_) | Body::Notice { .. } => true,
+        }
+    }
+
+    /// Whether nothing more comes, colours included.
+    pub(crate) fn is_done(&self, cx: &App) -> bool {
+        match &self.body {
+            Body::Text(view) => view.read(cx).is_done(),
+            _ => self.is_read(cx),
+        }
+    }
+
+    /// Takes the place of `old`, which shows an earlier state of the file, in the same scroll area: the
+    /// first frame has the part that is on screen.
+    pub(crate) fn follow_on(&self, old: &Entity<FileView>, cx: &mut App) {
+        match (&self.body, &old.read(cx).body) {
+            (Body::Text(new), Body::Text(old)) => {
+                let seen = old.read(cx).seen();
+                new.update(cx, |v, cx| v.see(seen, cx));
+            }
+            (Body::Pdf(new), Body::Pdf(old)) => {
+                let seen = old.read(cx).seen();
+                new.update(cx, |v, cx| v.see(seen, cx));
+            }
+            _ => {}
+        }
     }
 
     /// What the file was detected to be.

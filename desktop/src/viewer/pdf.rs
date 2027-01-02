@@ -292,9 +292,18 @@ impl PdfView {
         }
     }
 
+    /// Whether the pages are there, or never will be.
+    pub(super) fn is_read(&self) -> bool {
+        !matches!(self.state, State::Opening)
+    }
+
+    pub(super) fn seen(&self) -> Seen {
+        self.seen
+    }
+
     /// Takes in what the probe saw of the page column, and asks for a frame if it would change what
     /// is drawn.
-    fn see(&mut self, seen: Seen, cx: &mut Context<Self>) {
+    pub(super) fn see(&mut self, seen: Seen, cx: &mut Context<Self>) {
         self.seen = seen;
         if let State::Ready(doc) = &self.state {
             if plan(&doc.sizes, seen, self.scale) != self.plan {

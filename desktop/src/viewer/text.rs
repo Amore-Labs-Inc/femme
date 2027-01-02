@@ -134,7 +134,10 @@ pub(crate) fn drawn_part(line: &str, drawn: Range<usize>) -> Range<usize> {
 
 /// `line` as it is drawn: cut at [`MAX_LINE_BYTES`], tabs expanded to spaces, and the highlight
 /// spans (in bytes of the original line) moved to match.
-pub(crate) fn layout_line(line: &str, spans: &[Span]) -> (SharedString, Vec<(Range<usize>, HighlightStyle)>) {
+pub(crate) fn layout_line(
+    line: &str,
+    spans: &[Span],
+) -> (SharedString, Vec<(Range<usize>, HighlightStyle)>) {
     let mut end = line.len().min(MAX_LINE_BYTES);
     while !line.is_char_boundary(end) {
         end -= 1;
@@ -328,9 +331,27 @@ impl TextView {
         }
     }
 
+    /// Whether the lines are there, or never will be.
+    pub(super) fn is_read(&self) -> bool {
+        !matches!(self.state, State::Loading)
+    }
+
+    /// Whether the colours are there, too.
+    pub(super) fn is_done(&self) -> bool {
+        match &self.state {
+            State::Loading => false,
+            State::Failed(_) => true,
+            State::Ready(r) => !r.highlighting,
+        }
+    }
+
+    pub(super) fn seen(&self) -> Seen {
+        self.seen
+    }
+
     /// Takes in what the probe saw of the line column, and asks for a frame if other lines have to
     /// be built.
-    fn see(&mut self, seen: Seen, cx: &mut Context<Self>) {
+    pub(super) fn see(&mut self, seen: Seen, cx: &mut Context<Self>) {
         self.seen = seen;
         let State::Ready(r) = &self.state else {
             return;
@@ -616,7 +637,11 @@ mod tests {
         assert_eq!(drawn.as_ref(), "a   é   b");
         assert_eq!(drawn_part("a\té\tb", 0..drawn.len()), 0..6);
         assert_eq!(drawn_part("a\té\tb", 4..6), 2..4);
-        assert_eq!(drawn_part("a\té\tb", 2..3), 1..2, "part of a tab is the tab");
+        assert_eq!(
+            drawn_part("a\té\tb", 2..3),
+            1..2,
+            "part of a tab is the tab"
+        );
         assert_eq!(drawn_part("a\té\tb", 9..10), 5..6);
         assert_eq!(drawn_part("", 0..0), 0..0);
         let long = "x".repeat(MAX_LINE_BYTES + 50);
