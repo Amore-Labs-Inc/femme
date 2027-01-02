@@ -11,6 +11,7 @@ import '../../state/file_link.dart';
 import '../table/data.dart';
 import '../table/in_chat.dart';
 import 'look.dart';
+import 'web_picture.dart';
 
 /// Opens the files that links under it point at, and reads the pictures of a document. Without
 /// it above, a link to a file does nothing.
@@ -260,25 +261,15 @@ class Md extends StatelessWidget {
         TableBlock.tag: _Table(table, isLive: streaming),
       },
       onTapLink: (_, href, _) => openLink(context, href),
-      imageBuilder: picture == null
-          ? null
-          : (uri, _, alt) => _image(uri, alt, picture),
+      // always ours: the package's own fetches what lies on the web
+      imageBuilder: (uri, _, alt) => TextPicture(
+        src: '$uri',
+        alt: alt,
+        style: sheet.a,
+        onFile: () => openLink(context, '$uri'),
+        fromBox: picture,
+      ),
       softLineBreak: true,
     );
   }
-}
-
-/// A picture of a document: from the box, from the web, or written into the document itself.
-Widget _image(
-  Uri uri,
-  String? alt,
-  Widget Function(FileLink link, String? alt) picture,
-) {
-  final file = fileLink(uri.toString());
-  if (file != null) return picture(file, alt);
-  Widget missing(BuildContext _, Object _, StackTrace? _) => Text(alt ?? '');
-  final data = uri.data;
-  return data != null
-      ? Image.memory(data.contentAsBytes(), errorBuilder: missing)
-      : Image.network('$uri', errorBuilder: missing);
 }

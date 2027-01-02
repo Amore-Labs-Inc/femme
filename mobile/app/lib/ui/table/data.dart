@@ -7,6 +7,8 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/gestures.dart';
 import 'package:markdown/markdown.dart' as md;
 
+import '../chat/web_picture.dart';
+
 /// The head and the rows, each cell the marks of its words. Every row has as many cells as the
 /// head.
 class TableText {
@@ -26,6 +28,7 @@ class TableText {
   static TableText? of(String source) {
     final nodes = md.Document(
       extensionSet: md.ExtensionSet.gitHubFlavored,
+      inlineSyntaxes: [PictureLink()],
       encodeHtml: false,
     ).parse(source);
     final table = nodes.whereType<md.Element>().firstOrNull;
@@ -66,10 +69,13 @@ class TableBlock extends md.TableSyntax {
   /// GitHub's Markdown with this in the place of the package's own table. Beside it there would
   /// be two that refuse a table whose second line is still being written, each handing it to the
   /// other until the parser gives up with an error.
-  static final github = md.ExtensionSet([
-    for (final s in md.ExtensionSet.gitHubFlavored.blockSyntaxes)
-      s is md.TableSyntax ? const TableBlock() : s,
-  ], md.ExtensionSet.gitHubFlavored.inlineSyntaxes);
+  static final github = md.ExtensionSet(
+    [
+      for (final s in md.ExtensionSet.gitHubFlavored.blockSyntaxes)
+        s is md.TableSyntax ? const TableBlock() : s,
+    ],
+    [PictureLink(), ...md.ExtensionSet.gitHubFlavored.inlineSyntaxes],
+  );
 
   @override
   md.Node? parse(md.BlockParser parser) {
@@ -120,6 +126,7 @@ class TableLook {
     List<md.Node> nodes, {
     bool isHead = false,
     void Function(String href)? onLink,
+    void Function(Uri address)? onHold,
     List<GestureRecognizer>? links,
   }) {
     InlineSpan of(md.Node n, TextStyle style, GestureRecognizer? tap) {
@@ -132,7 +139,21 @@ class TableLook {
       }
       if (n.tag == 'br') return const TextSpan(text: '\n');
       if (n.tag == 'img') {
-        return TextSpan(text: n.attributes['alt'] ?? '', style: style);
+        final alt = n.attributes['alt'];
+        final web = webAddress(n.attributes['src'] ?? '');
+        if (web == null) return TextSpan(text: alt ?? '', style: style);
+        if (onLink != null && onHold != null && links != null) {
+          tap = TapOrHold(
+            onTap: () => onLink('$web'),
+            onHold: () => onHold(web),
+          );
+          links.add(tap);
+        }
+        return TextSpan(
+          text: pictureWords(alt, web),
+          style: style.merge(link),
+          recognizer: tap,
+        );
       }
       final href = n.attributes['href'];
       if (n.tag == 'a' && href != null && onLink != null && links != null) {

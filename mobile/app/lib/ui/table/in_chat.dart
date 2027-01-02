@@ -8,6 +8,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/gestures.dart';
 
 import '../chat/look.dart';
+import '../chat/web_picture.dart';
 import '../theme.dart';
 import 'data.dart';
 import 'page.dart';
@@ -68,8 +69,13 @@ class _ChatTableState extends State<ChatTable> {
     final t = _table = TableText.of(widget.source);
     if (t == null) return;
     final look = widget.look;
-    TextSpan cell(cells, {bool isHead = false}) =>
-        look.span(cells, isHead: isHead, onLink: widget.onLink, links: _links);
+    TextSpan cell(cells, {bool isHead = false}) => look.span(
+      cells,
+      isHead: isHead,
+      onLink: widget.onLink,
+      onHold: (to) => showAddress(context, to),
+      links: _links,
+    );
     _head = [for (final c in t.head) cell(c, isHead: true)];
     _rows = [
       for (final row in t.rows.take(rowsInChat)) [for (final c in row) cell(c)],

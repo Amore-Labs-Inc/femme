@@ -12,6 +12,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import '../chat/look.dart';
+import '../chat/web_picture.dart';
 import '../theme.dart';
 import 'data.dart';
 import 'in_chat.dart';
@@ -216,8 +217,13 @@ class TableSheetState extends State<TableSheet> with TickerProviderStateMixin {
   void _read() {
     _letGo();
     final look = widget.look, t = widget.table;
-    TextSpan cell(cells, {bool isHead = false}) =>
-        look.span(cells, isHead: isHead, onLink: widget.onLink, links: _links);
+    TextSpan cell(cells, {bool isHead = false}) => look.span(
+      cells,
+      isHead: isHead,
+      onLink: widget.onLink,
+      onHold: (to) => showAddress(context, to),
+      links: _links,
+    );
     _head = [for (final c in t.head) cell(c, isHead: true)];
     _rows = [
       for (final row in t.rows) [for (final c in row) cell(c)],
