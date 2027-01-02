@@ -13,15 +13,26 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../state/file_link.dart';
 import '../../state/files.dart';
+import '../../state/punycode.dart';
 import '../desk.dart';
 import 'look.dart';
 
-/// Where [src] lies on the web (`http`, `https`, `//host/…`), or null when it is nothing there.
+/// Where [src] lies on the web (`http`, `https`, `//host/…`), or null when it is nothing there. A
+/// host in foreign letters is in its `xn--` form, here and so wherever it is shown or opened.
 Uri? webAddress(String src) {
   final s = src.trim();
   final uri = Uri.tryParse(s.startsWith('//') ? 'https:$s' : s);
   final isWeb = uri != null && (uri.isScheme('http') || uri.isScheme('https'));
-  return isWeb && uri.host.isNotEmpty ? uri : null;
+  if (!isWeb || uri.host.isEmpty) return null;
+  if (!uri.host.contains('%')) return uri; // foreign letters come as %XX
+  try {
+    final host = asciiHost(Uri.decodeComponent(uri.host));
+    return host == null ? null : uri.replace(host: host);
+  } on ArgumentError {
+    return null; // no UTF-8
+  } on FormatException {
+    return null;
+  }
 }
 
 /// Signs that turn the direction of what follows them.
@@ -51,16 +62,25 @@ class PictureLink extends md.LinkSyntax {
     required List<md.Node> Function() getChildren,
   }) {
     final to = webAddress(destination);
+    var isPicture = false;
     final children = [
       for (final n in getChildren())
         if (n is md.Element &&
             n.tag == 'img' &&
             webAddress(n.attributes['src'] ?? '') != null)
-          md.Text(_linked(n.attributes['alt'], to, destination))
+          () {
+            isPicture = true;
+            return md.Text(_linked(n.attributes['alt'], to, destination));
+          }()
         else
           n,
     ];
-    return super.createNode(destination, title, getChildren: () => children);
+    return super.createNode(
+      // what is shown is what is opened
+      isPicture && to != null ? '$to' : destination,
+      title,
+      getChildren: () => children,
+    );
   }
 }
 

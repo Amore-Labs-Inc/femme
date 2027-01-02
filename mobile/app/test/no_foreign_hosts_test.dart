@@ -399,6 +399,32 @@ void main() {
       });
     }
 
+    testWidgets('a host in foreign letters is shown, and opened, as xn--', (
+      t,
+    ) async {
+      // the first letter is Cyrillic
+      const host = '\u0430pple.example', ascii = 'xn--pple-43d.example';
+      await text(
+        t,
+        '![one](https://$host/a.png)\n\n'
+        '[![two](https://$host/b.png)](https://$host/ci)\n\n'
+        '| a |\n|---|\n| ![three](https://$host/c.png) |',
+      );
+      for (final words in ['one', 'two', 'three']) {
+        await t.tapOnText(find.textRange.ofSubstring(words));
+        await t.pumpAndSettle();
+        expect(find.textContaining(at(words, ascii)), findsOneWidget);
+      }
+      expect(opened, [
+        'https://$ascii/a.png',
+        'https://$ascii/ci',
+        'https://$ascii/c.png',
+      ]);
+      await t.longPress(find.text(at('one', ascii)));
+      await t.pumpAndSettle();
+      expect(find.text('https://$ascii/a.png'), findsOneWidget);
+    });
+
     // U+202E draws what follows it backwards; digits behind Hebrew letters move in front of them
     for (final (where, text_, host) in const [
       (
@@ -460,6 +486,9 @@ void main() {
   test('what is an address on the web', () {
     expect(webAddress('//a.example/x')?.toString(), 'https://a.example/x');
     expect(webAddress(' http://a.example ')?.host, 'a.example');
+    for (final s in ['https://a%2Fb.example/x', 'https://%ff.example/x']) {
+      expect(webAddress(s), isNull, reason: s);
+    }
     for (final s in ['a.png', '/a.png', 'https:', 'http:///x', 'data:,x', '']) {
       expect(webAddress(s), isNull, reason: s);
     }
