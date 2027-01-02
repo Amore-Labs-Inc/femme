@@ -18,6 +18,7 @@ mod hex;
 pub(crate) mod highlight;
 mod kind;
 mod pdf;
+mod svg_alone;
 pub(crate) mod text;
 
 pub(crate) use bitmap::decode_svg;

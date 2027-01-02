@@ -54,6 +54,9 @@ unicode-segmentation = "1"
 # labels, serde keeps the scene as JSON on disk (serde_json is below, shared with accounts/transcript).
 tiny-skia = { version = "0.11.4", features = ["png-format"] }
 ttf-parser = "0.25.1"
+# What gpui reads an SVG with, same version (already in the graph): src/viewer/svg_alone.rs reads it the same
+# way first, to take the files out that it names.
+usvg = { version = "0.46", default-features = false }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "time", "macros", "signal"] }
 mimalloc = "0.1"

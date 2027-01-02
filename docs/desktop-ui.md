@@ -284,7 +284,8 @@ Keep it current: when your module's public API changes, edit your section in the
   A new picture starts fitted; the same picture keeps its zoom while it steps aside or its chat is
   away, and a closed and reopened one starts fitted. A resized tile keeps a fitted picture fitted and
   otherwise keeps the middle. The wheel over the picture does not scroll the chat; over the chat it
-  does not zoom. A drawing (an SVG) has
+  does not zoom. An SVG shows the pictures it carries in itself; files and addresses it names are not read
+  (`viewer/svg_alone.rs`). A drawing (an SVG) has
   no pixels of its own and is drawn fitted, without zoom. A picture that moves is smoothed at every size.
 - **Chats talk to each other**: from a shell in any chat, whatever harness runs it (Claude Code,
   opencode, pi, Antigravity, Codex), `femmed chats` lists the open chats, `femmed read <chat>`

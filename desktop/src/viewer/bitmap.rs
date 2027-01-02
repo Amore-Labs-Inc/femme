@@ -127,10 +127,11 @@ fn collect_frames<'a, D: ImageDecoder + AnimationDecoder<'a>>(decoder: D) -> Opt
     Some(frames)
 }
 
-/// Draws an SVG with gpui's own renderer (resvg, with the system fonts).
+/// Draws an SVG with gpui's own renderer (resvg, with the system fonts). Files it names are not read.
 pub(crate) fn decode_svg(data: &[u8], renderer: &SvgRenderer) -> Result<Decoded, String> {
+    let data = super::svg_alone::alone(data).map_err(|e| format!("could not read the SVG: {e}"))?;
     let svg = renderer
-        .parse_svg(data)
+        .parse_svg(&data)
         .map_err(|e| format!("could not read the SVG: {e}"))?;
     let draw = |size: SvgSize| {
         renderer
@@ -448,6 +449,35 @@ mod tests {
         assert!(d.vector);
         let px = d.image.as_bytes(0).unwrap();
         assert_eq!(&px[0..4], &[0, 0, 255, 255], "red, as BGRA");
+    }
+
+    #[test]
+    fn an_svg_does_not_read_the_files_it_names() {
+        let red = std::env::temp_dir().join(format!("femme-svg-{}.png", std::process::id()));
+        let picture = image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]));
+        picture.save(&red).unwrap();
+        let svg = |href: &str| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
+                <image width="8" height="8" href="{href}"/></svg>"#
+            )
+        };
+        let renderer = SvgRenderer::new(Arc::new(()));
+        let middle = |svg: &str| {
+            let d = decode_svg(svg.as_bytes(), &renderer).unwrap();
+            let at = (d.shown.1 / 2 * d.shown.0 + d.shown.0 / 2) as usize * 4;
+            d.image.as_bytes(0).unwrap()[at..at + 4].to_vec()
+        };
+        let named = middle(&svg(&red.display().to_string()));
+        std::fs::remove_file(&red).unwrap();
+        assert_eq!(named, [0, 0, 0, 0], "nothing is there");
+
+        // What it carries itself is drawn.
+        let inner =
+            "%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8'%3E%3Crect width='8' \
+                     height='8' fill='red'/%3E%3C/svg%3E";
+        let own = middle(&svg(&format!("data:image/svg+xml,{inner}")));
+        assert_eq!(own, [0, 0, 255, 255], "red, as BGRA");
     }
 
     #[test]

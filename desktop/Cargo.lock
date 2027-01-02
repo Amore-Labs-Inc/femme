@@ -2003,6 +2003,7 @@ dependencies = [
  "ulid",
  "unicode-segmentation",
  "unicode-width",
+ "usvg 0.46.0",
 ]
 
 [[package]]
