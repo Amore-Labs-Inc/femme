@@ -424,7 +424,7 @@ void main() {
     });
 
     // U+202E draws what follows it backwards; digits behind Hebrew letters move in front of them
-    for (final (where, text_, host) in const [
+    for (final (where, text_, host) in [
       (
         'in its words',
         '![a \u202E b](https://moc.knab.evil.example/a.png)',
@@ -438,6 +438,34 @@ void main() {
       (
         'in a cell',
         '| a |\n|---|\n| so \u202E ![a](https://moc.knab.evil.example/a.png) |',
+        'moc.knab.evil.example',
+      ),
+      // 125 open signs are the most a line can have: behind them the host's own do not count
+      for (final (how, sign) in [
+        ('raw', '\u202E'),
+        ('raw, of the other kind', '\u2067'),
+        ('written out', '&#x202E;'),
+        ('written out in capitals', '&#X0202E;'),
+        ('by its number', '&#8238;'),
+      ])
+        for (final count in [70, 200]) ...[
+          (
+            'before a linked one, $count times, $how',
+            'so ${sign * count} [![a](https://x.example/a.png)]'
+                '(https://moc.knab.evil.example)',
+            'moc.knab.evil.example',
+          ),
+          (
+            'in a cell, $count times, $how',
+            '| a |\n|---|\n| so ${sign * count} '
+                '![a](https://moc.knab.evil.example/a.png) |',
+            'moc.knab.evil.example',
+          ),
+        ],
+      (
+        'in code, 200 times',
+        '`x ${'\u202E' * 200}` '
+            '[![a](https://x.example/a.png)](https://moc.knab.evil.example)',
         'moc.knab.evil.example',
       ),
       (

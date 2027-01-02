@@ -28,9 +28,9 @@ class TableText {
   static TableText? of(String source) {
     final nodes = md.Document(
       extensionSet: md.ExtensionSet.gitHubFlavored,
-      inlineSyntaxes: [PictureLink()],
+      inlineSyntaxes: ownSyntaxes(),
       encodeHtml: false,
-    ).parse(source);
+    ).parse(withoutTurning(source));
     final table = nodes.whereType<md.Element>().firstOrNull;
     if (table == null || table.tag != 'table') return null;
     final lines = [
@@ -74,7 +74,7 @@ class TableBlock extends md.TableSyntax {
       for (final s in md.ExtensionSet.gitHubFlavored.blockSyntaxes)
         s is md.TableSyntax ? const TableBlock() : s,
     ],
-    [PictureLink(), ...md.ExtensionSet.gitHubFlavored.inlineSyntaxes],
+    [...ownSyntaxes(), ...md.ExtensionSet.gitHubFlavored.inlineSyntaxes],
   );
 
   @override

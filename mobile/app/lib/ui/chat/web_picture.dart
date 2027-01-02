@@ -40,6 +40,28 @@ String pictureWords(String? alt, Uri address) {
   return '${words.isEmpty ? 'picture' : words} · \u2066${address.host}\u2069';
 }
 
+/// [source] without the signs that turn what follows them. The host stands apart from those before
+/// it, but only 125 may be open at once: behind more of them its own are not counted any more, and
+/// a line can hold any number, none of them to be seen. U+200E and U+200F stay, they open nothing
+/// and Hebrew and Arabic need them.
+String withoutTurning(String source) =>
+    source.replaceAll(RegExp('[\u202A-\u202E\u2066-\u2069]'), '');
+
+/// The same signs written as `&#x202E;`: they come to be only when the text is read.
+class TurningSign extends md.InlineSyntax {
+  TurningSign()
+    : super(
+        r'&#(?:x0*(?:202[a-e]|206[6-9])|0*(?:823[4-8]|829[4-7]));',
+        caseSensitive: false,
+      );
+
+  @override
+  bool onMatch(md.InlineParser parser, Match match) => true;
+}
+
+/// What every text is read with, before the package's own.
+List<md.InlineSyntax> ownSyntaxes() => [PictureLink(), TurningSign()];
+
 /// A picture that is itself a link: a tap follows the link, so it is the link's host that stands
 /// behind its words, and the picture is left out.
 class PictureLink extends md.LinkSyntax {

@@ -253,7 +253,7 @@ class Md extends StatelessWidget {
       scaler: MediaQuery.textScalerOf(context),
     );
     return MarkdownBody(
-      data: streaming ? closeOpen(text) : text,
+      data: withoutTurning(streaming ? closeOpen(text) : text),
       styleSheet: sheet,
       extensionSet: TableBlock.github,
       builders: {

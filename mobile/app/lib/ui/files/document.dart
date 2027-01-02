@@ -4,6 +4,7 @@ import 'package:markdown/markdown.dart' as md;
 
 import '../../state/file_link.dart';
 import '../chat/markdown.dart';
+import '../chat/web_picture.dart';
 import '../copied.dart';
 import '../table/data.dart';
 
@@ -22,7 +23,10 @@ List<String> headingsOf(String text) {
   }
 
   walk(
-    md.Document(extensionSet: TableBlock.github, encodeHtml: false).parse(text),
+    md.Document(
+      extensionSet: TableBlock.github,
+      encodeHtml: false,
+    ).parse(withoutTurning(text)),
   );
   return out;
 }
