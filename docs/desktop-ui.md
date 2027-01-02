@@ -706,7 +706,7 @@ Keep it current: when your module's public API changes, edit your section in the
   `<state>/uploads/<sid>/` and appends an assistant item whose text is the caption plus an
   `Attached: <path>` line. The transcript draws an assistant row's `Attached:` images as 360×240
   pictures (hover = preview, right click = copy image / open), so the picture stays with the session even when the original file
-  goes. Any other file shows as a chip with its name, and a click opens it in the lightbox: a markdown
+  goes. Any other file shows as a chip with its name, and a click opens it beside the chat, as a link to it does: a markdown
   file (`.md`, `.markdown`) rendered, anything else (a PDF, text, source) as the files panel's viewer
   shows it, with `↓` to save it. The same holds for a file attached to a user message. Tell the agent in its CLAUDE.md: "to show the user a picture, run `femmed show <path>
   \"what it is\"`".
@@ -740,6 +740,7 @@ Keep it current: when your module's public API changes, edit your section in the
   shows it in the code panel; so is the name of one in code (`` `docs/plan.md` ``). A picture, a PDF, a
   `.txt` or `.log` opens in its viewer, a video over the window. Source and other files open the code panel
   when a repository of the chat has them, as before, and the viewer when none has.
+  `↓` in the bar saves the file in this machine's Downloads folder and says where.
   In the page, text is selected and copied with the mouse, and a click on text does nothing. Its links open
   other files in the same tile, with `back` (`alt-left`) to the one before at the place it was left;
   `#heading` goes there; web links open in the browser. Pictures it names by a file are shown, and a click
@@ -749,7 +750,8 @@ Keep it current: when your module's public API changes, edit your section in the
   then, at the paragraph that was being read. A file that was deleted stays on the page, with `no longer
   there` in the bar. What cannot be shown is said in a sentence: not there (the page fills by itself once
   the file is), a folder, outside the home folder, not permitted, too big, or no connection with `try
-  again`. Markdown over 300 KB shows as text.
+  again`. Markdown over 2 MB shows as text. Only
+  the paragraphs near the view are built (`reader/laid.rs`), so a long report scrolls like a short one.
 - **The lightbox**: a click on a picture or video, in the transcript or the files panel, opens it
   over the whole window like the board. A video has play/pause, the time, a track to click or drag,
   and the sound; space, left/right (5 s) and `m` work too. `↓` in its title saves the file under

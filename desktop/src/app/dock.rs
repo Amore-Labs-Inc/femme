@@ -543,7 +543,7 @@ impl Dock {
     fn draw_page(&self, reader: &Entity<Reader>, cx: &mut Context<Self>) -> (Div, Stateful<Div>) {
         let page = reader.read(cx);
         let (name, word, sid) = (page.name(), page.word(), page.sid());
-        let path = page.path().to_owned();
+        let (path, can_save) = (page.path().to_owned(), page.data().is_some());
         // The code of a file is one press away where a repository of the chat has it.
         let code = sid.filter(|_| crate::code::names::is_there(reader.entity_id(), &path, cx));
         let tip = SharedString::from(path.clone());
@@ -569,6 +569,18 @@ impl Dock {
                         Tooltip::new("this file in the code panel").build(window, cx)
                     })
                     .on_click(move |_, _, cx| super::code_dock::show_code(sid, &path, cx))
+            }))
+            .children(can_save.then(|| {
+                let page = reader.clone();
+                button_box("dock-save")
+                    .h(px(CLOSE))
+                    .px(px(7.))
+                    .child(icon(Glyph::Download))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .tooltip(|window, cx| {
+                        Tooltip::new("save it in this machine's Downloads").build(window, cx)
+                    })
+                    .on_click(move |_, _, cx| page.update(cx, |p, cx| p.save(cx)))
             }))
             .child(self.close_button("close the file", cx));
         let body = div()
