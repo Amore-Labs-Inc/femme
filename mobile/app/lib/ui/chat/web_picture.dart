@@ -28,16 +28,17 @@ Uri? webAddress(String src) {
 /// Signs that turn the direction of what follows them.
 final _turning = RegExp('[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]');
 
-/// What stands for a picture on the web: its words and the host it lies on. The words are a
-/// stranger's: a sign among them, or before them in the same line, could draw the host backwards
-/// so that it reads as another. It stands between signs of its own (U+2066, U+2069), which keep
-/// everything outside from turning it.
+/// What stands for a picture on the web: its words, then the host it lies on. The words are a
+/// stranger's, and so is the line around them: signs or Hebrew letters there could draw the host
+/// backwards or change its place with the words, so that it reads as another. Both together stand
+/// between signs of their own (U+2066, U+2069), and the host once more: nothing outside turns them.
 String pictureWords(String? alt, Uri address) {
   final words = (alt ?? '')
       .replaceAll(_turning, '')
       .replaceAll(RegExp(r'\s+'), ' ')
       .trim();
-  return '${words.isEmpty ? 'picture' : words} · \u2066${address.host}\u2069';
+  return '\u2066${words.isEmpty ? 'picture' : words} · '
+      '\u2066${address.host}\u2069\u2069';
 }
 
 /// [source] without the signs that turn what follows them. The host stands apart from those before

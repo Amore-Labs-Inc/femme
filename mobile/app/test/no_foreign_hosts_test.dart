@@ -61,8 +61,9 @@ const _svg =
     '<svg xmlns="http://www.w3.org/2000/svg"><image '
     'href="https://evil.example/svg.png" width="9" height="9"/></svg>';
 
-/// What stands for a picture: its words, and its host between two signs that keep it from turning.
-String at(String words, String host) => '$words · \u2066$host\u2069';
+/// What stands for a picture: its words and its host, between signs that keep them from turning.
+String at(String words, String host) =>
+    '\u2066$words · \u2066$host\u2069\u2069';
 
 /// Every way to write a picture.
 final hostile = <String>[
@@ -440,6 +441,30 @@ void main() {
         '| a |\n|---|\n| so \u202E ![a](https://moc.knab.evil.example/a.png) |',
         'moc.knab.evil.example',
       ),
+      // one sign is enough to change the places of the words and the host
+      for (final sign in ['\u202E', '&#x202E;']) ...[
+        (
+          'once in a cell, $sign',
+          '| a |\n|---|\n| so $sign ![moc.knab](https://evil.example/a.png) |',
+          'evil.example',
+        ),
+        (
+          'once before a linked one, $sign',
+          'so $sign [![moc.knab](https://x.example/a.png)](https://evil.example)',
+          'evil.example',
+        ),
+      ],
+      // letters that are read from the right stay, on both sides of it
+      (
+        'by Hebrew around it in a cell',
+        '| a |\n|---|\n| \u05D0 ![\u05D0 bank.com \u05D0](https://evil.example/a.png) \u05D0 |',
+        'evil.example',
+      ),
+      (
+        'by Hebrew around a linked one',
+        '\u05D0 [![\u05D0 bank.com \u05D0](https://x.example/a.png)](https://evil.example) \u05D0',
+        'evil.example',
+      ),
       // 125 open signs are the most a line can have: behind them the host's own do not count
       for (final (how, sign) in [
         ('raw', '\u202E'),
@@ -501,6 +526,21 @@ void main() {
             closeTo(letters[i - 1].right, .1),
             reason: 'letter ${i + 1} stands right behind the one before it',
           );
+        }
+        // the words, from the first sign to the ' · '
+        final plain = p.text.toPlainText();
+        final words = p.getBoxesForSelection(
+          TextSelection(
+            baseOffset: plain.lastIndexOf('\u2066', from - 2) + 1,
+            extentOffset: from - ' · \u2066'.length,
+          ),
+        );
+        expect(words, isNotEmpty);
+        for (final w in words) {
+          // on the line above where the cell is narrow
+          final isBefore =
+              w.bottom <= letters.first.top + 1 || w.right < letters.first.left;
+          expect(isBefore, isTrue, reason: 'its words stand before it');
         }
       });
     }
