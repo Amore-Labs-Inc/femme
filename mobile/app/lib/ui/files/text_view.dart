@@ -32,6 +32,7 @@ class LinesView extends StatefulWidget {
     required this.lines,
     this.gutter = true,
     this.runs,
+    this.line,
   });
 
   final List<String> lines;
@@ -40,12 +41,24 @@ class LinesView extends StatefulWidget {
   /// The lines highlighted ([highlightLines]), one list of runs per line; `null`: plain.
   final List<List<Run>>? runs;
 
+  /// The line to open at, counted from 1: marked, a few lines below the top.
+  final int? line;
+
   @override
   State<LinesView> createState() => _LinesViewState();
 }
 
 class _LinesViewState extends State<LinesView> {
   late int _longest = _measure();
+
+  /// Made on the first layout, which knows how tall a line is.
+  ScrollController? _scroll;
+
+  @override
+  void dispose() {
+    _scroll?.dispose();
+    super.dispose();
+  }
 
   int _measure() => widget.lines.fold(0, (m, l) => math.max(m, l.length));
 
@@ -78,6 +91,14 @@ class _LinesViewState extends State<LinesView> {
     return LayoutBuilder(
       builder: (context, box) {
         final width = math.max(box.maxWidth, gutterW + textW);
+        final bottom = 8 + MediaQuery.paddingOf(context).bottom;
+        final end = widget.lines.length * lineH + 8 + bottom - box.maxHeight;
+        _scroll ??= ScrollController(
+          initialScrollOffset: (((widget.line ?? 0) - 4) * lineH).clamp(
+            0,
+            math.max(0, end),
+          ),
+        );
         return SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: SizedBox(
@@ -91,15 +112,13 @@ class _LinesViewState extends State<LinesView> {
                     buttonItems: state.contextMenuButtonItems,
                   ),
               child: ListView.builder(
-                padding: EdgeInsets.only(
-                  top: 8,
-                  bottom: 8 + MediaQuery.paddingOf(context).bottom,
-                ),
+                controller: _scroll,
+                padding: EdgeInsets.only(top: 8, bottom: bottom),
                 itemCount: widget.lines.length,
                 itemExtent: lineH,
                 itemBuilder: (context, i) {
                   final line = widget.lines[i];
-                  return Row(
+                  final row = Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       if (widget.gutter)
@@ -133,6 +152,14 @@ class _LinesViewState extends State<LinesView> {
                       ),
                     ],
                   );
+                  return i + 1 == widget.line
+                      ? ColoredBox(
+                          color: CupertinoColors.tertiarySystemFill.resolveFrom(
+                            context,
+                          ),
+                          child: row,
+                        )
+                      : row;
                 },
               ),
             ),
