@@ -25,6 +25,9 @@ class SayingBox extends FakeBox {
   SayingBox(this.says, {super.files});
   final Map<String, Object> says;
 
+  /// What the chat's repositories have: a path from a top to its place.
+  final repos = <String, Map<String, Object>>{};
+
   @override
   Future<Resp> req(
     Object req, {
@@ -32,7 +35,16 @@ class SayingBox extends FakeBox {
     Duration? timeout,
     bool resend = true,
   }) {
-    final path = ((req as Map)['FsRead'] as Map?)?['path'];
+    if ((req as Map)['BoardApi'] case {'path': final String url}) {
+      final hit = repos[Uri.parse(url).queryParameters['text']];
+      return Future.value(
+        Resp('BoardApi', {
+          'status': hit == null ? 404 : 200,
+          'body': jsonEncode(hit ?? {'error': 'nothing by that name'}),
+        }),
+      );
+    }
+    final path = (req['FsRead'] as Map?)?['path'];
     final e = says[path];
     if (e != null) {
       sent.add(req);
@@ -207,6 +219,30 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
+  testWidgets('a path from the top of a repository is found there', (t) async {
+    const gone = FemmeError('NotFound', 'no such file or folder');
+    final box = SayingBox(
+      {'docs/a.md': gone, '/home/u/b.md': gone},
+      files: {
+        '/home/u/repo/docs/a.md': utf8.encode('# Found\n\n[next](c.md)'),
+        '/home/u/repo/docs/c.md': utf8.encode('# Beside it'),
+      },
+    );
+    const at = {'kind': 'file', 'root': '/home/u/repo', 'path': 'docs/a.md'};
+    box.repos.addAll({'docs/a.md': at, '/home/u/b.md': at});
+    await chat(t, box, '[to a](docs/a.md#found) [to b](/home/u/b.md)');
+    await follow(t, 'to a');
+    expect(find.text('Found'), findsOneWidget);
+    // its links start from where it was found
+    await follow(t, 'next');
+    expect(find.text('Beside it'), findsOneWidget);
+    await t.tap(find.bySemanticsLabel('Close').hitTestable());
+    await t.pumpAndSettle();
+    // a whole path means that place and no other
+    await follow(t, 'to b');
+    expect(find.textContaining('b.md is not there'), findsOneWidget);
+  });
+
   testWidgets('what cannot be shown is said', (t) async {
     FemmeError bad(String m) => FemmeError('Bad', m);
     final box = SayingBox({
@@ -215,6 +251,7 @@ void main() {
       '/etc/a.md': bad('that path is outside the home folder'),
       'big.md': bad('files over 75493376 bytes are not sent (this one is)'),
       'gone.png': const FemmeError('NotFound', 'no such file or folder'),
+      'shut.md': bad('permission denied'),
       'off.md': const LinkLost('closed'),
     });
     const said = {
@@ -224,6 +261,7 @@ void main() {
           'a.md lies outside the home folder, where FEMME reads nothing.',
       'big.md': 'big.md is too big: the box sends at most 72.0 MiB at once.',
       'gone.png': 'gone.png is not there. It may have been moved or deleted.',
+      'shut.md': 'shut.md cannot be read: permission denied.',
     };
     await chat(
       t,

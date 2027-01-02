@@ -43,6 +43,7 @@ class FileViewerPage extends StatefulWidget {
     this.len,
     this.cwd = '',
     this.at,
+    this.written,
     this.onClose,
   });
 
@@ -57,6 +58,9 @@ class FileViewerPage extends StatefulWidget {
 
   /// The place to open it at.
   final FileLink? at;
+
+  /// What a link in the chat says, when it may also be meant from the top of a repository.
+  final String? written;
 
   /// Closes the reader this page stands in; null on the Files screen.
   final VoidCallback? onClose;
@@ -79,7 +83,10 @@ class _FileViewerPageState extends State<FileViewerPage> {
 
   final _doc = GlobalKey<MarkdownViewState>();
 
-  String get _name => baseName(widget.path);
+  /// Where the file is: where the link says, or where the box found it ([readLinked]).
+  late String _path = widget.path;
+
+  String get _name => baseName(_path);
 
   @override
   void initState() {
@@ -135,13 +142,20 @@ class _FileViewerPageState extends State<FileViewerPage> {
       _error = null;
     });
     try {
-      final bytes = await widget.tree.read(widget.path);
-      final kind = shownKind(_name, bytes);
+      final (:path, :bytes) = await readLinked(
+        widget.tree,
+        widget.path,
+        cwd: widget.cwd,
+        written: widget.written,
+      );
+      final name = baseName(path);
+      final kind = shownKind(name, bytes);
       final text = kind == ViewerKind.text
-          ? await textDocOf(bytes, languageFor(_name))
+          ? await textDocOf(bytes, languageFor(name))
           : null;
       if (!mounted) return;
       setState(() {
+        _path = path;
         _bytes = bytes;
         _kind = kind;
         _text = text;
@@ -172,11 +186,8 @@ class _FileViewerPageState extends State<FileViewerPage> {
   }
 
   /// The folder this file is in, absolute.
-  String get _folder => parentPath(
-    widget.path.startsWith('/')
-        ? widget.path
-        : fullPath(widget.cwd, widget.path),
-  );
+  String get _folder =>
+      parentPath(_path.startsWith('/') ? _path : fullPath(widget.cwd, _path));
 
   /// A markdown file shown as text: rendered, with the switch to raw.
   bool get _markdown =>

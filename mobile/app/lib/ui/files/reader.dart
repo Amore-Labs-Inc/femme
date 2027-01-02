@@ -1,12 +1,14 @@
 /// The reader: a file a link points at, over the chat, opened and closed the way a picture is.
 library;
 
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../net/rpc.dart';
+import '../../state/box.dart';
 import '../../state/chat.dart';
 import '../../state/files.dart';
 import '../../state/file_link.dart';
@@ -15,6 +17,50 @@ import '../media/lightbox.dart';
 import '../theme.dart';
 import 'viewer.dart';
 
+bool _isMissing(Object e) =>
+    e is FemmeError &&
+    (e.msg.startsWith('no such file') || e.msg == 'not a folder');
+
+/// Reads the file at [path]. Agents write paths from the top of a repository too, wherever the
+/// chat's folder is: when nothing is at [path], the box looks for [written] in the chat's
+/// repositories. Says where the file was.
+Future<({String path, Uint8List bytes})> readLinked(
+  FilesTree tree,
+  String path, {
+  required String cwd,
+  String? written,
+}) async {
+  try {
+    return (path: path, bytes: await tree.read(path));
+  } on FemmeError catch (e) {
+    if (written == null || !_isMissing(e)) rethrow;
+    final there = await _find(tree, written);
+    if (there == null) rethrow;
+    final found = boxPath(there, from: cwd, cwd: cwd);
+    if (found == path) rethrow;
+    return (path: found, bytes: await tree.read(found));
+  }
+}
+
+/// Where the chat's repositories have [written], or null: also from a box that cannot look.
+Future<String?> _find(FilesTree tree, String written) async {
+  try {
+    final text = Uri.encodeComponent(written);
+    final said = await boardCall(
+      tree.requester.req,
+      'GET',
+      '/api/code/find?sid=${tree.sid}&text=$text',
+    );
+    return switch (jsonDecode(said)) {
+      {'kind': 'file', 'root': final String root, 'path': final String path} =>
+        '$root/$path',
+      _ => null,
+    };
+  } on Exception {
+    return null;
+  }
+}
+
 /// Why `name` cannot be shown, in one sentence, and whether another try may help.
 ({String text, bool again}) whyNot(String name, Object e) {
   if (e is! FemmeError) {
@@ -22,7 +68,7 @@ import 'viewer.dart';
   }
   final m = e.msg;
   // the box's own words: `crates/femmed/src/front/fs.rs`
-  if (m.startsWith('no such file') || m == 'not a folder') {
+  if (_isMissing(e)) {
     return (
       text: '$name is not there. It may have been moved or deleted.',
       again: false,
@@ -36,6 +82,9 @@ import 'viewer.dart';
       text: '$name lies outside the home folder, where FEMME reads nothing.',
       again: false,
     );
+  }
+  if (m == 'permission denied') {
+    return (text: '$name cannot be read: permission denied.', again: false);
   }
   if (m.startsWith('files over')) {
     return (
@@ -61,12 +110,20 @@ void openFile(
 }) {
   final path = boxPath(link.path, from: from, cwd: cwd);
   final name = baseName(path);
+  final written = isInside || link.path.startsWith(RegExp('[/~]'))
+      ? null
+      : link.path;
   markUsed(context, 'reader');
   final kind = viewerKind(name);
   if (kind case ViewerKind.image || ViewerKind.svg || ViewerKind.video) {
     showLightboxOf(
       context,
-      bytes: tree.read(path),
+      bytes: readLinked(
+        tree,
+        path,
+        cwd: cwd,
+        written: written,
+      ).then((r) => r.bytes),
       name: name,
       why: (e) => whyNot(name, e).text,
       video: kind == ViewerKind.video,
@@ -84,7 +141,10 @@ void openFile(
       ),
     );
   } else {
-    openOver(context, _Reader(tree: tree, path: path, cwd: cwd, at: link));
+    openOver(
+      context,
+      _Reader(tree: tree, path: path, cwd: cwd, at: link, written: written),
+    );
   }
 }
 
@@ -94,11 +154,13 @@ class _Reader extends StatefulWidget {
     required this.path,
     required this.cwd,
     required this.at,
+    this.written,
   });
   final FilesTree tree;
   final String path;
   final String cwd;
   final FileLink at;
+  final String? written;
 
   @override
   State<_Reader> createState() => _ReaderState();
@@ -170,6 +232,7 @@ class _ReaderState extends State<_Reader> {
                 path: widget.path,
                 cwd: widget.cwd,
                 at: widget.at,
+                written: widget.written,
                 onClose: _close,
               ),
             ),

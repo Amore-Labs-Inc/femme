@@ -166,7 +166,8 @@ The page is like an assistant app's start: white (dark when the phone is), one t
   by the x, or pulled down at its start. Markdown stands rendered, a picture or a film in the
   lightbox, everything else in the viewer of its kind. `#heading` and `:12` lead to the place. A
   document's links open on top of it with a way back, its pictures are drawn in the text and enlarge
-  on a tap, web links go to the browser. What cannot be shown says why in one sentence. It is read
+  on a tap, web links go to the browser. A relative link in a chat that leads nowhere is looked for
+  from the top of the chat's repositories. What cannot be shown says why in one sentence. It is read
   anew each time it is opened. The desktop reads links by the same rules (`lib/state/file_link.dart`).
 - A tap on the empty part, or a drag, puts the keyboard away. Pull to refresh.
 
