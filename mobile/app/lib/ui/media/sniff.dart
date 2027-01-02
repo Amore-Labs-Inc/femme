@@ -45,8 +45,8 @@ String? pictureFormat(Uint8List b) {
 /// Whether [b] begins like a film or a sound the players know. A playlist does not: it is a text,
 /// whatever its name says.
 bool isPlayable(Uint8List b) {
-  // mp4, m4v, m4a, mov: the name of the first box
-  const boxes = ['ftyp', 'moov', 'mdat', 'wide', 'free', 'skip'];
+  // mp4, m4v, m4a, mov: the name of the first box; only mov files older than `ftyp` have the others
+  const boxes = ['ftyp', 'moov', 'mdat', 'wide', 'free', 'skip', 'pnot'];
   return boxes.any((t) => _at(b, 4, t)) ||
       _starts(b, const [0x1A, 0x45, 0xDF, 0xA3]) || // webm, mkv
       _at(b, 0, 'RIFF') && (_at(b, 8, 'AVI ') || _at(b, 8, 'WAVE')) ||

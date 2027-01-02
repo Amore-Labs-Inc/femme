@@ -30,6 +30,9 @@ final playlists = <String, Uint8List>{
   ]),
   'of another kind': _b(utf8.encode('[playlist]\nFile1=https://evil.example')),
   'in XML': _b(utf8.encode('<?xml version="1.0"?><MPD></MPD>')),
+  'a DASH list': _b(
+    utf8.encode('<MPD><BaseURL>https://evil.example/</BaseURL></MPD>'),
+  ),
   'empty': _b(const []),
 };
 
@@ -58,7 +61,7 @@ void main() {
       expect(isPlayable(b), isFalse, reason: what);
     }
     final real = {
-      for (final t in ['ftyp', 'moov', 'mdat', 'wide', 'free', 'skip'])
+      for (final t in ['ftyp', 'moov', 'mdat', 'wide', 'free', 'skip', 'pnot'])
         t: [0, 0, 0, 8, ...t.codeUnits],
       'webm': [0x1A, 0x45, 0xDF, 0xA3],
       'avi': [...'RIFF'.codeUnits, 1, 2, 3, 4, ...'AVI '.codeUnits],
@@ -84,7 +87,18 @@ void main() {
       'an .mp4 of kind mp42':
           '00 00 00 1c 66 74 79 70 6d 70 34 32 00 00 00 01 69 73 6f 6d '
           '6d 70 34 31 6d 70 34 32',
-      'an .mp4 of ffmpeg':
+      'an .m4v':
+          '00 00 00 20 66 74 79 70 4d 34 56 20 00 00 00 01 4d 34 56 20 '
+          '6d 70 34 32 69 73 6f 6d',
+      'an old .mov, its pictures first':
+          '00 00 00 08 77 69 64 65 00 2a 10 08 6d 64 61 74 00 00 00 00',
+      'an old .mov, its table first':
+          '00 00 0b 5c 6d 6f 6f 76 00 00 00 6c 6d 76 68 64 00 00 00 00',
+      'an old .mov, over 4 GB allowed':
+          '00 00 00 01 6d 64 61 74 00 00 00 00 00 2a 10 10 00 00 00 00',
+      'an old .mov with a preview':
+          '00 00 00 14 70 6e 6f 74 b5 8a 1c 2e 00 00 50 49 43 54 00 01',
+      'an .mp4 of ffmpeg, as `femmed show` sends':
           '00 00 00 20 66 74 79 70 69 73 6f 6d 00 00 02 00 69 73 6f 6d '
           '69 73 6f 32 61 76 63 31 6d 70 34 31',
       'a .webm':
